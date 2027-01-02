@@ -65,6 +65,25 @@ logger = logging.getLogger("kiro_crew.mcp_tools.spawn")
 _OWNER_UNRESOLVED_PREFIX = "unresolved:"
 
 
+_ALSO_TOLD = "\n\n[Every sub-agent of this batch was also told]\n"
+
+
+def member_text(own: str, shared: str) -> str:
+    """What one sub-agent of a call is asked: its *own* part, then the call's *shared* brief.
+
+    Its own part comes first because every place that names a run by the start of its task
+    would otherwise show the same words for each sibling.
+    """
+    if not shared.strip():
+        return own
+    return f"{own.rstrip()}{_ALSO_TOLD}{shared.strip()}"
+
+
+def own_words(text: str) -> str:
+    """The own part of a :func:`member_text`, by which a tool's reply names that sub-agent."""
+    return text.partition(_ALSO_TOLD)[0]
+
+
 def _audit_owner(parent_session: str) -> str:
     """The owner to record on an audit record for *parent_session*.
 
@@ -295,16 +314,20 @@ def spawn_sub_agents(name: str, args: dict[str, Any]) -> "str | DeferredTool":
         return result_text
 
     # Validate individual agent entries (schema guarantees dict entries)
+    shared_brief = args.get("shared_brief") or ""
     refused: dict[int, str] = {}
     for i, entry in enumerate(agents_input):
         p = entry.get("prompt", "")
         if not isinstance(p, str):
             return "Error: each agents[] member's 'prompt' must be a string"
+        if p.strip():
+            p = entry["prompt"] = member_text(p, shared_brief)
         if len(p) > MAX_LONG_STRING:
             # A brief takes spawn_run's bound. Past it this member alone is refused,
             # in the validator's words, and never posted: a cut one loses its end.
             refused[i] = (
-                f"agents[{i}].prompt: exceeds max length {MAX_LONG_STRING} "
+                f"agents[{i}].prompt{' with shared_brief' if shared_brief else ''}: "
+                f"exceeds max length {MAX_LONG_STRING} "
                 f"(got {len(p)}, trim {len(p) - MAX_LONG_STRING} chars)"
             )
         a = entry.get("agent_or_mode") or ""
@@ -579,23 +602,20 @@ class _SubAgentsStep(DeferredTool):
             else:
                 data = mcp_core._post("/api/spawn", body)
             self._submit_index += 1
+            named = redact(own_words(prompt))[:60]
             if data.get("transport_error"):
-                line = f"{redact(prompt)[:60]}: {redact(str(data.get('error', '')))}"
+                line = f"{named}: {redact(str(data.get('error', '')))}"
                 # Never in ``sa_errors`` too: that list reads as "did not start".
                 self.sa_unknown.append(line[:_SA_ERROR_MAX_CHARS])
             elif data.get("error"):
-                self.sa_errors.append(
-                    f"{redact(prompt)[:60]}: {redact(data['error'])}"[:_SA_ERROR_MAX_CHARS]
-                )
+                self.sa_errors.append(f"{named}: {redact(data['error'])}"[:_SA_ERROR_MAX_CHARS])
             elif data.get("id"):
                 self.sa_ids.append(data["id"])
                 note = data.get("mcp_note")
                 if isinstance(note, str) and note and note not in self.mcp_notes:
                     self.mcp_notes.append(note[:400])
             else:
-                self.sa_errors.append(
-                    f"{redact(prompt)[:60]}: spawn returned no agent id"[:_SA_ERROR_MAX_CHARS]
-                )
+                self.sa_errors.append(f"{named}: spawn returned no agent id")
         now = mcp_core.time.monotonic()
         self.next_due = now
         if self._submit_index < len(self.agents_input):

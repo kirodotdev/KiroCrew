@@ -875,6 +875,7 @@ keeps both directions under the `CHANNEL_FILE_MAX_BYTES` cap (20 MB by default):
   `dashboard.handlers.files._gate_upload_file`, the same gate `file_send` uses: the
   outbox or the workspace root only, the descriptor-safe read, the binary MIME
   allowlist and the credential content scans, so a file holding a key is refused.
+  When resolving the path raises an error, the gate answers `path_not_allowed`.
   Each refusal is in the SEL audit under `tool_kind` `channel_server`, and each pass
   as `approved`. The server uploads the bytes the gate wrote, never a second read.
   The server imports nothing from `kiro_crew`, which is why the gate is a command;

@@ -316,6 +316,7 @@ OWNER_MODULES = frozenset(
     session_start store_admission tool_names turn turn_message turn_message_rails
     turn_message_skills worker_mcp""".split()
 )
+OWNER_MODULES |= {"session_tools", "sizing"}
 
 
 def _frozen_view(live: inspect.Signature, frozen: str) -> str:

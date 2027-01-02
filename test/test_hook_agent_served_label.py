@@ -26,7 +26,9 @@ from kiro_crew.acp.types import PROVIDER_LABEL_KAS
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
 from kiro_crew.config import KiroCrewConfig
 from kiro_crew.context import ContextBuilder
+from kiro_crew.context_assembly import sizing
 from kiro_crew.dashboard.handlers import hooks as hooks_handlers
+from kiro_crew.decisions.points import work_size
 from kiro_crew.essential_delivery import EssentialDelivery
 from kiro_crew.history import ConversationLog
 from kiro_crew.memory import MemoryStore
@@ -175,6 +177,24 @@ def test_a_kiro_cli_hook_turn_still_lists_the_inherited_tree(unmapped_custom):
     builder, project = unmapped_custom
     prompt = _hook_turn(builder, _ServedProvider(PROVIDER_ACP, project))
     assert SKILL in prompt
+
+
+@pytest.mark.parametrize("saved", ["", "Saved by an earlier session: Ana's address"])
+def test_a_callback_on_saved_work_is_not_sized(unmapped_custom, monkeypatch, saved):
+    """Its payload is news on work already cut up, so the decision model is asked about a
+    webhook only when no earlier session left anything for it."""
+    builder, project = unmapped_custom
+    asked: list[str] = []
+    monkeypatch.setattr(work_size, "estimate", lambda text, **_kw: asked.append(text))
+    monkeypatch.setattr(sizing, "size_rule", lambda *_args, **_kw: "Size the request.\n")
+    provider = _ServedProvider(PROVIDER_ACP, project)
+    state = SimpleNamespace(sessions=_NewSession(provider), context_builder=builder)
+    message = hooks_handlers._with_restored_context(saved, "deploy finished")
+
+    asyncio.run(hooks_handlers._run_hook_inner(state, "hook:saved", message, "custom"))
+
+    assert saved in provider.seen[0] and "deploy finished" in provider.seen[0]
+    assert asked == ([] if saved else ["deploy finished"])
 
 
 def test_a_hook_turn_carries_no_options_guidance(unmapped_custom):

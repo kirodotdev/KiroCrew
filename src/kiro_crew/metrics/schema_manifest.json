@@ -1085,7 +1085,8 @@
             "model.route",
             "nudge.wake",
             "other",
-            "skills.select"
+            "skills.select",
+            "work.size"
           ],
           "deprecated_values": [
             "tool.risk",

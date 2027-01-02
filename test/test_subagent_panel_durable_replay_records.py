@@ -45,7 +45,9 @@ from kiro_crew.subagent_persistence import (
     classify_persisted_ending,
     mark_delivered,
     read_panel_records,
+    read_state,
     settle_delivered_batch,
+    write_finished_result,
     write_tombstone,
 )
 from kiro_crew.testing.wait import async_wait_until
@@ -251,6 +253,23 @@ class TestEndingClassification:
         write_record(agent_root, "none111", tombstone_cause=None)
         assert panel(keep=10, max_age_secs=DAY) == []
         assert classify_persisted_ending(agent_root / "none111") == ("", "", False)
+
+    @pytest.mark.parametrize("answer", ["The whole answer.", ""])
+    def test_a_whole_answer_is_an_ending_before_its_delivery_is_recorded(self, agent_root, answer):
+        """The list and the single-card read take the run's state as the same evidence."""
+        write_record(agent_root, "whole111", tombstone_cause=None)
+        write_finished_result("whole111", answer)
+        (record,) = panel(keep=10, max_age_secs=DAY)
+        listed = (record["outcome"], record["error"], record["stopped"])
+        opened = classify_persisted_ending(agent_root / "whole111", None, read_state("whole111"))
+        assert listed == opened == ("completed", "", False)
+
+    def test_a_cut_answer_is_no_ending(self, agent_root):
+        """Text streamed by a run that works on, or that ended another way, is not whole."""
+        write_record(agent_root, "cut111", tombstone_cause=None, result="The first half of")
+        assert panel(keep=10, max_age_secs=DAY) == []
+        write_finished_result("cut111", None)
+        assert panel(keep=10, max_age_secs=DAY) == []
 
     def test_a_card_appears_once_the_reconciler_writes_the_ending(self, agent_root):
         """The folder is not lost -- it is waited for, then read normally."""

@@ -911,8 +911,9 @@ def declared_spec_claim(
     """The one declared-name resolver, with ``agent.spec_pins`` applied.
 
     Walks *agents_dir* through :func:`_read_agent_spec` and collects every spec
-    that declares *agent_id*. With one claimant, or several identical ones and no
-    pin, the first is the answer, as :func:`spec_by_declared_name` documents.
+    that declares *agent_id*; a file known to declare another agent is passed over
+    unread (:mod:`kiro_crew.agent_spec_names`). With one claimant, or several identical
+    ones and no pin, the first is the answer, as :func:`spec_by_declared_name` documents.
     When two or more declare it, the pin for *agent_id* (:mod:`kiro_crew.agent_spec_pins`,
     read at call time unless *pins* is given) decides:
 
@@ -947,18 +948,18 @@ def declared_spec_claim(
     divergent = False
     # Passed only when set: tests stand in for the reader with the narrower call shape.
     held_kw: dict[str, Any] = {} if held is None else {"held": held}
-    rows = (
-        parsed_rows
-        if parsed_rows is not None
-        else (
-            (
-                _read_agent_spec(path, operation=operation, source=source, fence=fence, **held_kw),
-                path,
-            )
-            for path in iter_agent_spec_files(agents_dir)
-        )
-    )
-    for spec, path in rows:
+
+    def read_now() -> Iterator[tuple[dict[str, Any] | None, Path]]:
+        # Call-time too: a reader of cached rows never needs it (MCP listing budget).
+        from kiro_crew.agent_spec_names import declares_another
+
+        for path in iter_agent_spec_files(agents_dir):
+            if not declares_another(path, agent_id):
+                yield _read_agent_spec(
+                    path, operation=operation, source=source, fence=fence, **held_kw
+                ), path
+
+    for spec, path in read_now() if parsed_rows is None else parsed_rows:
         if isinstance(spec, dict) and spec.get("name") == agent_id:
             if match is None:
                 match = spec

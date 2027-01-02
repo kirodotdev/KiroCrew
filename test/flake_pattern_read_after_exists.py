@@ -5,8 +5,8 @@ that rename's handle or a scanner's can still refuse an open with ``PermissionEr
 and a writer that is still writing hands over a short file. So a wait on
 ``p.exists`` followed, in the same function, by a read of ``p`` fails at random.
 Make the read the predicate:
-``wait_until(lambda: p.read_text(), ignoring=(FileNotFoundError, PermissionError))``.
-Known miss: a predicate that is a named function returning ``p.exists()``. The
+``wait_until(lambda: p.read_text(), ignoring=(FileNotFoundError,))``; on Windows the
+wait helpers take a ``PermissionError`` as "not yet" themselves. Known miss: a predicate that is a named function returning ``p.exists()``. The
 detector takes the ratchet's parsed module (``calls``, ``enclosing_function``); the
 ratchet owns counting and runs the cases kept here.
 """

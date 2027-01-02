@@ -265,7 +265,7 @@ async def api_spawn_status(request: web.Request) -> web.Response:
                 # in a list and "Orphaned: delivered" when opened, and flattened
                 # a recorded user stop into a failure.
                 outcome, error, stopped = await asyncio.to_thread(
-                    classify_persisted_ending, agent_dir
+                    classify_persisted_ending, agent_dir, None, disk_state
                 )
                 from kiro_crew.edition_locks import runtime_fabric_on
 

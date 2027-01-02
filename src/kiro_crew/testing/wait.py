@@ -32,8 +32,10 @@ short fixed waits it already has.
 from __future__ import annotations
 
 import asyncio
+import errno
 import inspect
 import math
+import sys
 import time
 from typing import Any, Awaitable, Callable, TypeVar
 
@@ -84,6 +86,14 @@ _SETTLE_SHARE = 0.125
 #: that glue may set it through ``monkeypatch``.
 runner_timeout_secs: float | None = None
 
+#: Whether a ``PermissionError`` the predicate raises means "not yet". On Windows a
+#: read of a file loses to the ``os.replace`` that is putting a new copy in place,
+#: for a moment, with ``[Errno 13]``; a product reader that runs on the loop (or a
+#: test's plain ``read_text``) makes one attempt, so a poll of such a file fails
+#: the test on a state that was about to be true. On POSIX the same error is a real
+#: access fault and still propagates at once.
+_SHARING_WINDOW_IS_NOT_YET = sys.platform == "win32"
+
 _monotonic = time.monotonic
 _sleep = time.sleep
 _asyncio_sleep = asyncio.sleep
@@ -127,6 +137,27 @@ def _check_ignoring(ignoring: tuple[type[BaseException], ...]) -> None:
                 f"ignoring takes Exception subclasses only, got {kind!r}: a cancellation "
                 "or a runner interrupt must always propagate"
             )
+
+
+def _lost_the_sharing_window(exc: Exception) -> bool:
+    """Whether *exc* is, or was raised from, a Windows ``[Errno 13]`` ``PermissionError``.
+
+    The ``__cause__`` chain is walked because a product reader wraps the refused
+    read in its own error (``raise WebhookStoreUnreadable(...) from exc``) before
+    the poll sees it. ``__context__`` is not: an error raised while handling a
+    ``PermissionError`` is a failure of its own and propagates, and so is a refusal the
+    code raises itself (``PermissionError("... must be under ...")`` carries no errno).
+    """
+    if not _SHARING_WINDOW_IS_NOT_YET:
+        return False
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen:
+        if isinstance(current, PermissionError) and current.errno == errno.EACCES:
+            return True
+        seen.add(id(current))
+        current = current.__cause__
+    return False
 
 
 def _refuse_running_loop(helper: str) -> None:
@@ -193,7 +224,9 @@ def wait_until(
     true exactly at the deadline passes. On timeout it raises ``AssertionError``
     naming the predicate, elapsed time, poll count and ``describe()``. An
     exception in ``ignoring`` means "not yet" (the last one is ``__cause__``);
-    anything else propagates. A falsy-but-valid result keeps it waiting: use
+    so does, on Windows only, one that is or was raised from a ``PermissionError``
+    (a read that lost to a concurrent ``os.replace``). Anything else propagates.
+    A falsy-but-valid result keeps it waiting: use
     ``lambda: f() is not None``.
 
     Refused on a thread running an event loop (``RuntimeError``: it would block
@@ -216,6 +249,10 @@ def wait_until(
         try:
             value = predicate()
         except ignoring as exc:
+            cause = exc
+        except Exception as exc:
+            if not _lost_the_sharing_window(exc):
+                raise
             cause = exc
         else:
             _refuse_awaitable(value, predicate, "wait_until")
@@ -277,6 +314,10 @@ async def async_wait_until(
             still_running = True
             break
         except ignoring as exc:
+            cause = exc
+        except Exception as exc:
+            if not _lost_the_sharing_window(exc):
+                raise
             cause = exc
         else:
             if value:

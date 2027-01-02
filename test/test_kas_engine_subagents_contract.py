@@ -85,12 +85,18 @@ def test_replace_names_only_the_engines_tool_where_both_spawn_tools_are_gone():
     assert lifecycle in after.splitlines()
 
 
-def test_a_prompt_copied_from_an_older_release_names_the_engines_tool_too():
-    """A person's ``prompt.md`` keeps the wording it was copied with."""
-    older = (
+@pytest.mark.parametrize(
+    "older",
+    [
+        "`spawn_sub_agents` blocks for inline results and takes no model or backend; use only "
+        "when the user asks you to wait for them or you cannot end the turn without them.",
         "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
-        "turn without them."
-    )
+        "turn without them.",
+    ],
+)
+@pytest.mark.parametrize("newer_parts", [1, 2])
+def test_a_prompt_copied_from_an_older_release_names_the_engines_tool_too(older, newer_parts):
+    """A person's ``prompt.md`` keeps the wording it was copied with."""
     step = next(line for line in _PROMPT.splitlines() if line.startswith("2. Report the dispatch"))
     older_step = (
         "2. Report the dispatch and **END YOUR TURN**. Only when the spawn receipt says parent "
@@ -98,10 +104,13 @@ def test_a_prompt_copied_from_an_older_release_names_the_engines_tool_too():
         "one minute of it. Do not poll or duplicate child work. `spawn_continue` always means "
         "yield immediately."
     )
-    first = ', or give writers on one repository their own tree with `isolate: "worktree"`.'
-    assert _PROMPT.count(first) == 1
     copied = _PROMPT.replace(engine.SPAWN_SUB_AGENTS_SENTENCE, older).replace(step, older_step)
-    copied = copied.replace(first, ".")
+    for newer, before in (
+        ("; what they share goes in `shared_brief`", ""),
+        (', or give writers on one repository their own tree with `isolate: "worktree"`.', "."),
+    )[:newer_parts]:
+        assert _PROMPT.count(newer) == 1
+        copied = copied.replace(newer, before)
     assert engine.SPAWN_RUN_LEAD + older in _render("", copied)
     after = _render("replace", copied)
     assert older not in after and engine.SPAWN_RUN_LEAD not in after

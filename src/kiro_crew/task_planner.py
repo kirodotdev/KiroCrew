@@ -441,6 +441,8 @@ async def decompose(
                 session_key,
                 # Headless: no user reads the decomposition turn live.
                 interactive=False,
+                # Its reply is the plan: the steps are what runs side by side.
+                can_split=False,
                 agent=agent or None,
                 project=work_dir or None,
                 memory_store=memory_store,

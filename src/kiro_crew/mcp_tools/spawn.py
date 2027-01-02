@@ -37,7 +37,12 @@ from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
 from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
 from kiro_crew.mcp_tools.spawn_parts.session_memory import session_memory_lines
-from kiro_crew.mcp_tools.spawn_parts.wave import _SA_ERROR_MAX_CHARS, spawn_sub_agents
+from kiro_crew.mcp_tools.spawn_parts.wave import (
+    _SA_ERROR_MAX_CHARS,
+    member_text,
+    own_words,
+    spawn_sub_agents,
+)
 from kiro_crew.resource_status_advice import advised_level
 from kiro_crew.spawn_label import normalize_spawn_label
 from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are read by spawn_parts.schemas
@@ -48,6 +53,7 @@ from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are rea
 )
 from kiro_crew.subagent_wait_reasons import MEMORY_PRESSURE_PHRASE
 from kiro_crew.validation import (
+    MAX_LONG_STRING,
     SPAWN_CONTINUE_SCHEMA,
     SPAWN_RELEASE_SCHEMA,
     SPAWN_RUN_SCHEMA,
@@ -237,21 +243,25 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     if tasks and task and task.strip():
         return (
             "Error: give task or tasks, never both. Nothing was started. Write what every "
-            "task needs to know into each entry of tasks, and leave task out."
+            "task needs to know into shared_brief, and leave task out."
         )
 
     # Support both single task and batch tasks. A ``tasks`` entry is a prompt
     # string or an object carrying per-task overrides; both
     # normalise to (prompt, overrides) here so the dispatch loop has one shape.
     task_overrides: list[dict[str, Any]] = []
+    # Where each task stands in the call, from 1: a blank entry leaves the batch, and a
+    # refusal names the place the caller wrote.
+    places: list[int] = []
     if tasks and isinstance(tasks, list):
         task_list = []
-        for t in tasks:
+        for place, t in enumerate(tasks, 1):
             if isinstance(t, dict):
                 prompt = t.get("task") or ""
                 if not prompt.strip():
                     continue
                 task_list.append(prompt)
+                places.append(place)
                 # An explicit ``light: false`` is a value of its own: it overrides
                 # a batch-wide ``light: true`` for this task.
                 task_overrides.append(
@@ -259,12 +269,33 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
                 )
             elif isinstance(t, str) and t.strip():
                 task_list.append(t)
+                places.append(place)
                 task_overrides.append({})
     elif task:
         task_list = [task]
+        places = [1]
         task_overrides = [{}]
     else:
         return "Error: task or tasks is required"
+
+    shared_brief = args.get("shared_brief") or ""
+    task_list = [member_text(own, shared_brief) for own in task_list]
+    # Validation held each task to the bound, so only the brief can take one past it.
+    # That task alone is refused and never posted.
+    refused = {
+        i: f"task {places[i]} and shared_brief together exceed max length {MAX_LONG_STRING} "
+        f"(got {len(text)}, trim {len(text) - MAX_LONG_STRING} chars)"
+        for i, text in enumerate(task_list)
+        if len(text) > MAX_LONG_STRING
+    }
+    if refused and len(refused) == len(task_list):
+        # No task is left to start, so the call itself is the refusal: the gateway has
+        # seen none of the batch and has no wave to close.
+        return (
+            f"Error: {len(refused)} task(s) failed to start; "
+            "none of the requested subagents were started:"
+            + "".join(f"\n  - {line}" for line in refused.values())
+        )
 
     # Read parent session key so completions inject back into this session.
     parent_session = mcp_core._resolve_session_key()
@@ -316,6 +347,13 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
         return (
             f"Error: agents length ({len(agents_list)}) must match tasks length ({len(task_list)})"
         )
+    # A refused task leaves the call before its batch is counted. The gateway hears only of
+    # the tasks it can start, so no batch waits for this one and nothing announces it.
+    errors: list[str] = [f"{line}: {own_words(task_list[i])[:60]}" for i, line in refused.items()]
+    kept = [i for i in range(len(task_list)) if i not in refused]
+    task_list = [task_list[i] for i in kept]
+    task_overrides = [task_overrides[i] for i in kept]
+    agents_list = [agents_list[i] for i in kept] if agents_list else []
     agent_ids: list[str] = []
     can_work = True
     agent_names: list[str] = []
@@ -337,7 +375,6 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     # subagent id -> the gate's reason, for members the gateway accepted but
     # answered ``status: "queued"`` (deferred, not started).
     queued_reasons: dict[str, str] = {}
-    errors: list[str] = []
     transport_errors: list[str] = []
     # The agent budget's forecast for this wave, asked on its first request only.
     forecast: list[str] = []
@@ -398,6 +435,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     def _submit_one(i: int) -> None:
         nonlocal can_work
         t = task_list[i]
+        own = own_words(t)
         over = task_overrides[i]
         a = agents_list[i] if agents_list else agent
         t_model = over.get("model") or model
@@ -411,7 +449,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             # refusal above, and repeating it once per remaining member would
             # bury it.
             errors.append(
-                f"{t[:60]}: not dispatched - agent {a!r} refused above"[:_SA_ERROR_MAX_CHARS]
+                f"{own[:60]}: not dispatched - agent {a!r} refused above"[:_SA_ERROR_MAX_CHARS]
             )
             _reconcile_lost(refused_agents[a])
             return
@@ -472,7 +510,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
                 forecast.append(line)
         can_work = can_work and d.get("parent_work_supported") is True
         if d.get("error"):
-            error_line = f"{t[:60]}: {d['error']}"
+            error_line = f"{own[:60]}: {d['error']}"
             install = d.get("install_command") or d.get("install_instructions")
             if install:
                 error_line += f" (install: {install})"
@@ -501,7 +539,7 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             return
         agent_ids.append(d.get("id", "?"))
         agent_names.append(a)
-        agent_tasks.append(t)
+        agent_tasks.append(own)
         agent_labels.append(t_label)
         if d.get("status") == "queued":
             # Accepted but DEFERRED by the gate (memory floor, critical posture,
@@ -1156,6 +1194,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BRIEF_LIMIT,
         _CORE,
         _MAX_ROSTER_NAMES,
+        _SHARED_BRIEF_PROP,
         _SPAWN,
         _TOOLLESS_MARK,
         _agent_roster_hint,
@@ -1175,6 +1214,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         render_session_memory,
     )
     from kiro_crew.mcp_tools.spawn_parts.wave import (  # noqa: F401
+        _ALSO_TOLD,
         _HELD_READS,
         _OWNER_UNRESOLVED_PREFIX,
         _TASK_STORE_UNAVAILABLE_CODE,
@@ -1222,7 +1262,6 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     )
     from kiro_crew.subagent_wait_reasons import queued_wait_text  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
-        MAX_LONG_STRING,
         MAX_MEDIUM_STRING,
         MAX_RESPONSE_LEN,
         MAX_SHORT_STRING,

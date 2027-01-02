@@ -1528,7 +1528,8 @@ _EXPECTED_TEMPLATE_SPEC_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
         ("agent_context_scope", "context"),
         ("agent_prompt", "context"),
     ],
-    "kiro_crew/context_assembly/aws_access.py": [("aws_access_note", "context")],
+    # Whether the agent mounts a tool that a block of its prompt names.
+    "kiro_crew/context_assembly/session_tools.py": [("session_tools", "context")],
     "kiro_crew/member_essential_context.py": [("member_essentials", "context")],
 }
 _EXPECTED_LINKED_TEMPLATE_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {

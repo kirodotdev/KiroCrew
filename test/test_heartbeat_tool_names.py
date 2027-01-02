@@ -171,6 +171,15 @@ async def test_a_kas_heartbeat_turn_carries_the_kas_block(
 
 
 @pytest.mark.asyncio()
+async def test_a_task_is_not_told_to_split(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The heartbeat's approvals refuse a sub-agent, so no paragraph asks for one."""
+    sent = await _run_one_task(_orchestrator(tmp_path, _Session(str(tmp_path))), monkeypatch)
+
+    assert "(Size first: " not in sent[0]
+    assert "(Slow work: " in sent[0]
+
+
+@pytest.mark.asyncio()
 async def test_the_session_is_the_prompts_context_provider(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

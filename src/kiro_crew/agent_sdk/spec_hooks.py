@@ -69,7 +69,7 @@ import os
 import re
 from collections.abc import Sequence
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, NoReturn
 
 from kiro_crew import platform_compat
 from kiro_crew.agent_sdk.backend_mcp_ability import ability_for
@@ -1067,20 +1067,16 @@ def _user_dir_origin(agents_dir: Path) -> str:
     (``agent_spec_format.spec_suffix``), so a ``Foo.JSON`` link a case-insensitive
     filesystem serves as ``foo.json`` counts too.
     """
-    from kiro_crew.agent_spec_format import spec_suffix
+    from kiro_crew.agent_spec_format import is_agent_spec_name
     from kiro_crew.config.paths import kiro_agents_dir
 
     try:
         root = agents_dir.resolve(strict=True)
         if root != kiro_agents_dir().resolve(strict=True):
             return "project"  # only the kiro agents tree is sealed read-only
-        # On: a listing says itself which entry is a link, so no file is looked at for it.
-        for entry in (
-            cast(Any, list(os.scandir(agents_dir))) if runtime_fabric_on() else agents_dir.iterdir()
-        ):
-            if spec_suffix(entry) is None:
-                continue
-            if entry.is_symlink():
+        # The directory read says which entries are links, so no entry costs a stat.
+        with os.scandir(agents_dir) as entries:
+            if any(is_agent_spec_name(entry.name) and entry.is_symlink() for entry in entries):
                 return "project"
     except OSError:
         return "project"

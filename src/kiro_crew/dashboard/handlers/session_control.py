@@ -43,6 +43,7 @@ from kiro_crew.metrics.session_control_calls import (
     record_session_control_call,
 )
 from kiro_crew.sel import sel
+from kiro_crew.start_lane import starting
 from kiro_crew.tracing import workers as trace_workers
 from kiro_crew.validation import MAX_SHORT_STRING
 from kiro_crew.validation_parts.input_bounds import max_broadcast_targets
@@ -480,7 +481,9 @@ async def api_session_control_create(request: web.Request) -> web.Response:
     refused = await _require_internal(request)
     if refused is not None:
         return refused
-    return await session_control_replay.once(request, "create", lambda: _create(request, yolo))
+    # An agent opens a worker here, often many at once: the steps take turns.
+    with starting():
+        return await session_control_replay.once(request, "create", lambda: _create(request, yolo))
 
 
 async def _create(request: web.Request, yolo: yolo_lineage.Ask | None) -> web.Response:

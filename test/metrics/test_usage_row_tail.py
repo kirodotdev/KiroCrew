@@ -165,6 +165,23 @@ def test_a_second_read_opens_nothing_and_answers_the_same(shards, reads):
     assert (reads.bytes, reads.opened) == (0, [])
 
 
+def test_an_open_file_that_tells_another_time_costs_no_second_read(shards, reads, monkeypatch):
+    """On Windows ``st_ctime`` is an open file's change time but a path's creation time."""
+    real = os.fstat
+
+    def later(fd: int) -> SimpleNamespace:
+        st = real(fd)
+        told = {name: getattr(st, name) for name in dir(st) if name.startswith("st_")}
+        return SimpleNamespace(**{**told, "st_ctime_ns": st.st_ctime_ns + 1_000_000})
+
+    _mixed(shards)
+    monkeypatch.setattr(os, "fstat", later)
+    first = _ask()
+    reads.bytes, reads.opened = 0, []
+    assert _ask() == first
+    assert (reads.bytes, reads.opened) == (0, [])
+
+
 def test_new_rows_cost_their_own_bytes_not_the_shards(shards, reads):
     _append(_shard(shards), *(_line(5, slot=OTHER) for _ in range(2000)), _line(4))
     _ask()

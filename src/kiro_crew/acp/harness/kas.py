@@ -37,6 +37,7 @@ from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_client_secret,
+    kas_engine_output,
     kas_engine_proxy,
     kas_grant_batch,
 )
@@ -471,6 +472,7 @@ class KasHarness(MembershipHarness):
             # Before the prewarm, which fills the compile cache from this argv.
             argv = await asyncio.to_thread(kas_engine_edits_fabric.apply, argv)
         await asyncio.to_thread(ensure_engine_bundle_cache, argv, node_version=bundle.node_version)
+        argv = await asyncio.to_thread(kas_engine_output.apply, argv)
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)

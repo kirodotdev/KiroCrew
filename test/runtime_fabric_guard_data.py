@@ -1097,7 +1097,6 @@ SWITCH_SEAMS: frozenset[tuple[str, str]] = frozenset(
         ("kiro_crew.acp.client_timeouts", "_effective_prompt_timeout_async"),
         ("kiro_crew.acp.client_timeouts", "resolve_prompt_timeout"),
         ("kiro_crew.acp.session_handle_turn", "prompt._build"),
-        ("kiro_crew.agent_sdk.spec_hooks", "_user_dir_origin"),
         ("kiro_crew.agent_sdk.spec_hooks", "crew_fired_spec_hooks"),
         ("kiro_crew.agent_sdk.spec_hooks", "hook_projection_stale"),
         ("kiro_crew.agent_sdk.spec_hooks", "user_hook_files"),

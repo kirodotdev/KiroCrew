@@ -113,7 +113,6 @@ import asyncio
 import itertools
 import json
 import logging
-import math
 import threading
 import time
 import uuid
@@ -127,6 +126,7 @@ from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions import provider as _provider
 from kiro_crew.decisions.points import as_text
+from kiro_crew.decisions.points import wait_budget as _shared_wait_budget
 from kiro_crew.decisions.pool import off_loop
 from kiro_crew.decisions.scan_text import redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
@@ -302,14 +302,7 @@ STAGES: tuple[Stage, ...] = (
 
 def wait_budget() -> float:
     """How long the whole run may take, clamped into a sane window. Never raises."""
-    try:
-        budget = float(core.timeout_secs()) + WAIT_MARGIN_SECS
-    except Exception:
-        logger.debug("compaction.keep: provider budget unreadable", exc_info=True)
-        return MIN_WAIT_SECS
-    if not math.isfinite(budget):
-        return MIN_WAIT_SECS
-    return min(max(budget, MIN_WAIT_SECS), MAX_WAIT_SECS)
+    return _shared_wait_budget(margin=WAIT_MARGIN_SECS, floor=MIN_WAIT_SECS, ceiling=MAX_WAIT_SECS)
 
 
 def redacted(text: object, limit: int | None) -> str:

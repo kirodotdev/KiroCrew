@@ -511,7 +511,7 @@ def configure_default_executor() -> None:
     * Keeps Python's default cap (``min(32, cpu_count + 4)``).
     * Names threads ``mc-default`` so they appear labeled in profilers like
       py-spy, instead of the anonymous ``ThreadPoolExecutor-N_M``.
-    * Its ``submit`` only enqueues (:class:`EnqueueOnlyThreadPoolExecutor`).
+    * Its ``submit`` only enqueues, and starts take turns (:mod:`kiro_crew.start_lane`).
 
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
@@ -524,7 +524,9 @@ def configure_default_executor() -> None:
         configure_default_executor_on()
         return
     loop = asyncio.get_running_loop()
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+    from kiro_crew.start_lane import StartLanePool
+
+    pool = StartLanePool(max_workers=None, thread_name_prefix="mc-default")
     loop.set_default_executor(pool)
 
 

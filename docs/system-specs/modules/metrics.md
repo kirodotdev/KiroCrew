@@ -2106,7 +2106,7 @@ the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that na
 none, so a total covers every turn since the chat began, across resets, model switches
 and compactions, which the crew-log `usage` fold does not. The first read of a chat reads
 those shards whole; a later one reads only the lines added since. `usage_row_tail` keeps,
-per chat (its key, linked key and transcript) and shard, the file's stat, the position
+per chat (its key, linked key and transcript) and shard, the stat of the file's path, the position
 after the last whole line, that line's digest and the chat's own rows. A shard with the
 same stat is not opened. One that grew is read from that position once the last line is
 found where it was; any other change (truncated, rewritten, replaced, deleted) drops what

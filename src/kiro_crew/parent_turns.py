@@ -145,6 +145,15 @@ class ParentTurnLedger:
         anchor = self._call_anchors[anchor_key]
         return holding if anchor is not None and holding == anchor else None
 
+    def awaits(self, run: object) -> bool:
+        """Whether the attempt that spawned *run* is still open.
+
+        Only that attempt can read *run* done and mark it collected, so until it
+        ends the run's live record still has a reader.
+        """
+        token = getattr(run, "_spawned_under", None)
+        return token is not None and self._attempts.get(token[:2]) == token[2]
+
     def note_landed(self, token: HoldingToken) -> None:
         """The engine holding ``token`` decided its turn landed."""
         self._landed.add(token)

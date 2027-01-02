@@ -641,7 +641,13 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   pages also show a page guide, which says what the page is for.
 - **Decision cards**: A Bot can ask you to choose between up to four answers. The card waits for
   up to 7 days: in a tray at the bottom of the dashboard, or behind a count near the top on a
-  phone.
+  phone. The tray also shows a tool call that waits for your yes, with the same choices as in
+  its chat; a Crew Mode worker's request is not there, since you answer it on its conductor's
+  card. It also shows a command a chat's last reply hands you to run yourself: that card says it
+  comes from the reply's text, and where the dashboard terminal is on, its **Run in terminal**
+  opens the same confirm dialog as in the chat and the card goes once the command ran. Without
+  the terminal it offers **Copy**; after you run the copy elsewhere, put the card away yourself.
+  Only you see it, not a teammate in a chat you share.
 - **Kiro Managed Environments**: Adds Kiro-managed remote machines to Add Crew in Settings →
   Remote Crew. While you use their company sign-in, chats on this computer can't use Kiro Agent.
 - **Give each bot its own Slack app and full Slack tools**: Slack under Messaging Channels is one
@@ -697,7 +703,15 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
   started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
   the whole gateway, not for one device. A chat picks up a change when its next session starts. It
-  has no effect until the agent backend is Kiro Agent.
+  has no effect until the agent backend is Kiro Agent. With it on, a chat's live Kiro Agent runs
+  show in a dock above the message box. A run the agent started with its `run_workflow` tool
+  also gets a card in the transcript; one started with `/workflow-run` or the launch form has
+  its controls in the dock only. The dock is not drawn with no live run, or when the only live
+  run's card is already in the transcript. The side panel's Workflows tab lists the chat's runs
+  and opens a run's steps, each with its own chat: you can read it, reply while the step waits
+  for input, and mark it done or failed when the step offers that. The message box offers `/workflow-run`,
+  `/workflow-resume`, `/workflow-status` and `/workflow-cancel`, and shows a run's permission
+  requests.
 - **Artifact Deploy**: Publishes an artifact to a public HTTPS URL in your own AWS account. Off by
   default: a deploy can cost money in your account, and anyone on the internet can open the page.
 - **MCP sign-in by Kiro Crew**: Chats on a supported harness, such as Kiro Agent, Claude or

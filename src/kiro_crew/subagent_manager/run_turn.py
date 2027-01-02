@@ -1279,14 +1279,13 @@ async def _run_inner_impl(
 
     from kiro_crew.context_management import cap_streaming_text
     from kiro_crew.security import StreamRedactor
+    from kiro_crew.start_lane import started
 
     # The run's reasoning goes to its card and its status read only: never the
     # result, its file or the parent's report. Redacted as a stream, so a
     # credential split across two thinking chunks never reaches the wire.
     _thinking = StreamRedactor()
-    _text: StreamRedactor = (
-        StreamRedactor()
-    )  # its text the same way: a value cut in two is read whole
+    _text: StreamRedactor = StreamRedactor()  # its text likewise: a value cut in two is read whole
 
     async def _send_thinking(text: str) -> None:
         if not text:
@@ -1305,6 +1304,7 @@ async def _run_inner_impl(
 
     import weakref
 
+    started()
     # Only the loop holds the stream strongly, so the stream goes when the loop ends,
     # however it ends; a limit's bail reads it through this weak reference.
     _held_stream = [_stream_with_transient_retry()]
@@ -1890,7 +1890,7 @@ async def _run_inner_impl(
         _base = info.result.strip() or "_No response._"
         info.result = f"{_base}\n\n{EMPTY_TURN_NOTICE_AFTER_WORK}"
         _finished_text = info.result
-    evict_completed_agents(self._manager._agents)
+    evict_completed_agents(self._manager._agents, sessions=self._manager._sessions)
 
     _persist_usage_row(_complete_event)
 

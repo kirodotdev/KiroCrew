@@ -4325,8 +4325,7 @@ gone approval found on reconnect was never pressed, so no surface reports an err
 it. The activity card of an unresolved gone approval reads "Checking whether it
 started…"; a retired card reads "No record". An absent inventory row proves only that
 the gateway holds no record of the id: the run never launched, or it is no longer
-retained (`evict_completed_agents` past `MAX_RETAINED_AGENTS` finished runs, or past
-`MAX_RETAINED_FAILED` for failed runs no retry or continuation took, a panel
+retained ([What stays in memory](#what-a-finished-run-keeps-in-memory), a panel
 dismissal, a gateway restart). A retired card is not tallied as stopped, shows no run
 usage, and "Dismiss done" clears it locally without a DELETE.
 
@@ -4528,7 +4527,7 @@ The pre-cap decision carries TWO independent bounds, ownership and VISIBILITY, a
 
 A terminal outcome, once recorded on disk, is not erased by a later tombstone write that carries none. `write_tombstone` REPLACES the file and only its `**extra` can supply `outcome`, so a caller with no opinion about the outcome — a delivery acknowledgement is the ordinary one — would otherwise drop what an earlier write recorded, and `classify_persisted_ending` would fall back to deriving an outcome from `cause`, where `delivered` derives `completed`. A user stop reaped and then acknowledged would read as a success. The carry-forward lives at the single write rather than in each call site's argument list.
 
-`died` is carried on the same grounds and through the same read, with one difference: every write stamps it, so the carry is what keeps the field meaning the run's ENDING rather than the moment of the most recent bookkeeping write. The read is taken on exactly ONE condition, `outcome` absent, and that condition is load-bearing rather than incidental: a caller supplying an outcome is recording an ending, so its own fresh stamp IS that ending and there is nothing to carry, while widening the condition to "`died` absent" would take the read on every such caller — including the sync writers reached from a coroutine, where this function's synchronous file I/O must not land. A panel card's duration is the run's, and a delivery acknowledgement lands whenever the parent got round to the result. Where no write happened at the ending at all the carry has nothing to preserve — the queued and digest-held paths skip `mark_delivered` at completion (`_defer_queued_delivery`, settled later by the drain), so the acknowledgement is their FIRST tombstone and its stamp is the delivery wait. The run's own `result.txt` is the completion evidence that survives there: the run appends it as its output streams, and its ending writes it last: a claimed completed ending rewrites it whole from memory after post-processing (or removes it, for an answer with no text), and any other ending caps it in place from `_run`'s `finally`, while delivery and retention only read or remove it. `_panel_record` reports the `elapsed` the tombstone records, the value `spawn_status` reads back: every ending of a run that started writes the run's own terminal `elapsed`, and a later write that supplies none (a delivery acknowledgement, or a restart that records no outcome replacing an ending the shutdown drain cleared) carries it and `credits` forward with `died`, but only from a tombstone whose `started` is the run's, because a row claimed again is a new run and the panel likewise ignores a recorded `elapsed` from another `started`. Only for a tombstone that records none (a refusal, a queued stop, a restart with no ending to carry) does it derive the span, to the EARLIER of the tombstone's `died` and that file's last write, and a run with no file -- no output, or a whole answer with no text, even when an earlier attempt streamed some -- falls back to the tombstone. The file time is not the ending of a timeout, failure or stop: the in-place cap writes only a file over the cap, so below it the last write is the last streamed chunk. Only the duration uses it. The record's own retention window stays on the latest timestamp, because a run whose result reached its parent moments ago belongs in the panel whenever it happens to have finished. `_panel_record` reads `tombstone.json` once and hands that reading to `classify_persisted_ending`, so a record's `died`, retention window and outcome come from one version of the file and a poll opens it once per run folder.
+`died` is carried on the same grounds and through the same read, with one difference: every write stamps it, so the carry is what keeps the field meaning the run's ENDING rather than the moment of the most recent bookkeeping write. The read is taken on exactly ONE condition, `outcome` absent, and that condition is load-bearing rather than incidental: a caller supplying an outcome is recording an ending, so its own fresh stamp IS that ending and there is nothing to carry, while widening the condition to "`died` absent" would take the read on every such caller — including the sync writers reached from a coroutine, where this function's synchronous file I/O must not land. A panel card's duration is the run's, and a delivery acknowledgement lands whenever the parent got round to the result. Where no write happened at the ending at all the carry has nothing to preserve — the queued and digest-held paths skip `mark_delivered` at completion (`_defer_queued_delivery`, settled later by the drain), so the acknowledgement is their FIRST tombstone and its stamp is the delivery wait. The run's own `result.txt` is the completion evidence that survives there: the run appends it as its output streams, and its ending writes it last: a claimed completed ending rewrites it whole from memory after post-processing (or removes it, for an answer with no text), and any other ending caps it in place from `_run`'s `finally`, while delivery and retention only read or remove it. `_panel_record` reports the `elapsed` the tombstone records, the value `spawn_status` reads back: every ending of a run that started writes the run's own terminal `elapsed`, and a later write that supplies none (a delivery acknowledgement, or a restart that records no outcome replacing an ending the shutdown drain cleared) carries it and `credits` forward with `died`, but only from a tombstone whose `started` is the run's, because a row claimed again is a new run and the panel likewise ignores a recorded `elapsed` from another `started`. Only for a tombstone that records none (a refusal, a queued stop, a restart with no ending to carry), or while a completed run has no tombstone yet, does it derive the span, to the EARLIER of the tombstone's `died` (the state's `updated_at` while there is no tombstone) and that file's last write, and a run with no file -- no output, or a whole answer with no text, even when an earlier attempt streamed some -- falls back to that stamp. The file time is not the ending of a timeout, failure or stop: the in-place cap writes only a file over the cap, so below it the last write is the last streamed chunk. Only the duration uses it. The record's own retention window stays on the latest timestamp, because a run whose result reached its parent moments ago belongs in the panel whenever it happens to have finished. `_panel_record` reads `tombstone.json` once and hands that reading to `classify_persisted_ending`, so a record's `died`, retention window and outcome come from one version of the file and a poll opens it once per run folder. It hands over the `state.json` it read as well: a completed run whose answer is not delivered yet has recorded its ending only there.
 
 That carry-forward adds a disk READ to a function that already wrote, so it sharpens an obligation the write already carried: `write_tombstone` is synchronous and must not run on the gateway's event loop. The invariant is REACHABILITY, not enclosure — a sync helper called from a coroutine still runs on the loop — so every path that takes this disk READ crosses an offload. Five of them do so explicitly: `mark_delivered` on the delivery path and on a leaked process's acknowledged delivery, the two `gateway_restart` writes in orphan reconciliation and orphan notification, and the digest-hold settlement, which is itself a coroutine for this reason and whose re-entry guard still holds because the id swap precedes every await. The settlement carries a SECOND obligation the others do not, and it follows from that same swap: the held deliveries are detached from `info` irrevocably, so the batch is handed to ONE `settle_delivered_batch` worker operation rather than awaited per delivery. A per-delivery await makes every one after the first a cancellation point, `CancelledError` is not an `Exception` and so escapes the per-delivery guard, and nothing re-arms the deliveries already taken off `info` — each one then keeps no `delivered` tombstone, which is the marker restart reconciliation uses to EXCLUDE a folder, so it replays as a duplicate completion. Handed over whole, the worker finishes the batch whether or not its waiter is still waiting. The batch takes the `SubagentDelivery` records rather than bare ids because the tombstone carries the run's terminal usage: settling by id alone would write a `delivered` tombstone with no `elapsed` or `credits`, so a held wave member would show no usage in the panel while its siblings carry theirs. That batch writes through the `mark_delivered` the MANAGER resolved, passed in as `writer`: the manager's modules take their names from the facade, the facade is the single point anything substituting the write replaces, and a batch reaching past it would be the one delivery path ignoring the substitution. The drained queue offloads with its own `await asyncio.to_thread(mark_delivered, agent_id, elapsed=…, credits=…)`, the same pattern; it stays per delivery because its deliveries come from its caller rather than from detached state, and because each one must first await its own teardown gate on the loop. Note the namespace: a manager method whose name ends in `_impl` executes with the FACADE's globals, so inside one the module's own private alias is not defined and the offload must name `asyncio`. The remaining `write_tombstone` callers pass an explicit `outcome` and take no carry-forward read: they are a run's ENDINGS (`SubagentManager._write_tombstone`, reached from `subagent_manager/run_lifecycle.py`, `run_turn.py`, `cancellation.py` and `terminal.py`), and they cross an offload too. `_write_tombstone` reads the record's fields on the caller's thread, so the tombstone carries the run as it stood when its ending was recorded, and hands the disk half (the state read for the recovery action, then the fsynced write) to a worker thread through `queue_record_write`; with no running loop it writes inline. An ending in a coroutine calls `await self._manager._write_tombstone_off_loop(info, cause)`, which queues the write and waits for it (`_tombstone_landed`) before the ending goes on, so the teardown that follows reads a record that is on disk. A reap (`_reap_once_impl`) is the one ending that queues without waiting: its slot release, queue drain and row settle stay in the loop step that records the ending, which is what keeps a stop of many runs to one burst of queue-depth frames. The READER waits instead. `_report_terminal` publishes `subagent_done` and the queue depth from the in-memory record and then waits for the run's newest record write (`SubagentInfo._record_writer`) before it tries the parent's injection, so "written before delivery is attempted" holds for every ending, a reap's included, `mark_delivered` follows the ending's tombstone, and the reap that awaits its report returns with the record on disk. A caller that only JOINED a reap in flight is released when the report is, a moment ahead of that write. `_teardown_run_session` waits before its `read_tombstone`. Each wait is drained like every other off-loop write of the run and bounded by `_STATE_DRAIN_TIMEOUT` even uncancelled, like the ending's result write: past it the worker finishes detached under the conversation hold (`_abandoned_state_writers`) and the caller goes on, so a wedged disk costs one run that bound and freezes no chat. A cancel that lands during the wait is drained and absorbed, as in `_cap_unclaimed_result`: the run is recording its ending, and the cost row, the slot release and the report that follow the write in every caller must still run. The report's own wait (`_await_record_writer`) differs in one way: it re-raises a cancel once the write is drained, because a report the shutdown cancels there must end cancelled, which is how `cancel_all` tells an undelivered report from a delivered one. **A tombstone that lands after its report was abandoned clears itself.** `cancel_all` re-admits an undelivered run to orphan recovery by clearing its tombstone, and a write that outlasted every bounded wait may not be on disk yet when it does. So `cancel_all` first sets `SubagentInfo._report_abandoned` and then clears, and the worker reads that mark after it publishes and clears its own file (`clear_tombstone`, the same rename, so the ending is still carried into the tombstone reconciliation writes). Either the clear found the file or the worker's read sees the mark, in every interleaving, with no wait added to the shutdown; a tombstone left there would hide the folder from `list_orphans` and the completion would never be recovered. `test_subagent_record_writes_off_loop` holds all of it: a slow write does not block a concurrent request, the report waits for a queued tombstone and ends cancelled when cancelled there, a late tombstone leaves the folder to `list_orphans`, and an AST gate fails a `_write_tombstone` call in a coroutine that neither waits (`_tombstone_landed`) nor is the reap.
 
@@ -5540,6 +5539,53 @@ logged at WARNING, so a misbehaving hook cannot break the subagent loop. A hook
 that exits other than 0 or 2 is logged once, as a WARNING with its
 `failure_detail`, by `ScriptHookStore.fire()` itself.
 
+### Starts take turns
+
+Starting one session is some forty short steps on the default thread pool: reading specs,
+steering and skills, resolving MCP servers, composing the context. The gateway is one
+Python process, which runs one thread at a time, and most of a step is small file calls,
+each of which hands the interpreter to any other thread that waits for it. With sixteen
+starts side by side a third of the gateway's one core goes to that handing over, so a wave
+takes longer to start than the same steps one after another, and every chat and page waits
+in the same line. So the steps of these starts take turns.
+
+`start_lane.StartLanePool` is the loop's default executor
+(`executors.configure_default_executor`). A call that the loop submits under an open start
+mark takes its turn: it begins when the step before it has ended, first come, first served.
+Every other call runs as on any pool of that class, and a call submitted from a worker
+thread is one of those. The line stands in front of the pool, so a step that waits holds no
+worker thread and a long line takes none from the other calls. `start_lane.starting()`
+marks the task that starts a session and `started()` ends the mark when its prompt goes
+out. Three starts are marked:
+
+| Start | Marked at |
+|---|---|
+| A sub-agent run | `subagent_parts/run_surface._run_inner`, ended in `subagent_manager/run_turn.py` |
+| A chat turn that starts in the background, such as a worker's order or a completion | `dashboard/chat_runner.py`, when the turn starts at `StartPriority.BACKGROUND`, ended at the prompt's hand-off |
+| The request an agent opens a worker session with | `api_session_control_create`, for the length of the request |
+
+A chat turn that starts in the foreground, such as a message a person types in the
+dashboard, is never marked, so it waits in no line. Neither is a start outside this table,
+such as a cron job's own run. A person's start that nothing names, such as a queued message
+they run after a restart, is a background one here as in the start queues.
+
+One step at a time is right only while the steps compute. On a slow disk they mostly wait.
+So while a step waits in the line or two run side by side, the pool compares every
+`LOOK_SECS` (0.1 s) the CPU time the process used with the time that passed. Below
+`BUSY_SHARE` (0.8) of one core, twice as many steps may run at once when one waits, up to
+the pool's workers. From there on, half as many, down to one, whether or not one waits. A lane
+with no step in the line and at most one running is back to one at a time. Measured with 32 starts whose steps each wait 80 ms and compute 3 ms: the last prompt
+went out after 7.1 s, after 6.8 s on a plain pool, and after 82 s with one step at a time.
+
+A turn is not a lock, and nothing may depend on holding it. Whatever the CPU does, at each
+look a step that has run for `TURN_SECS` (0.25 s) gives up its turn and runs on beside the
+next one, and a step that has waited for `WAIT_SECS` (1 s) begins. So two steps that need
+each other slow down and never stop, and a step with a time limit of its own loses about a
+second of it at most to the line. A step that begins can still wait for a worker when the
+pool is full, as any other call does. Nothing is shared between the steps of two starts, so
+no start reads an older answer than it would alone. Pinned by `test_start_lane.py` and
+`test_start_lane_turns.py`.
+
 ### Hook Payload Metadata
 
 Three optional fields are passed to `ScriptHookStore.fire()` and the
@@ -5696,14 +5742,56 @@ The startup memory floor uses native Windows/macOS readings and Linux cgroup
 headroom. Fresh stream progress can earn a bounded extra execution slot without
 waiting for a whole long task to finish; see [adaptive-concurrency.md](adaptive-concurrency.md).
 
-**Delegation policy.** Focused work stays in the parent by default; one task
-is faster done there. The prompts license a spawn for two or more independent
-tasks, bulk output the parent only needs distilled, an independent review or
+**Delegation policy.** The agent sizes each request before it starts: it counts
+the parts that can run at the same time (none needs another's result or writes the
+same file, and each is long: about ten tool calls, or hundreds of lines to write), and
+looks at the files, the issue or the failing run when the request does not show them.
+Shorter parts are joined. With fewer than two such parts the work stays in one piece;
+two or more start together, one sub-agent or worker per part, as many as the host has
+room for. The length is part of the rule because a helper is not free: it needs 15 to
+35 seconds and about one credit before it is of use. One agent wrote five one-page
+incident reviews in 55 seconds; split five ways the same job took 106 and cost four
+times as much. It is counted in tool calls because a model that is asked for minutes
+answers with a person's. That rule is one paragraph right
+above every request (`context_assembly.sizing.SIZE_FIRST_GUIDANCE`), for each kind of
+session: a chat and a worker hand the parts to sub-agents, a conductor and a Bot to
+workers. A session with sub-agents keeps one part and does it while they run: it
+would only wait for them, and its own part needs no start and no check. Two long
+parts are therefore one sub-agent and the session itself. Where the reply is the whole
+result, the turn carries `SIZE_FIRST_UNATTENDED`: it gives out every part, with the
+sub-agent tool that waits, so the results are in the same turn. That is a run no person
+reads (a cron job, a webhook, a task or workflow step) and a chat that runs one API turn
+(`remote_turn.is_one_turn`). The paragraph names no tool, because the tool that waits has
+another name in a chat on the engine's own sub-agents.
+
+`context_assembly/sizing.size_rule` picks the paragraph, and gives none to:
+
+- a turn that can hand nothing out: a run told not to create agents, a sub-agent at the
+  nesting cap, a heartbeat check, the task planner, a job's turn on its sub-agents'
+  results, an agent with no tool for it (`_agent_hands_out`), a turn on the owner's
+  remote credential and a Dashboard card's turn. An agent of the user's own is read from
+  its spec. A conductor has no sub-agent tool that waits, so a conductor no person reads
+  gets none either;
+- a turn whose reply is the whole result while a sub-agent it asks for would need a
+  person's yes. Nobody is there, and the whole turn would wait for the card.
+  `admission/start_rungs.starts_unasked` answers from the rungs of the spawn flow above,
+  before the prompt is built. A job counts by its stored record (`run_mode.will_trust`),
+  because its run registers its mode only after that. So with default settings a webhook,
+  a sub-agent, an API turn and a job on Normal carry no paragraph; a job on Trust, YOLO
+  and `hooks.auto_approve_subagent_spawn` bring it.
+
+With a decision model on, a clear size estimate stands on the line below it
+([decisions](decisions.md), section 19).
+
+Focused work stays in the parent by default; one task
+is faster done there. The prompts license a spawn for two or more long independent
+parts (the parent keeps one), bulk output the parent only needs distilled, an independent review or
 reproduction whose result would be wrong if it saw this session's context, an
 explicit user request, or a different agent/model/crew. This is prompt guidance only: no runtime gate
 refuses a one-task call. Both spawn tools write one allowed-only SEL record,
 `operation="spawn.solo"` (`source` `spawn_run` or `spawn_sub_agents`), for a
-one-task call, so the one-task rate stays measurable. A runtime gate could check
+one-task call, so the one-task rate stays measurable; a one-task call beside a part
+the parent does itself counts there too. A runtime gate could check
 only the shape of a stated reason, not its value. The `solo_reason` /
 `solo_details` fields are accepted by validation and ignored, so skills and
 workflows that send them are not refused as unknown fields. New spawns never set
@@ -5793,6 +5881,7 @@ Parameters:
   Run-time failover (RFC Phase 2) moves a run whose FIRST request the vendor refused. `run_lifecycle._run_impl`'s exception arm asks `acp_failover_chain.runtime_hop_verdict`, which reads the refusal's raw-frame tags (`usage_limit` for a spent allowance; any refusal `llm_helpers.acp_error_needs_sign_in` reads as a sign-in, the harness signed out at session start included, for `auth`) and answers with the trigger only when ALL hold: the run named its backend (`SubagentInfo.backend` is not `None`, as at spawn time; a run on the gateway default never moves), the attempt produced nothing (no turn, text, tool call or result, so a replay cannot repeat or duplicate work), it is not a continuation (`conversation_key`), it pins no model, neither per call (`model`) nor through `agent.role_models.subagent` (the effective `requested_model`), and was not routed to one (a model id belongs to one backend's catalogue; `auto` is fine), no stop, reap or shutdown is in flight, and an enabled block lists the trigger with a chain member after this backend. Otherwise the run ends exactly as before. On a yes the run is handed to `_schedule_cancel_recovery(reason="backend_failover")`, which, like the first-turn `context_overflow` respawn, waits for the refused attempt's teardown and forgets that attempt's session id (the next backend must never `session/load` it). A sign-in refusal at session start leaves no id; the hop then goes on only when the run's key has no mapping at all, and any mapped id fails closed. It then calls `acp_failover_chain.take_runtime_hop`: a fresh off-loop probe of the selectable backends, the same chain walk as at spawn time (`failover_successor`, LTS rules included), `SubagentInfo.backend` set to the member that can start, `failover_from` kept at the backend the caller first asked for, with `state.json` `backend` rewritten FIRST through the run's own off-loop writer, so a continuation after a restart resumes on the harness that holds the conversation; a write that does not land ends the recovery with the failure below instead of starting an unrecorded hop. Availability is `acp_failover_chain.can_start`, the same rule `/api/spawn` applies to its probe. The respawn then waits for a slot and starts on that backend. Each hop moves forward along the chain, so a run moves at most `len(chain) - 1` times. When no later member can start, the run fails with the refused attempt's own error plus `(agent.acp_failover could not start the run on another backend)` (`subagent_manager/recovery_reasons.recovery_failed`). The hop is logged at warning level and shown by `spawn_status` and `spawn_list` through `failover_from`, as a spawn-time hop is.
 - `label` (str, optional): a short display name for the task, shown in place of the task text in the dashboard's task box (the subagent progress bar) and on the task's line in the tool's own result. Display only: the subagent receives the task text unchanged and nothing routes on the value. `spawn_label.normalize_spawn_label` holds it to one line of at most 80 characters (control characters become spaces, whitespace runs collapse, a longer value is cut), and `SubagentInfo` applies the same rule on construction, so a value reaching `/api/spawn` from another caller is bounded too. Batch-wide; a `tasks[]` object entry may set its own. A labelled row in the task box shows the start of the task text, muted, after the label, and keeps the whole task as its hover title. Label every member of a wave or none, so its rows read alike. Carried on `SubagentInfo.label` through the stagger queue and task-store recovery, and on the `subagent_spawn`, `subagent_done` and reconnect-snapshot frames (redacted like `task`). Absent means the task text names the row, as before.
 - `include_memory` / `include_lessons` / `include_project` (bool, optional, default `true`): which switchable context groups the subagent inherits, applied to every task in a batch spawn. All-on is byte-identical to the injection a normal session gets, so a caller that omits them changes nothing. An unset `include_memory` from the `spawn_run` / `spawn_sub_agents` tools follows `agent.subagent_memory` (`full` default, `shadow`, `withhold`): the tool sends `memory_default: true`, and `/api/spawn` sets `include_memory` false under `withhold` or `memory_shadow` on the run under `shadow`, whose first turn logs each memory block's size (`inclusion.log_memory_shadow`). A person's spawn and a `crew` / `target_member` delegation never carry the marker. `include_memory=false` drops preferences, projects, daily history, semantic and episodic memory, and prior-session provenance — the normal choice for fan-out whose task text is self-contained. On the claude backend it also turns Claude Code's own auto-memory off for the run's session ([claude-code-provider](claude-code-provider.md), *An incognito or temporary chat*). `include_lessons=false` additionally drops the user's learned corrections and profile, so keep it on for any subagent that writes code, edits files, or runs git. `include_project=false` drops the docs pointer and the project-directory line. It also drops the injected steering block, but ONLY on the Claude Code backend: on the ACP/kiro backend `kiro-cli --agent` loads the agent's `resources` (including steering globs) itself, which Kiro Crew cannot suppress from here, so steering still reaches an ACP sub-agent regardless of this flag. The conduct group — critical output-format rules, date, agent identity, runtime, workspace identity, and the skills index — is never switchable, because a subagent without it cannot discover its own capabilities or format what it reports back. A subagent is told by name which groups were withheld (`[CONTEXT SCOPE]`) so it reports the gap rather than guessing. Resolved once at spawn, carried through the capacity-queue round-trip and `POST /api/spawn/{id}/retry` like `approval_mode`/`silent`/`keep`. `spawn_continue` does not take the flags but does **inherit** them from the run it continues: a continuation rebuilds session context (`get_or_create` reports `is_new=True` even when it restores the session via `session/load`), so without inheritance a scoped-down run would regain a group on its follow-up turn. See `memory-skills-hooks.md` § Switchable context groups for the section-by-section mapping.
+- `shared_brief` (str, optional): what every sub-agent of the call must know, written once. Each task is sent as its own text, then the line `[Every sub-agent of this batch was also told]`, then the brief (`wave.member_text`). The task's own text comes first because every place that names a run by the start of its task would otherwise show the same words for each sibling; the receipt shows the own text alone. The gateway receives whole task texts and knows nothing of the field. The calling model writes every word of a task at its own speed, so text repeated in each sibling's task delays all of them. A task that passes the bound together with the brief is refused alone and never posted; its siblings start with their own agents and overrides. The receipt names it by its place in the call, a blank entry counted too, with the limit, its length and how much to trim. It leaves the call before the batch is counted, so no wave waits for it and no completion event repeats the refusal. When no task is left, the call posts nothing and its reply is the error. Pinned by `test_spawn_shared_brief.py`.
 
 Effort receipts retain the runner's selection namespace. An explicit `agent`,
 including a template already resolved from `crew`, uses an empty crew claim;
@@ -6205,6 +6294,7 @@ spawn_sub_agents(agents=[
 
 Parameters:
 - `agents` (list[dict], required): at most `SPAWN_BATCH_MEMBERS_MAX` (128) members, the one bound `spawn_run.tasks`/`agents` share, checked before any deferred state is built because the parked step retains the list until submission finishes; each deferred step posts one member; each item is `{prompt: str, agent_or_mode?: str}`; `prompt` is held to `MAX_LONG_STRING`, the brief bound above, which its schema serves as `maxLength` and names in its description; a longer prompt is never cut: that member alone is refused with the validator's `agents[<i>].prompt: exceeds max length` error, listed in the reply's `spawn_errors` while the other members spawn, and a call with no member left to spawn returns that error; `agent_or_mode` is clamped to `MAX_SHORT_STRING`, and the handler copies only those two fields into the parked step (a batch retains its members until each is submitted, and drops them once the last is posted), so any other key a caller sends is dropped, not retained and not refused. Entries with an empty prompt are skipped. Each retained spawn-refusal line is bounded to `_SA_ERROR_MAX_CHARS` (800).
+- `shared_brief` (str, optional): the same as on [`spawn_run`](#mcp-tool-spawn_run). A member whose prompt and shared brief together pass the bound is refused alone, like one whose prompt does.
 - `cwd` (str, optional): absolute path to launch all sub-agents in. Must be under a configured `subagent_cwd_allowed_roots` entry (default: `~/workspace`, `~/workspaces`, `~/workplace`, `~/workplaces`), same validation as `spawn_run`.
 - `include_memory` / `include_lessons` / `include_project` (bool, optional, default `true`): the same batch-wide context switches as `spawn_run`.
 - `silent` (bool, optional): the same batch-wide completion-notification switch as `spawn_run`.
@@ -6258,7 +6348,8 @@ name.
 
 `state.json` carries no run status. No ending writes one back (a completed
 ending rewrites the file only to record `result_complete`), so a status written
-at creation would read as running for every finished run; how a run ended is
+at creation would read as running for every finished run. A run that recorded
+`result_complete` and has no tombstone yet is `completed`. For any other run, the ending is
 the tombstone's `outcome`, then its `cause` (`classify_persisted_ending`), and a
 folder with no tombstone has recorded no ending yet. With the `runtime_fabric`
 preview on, `GET /api/spawn/{id}` answers such a run as done and `completed` when
@@ -6842,6 +6933,35 @@ reading it reads as spent. A cron, channel or sub-agent parent is never woken. P
 - `spawn_status` falls back to persistence layer for completed/tombstoned agents,
   reading the retained `result.txt` (and honoring offset/limit/grep). New terminal
   records also return `elapsed` and `credits`; legacy records omit both.
+
+### What a finished run keeps in memory
+
+A finished run's record stays in `SubagentManager._agents` until
+`context_management.evict_completed_agents`, called at each run's end, drops the oldest
+of its class past a bound:
+
+| Class | Bound |
+|---|---|
+| Finished runs | `MAX_RETAINED_AGENTS` (50) |
+| Failed runs no retry or continuation took | `MAX_RETAINED_FAILED` (50); one whose retry or continuation is still starting counts and is never dropped |
+| Either, while the turn that spawned the run is still open (`ParentTurnLedger.awaits`) | `MAX_RETAINED_AWAITED` (512) |
+
+The last row exists for `spawn_sub_agents`. The spawning turn reads each child done on its
+live record and then marks it collected there. A record dropped in between has its result
+told a second time. Dropped before the read, the run is read from disk, where a completed
+one has its whole answer (`state.json` `result_complete`, `result.txt`) but no tombstone:
+the tombstone is written when the answer is delivered, and the answer is delivered to the
+very turn that is waiting. So the disk answer of `GET /api/spawn/{id}` also reads a run as
+`completed` when it has no recorded ending and its result is whole
+(`subagent_persistence.result_is_whole`); read as still running, it would hold the parent
+until `max_wait`. The panel's record of that folder (`_panel_record`) reads it the same way,
+so the list does not leave the run out until the delivery. Pinned by
+`test_context_management.py`
+(`test_a_run_its_spawning_turn_still_waits_for_is_not_evicted` and the three after it),
+`test_handlers_messaging_coverage.py`
+(`test_disk_fallback_takes_a_whole_answer_for_an_ending`) and
+`test_subagent_panel_durable_replay_records.py`
+(`test_a_whole_answer_is_an_ending_before_its_delivery_is_recorded`).
 
 ### MCP Tool: `spawn_status`
 

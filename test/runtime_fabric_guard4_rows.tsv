@@ -177,7 +177,6 @@ kiro_crew.agent_sdk.mcp_problems	TurnMcpStatesReader.__call__	3d752e5d641ad1be	m
 kiro_crew.agent_sdk.mcp_problems	session_mcp_states	c49e17e417efe1dc	main	L5b-1		kiro_crew.agent_sdk.mcp_problems:session_mcp_states	c49e17e417efe1dc	e3b0c44298fc1c14
 kiro_crew.agent_sdk.mcp_problems	unattended_mcp_wait	92a7876bd68598e2	shaped	L5b-1	P3: a helper whose off branch returns main's literal (a new helper whose off body is `return UNATTENDED_MCP_WAIT_SECS`: main's constant, main's call, or its input unchanged)			
 kiro_crew.agent_sdk.session_mounts	mounted_mcp_entries	3c770a2c91ad23ff	main	L5b-1		kiro_crew.agent_sdk.session_mounts:mounted_mcp_entries	3c770a2c91ad23ff	e3b0c44298fc1c14
-kiro_crew.agent_sdk.spec_hooks	_user_dir_origin	eff4609770e898ff	main	L5b-1		kiro_crew.agent_sdk.spec_hooks:_user_dir_origin	eff4609770e898ff	e3b0c44298fc1c14
 kiro_crew.agent_sdk.spec_hooks	crew_fired_spec_hooks	b70cdb6c64c8180b	main	L5b-1		kiro_crew.agent_sdk.spec_hooks:crew_fired_spec_hooks	b70cdb6c64c8180b	e3b0c44298fc1c14
 kiro_crew.agent_sdk.spec_hooks	hook_projection_stale	863103c19334d580	main	L5b-1		kiro_crew.agent_sdk.spec_hooks:hook_projection_stale	863103c19334d580	e3b0c44298fc1c14
 kiro_crew.agent_sdk.spec_hooks	user_hook_files	98897e2632bf06eb	main	L5b-1		kiro_crew.agent_sdk.spec_hooks:user_hook_files	98897e2632bf06eb	e3b0c44298fc1c14

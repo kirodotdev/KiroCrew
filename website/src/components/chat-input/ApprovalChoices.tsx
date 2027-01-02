@@ -66,7 +66,7 @@ const chatLook = (): ApprovalButtonLook => ({
  * Each menu here is `modal`: it opens over the request, so on touch an outside
  * tap only closes it and never also lands on Allow once.
  */
-export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, held = false, heldId, look = chatLook(), trustInMenu }: {
+export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, held = false, heldId, look = chatLook(), trustInMenu, chatNote }: {
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
   memoryWritable?: boolean
@@ -78,6 +78,8 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
   look?: ApprovalButtonLook
   /** Trust stays a menu when one grant is left (`TrustDropdown`'s `alwaysMenu`). */
   trustInMenu?: boolean
+  /** Which chat the menus' "this chat" is, where the row stands outside it. */
+  chatNote?: string
 }) {
   const {
     approvalKey, approvalSubmitting, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
@@ -100,7 +102,7 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
   // A call with no command is named by its kind and tool chips, also under the menu.
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
   // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || held} className={look.quiet} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
+  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || held} className={look.quiet} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} chatNote={chatNote} onAction={(action) => { handleApprovalAction(action) }} />
   return (
     <>
       {approvalDenyRule && !approvalDenyOnly && denyAllow}
@@ -149,6 +151,7 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
             modal
             alwaysMenu={trustInMenu}
             pendingCall={pendingCall}
+            chatNote={chatNote}
             alwaysAllowTool={approvalAlwaysAllowRef}
             alwaysAllowRefusal={approvalAlwaysAllowRefusal}
             commandNoun={approvalIsShell ? 'command' : 'call'}

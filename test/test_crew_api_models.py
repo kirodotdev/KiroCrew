@@ -11,6 +11,7 @@ from crew_api_published_credential import (  # noqa: F401 -- autouse fixture
     published_credential_holds,
 )
 
+from kiro_crew import redaction_seams
 from kiro_crew.agent_discovery_parts.spec_fields import AgentInfo
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import crew_api_models as models
@@ -81,6 +82,73 @@ async def test_an_app_token_is_refused_and_nothing_is_read(monkeypatch) -> None:
     assert resp.status == 403
     assert (error["type"], error["code"]) == ("permission_error", "owner_only")
     assert error["request_id"] == resp.headers["X-Request-Id"]
+
+
+@pytest.fixture
+def judged(monkeypatch) -> list[object]:
+    """Every text the list judges for a secret, in order."""
+    models.context.current_context()  # its first read installs the rules, which is a change
+    texts: list[object] = []
+    mask = models._roster_mask
+    monkeypatch.setattr(models, "_roster_mask", lambda text: (texts.append(text), mask(text))[1])
+    return texts
+
+
+def test_an_unchanged_list_is_judged_once(monkeypatch, judged) -> None:
+    """The sidebar asks after every change, and judging 200 agents takes 80 ms."""
+    _catalog(
+        monkeypatch,
+        ["scout", SECRET],
+        [("writer", "writes"), (f"bot {SECRET}", "leaks"), ("reviewer", f"uses {SECRET}")],
+    )
+    first = models.usable_models()
+    assert [row["id"] for row in first] == ["scout", "writer", "reviewer"]
+    assert first[2]["crew"]["description"] == _SENSITIVE_MASK
+    assert f"uses {SECRET}" in judged
+    judged.clear()
+    first[1]["crew"]["description"] = first[1]["id"] = "a caller's own edit"
+    again = models.usable_models()
+    assert judged == []
+    assert [row["id"] for row in again] == ["scout", "writer", "reviewer"]
+    assert again[1]["crew"]["description"] == "writes"
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        lambda patch: _catalog(patch, ["scout"], [("writer", f"has {SECRET}")]),
+        lambda patch: _catalog(patch, ["scout"], [(SECRET, "writes")]),
+        lambda patch: _catalog(patch, ["scout", SECRET], [("writer", "writes")]),
+        lambda patch: patch.setattr(models.context, "governance_generation", lambda: -1),
+        lambda patch: patch.setattr(redaction_seams, "generation", lambda: -1),
+    ],
+    ids=["a description", "a name", "a Bot", "the installed rules", "the redaction setting"],
+)
+def test_a_change_is_judged_at_once(monkeypatch, judged, change) -> None:
+    _catalog(monkeypatch, ["scout"], [("writer", "writes")])
+    models.usable_models()
+    judged.clear()
+    change(monkeypatch)
+    assert SECRET not in str(models.usable_models())
+    assert judged
+
+
+def test_an_answer_of_the_baseline_rules_is_not_kept(monkeypatch, judged) -> None:
+    """A host whose own rules could not run may have let through what they mask."""
+    _catalog(monkeypatch, [], [("writer", "writes")])
+    failures, mask = [0], models._roster_mask
+
+    def _judge_while_a_rule_fails(text: str) -> str:
+        failures[0] = 1
+        return mask(text)
+
+    monkeypatch.setattr(models.context, "_redact_degrades", lambda: failures[0])
+    monkeypatch.setattr(models, "_roster_mask", _judge_while_a_rule_fails)
+    models.usable_models()
+    failures[0] = 0  # as another thread reads it, where no rule has failed
+    judged.clear()
+    models.usable_models()
+    assert judged
 
 
 def _app_request(scopes: set[str] | None) -> web.Request:

@@ -57,7 +57,10 @@ from kiro_crew.acp.launch_readback import (  # noqa: F401 -- this path is their 
     _readback_stderr_diagnosis,
 )
 from kiro_crew.acp.mcp_relay_note import NOTES_ENV, STAND_IN_BACKENDS
-from kiro_crew.acp.npm_windows_shim import _npm_windows_shim_target  # noqa: F401
+from kiro_crew.acp.npm_windows_shim import (  # noqa: F401
+    _npm_windows_shim_argv,
+    _npm_windows_shim_target,
+)
 from kiro_crew.acp.spawn_blocked import SPAWN_BLOCKED_BINARY_ATTR, is_windows_spawn_blocked
 from kiro_crew.acp.spawn_env_record import log_spawn_env
 from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
@@ -283,32 +286,6 @@ def _resolve_node_for_script(script_path: str) -> str | None:
     return None
 
 
-def _npm_windows_shim_argv(
-    shim: str, bin_name: str, package_entry: Path, search_path: str, *, node_name: str
-) -> list[str] | None:
-    """The argv that runs what an npm Windows ``.cmd`` shim launches, without the shim.
-
-    ``None`` off Windows and when *shim* is not a ``.cmd``/``.bat`` npm wrote for
-    *bin_name* (:func:`_npm_windows_shim_target`). Otherwise a ``.exe`` target runs as
-    it is, and a script target runs under the ``node.exe`` beside the shim, as the
-    shim itself would pick, else the *node_name* Crew's own PATH lookup finds
-    (*search_path*), made absolute; ``[]`` when there is none. ``self_served_command``
-    asks for ``node.exe``, never a ``node.cmd``; the Node-adapter ladder asks for
-    ``node``. Every path returned is absolute. Blocking (stats files).
-    """
-    if not platform_compat.IS_WINDOWS or Path(shim).suffix.casefold() not in (".cmd", ".bat"):
-        return None
-    target = _npm_windows_shim_target(shim, bin_name, package_entry)
-    if target is None:
-        return None
-    resolved = str(Path(target).resolve())
-    if Path(resolved).suffix.casefold() == ".exe":
-        return [resolved]
-    beside = Path(shim).parent / "node.exe"
-    node = str(beside) if beside.is_file() else shutil.which(node_name, path=search_path)
-    return [os.path.abspath(node), resolved] if node else []
-
-
 class AcpNodeMissing(AcpError):  # noqa: N818
     """An npm-installed harness's entry is a Node script and no node.exe was found.
 
@@ -341,25 +318,27 @@ def self_served_command(backend: str, binary: str, extra_env: Mapping[str, str])
 
     launch = launch_for(backend)
     search_path = augmented_path(extra_env.get("PATH", os.environ.get("PATH", "")))
-    for entry in launch.npm_bin_entries:
-        argv = _npm_windows_shim_argv(
-            binary, launch.binary, Path(entry), search_path, node_name="node.exe"
+    argv = _npm_windows_shim_argv(
+        binary,
+        launch.binary,
+        launch.npm_bin_entries,
+        search_path,
+        node_name="node.exe",
+        extra_env=extra_env,
+    )
+    if argv == []:
+        # The chat gets the remedy; the paths, which can name the user, go to the log.
+        logger.warning(
+            "%s at %s runs a Node script, but no node.exe was found (%s)",
+            launch.binary,
+            binary,
+            describe_search_path(search_path),
         )
-        if argv == []:
-            # The chat gets the remedy; the paths, which can name the user, go to the log.
-            logger.warning(
-                "%s at %s runs a Node script, but no node.exe was found (%s)",
-                launch.binary,
-                binary,
-                describe_search_path(search_path),
-            )
-            raise AcpNodeMissing(
-                f"{launch.binary} needs Node.js, but no node.exe was found. Install "
-                "Node.js, then start a new chat."
-            )
-        if argv is not None:
-            return argv
-    return [binary]
+        raise AcpNodeMissing(
+            f"{launch.binary} needs Node.js, but no node.exe was found. Install "
+            "Node.js, then start a new chat."
+        )
+    return [binary] if argv is None else argv
 
 
 #: Sentinel for "not yet resolved": every host's cached resolution starts here, and the
@@ -490,7 +469,7 @@ def _resolve_node_adapter_argv(
 
     for script in candidates:
         shim_argv = _npm_windows_shim_argv(
-            script, bin_name, package_entry, search_path, node_name="node"
+            script, bin_name, (package_entry,), search_path, node_name="node"
         )
         if shim_argv is not None:
             if shim_argv:

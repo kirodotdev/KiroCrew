@@ -1271,7 +1271,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     // The notice names the Bots; the question says that they stop asking and for what, then how to make them ask again.
     expect(screen.getByTestId('own-bot-names')).toHaveTextContent('Scout')
     const { body } = ask.mock.calls[0][0] as { body: string }
-    expect(body).toBe('These Bots will not ask you before they use the tools below.\n• Read files on this computer\n\nTo make its Bots ask again, press “Disable” under the app’s name on this page. That turns the whole App off.')
+    expect(body).toBe('In work the app gives them, these Bots will not ask you before they use the tools below.\n• Read files on this computer\n\nTo make its Bots ask again, press “Disable” under the app’s name on this page. That turns the whole App off.')
     if (yes) await waitFor(() => expect(enableApp).toHaveBeenCalledWith('ledger-lens', false, expect.objectContaining({ crewApi: ['turns.unattended.bots:fs_read'] })))
     else expect(enableApp).not.toHaveBeenCalled()
   })
@@ -1284,14 +1284,14 @@ describe('AppDetailPage — uncovered surfaces', () => {
     }))
     renderDetail()
     await loaded()
-    expect(screen.getByText("You already let Ledger Lens use these tools without asking in the chats it starts. This lets the Bots it creates do the same. Commands you block in Settings → Security stay blocked.")).toBeInTheDocument()
+    expect(screen.getByText("You already let Ledger Lens use these tools without asking in the chats it starts. This does the same for work it gives its own Bots. Those chats stay as they are. Commands you block in Settings → Security stay blocked.")).toBeInTheDocument()
     expect(screen.queryByText(/This version of/)).not.toBeInTheDocument()
     // Its own heading, and a way to say no: ignoring it keeps the Bots asking.
-    expect(screen.getByText('Let the Bots this app creates skip asking you?')).toBeInTheDocument()
-    expect(screen.getByText('Ignore this to keep its Bots asking you before each of these tools, as they do now.')).toBeInTheDocument()
+    expect(screen.getByText('Let the Bots this app creates skip asking you in work it gives them?')).toBeInTheDocument()
+    expect(screen.getByText('Ignore this to keep its Bots asking you before each of these tools in work the app gives them, as they do now.')).toBeInTheDocument()
     expect(screen.queryByText(/Ignore this to keep Ledger Lens/)).not.toBeInTheDocument()
     expect(screen.queryByTestId('grants-reconsent-undo')).toBeNull()
-    expect(screen.getByTestId('staged-crew-api')).toHaveTextContent(/^Bots this app creates: Read files on this computer without asking you$/)
+    expect(screen.getByTestId('staged-crew-api')).toHaveTextContent(/^In work it gives the Bots it creates: Read files on this computer without asking you$/)
     // The button says what it turns on, and nothing here speaks of Bots to tick.
     expect(screen.getByRole('button', { name: 'Let its Bots skip asking' })).toBeInTheDocument()
     // The tools come first, then what this repeats.
@@ -1382,7 +1382,7 @@ describe('AppDetailPage — uncovered surfaces', () => {
     renderDetail()
     await loaded()
     expect(screen.getByText(/This version of Ledger Lens asks for new permissions/)).toBeInTheDocument()
-    expect(screen.queryByText(/lets the Bots it creates do the same/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/This does the same for work it gives its own Bots/)).not.toBeInTheDocument()
   })
 
   it('lists the browser verbs an install held back, says the preview is off, and approves them', async () => {

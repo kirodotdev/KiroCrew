@@ -33,6 +33,7 @@ from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import scratch_moved as _scratch_moved
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import session_start as _session_start
+from kiro_crew.context_assembly import sizing as _sizing
 from kiro_crew.context_assembly import store_admission as _store_admission
 from kiro_crew.context_assembly import tool_names as _tool_names
 from kiro_crew.context_assembly import turn as _turn
@@ -134,6 +135,7 @@ def build_message(
     slack_door: "ChannelServerDoor | None" = None,
     from_trusted_bot: bool = False,
     spawns_forbidden: bool = False,
+    can_split: bool = True,
     prompt_agent: str | None = None,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
@@ -188,6 +190,12 @@ def build_message(
     block and a post-compaction one agree, and the skill index leaves out the packaged
     skills that start agents. A custom agent's own prompt keeps its span, and a
     crewmate's conductor its delegation rule; both keep every row.
+
+    Set *can_split* ``False`` on a turn that can hand no part of its request out though its
+    contract says how: the heartbeat, whose approvals refuse a sub-agent, a task's planning
+    turn, whose reply is the plan alone, and a job's turn on its sub-agents' results. It then
+    carries no size paragraph and its size is not asked about (``sizing``).
+    *spawns_forbidden* says it too.
 
     *auto_reply_language* is the chat's stored reply language while
     ``dashboard.preferred_language`` is Auto (``reply_language.turn_language``):
@@ -350,6 +358,7 @@ def build_message(
     report_user_span = user_text_range is not None
     if user_text_range is None:
         user_text_range = (0, len(text))
+    _request_words = _sizing.request_words(text, skill_trigger_text, user_text_range)
     if _notices:
         # Ahead of the user's own span, so the turn's scrub covers them as it does
         # on a dashboard turn, and skill triggers keep reading the caller's text.
@@ -594,6 +603,7 @@ def build_message(
     # the record again: a resume or a replayed history continues the one it had. An
     # incognito turn keeps no record.
     _hook_modified = hook_result.action == ctx.HOOK_MODIFY
+    _person_sent = directive_user_origin or (slack_sender is not None and not from_trusted_bot)
     _lesson_query = _store_admission.lesson_query(
         self,
         None if blocks_reads else session_key,
@@ -601,7 +611,7 @@ def build_message(
         # What session start ranks by: an `@prompt` turn's empty span keeps the prompt body.
         request=hook_result.text if _hook_modified else _turn.recall_query(text, user_text_range),
         matches_skills=skill_trigger_text != "",
-        person_sent=directive_user_origin or (slack_sender is not None and not from_trusted_bot),
+        person_sent=_person_sent,
         fresh=is_new_session and not resumed and not compressed_history,
     )
 
@@ -1488,6 +1498,16 @@ def build_message(
     # model drift back to an older question in long conversations. A
     # context-free turn has no request header and starts with the raw user text,
     # so its guidance trails.
+    _size_rule = _sizing.size_rule(
+        self,
+        interactive=interactive,
+        session_key=session_key,
+        agent=agent,
+        can_split=can_split and not spawns_forbidden,
+        provider_type=provider_type,
+        project=project or template_dir,
+        execution=execution_context,
+    )
     _interactive_guidance = _turn.interactive_guidance(
         interactive=interactive,
         session_key=session_key,
@@ -1498,7 +1518,9 @@ def build_message(
         project=project,
         provider_type=provider_type,
         dispatch_mounted=member_dispatch_mounted,
+        size_rule=_size_rule,
     )
+    _unattended_guidance = _turn.plan_guidance(_size_rule)
 
     # A warm session (or a cold ``session/load`` resume) carries prior context
     # natively even when this turn adds no blocks, so it counts as contextual.
@@ -1593,8 +1615,24 @@ def build_message(
                 _followup_block = _turn.SUGGEST_FOLLOWUP_GUIDANCE.lstrip("\n") + "\n\n"
                 parts.append(_followup_block)
         if not interactive:
-            # A run no person reads has no reply rules; it plans its slow work like a chat.
-            parts.append(_turn.SLOW_WORK_GUIDANCE.lstrip("\n") + "\n\n")
+            parts.extend(_paragraph.lstrip("\n") + "\n\n" for _paragraph in _unattended_guidance)
+        # About this one request, so it is outside the rules block too.
+        _size_line = _size_rule and _sizing.size_line(
+            self,
+            # The agent acts on a hook's text, and that is not the request alone.
+            request="" if _hook_modified else _request_words,
+            session_key=session_key,
+            exclude_last_n=exclude_last_n,
+            waited_for=_sizing.person_waits(
+                self,
+                session_key,
+                interactive=interactive,
+                person_sent=_person_sent,
+                bot_sent=from_trusted_bot,
+            ),
+        )
+        if _size_line:
+            parts.append(_size_line)
         parts.append("[CURRENT USER REQUEST — respond to this]\n")
     turn_timing.segment("guidance")
     # The current turn: a transform hook's output or the user's text, with quick
@@ -1613,7 +1651,7 @@ def build_message(
         _user_part_index = len(parts)
     parts.append(_turn_neutralized)
     if not _guidance_precedes_request:
-        parts.extend(_interactive_guidance if interactive else [_turn.SLOW_WORK_GUIDANCE])
+        parts.extend(_interactive_guidance if interactive else _unattended_guidance)
 
     # Widget instructions live in the bundled `widgets` skill.
 

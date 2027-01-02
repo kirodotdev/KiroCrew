@@ -154,7 +154,11 @@ def test_the_install_summary_lists_the_tools_apart_from_the_scopes() -> None:
     assert "turns.unattended:" not in text
     assert "own Bots" not in text
     manifest.permissions.members = True
-    assert "and in work it gives its own Bots" in format_permissions_summary(manifest)
+    text = format_permissions_summary(manifest)
+    assert "and in work it gives its own Bots" in text
+    # The approval still waiting covers only work the app gives its Bots.
+    assert "In work it gives its own Bots, it does so only once" in text
+    assert "own work" not in text
 
 
 # --- Who holds the entitlement -------------------------------------------------------

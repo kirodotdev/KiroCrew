@@ -747,6 +747,27 @@ class TestApiSpawnStatus:
         assert data["result"].strip() == "all good"
         assert "orphaned by restart" in data["error"]
 
+    @pytest.mark.parametrize("whole", [True, False])
+    def test_disk_fallback_takes_a_whole_answer_for_an_ending(
+        self, monkeypatch, tmp_path: Path, whole: bool
+    ) -> None:
+        """A completed run waits for its delivery before it gets a tombstone, and the
+        turn that delivery waits for may be the one asking."""
+        agent_dir = tmp_path / "a1"
+        agent_dir.mkdir()
+        (agent_dir / "result.txt").write_text("all good\n", encoding="utf-8")
+        state = {"task": "t", "started": 1.0, "result_complete": whole}
+        mgr = _mgr()
+        mgr.get.return_value = None
+        monkeypatch.setattr(mod, "read_state", lambda aid: state)
+        monkeypatch.setattr(mod, "_agent_dir", lambda aid: agent_dir)
+        req = _Req(_state(subagents=mgr), None, match_info={"agent_id": "a1"})
+        data = _payload(_run(mod.api_spawn_status, req))
+        assert data["result"].strip() == "all good"
+        assert data["done"] is whole
+        assert data.get("outcome") == ("completed" if whole else None)
+        assert data["stopped"] is False and data["error"] == ""
+
     @pytest.mark.parametrize("stale", [95.0, None, "95"])
     def test_disk_fallback_keeps_the_watchdog_warning(
         self, monkeypatch, tmp_path: Path, stale

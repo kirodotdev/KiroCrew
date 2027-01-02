@@ -23,6 +23,7 @@ import { useAppDispatch } from '../store'
 import { warmSlotCache } from '../store/chatSlice'
 import { useToolApproval } from '../components/chat-input/approval'
 import { ApprovalChoices, useApprovalCall, type ApprovalButtonLook } from '../components/chat-input/ApprovalChoices'
+import { sessionAllowLabel } from '../components/chat-input/sessionAllow'
 import { SoftConfirmWarning } from '../components/chat-input/SoftConfirmCard'
 import { COMMAND_WRAP, CommandText, edgeAttrs, edgeMask } from '../components/chat-input/CuedScrollBox'
 import { DenyOverrideWarning } from '../components/DenyOverrideDropdown'
@@ -193,6 +194,9 @@ const PAIR_LOOK: ApprovalButtonLook = { ...TRAY_LOOK, reject: TEXT_KEY }
 /** The wait before a failed read of the chat is made again: twice as long each time, up to a minute. */
 const readAgainMs = (tries: number) => Math.min(3000 * 2 ** tries, 60_000)
 
+/** The answers that are for the one chat, for a time or until it ends. Always allow is not one of them. */
+const FOR_THE_CHAT = new Set(['trust_command', 'trust_base', 'trust_reads', 'trust'])
+
 const DONE_WORDS = (decision: string) => (decision === 'approved' || decision === 'deny_override_once' ? 'decisionCards.command_allowed'
   : decision.startsWith('reject') ? 'decisionCards.command_rejected' : 'decisionCards.command_trusted')
 
@@ -200,7 +204,10 @@ function ApprovalBody({ card, command, botName, titleId, front, still = STILL }:
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
   const host = useContext(CommandCards)
-  const { slot, info, target, waiting } = command
+  const { slot, info, target, waiting, chat } = command
+  // The gateway's and the chat's own words say "this chat". The tray stands on every page, so it says which one:
+  // the chat the request is in, also for a worker, whose card goes by its Bot.
+  const chatNote = t('decisionCards.command_this_chat', { name: shortName(chat ?? botName) })
   // What this card cannot say itself the tray says: a lesson that was not saved, since the card goes with its
   // answer, and an answer that was not taken once the card no longer stands open: closed, or behind the next one.
   const behind = useRef(false), told = useRef('')
@@ -252,8 +259,8 @@ function ApprovalBody({ card, command, botName, titleId, front, still = STILL }:
     if (approvalEnd === 'over') host?.finish(card, { label: told.current || String(approvalNotice), as: 'over' })
     else if (!approvalEnd) host?.release(card)
     // The chat's own words for what the answer covers and until when, where it has any: once the card is gone no other line here says it.
-    else host?.finish(card, { label: t(DONE_WORDS(decision)), as: decision.startsWith('reject') ? 'refused' : 'taken', receipt: decision !== 'approved' && (kind === 'granted' || kind === 'rejected') ? approvalNotice : undefined })
-  }, [approvalSubmitting, approvalEnd, approvalNotice, approvalNoticeKind, host, card, t])
+    else host?.finish(card, { label: t(DONE_WORDS(decision)), as: decision.startsWith('reject') ? 'refused' : 'taken', receipt: decision !== 'approved' && (kind === 'granted' || kind === 'rejected') ? approvalNotice : undefined, ...(kind === 'granted' && FOR_THE_CHAT.has(decision) && { chatNote }) })
+  }, [approvalSubmitting, approvalEnd, approvalNotice, approvalNoticeKind, host, card, t, chatNote])
   const call = useApprovalCall(approval)
   // As on the chat's card: the command, and beside it whatever else the call carries.
   const line = commandLine(info)
@@ -288,14 +295,14 @@ function ApprovalBody({ card, command, botName, titleId, front, still = STILL }:
         onPointerDownCapture={() => { down.current = still() }}
         onClickCapture={e => { if (e.detail > 1 || !(e.detail === 0 ? still() : down.current)) { e.preventDefault(); e.stopPropagation() } }}
       >
-        {here ? <ApprovalChoices approval={approval} activeSlot={slot} trustInMenu look={denied ? PAIR_LOOK : TRAY_LOOK} /> : <span role="status" className="min-h-10 inline-flex items-center text-[13px] text-muted">{t('decisionCards.command_reading')}</span>}
+        {here ? <ApprovalChoices approval={approval} activeSlot={slot} trustInMenu chatNote={chatNote} look={denied ? PAIR_LOOK : TRAY_LOOK} /> : <span role="status" className="min-h-10 inline-flex items-center text-[13px] text-muted">{t('decisionCards.command_reading')}</span>}
       </div>
     </>
   )
   return (
     <div data-testid="command-card-approval" className={FACE}>
       <Head said={t(shown ? 'decisionCards.command_asks' : 'decisionCards.tool_asks', { name: NAME })} note={waiting > 1 ? t('decisionCards.command_more', { n: fmtNumber(waiting - 1) }) : undefined} card={card} command={command} botName={botName} titleId={titleId} />
-      {here && <CallNotes approval={approval} />}
+      {here && <CallNotes approval={approval} chatNote={chatNote} />}
       {denied && <div className={`shrink-0 ${PAD} pt-3`}><DenyOverrideWarning rule={approval.approvalDenyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} irreversible={approval.approvalDenyIrreversible} /></div>}
       {here && call.softConfirm && <div className={`shrink-0 ${PAD} pt-3`}><SoftConfirmWarning why={approval.approvalSoftConfirmWhy} sessionAllow={approval.approvalSessionAllow} /></div>}
       {/* Nothing but a title: it is told as the Bot's words, never as the gateway's. */}
@@ -310,8 +317,8 @@ function ApprovalBody({ card, command, botName, titleId, front, still = STILL }:
 /** What the chat's card says of the call beside its command: who raised it, the gateway's own
  *  warnings and why it asks. A Computer Use call is told in plain words, with the gateway's
  *  warning about one it could not verify. */
-function CallNotes({ approval }: { approval: ReturnType<typeof useToolApproval> }) {
-  const { approvalRaisedBy, approvalAskedBySubagent, approvalSubagentTask, approvalStep, approvalSpawnReason, approvalModeSetAside, pendingApproval } = approval
+function CallNotes({ approval, chatNote }: { approval: ReturnType<typeof useToolApproval>; chatNote: string }) {
+  const { approvalRaisedBy, approvalAskedBySubagent, approvalSubagentTask, approvalStep, approvalSpawnReason, approvalModeSetAside, pendingApproval, approvalDenyRule, approvalDenyOnly, approvalSessionAllow } = approval
   return (
     <div data-testid="command-card-notes" className={`flex flex-col gap-1.5 shrink-0 ${PAD} pt-2 text-[12px] empty:hidden [&_p]:!px-0 [&_p]:!py-0 [&_p]:!mt-0`}>
       {(approvalRaisedBy || approvalAskedBySubagent) && <div><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} /></div>}
@@ -320,6 +327,8 @@ function CallNotes({ approval }: { approval: ReturnType<typeof useToolApproval> 
       <SafetyFlagLine flagged={pendingApproval?.meta?.safety_flagged} />
       <ApprovalSpawnReason reason={approvalSpawnReason} />
       <ModeSetAsideNote reason={approvalModeSetAside} />
+      {/* That note says "this chat", and an allow that lasts the session can be a button, with no menu to name the chat in. */}
+      {(approvalModeSetAside === 'wake_shared_crew' || (approvalDenyRule ? approvalDenyOnly === 'session' : !!sessionAllowLabel(approvalSessionAllow))) && <p data-testid="command-card-chat" className="m-0 leading-5 text-muted break-words">{chatNote}</p>}
     </div>
   )
 }
