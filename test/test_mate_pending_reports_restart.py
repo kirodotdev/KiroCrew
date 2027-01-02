@@ -454,23 +454,30 @@ async def test_a_post_replace_sync_failure_forgets_the_writer_cache(woken, monke
     _report(state)
     await _settle()
     real_fsync = store.fsync_dir
-    failed = False
+    broken = True
+    failures = 0
 
-    def fail_once(path):
-        nonlocal failed
-        if not failed:
-            failed = True
+    def sync(path):
+        nonlocal failures
+        if broken:
+            failures += 1
             raise OSError(5, "EIO")
         real_fsync(path)
 
-    monkeypatch.setattr(store, "fsync_dir", fail_once)
+    monkeypatch.setattr(store, "fsync_dir", sync)
     monkeypatch.setattr(wakes, "PENDING_WRITE_RETRY_SECS", 0)
     state.thread.running = False
     wakes.schedule_flush(state, THREAD)
-    await _settle()
+    await async_wait_until(lambda: failures > 0 and not wakes._tasks(state))
 
-    assert failed
+    # No write has landed, so the report is still owed.
+    assert woken == []
+
+    # Only the writer's own retry and the flush it schedules can deliver from here.
+    broken = False
     await async_wait_until(lambda: len(woken) == 1)
+    await _settle()
+    assert len(woken) == 1
     assert _kept() == {}
 
 
