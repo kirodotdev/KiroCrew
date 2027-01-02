@@ -2,6 +2,104 @@
 
 All notable changes to KiroCrew are documented in this file.
 
+## [0.19.0] - 2026-12-31
+
+When Kiro gets too many requests at once, your chats now wait and try again by themselves instead of stopping with an error. Most settings also apply without a restart of Kiro Crew. In our test, half of the Bot chats appeared within about 0.2 seconds, down from 5.2 seconds.
+
+### Chats go on after Kiro's rate limit
+
+Kiro refuses requests for a while when you send too many in a short time, for example from many chats at once. Your Kiro chats and agents now pause together before they try again, and messages you type in the dashboard go first. If the limit cuts off a reply, the agent can continue it.
+
+- **In our test**: we started 44 chats together, and Kiro refused some requests, but all 44 chats answered. With the shared wait, all 44 finished in 121 to 165 seconds. Without it, one run took 94 seconds.
+- **What you see**: a chat can show "You reached Kiro's rate limit. Trying again in 20 s." If Kiro keeps refusing a message you typed in the dashboard, by default the chat stops trying after 15 minutes. Then press Resume.
+- **Turn it off**: the shared wait is on by default. To turn it off, run `kirocrew config set agent.request_limit_gate false` in a terminal on the Kiro Crew computer.
+
+### Change settings without a restart
+
+Kiro Crew now marks 38 settings as needing a full restart, down from 110. When a setting restarts only one part, a label beside it names that part. If that part is the agent, it finishes its reply first.
+
+### Faster chats and searches
+
+- **Bots**: on the Bots page, we opened the chats of 21 Bots one after another. Half of the chats appeared within about 0.2 seconds, down from 5.2 seconds.
+- **Very long chats**: with its agent at work, our test chat opened in about 0.1 seconds, down from 1.6 to 1.7 seconds.
+- **Search in Knowledge**: in our test, agents in 20 chats searched Knowledge at the same time. 95% of the searches were done within about half a second, down from about 70 seconds. Each chat that searched used about 600 MB less memory.
+
+### Decide about steps that Kiro finds unsafe
+
+- **You decide**: in a chat set to Approve for me, Kiro used to refuse steps it found unsafe, such as a message to another person. Now a card tells you why, and you approve or reject the step.
+- **Teach the agent when you say no**: open Reject, write your reason, tick Remember this and choose Reject once. Kiro Crew saves the reason for later chats. In a Bot chat, it saves the lesson for that Bot.
+- **A reason from Slack**: when an approval card in Slack has a Deny with reason button, press it to tell the agent why.
+
+### Ask the agent to change a setting
+
+You can now approve a change of settings in Slack and Discord, not only in the dashboard. For example, ask "make your answers more detailed" or "shorter". If the setting can change that way, the agent shows the change on a card, and nothing changes until you approve it.
+
+- **In Slack and Discord**: the card appears in the conversation where you asked. If it has no Apply button, approve it in the dashboard. Only you, the owner, can answer it.
+- **Changes that need a restart**: settings that need a restart now share one card, even if you asked in different chats. The card lists the work that would stop, and its button applies all of them and restarts Kiro Crew.
+
+### Start and manage chats
+
+- **Try another way in a copy**: on the Kiro Crew computer, open a chat in the top folder of a git project with at least one commit (saved version). In the More menu of a reply, choose Fork into a new folder. The new chat gets its own copy of the last commit, without changes you have not committed.
+- **Favorites**: under Settings > Chat > Favorite sessions, save a chat setup with the Bot or agent, the model and the other choices you often use. Then press the arrow beside New and pick your setup under New chat with favorite.
+- **Planned returns in one list**: after you ask the agent to come back to a chat later, press the 🎯 button in the message box. Choose Run now, or open More to pause or remove it.
+
+### See and reduce what a chat uses
+
+- **What this chat cost**: open Crew log in the chat's side panel and look for Spend since first turn. The total includes the costs from before and after you switch the model.
+- **Shorten what the agent reads**: after a reply ends, press the ring below the message box that shows how full the chat is, and choose Compact now. You still see all messages, but the agent keeps only a summary. You cannot undo this.
+
+### Open your local site from the chat
+
+In your own dashboard chat on the Kiro Crew computer, write or say "open localhost:5173" while the agent is not working. The agent's browser can then open it for this chat without a change in Settings. To allow an address in all chats, add it under Settings > Browser > More > Local addresses for the Preview tab and Kiro's browser.
+
+### Choose what runs your agents
+
+A harness is the program that runs your agents, such as Kiro Agent or Claude Code. Under Settings > Agent Harness, you can now choose it for new chats and for each Bot on one page. After you change Default harness, a Bot without its own choice starts fresh at your next message, and its earlier messages stay on the screen.
+
+### Sign in without a code
+
+Under Settings > Kiro account, choose AWS Builder ID or Company SSO and sign in through your browser. On the Kiro Crew computer, you can now usually finish without a code. On another computer, you use a code as before.
+
+### Ask Kiro Crew on a Mac (Preview)
+
+By default, new chats in Ask Kiro Crew can now run commands without asking you. To try it in the Mac desktop app that runs your Kiro Crew, turn on Ask Kiro Crew under Settings > Developer > Feature Previews and complete Set up Computer Use under Settings > Computer Use. Then choose Ask Kiro Crew from the Kiro Crew icon in the menu bar.
+
+- **New defaults**: new chats there use Approve for me, so steps that Kiro finds safe run without a question. To be asked more often, choose Normal under Settings > Computer Use > Ask Kiro Crew > Approval mode for new chats. When Claude Sonnet 5.6 is in your account's list of models, new chats also use it with low reasoning effort. The first chat after a new sign-in can still use your usual model. You can change the model and the effort below the message box when you open that chat in the dashboard.
+- **Hands-free voice**: while it listens, it now sends what it hears to the agent without the word "Kiro", also after a long pause. This includes the words of people near you. To end it, press Stop listening, or press Escape twice in the panel while it reads a reply aloud.
+- **Jobs that wait for your Mac**: you can now also ask for work every hour. If your Mac is locked or asleep at the clock time you set for a job, the job runs once if it can start within 4 hours. Otherwise it skips that run.
+
+### Computer Use checks its actions
+
+When the agent clicks or types in an app, it now looks at the window again to see whether that worked. It can also see whether a switch or a check box is on. To use this, complete Set up Computer Use under Settings > Computer Use.
+
+### More previews to try (Preview)
+
+Turn these on under Settings > Developer > Feature Previews.
+
+- **Decision cards**: a Bot can ask you to choose between up to four answers. On a phone, tap the count near the top. The card opens at the bottom of the main dashboard.
+- **Link peeks**: hold the mouse pointer over a chat link to a line in a local file, and you see the lines around it.
+
+### For people who write programs and apps
+
+- **Crew API**: with the owner's sign-in, your program can now change seven settings, manage the MCP servers of a Bot and attach the owner's uploaded files to a message. It can also queue messages and take them back before they run.
+- **Apps**: a scheduled job of an app can now call the app's own `on_schedule` function directly, without an agent or a separate script. On the app's page, you can also approve the tools it may use on services you connected.
+
+### Notable fixes
+
+**Chat and voice.** When your computer's own voices read a Chinese, Japanese or Korean reply aloud, Kiro Crew picks one that speaks the language if there is one. If Kiro Agent gets no answer from Kiro while it starts, Kiro Crew tries again with a new agent. In a chat that you opened in its own desktop window, you can now press + and choose Screenshot.
+
+**MCP servers.** When you change one shared server under Settings > Connections & MCP > MCP Servers, tools of the other servers normally keep running. Adding the first shared server or removing the last one can still interrupt your chats.
+
+**Schedule.** A job form keeps your text when you open Logs or press Pause or Run Now. In a terminal, `kirocrew cron list` no longer shows a failure for a run that you cancelled.
+
+**Scripts from Windows editors.** On a Mac or Linux, a hook or a scheduled command that starts a script by its path now checks the script's first line. A Windows line ending or a hidden mark at the start (BOM) stops the script, and the message says to convert the file, for example with `dos2unix`. If the hook checks a tool before it runs, the tool stays blocked until you convert the file or turn off the hook.
+
+**Desktop app and apps.** The desktop app asks before you quit with an unsaved edit in a chat file or the Bot editor. If the update of an installed app stops halfway, Kiro Crew brings back the earlier version of that app the next time Kiro Crew starts.
+
+**On a phone.** Zoom Level under Settings > Display > Appearance now scales the whole page. You can scroll to the end of the import page and to the buttons of a long dialog.
+
+**Sign-in and terminal.** The sign-in page now tells you when a rule of your company blocks Kiro. After a new sign-in with Google or GitHub through the browser, signing out now also asks Kiro to end that session. `kirocrew stop` now also works after you paused Kiro Crew with Ctrl+Z.
+
 ## [0.18.0] - 2026-12-31
 
 This release is about speed: in our tests, chats appeared 1 to 2 seconds after an everyday start of the desktop app. In separate tests, shorter instructions to the model cut the credits for a Kiro Agent task by about 11% on average across 23 models. The agent can now also work on other parts of your request while a slow command runs or waits for your approval.
