@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import logging
+import struct
 import threading
 import time
 import urllib.parse
@@ -850,9 +851,22 @@ def reset_shared_embedder() -> None:
 
 # 128 entries × 1024 floats/entry × 32 bytes/float (24-byte object + 8-byte ptr) ≈ 4 MB.
 _EMBED_CACHE_MAX = 128
+#: Seconds the cache serves an answer the stores cannot use: at most one inference per window
+#: while the entry stays cached; an evicted entry is asked for again, as any evicted answer is.
+_UNUSABLE_RETRY_SECS = 900.0
 
 
-_sync_embed_cache: "OrderedDict[tuple[str, str], tuple[float, ...]]" = OrderedDict()
+@dataclass(frozen=True, slots=True)
+class _UnusableAnswer:
+    """A cached answer the stores cannot use, served until the monotonic time *until*."""
+
+    vector: tuple[float, ...]
+    until: float
+
+
+_sync_embed_cache: "OrderedDict[tuple[str, str], tuple[float, ...] | _UnusableAnswer]" = (
+    OrderedDict()
+)
 _sync_embed_cache_lock = threading.Lock()
 _sync_embed_cache_backend: EmbeddingBackend | None = None
 # Stripes guard only in-flight bookkeeping, never inference or another waiter.
@@ -867,6 +881,21 @@ class _EmbedFlight:
 
 
 _sync_embed_flights: dict[tuple[int, str], _EmbedFlight] = {}
+
+
+def _cacheable(vector: list[float]) -> bool:
+    """Whether the stores read *vector* as a vector: packed as they pack it, by their rule.
+
+    A NaN, an infinity, all zeros, no value or a value the packer refuses is none,
+    and a store's writer leaves such a row pending for the repair sweep to embed again.
+    """
+    from kiro_crew.memory_item_identity import unit_vector  # loads numpy: off the boot path
+
+    try:
+        blob = struct.pack(f"{len(vector)}f", *vector)
+    except (OverflowError, struct.error):
+        return False
+    return unit_vector(blob, len(vector)) is not None
 
 
 def _shared_sync_embed(
@@ -884,6 +913,12 @@ def _shared_sync_embed(
             _sync_embed_cache.clear()
             _sync_embed_cache_backend = backend
         cached = _sync_embed_cache.get(key)
+        if isinstance(cached, _UnusableAnswer):
+            if time.monotonic() < cached.until:
+                cached = cached.vector
+            else:
+                del _sync_embed_cache[key]
+                cached = None
         if cached is not None:
             # A cache hit waits for nothing, so an expired deadline does not refuse it.
             _sync_embed_cache.move_to_end(key)
@@ -912,12 +947,16 @@ def _shared_sync_embed(
             return None
         # A vector the native call did return is correct whatever the owner's
         # deadline; publish and cache it so a waiter with a longer budget, and
-        # the next caller, do not pay for the same inference again. Only the
+        # the next caller, do not pay for the same inference again. One the
+        # stores cannot use is served for _UNUSABLE_RETRY_SECS only. Only the
         # owner's own return value honours the owner's deadline.
         flight.vector = list(vector)
+        entry: tuple[float, ...] | _UnusableAnswer = tuple(vector)
+        if not _cacheable(vector):
+            entry = _UnusableAnswer(tuple(vector), time.monotonic() + _UNUSABLE_RETRY_SECS)
         with _sync_embed_cache_lock:
             if _sync_embed_cache_backend is backend:
-                _sync_embed_cache[key] = tuple(vector)
+                _sync_embed_cache[key] = entry
                 _sync_embed_cache.move_to_end(key)
                 while len(_sync_embed_cache) > _EMBED_CACHE_MAX:
                     _sync_embed_cache.popitem(last=False)
