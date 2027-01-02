@@ -42,8 +42,8 @@ class _Host:
     def _discard_sandbox_cleanup(self) -> None:
         return None
 
-    async def _to_thread_guarding_sandbox(self, fn: Any, *args: Any) -> Any:
-        return await asyncio.to_thread(fn, *args)
+    async def _to_thread_guarding_sandbox(self, fn: Any, /, *args: Any, **kwargs: Any) -> Any:
+        return await asyncio.to_thread(fn, *args, **kwargs)
 
 
 def _tools(seen: dict[str, Any], *, scoped: bool, weighted: bool = True) -> launch.LaunchTools:
