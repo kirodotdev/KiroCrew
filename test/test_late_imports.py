@@ -35,6 +35,7 @@ _PACKAGE = Path(kiro_crew.__file__).parent
 #: running, a stop, a restart or the overnight update.
 _WHOLE_FILES = (
     "apps/boot_start.py",
+    "dashboard/cautious_boot_fabric.py",
     "dashboard/chat_trust_restart.py",
     "dashboard/chat_turn/permission_prompt.py",
     "dashboard/chat_turn/queue_cycle.py",
@@ -76,6 +77,7 @@ _WHOLE_FILES = (
 #: Only these functions do, or run long after the start: a held job, a new agent process.
 #: What ``run`` itself calls behind the ready line is added to them (:func:`_behind_ready`).
 _FUNCTIONS = {
+    "acp/fabric_kas_hook_coverage.py": {"a_rule_reads_tool_lists"},
     "acp/kas_engine_loader.py": {"_could_sign_in"},
     "acp/kas_env_launch.py": {"crew_connection_slug"},
     "acp/kas_host_auth.py": {"answer_from_vault", "vault_sign_in_refused"},
