@@ -2186,7 +2186,16 @@ itself opened. Member sessions also bypass the provider warm pool
 default backend, so a warm hit would skip both the member backend route and
 the mount. The member backend is `agent.member_acp_backend` (default `kas`),
 and requires a wire-capable backend (`ACP_BACKENDS_MEMBER_DISPATCH`: the
-claude seam, KAS, codex, opencode, goose, deepseek and pi). A stored `kiro`
+claude seam, KAS, codex, opencode, goose, deepseek and pi). A Bot's chat on
+strands mounts it too, where the gateway serves an agent socket
+(`member_dispatch_backends()`, which asks when it is called): session control
+alone, with no crew panel, and its server authenticates on that socket, as
+`kirocrew-core` does there. Native Windows has no agent socket, and elsewhere
+the bind can fail; with no socket strands is outside and its Bot chat is a
+plain chat. The same holds on a gateway that is pid 1 (a container's first
+process), whose pickups the server's client drops. A Bot
+reaches strands only through a stored `agent.member_acp_backend`, since a Bot
+that inherits or is pinned to strands runs on KAS. A stored `kiro`
 there reads as KAS at config load (`_read_backend_choice`), because Bots
 run on KAS as their Kiro backend. kiro-cli v2 reads its template from disk and
 exposes no per-session channel, so a member session that still lands on it (the

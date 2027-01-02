@@ -249,7 +249,11 @@ heartbeat relies only on what a crewmate's thread already holds.
 
 Which row applies is the context builder's own answer for a member turn with no
 live session evidence (`goal_reminder.member_has_session_tools`); any failure
-reads as the second row, which works with or without the tools.
+reads as the second row, which works with or without the tools. A thread that
+holds the tools on a backend that mounts session control on this host from
+outside `ACP_BACKENDS_MEMBER_DISPATCH` (strands, by the config of now), while its
+Bot's own worker is refused there (`goal_reminder.member_worker_handoff`), also
+gets the second row.
 
 A dedicated per-crewmate worker, a worker config the crewmate can grow, and
 moving all of a crewmate's work out of its own chat are a separate change. When
@@ -350,7 +354,7 @@ before this change reads with `heartbeat` off and the default interval.
 | No new milestones while a milestones card waits on the user | `goal_reminder.milestones_card_waiting` |
 | The stopping skip, once, after the wake's reads | `goal_reminder.gateway_stopping` |
 | The monitor-loop skip | `goal_reminder._monitor_loop_drives`, through `ledger_wake.worker_loop_will_fire` |
-| Worker session or small steps | `goal_reminder.member_has_session_tools`, through `agent_sdk.agent_specs.session_mcp_server_is_disabled` |
+| Worker session or small steps | `goal_reminder.member_has_session_tools`, through `agent_sdk.agent_specs.session_mcp_server_is_disabled`; then `goal_reminder.member_worker_handoff` |
 | The credits wording: "Each run uses credits." on the check-ins page; "Heartbeat (each run uses credits)" on the card | `en.json` `goals_heartbeat_credits`; `change_card_catalog.py` |
 | The Heartbeat in the offer after milestones are confirmed (amended 2026-10-29: since #25476 it is offered when a goal is saved, `goal_setup.kickoff_prompt`; the offer after milestones names only the three reminders, `goal_setup.milestones_prompt`) | `goal_setup.py` |
 | The Goals-tab Heartbeat row and interval picker | `website/src/pages/members/CrewGoals.tsx` |
