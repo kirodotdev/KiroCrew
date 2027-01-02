@@ -1580,7 +1580,11 @@ and a chat's end claims before it closes its tabs, so its popups close with it.
 With `browser.live.enabled` off
 the hub publishes no event at all, so no card is mounted; the ops still run. While the owner's Chrome shows its Allow sheet the op route tells
 the hub `waiting_allow`, bounded at 60 s per op (the Allow sheet itself outlasts
-the op). The session key the shim resolves (`dashboard:<slot>` or the bare slot)
+the op). When that bound runs out the card keeps the Allow step, since the start is
+still parked on the sheet; a start that raises instead (Deny on the sheet, Chrome
+quitting, a later start step) moves a `waiting_allow` or `live` card to `error`
+(`_end_allow_wait(live=True)` in `_supervisor`), as a policy deny or a cancelled start ends the Allow step
+(`test/test_browser_browse_governance.py`). The session key the shim resolves (`dashboard:<slot>` or the bare slot)
 and the key the card posts (`activeSlot`) meet through
 `state_parts.slot_directory._normalize_slot_key`.
 

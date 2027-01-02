@@ -440,6 +440,66 @@ async def test_an_op_whose_start_another_caller_stopped_says_why(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("card", ["waiting_allow", "live"])
+async def test_an_op_whose_start_raised_ends_the_card(card: str, monkeypatch) -> None:
+    """A start that raises (Deny on the Allow sheet, Chrome quit, a later start step)
+    leaves no browser: the card leaves the Allow step or the earlier page."""
+    import asyncio
+
+    from kiro_crew.browser_harness import supervisor as sup_mod
+
+    failed: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+    failed.set_exception(ConnectionError("403, message='Invalid response status'"))
+
+    class _Sup:
+        def ensure_in_background(self) -> Any:
+            return failed
+
+    monkeypatch.setattr(browser_ops.harness_ops, "browsing_available", lambda home: True)
+    monkeypatch.setattr(sup_mod, "get_supervisor", lambda home: _Sup())
+    hub = lh.get_live_hub()
+    hub.turn_started("chat-1", "t1")
+    hub.set_state("chat-1", card)
+    body = {"op": "snapshot", "args": {}, "session_key": "dashboard:chat-1"}
+    monkeypatch.setattr(browser_ops, "browse_refusal", _never_refused)
+    resp = await browser_ops.api_browser_op(_internal("/api/browser/op", body))
+    assert await _code(resp) == "browser_error"
+    assert hub.get("chat-1").state == lh.STATE_ERROR, "the card follows the failed start"
+
+
+@pytest.mark.asyncio
+async def test_an_op_whose_wait_bound_ran_out_keeps_the_allow_step(monkeypatch) -> None:
+    """The 60 s wait bound leaves the start parked on the sheet, so the card keeps
+    asking for Allow; only a start that failed ends it."""
+    import asyncio
+
+    from kiro_crew.browser_harness import supervisor as sup_mod
+
+    parked = asyncio.ensure_future(asyncio.Event().wait())
+
+    class _Sup:
+        def ensure_in_background(self) -> Any:
+            return parked
+
+        def status(self) -> dict[str, Any]:
+            return {"connection": sup_mod.WAITING_ALLOW, "detail": "Allow in Chrome"}
+
+    monkeypatch.setattr(browser_ops.harness_ops, "browsing_available", lambda home: True)
+    monkeypatch.setattr(sup_mod, "get_supervisor", lambda home: _Sup())
+    monkeypatch.setattr(browser_ops, "ENSURE_TIMEOUT_S", 0.0)
+    hub = lh.get_live_hub()
+    hub.turn_started("chat-1", "t1")
+    body = {"op": "snapshot", "args": {}, "session_key": "dashboard:chat-1"}
+    monkeypatch.setattr(browser_ops, "browse_refusal", _never_refused)
+    try:
+        resp = await browser_ops.api_browser_op(_internal("/api/browser/op", body))
+        assert await _code(resp) == "browser_error"
+        assert hub.get("chat-1").state == lh.STATE_WAITING_ALLOW, "the sheet is still up"
+    finally:
+        parked.cancel()
+
+
+@pytest.mark.asyncio
 async def test_settings_connect_reports_a_start_another_caller_stopped(tmp_path) -> None:
     """A policy stop cancels the start Settings' Connect waits on: Connect answers the
     status instead of failing the request."""

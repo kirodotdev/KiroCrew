@@ -121,6 +121,7 @@ from kiro_crew.browser_harness.governance import (
 from kiro_crew.browser_harness.live_hub import (
     STATE_DONE,
     STATE_ERROR,
+    STATE_LIVE,
     STATE_WAITING_ALLOW,
     LiveHub,
     get_live_hub,
@@ -715,6 +716,8 @@ async def _supervisor(hub: LiveHub, key: str) -> Any:
             if task.cancelled():
                 # Someone else stopped the start (Disconnect, or a policy stop).
                 raise _StartStopped("the browser start was stopped")
+            if task.exception() is not None:  # no browser came up: end the Allow step or page
+                _end_allow_wait(hub, key, live=True)
             task.result()  # raises what ensure() raised
             return instance
         # ``status()`` stats the install marker and, before the first start settles
@@ -737,10 +740,12 @@ class _StartStopped(RuntimeError):
     """The background start this op waited on was cancelled by another caller."""
 
 
-def _end_allow_wait(hub: LiveHub, key: str) -> None:
-    """A start parked on Chrome's Allow sheet put the card in waiting_allow: end it."""
+def _end_allow_wait(hub: LiveHub, key: str, *, live: bool = False) -> None:
+    """A start parked on Chrome's Allow sheet put the card in waiting_allow: end it.
+    ``live``: the start failed, so a page an earlier op left live ends too."""
     sess = hub.get(key)
-    if sess is not None and STATE_WAITING_ALLOW in (sess.state, sess.queued_state):
+    ended = {STATE_WAITING_ALLOW, STATE_LIVE} if live else {STATE_WAITING_ALLOW}
+    if sess is not None and ended & {sess.state, sess.queued_state}:
         hub.set_state(key, STATE_ERROR)
 
 
