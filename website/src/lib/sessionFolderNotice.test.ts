@@ -66,4 +66,12 @@ describe('api.createChatSlot', () => {
     const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
     expect(JSON.parse(String(init.body))).toEqual({ memory_mode: 'persistent', default_folder: true, start_mode_default: true, previous_slot: 'OLD' })
   })
+
+  it('sends the chat type the create asked for', async () => {
+    const fetchMock = vi.fn(async () => new Response(JSON.stringify({ key: 'NEW' }), { status: 200, headers: { 'Content-Type': 'application/json' } }))
+    vi.stubGlobal('fetch', fetchMock)
+    await api.createChatSlot(undefined, undefined, undefined, undefined, 'persistent', undefined, undefined, undefined, undefined, false, undefined, true, undefined, true, undefined, undefined, undefined, undefined, 'requested')
+    const [, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit]
+    expect(JSON.parse(String(init.body))).toEqual({ memory_mode: 'persistent', default_folder: true, start_mode_default: true, crew_mode: 'requested' })
+  })
 })

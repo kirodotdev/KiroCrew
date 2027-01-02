@@ -355,6 +355,7 @@ from kiro_crew.dashboard.chat_api.slot_birth_project import (  # noqa: F401
 from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _app_hides_own_mode,
     _created_slot_row,
+    _default_routes_new_chat,
     _default_template_stamp,
     _mate_home_locked_response,
     _persist_app_agent_owner,
@@ -1075,6 +1076,7 @@ _DEFERRED_PLAIN_CREATE_KNOWN_KEYS = frozenset(
         # Only a request for the owner's start mode, applied in memory before the
         # slot's first frame (``chat_default_mode``).
         "start_mode_default",
+        "crew_mode",
     }
 )
 

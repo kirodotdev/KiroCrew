@@ -197,10 +197,13 @@ export const createSlot = createAsyncThunk<
     // The Sessions New row this create was dispatched from (`createAppSessionMutation`),
     // sent only when there is one; the server checks it and may ignore it.
     const sessionCreateItem = typeof opts === 'object' ? opts.sessionCreateItem : undefined
-    // A favorite's effort rides last, and only when set, so every other create's call keeps its shape.
-    const tailArgs: [string?, string?, { app: string; id: string }?, string?] = reasoningEffort
-      ? [projectArgs[0], projectArgs[1], sessionCreateItem, reasoningEffort]
-      : sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
+    const crewMode = typeof opts !== 'object' ? undefined : opts.conductor === true ? 'requested' as const : opts.crewModeDefault === true ? 'default' as const : undefined
+    // A favorite's effort and the chat type ride last, and only when one is set, so every other create's call keeps its shape.
+    const tailArgs: [string?, string?, { app: string; id: string }?, string?, ('default' | 'requested')?] = crewMode
+      ? [projectArgs[0], projectArgs[1], sessionCreateItem, reasoningEffort, crewMode]
+      : reasoningEffort
+        ? [projectArgs[0], projectArgs[1], sessionCreateItem, reasoningEffort]
+        : sessionCreateItem ? [projectArgs[0], projectArgs[1], sessionCreateItem] : projectArgs
     const slot = await api.createChatSlot(undefined, agent, model, mode, memory_mode, title, undefined, folderId || undefined, agentKind, skipSessionFolder, appAgentOwner, useDefaultFolder, typeof opts === 'string' ? undefined : opts?.projectFromSlot, startModeDefault, ...tailArgs)
     // `crewModeDefault` is OPT-IN like `defaultFolder`: only the person's own New
     // chat entry points pass it, so an app's launch or a hand-off never lands on

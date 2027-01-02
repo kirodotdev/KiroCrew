@@ -1,13 +1,13 @@
 ---
 title: Let the Default Model on Settings, Chat, Model be Auto (decision model)
-summary: "Nothing built on main; it changes no code. Verified at `c2f1b329a3`: the Default Model select on Settings, Chat, Model lists only advertised models and Auto, a new chat starts with `slot.model = \"\"`, which `_jev_route_armed` does not route, and the Auto (decision model) entry exists only in the chat picker (`jevRouteOffered`, `switch_slot_model`). Proposes offering that entry in the Default Model select, stored as `agent.model: \"auto\"` plus an owner-only `agent.model_jev_route`, with new owner chats starting on `auto` and `jev_route` only where the gate permits and no agent pins a model. Part of [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302); a prototype exists on a fork branch."
-status: draft
+summary: "Answers [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302) (`tier:T3`, parked). Accepted 2026-12-11 by maintainer iamwhatever, who approved and merged [#41143](https://github.com/kirodotdev/KiroCrew/pull/41143) ([review 6295758264](https://github.com/kirodotdev/KiroCrew/pull/41143#pullrequestreview-6295758264)). Shipped in [#56069](https://github.com/kirodotdev/KiroCrew/pull/56069); verified at `57ff61f763` with it applied: the Default Model select offers Auto (decision model) under `jevRouteOffered` (`pages/settings/useChatPanelModels.ts`), the `agent.model` PATCH stores `auto` plus `agent.model_jev_route` (`handlers/core_config_patch.py`), and a plain New chat starts on `auto` with `jev_route` only where `_default_routes_new_chat` in `chat_api/slot_create.py` holds. [model-selection](../system-specs/common/model-selection.md) owns the shipped behaviour."
+status: implemented
 author: kirocrew agent session, directed by jeeshofone
 created: 2026-11-16
-last-audited: 2026-11-16
-audited-at: c2f1b329a3
-doc-pr:
-implementation-prs: []
+last-audited: 2026-12-20
+audited-at: 57ff61f763
+doc-pr: 41143
+implementation-prs: [56069]
 tracking-issues: [31302]
 supersedes: []
 superseded-by: []
@@ -15,7 +15,7 @@ superseded-by: []
 
 # RFC: Let the Default Model on Settings, Chat, Model be Auto (decision model)
 
-Status: draft. Part of [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302), which is parked as design work (`tier:T3`); acceptance is requested from a maintainer of the decision seam and the chat settings. Nothing is built on main. A working prototype exists on branch `feat/settings-default-decision-model` of the `jeeshofone` fork at `3920ec45a3`, with tests and screenshots, so a reviewer can try the shape before deciding; it is not a pull request. Code references were read on main at `c2f1b329a3`.
+Status: implemented. Part of [#31302](https://github.com/kirodotdev/KiroCrew/issues/31302). Accepted 2026-12-11 by maintainer iamwhatever, who approved and merged [#41143](https://github.com/kirodotdev/KiroCrew/pull/41143) ([review](https://github.com/kirodotdev/KiroCrew/pull/41143#pullrequestreview-6295758264)) on the condition that everything keeps working with the decision model off. Shipped in [#56069](https://github.com/kirodotdev/KiroCrew/pull/56069), which ports the prototype from branch `feat/settings-default-decision-model` of the `jeeshofone` fork (`3920ec45a3`) onto main and answers the open questions in section 6. The design below was read on main at `c2f1b329a3`.
 
 ## Summary
 
@@ -87,7 +87,7 @@ A line under the select explains the entry:
 - `agent.model_jev_route` is true and `agent.model` still defers;
 - the create names no model, and is not ephemeral or an app page's chat;
 - it is not a Bot's own chat, which has no picker to undo it;
-- no agent the chat runs pins a model of its own, checked with the existing tier-1 and tier-2 lookup behind `resolve_effective_model` (`_agent_tier_model` in `src/kiro_crew/config/loader.py`). The Crew Mode conductor counts, because the client switches a new chat onto it right after the create;
+- no agent the chat runs pins a model of its own, checked with the existing tier-1 and tier-2 lookup behind `resolve_effective_model` (`_agent_tier_model` in `src/kiro_crew/config/loader.py`). The Crew Mode conductor counts when the client switches the new chat onto it right after the create, which the create's `crew_mode` names;
 - `gate.is_enabled("model.route")` holds for the chat's session, read off the loop through `_jev_preview_on`.
 
 The arm is applied inside the create's slot-push suspension, before any save or broadcast describes the chat, and the slot is marked dirty so the periodic flush writes `model` into a first metadata line the agent selection may already have written. Anything else starts the chat exactly as today. From then on the chat is indistinguishable from one where the owner picked the entry: a manual pick clears the flag, and a restart keeps it routing through its `auto` model.
@@ -130,3 +130,10 @@ The flag is written only through the owner-only PATCH, and routing still spends 
 2. **Crew Mode.** Should a pinned default agent block routing when Crew Mode will switch the chat to an unpinned conductor? The prototype refuses in that case, because the server cannot know whether the client's switch will land.
 3. **App page chats.** Should a chat opened from an app page also start routed? The prototype skips them, because their first line is written before the arm and the app's own model pin is their tier.
 4. **Other writers.** Should `kirocrew config set agent.model` and the settings change cards also clear the flag? The prototype clears it only from the Settings save; the flag takes effect only while `agent.model` defers.
+
+Answered in [#56069](https://github.com/kirodotdev/KiroCrew/pull/56069):
+
+1. The entry is a row in the Default Model select, as #31302 asks.
+2. Crew Mode keeps the prototype's refusal: when the new chat starts in conductor mode (New chat with conductor mode, or a New chat while Start new chats in conductor mode is on), a model pinned by either the default agent or the conductor leaves the new chat on plain inherit.
+3. App page chats are not armed. Only a plain New chat is: the create's own `start_mode_default` (the gate `chat_default_mode.seed_new_chat` already uses), owner only, and not an app's, a cron's, a worker's, an ephemeral or a named create.
+4. The flag is cleared by every other `agent.model` save through the Settings PATCH (settings change cards write through it too) and by `kirocrew config set agent.model` on `config.json`. While `config.local.json` pins `agent.model`, no chat is armed.

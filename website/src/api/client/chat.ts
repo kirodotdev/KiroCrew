@@ -535,7 +535,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     chatSlotPage: (slot: string, limit: number, before?: number, identity?: string): Promise<ChatSlotDetailResponse> => plainSlotDetail(slot, limit, before, undefined, identity),
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }, reasoning_effort?: string) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string, previous_slot?: string, session_create_item?: { app: string; id: string }, reasoning_effort?: string, crew_mode?: 'default' | 'requested') => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -579,6 +579,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // The level the first turn runs at (a favorite's effort); the server
         // refuses one that is not a canonical level before creating anything.
         ...(reasoning_effort ? { reasoning_effort } : {}),
+        ...(crew_mode ? { crew_mode } : {}),
       }).then(j).then(takeDefaultModeRefused).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside

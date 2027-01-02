@@ -325,6 +325,7 @@ class _CheckedConfigValue:
 
     value: Any
     clamp_notice: dict | None
+    jev_route: bool | None = None
 
 
 async def _check_config_value(
@@ -353,6 +354,18 @@ async def _check_config_value(
         reason = await asyncio.to_thread(generic_value_error, path_key, value)
         if reason:
             return _deny(reason, f"{path_key}={value}")
+
+    # The Default Model's "Auto (decision model)" entry is resolved here, the way the
+    # chat picker's is in ``switch_slot_model``: the model saved is plain ``auto`` and
+    # the choice survives as ``agent.model_jev_route`` alone, so ``agent.model`` keeps
+    # meaning a provider model id for every reader. Any other Default Model clears it.
+    default_jev_route: bool | None = None
+    if path_key == "agent.model":
+        from kiro_crew.dashboard.chat_handlers import JEV_ROUTE_MODEL
+
+        default_jev_route = isinstance(value, str) and value.strip() == JEV_ROUTE_MODEL
+        if default_jev_route:
+            value = "auto"
 
     # Validate value
     if unset:
@@ -574,7 +587,7 @@ async def _check_config_value(
         refusal = await asyncio.to_thread(_acp_backend_sandbox_refusal, value)
         if refusal:
             return _deny(refusal, f"{path_key}={value}", 409, code="acp_backend_sandbox_refused")
-    return _CheckedConfigValue(value, clamp_notice)
+    return _CheckedConfigValue(value, clamp_notice, default_jev_route)
 
 
 def _config_leaf_section(data: dict, parts: list[str]) -> dict:
@@ -706,7 +719,7 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     checked = await _check_config_value(request, path_key, spec, value, unset=unset)
     if isinstance(checked, _ConfigValueRefusal):
         return _deny(checked.message, checked.resources, checked.status, code=checked.code)
-    value, clamp_notice = checked.value, checked.clamp_notice
+    value, clamp_notice, default_jev_route = checked.value, checked.clamp_notice, checked.jev_route
 
     # ── Governance: refuse a write an enterprise ceiling has pinned ──
     # Only re-ENABLING is refused. Writing `false` is always allowed even under a
@@ -829,14 +842,21 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 )
     # The provider list is a keyed change too, but config.local.json can only
     # replace the list whole, so the overlay question is asked of the whole list.
-    if (
-        not isinstance(value, dict) or path_key == STRANDS_PROVIDERS_PATH
-    ) and await asyncio.to_thread(overlay_pins, *path_key.split(".")):
-        _log_sel("denied", f"{path_key}=overlay_owned")
+    # The Default Model's companion flag is part of the same save, so an overlay
+    # that pins it refuses the save as one pinning ``agent.model`` does.
+    overlay_paths = (
+        [path_key] if (not isinstance(value, dict) or path_key == STRANDS_PROVIDERS_PATH) else []
+    )
+    if default_jev_route is not None:
+        overlay_paths.append("agent.model_jev_route")
+    for owned in overlay_paths:
+        if not await asyncio.to_thread(overlay_pins, *owned.split(".")):
+            continue
+        _log_sel("denied", f"{owned}=overlay_owned")
         return web.json_response(
             {
                 "error": (
-                    f"{path_key} is set in config.local.json, which overrides this "
+                    f"{owned} is set in config.local.json, which overrides this "
                     "setting. Change or remove it there."
                 ),
                 "code": "config_overlay_owned",
@@ -923,6 +943,10 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 # section, which includes a provider list the save omitted.
                 _check_default_profile_is_saved(stored, value.get("default_profile"))
             section[parts[-1]] = stored
+            if default_jev_route:
+                section["model_jev_route"] = True
+            elif default_jev_route is False:
+                section.pop("model_jev_route", None)
             if parts[0] == "session_environments":
                 # On the merged section, under the lock: a leaf write of one
                 # provider's list, or a whole-section save that preserved one,

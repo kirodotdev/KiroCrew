@@ -42,6 +42,8 @@ function FollowDefaultConfirmBody({ shown }: { shown: FollowDefaultCount }) {
             i18nKey="pages.settings.chatPanel.follow_default_confirm_target"
             components={{ model: <span className="font-mono">{shown.default_model}</span> }}
           />
+        ) : shown.routed_default ? (
+          i18nT('pages.settings.chatPanel.follow_default_confirm_target_routed')
         ) : (
           i18nT('pages.settings.chatPanel.follow_default_confirm_target_auto')
         )}

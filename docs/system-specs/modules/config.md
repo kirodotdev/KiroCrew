@@ -7105,6 +7105,11 @@ The change:
   for `PATCH /api/config/kirocrew`. `agent.log_level` and `agent.max_subagents` keep the
   rules of their own dashboard controls, the second through `_persisted_subagent_cap` and
   `_max_subagents_problem`, here over both files merged.
+- **The routed Default Model.** Here `auto:jev`, the Settings entry for Auto (decision
+  model), is `400 invalid_request`. A change of `agent.model` drops `agent.model_jev_route`, as
+  `kirocrew config set` does, and is `409 config_overlay_owned` while `config.local.json`
+  sets that flag. A request that sends the saved model again is no model change: it keeps
+  both keys and does not stop the other settings it carries.
 - **Policy.** A harness this build has and `_allowed_backends` does not list is `403
   locked_by_policy`. A name that is no harness of this build, the retired `kiro` included,
   is `400 invalid_request`. When the policy denies every harness, any value is the 403,

@@ -292,7 +292,9 @@ async def test_a_follow_default_clear_through_one_tab_restarts_the_session_for_t
     result = state.get_or_create_slot("workflow-r1", linked_session_key=KEY)
     _pick(chat, "model-kept")
 
-    outcome = await follow._clear_loaded(state, "shared", chat, "model-kept", frozenset(), "")
+    outcome = await follow._clear_loaded(
+        state, "shared", chat, "model-kept", frozenset(), "", confirmed=""
+    )
 
     assert outcome == follow.CHANGED
     assert chat.model == result.model == ""
@@ -319,7 +321,9 @@ async def test_a_follow_default_clear_keeps_a_model_a_fallback_on_the_other_tab_
     # The swap snapshots the pick generation when it writes the record.
     result._refusal_pick_gen = result._model_pick_gen
 
-    outcome = await follow._clear_loaded(state, "shared", chat, "model-kept", frozenset(), "")
+    outcome = await follow._clear_loaded(
+        state, "shared", chat, "model-kept", frozenset(), "", confirmed=""
+    )
 
     assert outcome == follow.SKIPPED
     assert chat.model == "model-kept"
@@ -349,7 +353,9 @@ async def test_a_follow_default_clear_counts_a_chat_whose_other_tabs_fallback_a_
     setattr(result, snapshot, result._model_pick_gen)
     _pick(chat, "model-kept")
 
-    outcome = await follow._clear_loaded(state, "shared", chat, "model-kept", frozenset(), "")
+    outcome = await follow._clear_loaded(
+        state, "shared", chat, "model-kept", frozenset(), "", confirmed=""
+    )
 
     assert outcome == follow.CHANGED
     assert chat.model == result.model == ""
