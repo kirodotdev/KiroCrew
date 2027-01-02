@@ -46,13 +46,21 @@ async def _session_new(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict:
     return (await _frames(backend, monkeypatch))[0]
 
 
-async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
-    """A switched-off dashboard chat's ``session/new``, then a ``session/load``."""
+async def _frames(
+    backend: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    roster: list[dict] = _MCP_ROSTER,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[dict, dict]:
+    """A switched-off dashboard chat's ``session/new``, then a ``session/load``, with the
+    MCP servers *roster* on a process whose own env is *extra_env*."""
     from pathlib import PurePosixPath
 
     from kiro_crew.acp.harness import SessionExtras
 
     rt = _runtime(backend)
+    rt._extra_env = dict(extra_env or {})
     sent: list[dict] = []
 
     async def _fake_send(method, params, timeout=None):
@@ -64,7 +72,7 @@ async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, 
         if method == METHOD_SET_MODE and backend == ACP_BACKEND_KAS:
             # KAS reports its servers ready after the mode switch, as in the wire gate.
             sid = params["sessionId"]
-            names = [entry["name"] for entry in _MCP_ROSTER]
+            names = [entry["name"] for entry in roster]
             origin = {"kiro": {"resource": {"source": {"origin": "client"}}}}
             status = [{"name": n, "status": "connected", "_meta": origin} for n in names]
             tags = [{"source": "mcp", "tag": f"@{n}/tool"} for n in names]
@@ -97,14 +105,12 @@ async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, 
     monkeypatch.setattr(runtime_mod, "mint_stub_session_token", lambda: "pinned-token")
     monkeypatch.setattr(runtime_mod, "publish_session_token", lambda token, key: None)
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
-    monkeypatch.setattr(
-        runtime_mod, "pooled_session_servers", lambda overlay, agent, **_kw: _MCP_ROSTER
-    )
+    monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda overlay, agent, **_kw: roster)
     # The golden's own token, so the frames compare whole.
     monkeypatch.setattr(runtime_mod, "mint_stub_session_token", lambda: _SESSION_TOKEN)
 
     handle = await rt.create_session(
-        cwd=_CWD, agent=_AGENT, mcp_servers=_MCP_ROSTER, session_key="dashboard:chat-7"
+        cwd=_CWD, agent=_AGENT, mcp_servers=roster, session_key="dashboard:chat-7"
     )
     await handle.destroy()
     loaded = await rt.load_session(

@@ -549,7 +549,8 @@ review rather than a drift.**
   on every argument.
 
 `computer_list_apps` and `computer_get_state` are the observation tools, which run with
-no approval card on their host-stamped identity ([security](security.md));
+no approval card on their host-stamped identity ([security](security.md)), and which the
+engine does not judge under Approve for me ([acp-client](acp-client.md), `kas_look_asks`);
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
@@ -10307,6 +10308,8 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   wrong is caught at the session's start, which then leaves the pin unsent
   (`apply_configured_model`).
 - *Approve for me* (`chat_default_mode.seed_panel_chat`) is on before the chat has a session.
+  The engine judges the calls that act. It does not judge the two looks, which only read, so each
+  comes about a second sooner, and no verdict can hold one for a card.
   Where it cannot run (another engine
   than KAS, an engine too old, an `approval_modes` policy or an LTS build that does not permit
   it, a governance profile) the chat is on Normal and asks. So it is when the

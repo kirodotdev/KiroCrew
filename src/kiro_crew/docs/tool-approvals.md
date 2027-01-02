@@ -104,6 +104,10 @@ rules:
 - KAS rereads the file when it changes, so no restart is needed.
 - A `deny` rule anywhere wins over an `allow`. Rules with `effect: ask` keep
   asking.
+- In a chat on **Approve for me**, the two Computer Use tools that only look,
+  `kirocrew-computer/computer_get_state` and `kirocrew-computer/computer_list_apps`,
+  go through Kiro Crew's own checks even when a rule here, or the agent's own, allows
+  them. So a look that `hooks.confirm_tools` names asks you there.
 - `~/.kiro/settings/permissions.json` with the same `{"rules": [...]}` shape
   works too. When both exist, a non-empty `permissions.yaml` is the one read.
 - If the file does not parse, KAS ignores its rules and every tool asks again.
