@@ -1,7 +1,7 @@
 ---
 title: Contain a Bot's OS sandbox to its project folder
-summary: "A macOS and Linux proof of concept is built on a branch, not on main. Proposes a per-Bot `agents.<name>.sandbox` object (`confine: \"project\"`, a tighten-only `tier` floor, `readonly_dirs`) that denies the whole filesystem by default and limits writable directories to the project, a linked worktree's shared Git directory, the engine's session records and Kiro Crew's audit log (the rest of `~/.kiro`, skills and steering included, is read-only), enforced by Seatbelt denies on macOS and a tmpfs cover on Linux; acceptance requested from a maintainer."
-status: draft
+summary: "A macOS and Linux proof of concept is built on a branch, not on main. Proposes a per-Bot `agents.<name>.sandbox` object (`confine: \"project\"`, a tighten-only `tier` floor, `readonly_dirs`) that denies the whole filesystem by default and limits writable directories to the project, a linked worktree's shared Git directory, the engine's session records and Kiro Crew's audit log (the rest of `~/.kiro`, skills and steering included, is read-only), enforced by Seatbelt denies on macOS and a tmpfs cover on Linux; accepted by the maintainer on 2027-01-01 for Phase 1, with the session-record path open."
+status: accepted
 author: rostcheck
 created: 2026-12-26
 last-audited: 2026-12-27
@@ -15,9 +15,12 @@ superseded-by: []
 
 # RFC: Contain a Bot's OS sandbox to its project folder
 
-**Status:** draft. A macOS and Linux proof of concept is built on a branch (see
-[Evidence](#evidence)); acceptance is requested from a maintainer before it is proposed for
-merge. Measured at `fe284dd1f8` on rostcheck's fork. RFC reviewed by @rostdavi (AWS) before submission.
+**Status:** accepted. The maintainer (@bolichen97) accepted this design on 2027-01-01 for
+Phase 1, with the session-record path through `~/.kiro/sessions` left open as named in
+[Security considerations](#security-considerations) and closed by the follow-up tracked in
+#63882 ([decision](https://github.com/kirodotdev/KiroCrew/pull/61032#issuecomment-8295966980)).
+Nothing is built on main yet; a macOS and Linux proof of concept is on a branch (see
+[Evidence](#evidence)), measured at `fe284dd1f8` on rostcheck's fork. RFC reviewed by @rostdavi (AWS) before submission.
 
 ## Summary
 
