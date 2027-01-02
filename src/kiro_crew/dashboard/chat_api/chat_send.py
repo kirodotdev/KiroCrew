@@ -36,12 +36,10 @@ if TYPE_CHECKING:
         _arm_pending_reset_retry,
         _build_stream_chunk,
         _caller_user_meta,
-        _ChatSlot,
         _committed_if_accepted,
         _composer_locked_answer,
         _deny_app_session_settings,
         _emit_agent_assignment,
-        _forwards_harness_command,
         _history_key_for,
         _loading_refusal,
         _maybe_auto_title,
@@ -50,6 +48,7 @@ if TYPE_CHECKING:
         _record_explicit_agent_selection,
         _run_chat,
         _send_binds_agent,
+        _send_harness_command,
         _send_id_of,
         _send_writes_persona,
         _settle_send_race,
@@ -71,7 +70,6 @@ if TYPE_CHECKING:
         effective_session_key,
         fork_title_pending,
         hold_crew_steer,
-        is_claude_code,
         is_harness_slash_command,
         is_registered_agent_name,
         knowledge_meta,
@@ -114,24 +112,6 @@ if TYPE_CHECKING:
         warn_if_not_durable,
         write_sse_or_abort,
     )
-
-
-async def _send_harness_command(message: str, state: DashboardState, slot: _ChatSlot) -> str:
-    """The harness slash command *message* opens with, or ``""`` for plain text.
-
-    The same predicate the runner forwards on (``_forwards_harness_command``), so
-    what this refuses is exactly what would reach the harness as a command. The
-    config is read only for a first word that starts with ``/``.
-    """
-    first_word = message.split()[0] if message.strip() else ""
-    if not first_word.startswith("/"):
-        return ""
-    cfg = await asyncio.to_thread(KiroCrewConfig.load)
-    cc_provider = is_claude_code(cfg.agent.provider)
-    forwarded = await _forwards_harness_command(
-        state, effective_session_key(slot), first_word, cc_provider=cc_provider, message=message
-    )
-    return first_word if forwarded else ""
 
 
 async def api_chat(request: web.Request) -> web.StreamResponse:
@@ -237,6 +217,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     _text_injected = launch_origin == "software"
     from kiro_crew.dashboard import cron_inject, outside_text
     from kiro_crew.dashboard import sandboxed_chat_send as _ss
+    from kiro_crew.dashboard.handlers._shared import script_run_creator
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     # Every person-only grant below reads `_person_send`; app-scope checks read `request_app`.
@@ -245,6 +226,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     )
     if refused is not None:
         return refused
+    script_creator = script_run_creator(request, cron_creator)
     message = body.get("message", "")
     not_string = string_field_error("message", message)
     if not_string is not None:
@@ -471,7 +453,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             status=410,
         )
     if cron_creator:
-        refusal, _, reopen = await cron_creator_admission(request, state, slot_name, cron_creator)
+        refusal, persisted, reopen = await cron_creator_admission(
+            request, state, slot_name, cron_creator
+        )
         if refusal is not None:
             return refusal
 
@@ -543,6 +527,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # Attribute the slot to the cron that opened it, inside the synchronous window after the
         # mint, as session_control.create_session does. Never re-stamped on an existing slot.
         stamp = cron_creator_stamp(state, cron_creator)
+        if not persisted:
+            slot._cron_opener = script_creator
         await cron_inject.stamp_cron_chat(state, slot, stamp, reopen)
     elif created_in_send and (_bound := _ss.adopt(request, state, slot)):
         return _bound
@@ -870,6 +856,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         request.get("is_dashboard_user") is True and not _agent_origin and not cron_creator
     )
 
+    from kiro_crew.dashboard.slot_queue_repository import stamp_live_sender
+
     # Asked again after the replay await: a Pause all may have landed during it.
     _crew_paused = _crew_paused or crew_pause.holds_send(slot, person=_pause_person)
     if (
@@ -1118,6 +1106,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if _panel_waits and (_again := desktop_run.sent_again(state, slot, user_meta)) is not None:
             await _sc_entry.cancel_parked(_queued_admission)
             return _again
+        from kiro_crew.dashboard.crew_api_app_chats import mark_meta
+
         qid = queue_for_next_turn(
             state,
             slot,
@@ -1144,6 +1134,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             banner=banner,
             knowledge=knowledge_meta(user_meta),
             pastes=paste_meta(user_meta, message),
+            grant_mark=mark_meta(user_meta),
             # The receipt travels whichever way the send went, including the one
             # case where the two disagree: `auto` answered steer and the steer was
             # UNAVAILABLE, so this path runs with a record saying steer. That is the
@@ -1161,6 +1152,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             queued_work=_queued_admission,
             text_injected=_text_injected or card_origin,
         )
+        stamp_live_sender(slot, qid, script_creator)
         if _panel_waits:
             desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
@@ -1333,6 +1325,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             directive_owner_origin=_host_owner_sent and not _dc_answer,
             directive_teammate_origin=NO_SENDER if _dc_answer else _teammate_sent,
         )
+        stamp_live_sender(slot, qid, script_creator)
         if _panel_waits:
             desktop_run.hold_words(state, slot, user_meta, qid)
         decision_cards_busy.drop_saved(request, state)
@@ -1754,7 +1747,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             held = _answer_row_written and crew_pause.holds_slot(slot)
             if held and slot._stop_generation == _stop_gen_before_hold:
                 try:
-                    held = await asyncio.to_thread(crew_pause.owe_turn, slot.key)
+                    held = await asyncio.to_thread(
+                        crew_pause.owe_turn, slot.key, owner=_host_owner_sent and not card_origin
+                    )
                 except Exception:
                     # As at the dispatch gate: end it, as the hold says.
                     logger.warning("crew pause: could not record the turn owed to %s", slot.key)
@@ -1831,6 +1826,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         if request_app:
             _turn_kwargs["_turn_actor"] = "app"
         elif cron_creator:
+            _turn_kwargs["_live_sender_key"] = script_creator
             # A script cron's `ctx.send_to_session`, attested by the transport:
             # the cron's turn, not a person's, so it is neither filed under
             # `user` nor quoted into a linked thread as if someone typed it.
@@ -1854,6 +1850,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             state.push_slots_update()
 
         _turn_gate.note_turn_opener(slot, _turn_kwargs)
+        from kiro_crew.dashboard.crew_api_app_chats import door_grant
+
         # Opened here so the turn task's copied context carries the record.
         turn_timing.begin(slot.key, "ws" if ws_mode else "sse", _timing_t0)
         turn_timing.mark("dispatched")
@@ -1865,7 +1863,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                     slot.key,
                     turn_admission,
                     state.run_background_turn(
-                        slot, _run_chat(state, slot, message, **_turn_kwargs)
+                        slot,
+                        _run_chat(state, slot, message, **_turn_kwargs),
+                        # An app's own message runs under the cap after the owner typed too.
+                        app_turn=bool(request_app) and bool(door_grant(slot)),
                     ),
                     still_live=lambda: slot_is_live(state, slot),
                     on_ended=_admission_ended,

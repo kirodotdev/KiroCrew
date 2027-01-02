@@ -97,10 +97,12 @@ consequence to know: the recheck is eventual in BOTH directions. A change is
 noticed at the window boundary and lands a thread hop later, which is immaterial
 against the window it already sits behind. `_check_in_flight` keeps a busy window
 from spawning one worker per request. It is set only after the worker's
-`Thread.start()` returned and cleared in the worker's `finally`, so neither a crash
+thread was made and cleared in the worker's `finally`, so neither a crash
 nor a thread that cannot start (thread exhaustion, interpreter shutdown, a test
-patching `Thread.start`) strands the check: a set flag with no worker would skip
-every later recheck for the life of the process. The data home is resolved on the
+refusing `start_new_thread`) strands the check: a set flag with no worker would skip
+every later recheck for the life of the process. `_thread.start_new_thread` returns at
+once; `Thread.start()` would wait, under `_lock`, until the new thread runs. The data
+home is resolved on the
 scheduling thread (`data_home()`) and the worker thread runs through
 `config.paths.run_with_data_home`, so every read it makes (the config load, a rebuild)
 uses that home and none reads `KIROCREW_HOME`: a variable cleared before the worker
@@ -158,10 +160,10 @@ polling. `shutdown()` bumps the generation but does not stop an already-running
 consent worker, so `reset_for_testing()` also waits (bounded, `_RESET_WAIT_BOUND_SECS`)
 for `_check_in_flight` to clear before returning — raising if the bound expires —
 so a worker left running by an earlier test can never mutate module state
-underneath the next one. That error carries the stack of each live
-`kirocrew-telemetry-consent` thread (the step it is held in: config read, provider
-flush or build), or states that no such thread is alive, i.e. a flag left set with
-no worker behind it (`metrics/consent_worker_stacks.py`).
+underneath the next one. That error carries the stack of each thread inside
+`_consent_worker` (the step it is held in: config read, provider
+flush or build), or states that none is at work, i.e. a flag left set with no worker
+behind it, or a thread that does not run yet (`metrics/consent_worker_stacks.py`).
 
 One consequence of the detached flush: while it is still in its join, a re-enable
 can put a second exporter on the same per-PID shard, which the local exporter's
@@ -2093,10 +2095,24 @@ that write site must stamp too. Same independence from the
 **One chat's spend since its first turn.** `handlers/telemetry_chat_spend.py` serves
 `GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
 (`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window,
-through `usage_rows.slot_rows` (the walk under `slot_turn_rows`): from one day before
+through `usage_row_tail.tail_slot_rows` over `usage_rows.slot_rows` (the walk under
+`slot_turn_rows`): from one day before
 the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that names
 none, so a total covers every turn since the chat began, across resets, model switches
-and compactions, which the crew-log `usage` fold does not. `slot_rows` passes each
+and compactions, which the crew-log `usage` fold does not. The first read of a chat reads
+those shards whole; a later one reads only the lines added since. `usage_row_tail` keeps,
+per chat (its key, linked key and transcript) and shard, the file's stat, the position
+after the last whole line, that line's digest and the chat's own rows. A shard with the
+same stat is not opened. One that grew is read from that position once the last line is
+found where it was; any other change (truncated, rewritten, replaced, deleted) drops what
+was kept of it and reads it whole. A last line with no newline yet is counted when it
+parses and read again next time, and a shard whose read failed is not kept. The totals are
+added up from the kept rows on every request, in the full walk's order, so the answer is the
+one a full read gives. What can change without a new row is read every time: the sub-agent
+part, and whether a cron run has its own tab. At most 64 chats and 32 MiB are kept, rows,
+positions and keys counted; the least recently read chat is dropped first, and a chat over
+the limit alone is read whole each time. Nothing is read at gateway start, and the read runs
+in a worker thread. `slot_rows` passes each
 whole row to its predicate so the reader also matches the persisted `transcript`
 identity, using the live tab's `slot_history_key` when available and falling back to
 name-only resolution by `slot_transcript_key` only when it is absent. The tab's
@@ -2149,7 +2165,40 @@ half is the drill-down.
 
 `usage.cost_breakdown(days)` is the second reader, same cache contract, serving
 the `cost` block of the same endpoint. It answers "where did the credits go"
-from fields the row store already carries — no new instrumentation:
+from fields the row store already carries — no new instrumentation.
+
+**A closed day is reduced once.** A shard named for a usage day before today never
+grows again, so `usage_cost._shard_tables` reduces it once to `DayTable` chunks
+(`telemetry_spend_day_table.py`): one entry per turn that counts in some unit, in file
+order, as columns (stamp, amount per unit, context, flags) and small ids into per-table
+name lists (session, model, channel, category, purpose, app, transcript), at most
+`CHUNK_ROWS` rows to a chunk. The chunks are kept in
+`<data home>/usage/tokens-derived/<day>.bin` (`telemetry_spend_day_cache.py`): a fixed
+header, then one compressed frame per chunk, so the writer appends a frame and the reader
+holds one, and no step holds a day. Every open adds the chunks' columns up
+(`telemetry_spend_day_table.replay`) instead of parsing the shard. The pass adds row by
+row in shard order and file order, as the raw pass did, so the totals are equal to the
+last bit, and it serves the credits view and the dollar view beside it from the same
+rows. The dollar mode that also counts turns no unit billed is added to only until a row
+of the window bills credits, because only a window with no credits reads it. The open
+day's shard, and any shard not named for a day, is parsed on every open, chunk by chunk,
+and never kept. The file is derived and never the source of a number: it is used only
+while its header parses and carries `SCHEMA_VERSION` and this build's `build_id`
+(release, `HIGH_CONTEXT_TOKENS`, a digest of what the channel, category, purpose and model
+classifiers answer for fixed probe keys and of the code that reduces a row, the process
+zone), the shard still has the size and modification time it recorded, and the body has
+the length and CRC-32 it recorded. Anything else is rebuilt from that one shard, never by
+a scan wider than the window. A frame that fails after those checks (`CacheFault`: it does
+not decode within `MAX_FRAME_BYTES`, or its table does not validate) drops the file and
+repeats the pass, that day now from its shard; a failed write leaves the answer as before.
+A nested dollar view handed the credits view's sums is neither looked up in nor kept in the
+answer memo. A window of `days` reads the shards of `2 * days`, so the first open after an
+upgrade, or of a wider range, builds the missing days once. Delete the directory at any
+time. Bump `SCHEMA_VERSION` when a change alters a file's layout or what a row adds; an
+edit to a classifier rule the probe keys do not reach needs the directory deleted. Tests:
+`test/metrics/test_cost_day_partials.py` holds the answer equal to
+`test/metrics/cost_breakdown_reference.py` (a frozen copy of the raw pass) over varied
+stores, cold and warm, in small chunks, and through the startup route.
 
 | sub-block | derivation |
 |-----------|-----------|
@@ -2781,7 +2830,7 @@ There are now **five independent** telemetry paths. Keep them straight:
 | Path | Purpose | Data | Egress | Switch |
 |------|---------|------|--------|--------|
 | OTEL metrics (`metrics/`) | Ops observability and product usage | DELTA histograms / counters / gauges | Local JSONL always; the `PRODUCT_METRICS` subset to the built-in `kiro-telemetry` destination (not in an LTS build or on CI); an operator's own OTLP collector only after an explicit opt-in | `telemetry.enabled` (**on**) |
-| Token row store (`usage/tokens/`) | Cost + context analytics | One row per model-spending turn | **Never** | always on |
+| Token row store (`usage/tokens/`; derived per-day tables in `usage/tokens-derived/`) | Cost + context analytics | One row per model-spending turn | **Never** | always on |
 | Injection receipts (`usage/injections/`) | Lesson precision scoring | One line per admitted turn that rendered a lesson tier: memory keys and counts, no text | **Never** | always on; skipped for incognito and temporary sessions |
 | **Beacon (`beacon.py`)** | **Product analytics** | One anonymous ping per install per day | **Yes — to the Kiro Crew endpoint** | `telemetry.beacon_enabled` (**on**) |
 | **Install receipt (`apps/install_receipt.py`)** | **Official app adoption** | One anonymous receipt after a successful official-catalog install/update | **Yes — to the same endpoint** | `telemetry.beacon_enabled` (**on**) |

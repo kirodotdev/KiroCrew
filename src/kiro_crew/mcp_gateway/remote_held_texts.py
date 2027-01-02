@@ -7,9 +7,9 @@ inside the sandbox (``channel-host/``), so the row's send keeps the wake's text 
 and tells :meth:`EventHeldTexts.let_go` once the inbox let go of the row.
 
 What is kept: the reference (the inbox event's own id, a pure function of the row and the
-``eventId``), the row and the address it is for, the text, and when it was kept; and for
-each remote row, for good, that it is remote and the url and sign-in it was admitted
-with. No log line names the text.
+``eventId``), the row and the address it is for, for a Bot's row its ``bot_id``, the text,
+and when it was kept; and for each remote row, for good, that it is remote and the url and
+sign-in it was admitted with. No log line names the text.
 
 A text goes only when the inbox let go of its row. shortcut: a ``let_go`` missed (a crash
 between the inbox's ack and the delete) keeps that text, and it counts toward its row's
@@ -42,7 +42,8 @@ HELD_FLAG = "heldRemote"
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS held (
   ref TEXT PRIMARY KEY, row_id TEXT NOT NULL, address TEXT NOT NULL,
-  text TEXT NOT NULL, kept REAL NOT NULL, settled INTEGER NOT NULL DEFAULT 0);
+  text TEXT NOT NULL, kept REAL NOT NULL, settled INTEGER NOT NULL DEFAULT 0,
+  owner TEXT NOT NULL DEFAULT '');
 CREATE INDEX IF NOT EXISTS held_row ON held(row_id);
 CREATE TABLE IF NOT EXISTS remote_row (
   row_id TEXT PRIMARY KEY, url TEXT NOT NULL, sign_in TEXT NOT NULL, made REAL NOT NULL,
@@ -86,6 +87,10 @@ class EventHeldTexts:
                 db = self._db()
                 try:
                     db.executescript(_SCHEMA)
+                    columns = {str(c["name"]) for c in db.execute("PRAGMA table_info(held)")}
+                    if "owner" not in columns:
+                        # A file an earlier build made: its texts have no owner.
+                        db.execute("ALTER TABLE held ADD COLUMN owner TEXT NOT NULL DEFAULT ''")
                 finally:
                     db.close()
                 self._ready = True
@@ -97,12 +102,14 @@ class EventHeldTexts:
 
     # -- the sender's side --------------------------------------------------------
 
-    def put(self, ref: str, row_id: str, address: str, text: str) -> None:
-        """Keep *text* under *ref* for *address*; the same *ref* again keeps the first, and
-        one whose wake settled while its entry was still owed keeps nothing."""
+    def put(self, ref: str, row_id: str, address: str, text: str, owner: str = "") -> None:
+        """Keep *text* under *ref* for *address*, and for a Bot's row its *owner* (the
+        row's ``bot_id``); the same *ref* again keeps the first, and one whose wake settled
+        while its entry was still owed keeps nothing."""
         self._run(
-            "INSERT OR IGNORE INTO held(ref, row_id, address, text, kept) VALUES(?,?,?,?,?)",
-            (ref, row_id, address, text, self._clock()),
+            "INSERT OR IGNORE INTO held(ref, row_id, address, text, kept, owner) "
+            "VALUES(?,?,?,?,?,?)",
+            (ref, row_id, address, text, self._clock(), owner),
             write=True,
         )
 
@@ -161,9 +168,13 @@ class EventHeldTexts:
             # raised, so its row waits instead of being read as gone.
             raise FileNotFoundError(str(self._path))
         found = self._run(
-            "SELECT text FROM held WHERE ref=? AND address=? AND settled=0", (ref, address)
+            "SELECT text, owner FROM held WHERE ref=? AND address=? AND settled=0", (ref, address)
         )
-        return str(found[0]["text"]) if found else None
+        if not found:
+            return None
+        if not _owner_is_now(address, str(found[0]["owner"])):
+            return None  # another Bot's text: never handed to the Bot at that address now
+        return str(found[0]["text"])
 
     def let_go(self, ref: str, address: str) -> None:
         """The text goes. While its outbox entry is still there (the inbox stored the
@@ -183,6 +194,23 @@ class EventHeldTexts:
         logger.warning("events: the text of %s was gone when its chat took it", ref)
         if self._on_lost is not None:
             self._on_lost(ref)
+
+
+def _owner_is_now(address: str, owner: str) -> bool:
+    """Whether a text kept for *owner* may go to the inbox *address*: a chat's always; a
+    Bot's only while *owner* (kept here at the send, never read from the inbox event) is
+    the ``bot_id`` of the Bot at that address now. Raises when that cannot be told, so the
+    row waits. Blocking."""
+    from kiro_crew.channel_host.bot_id import current_owner
+    from kiro_crew.channel_host.bot_inbox import slug_in
+
+    slug = slug_in(address)
+    if slug is None:
+        return True
+    now = current_owner(slug)
+    if now is None:
+        raise RuntimeError("the bot_id at this address cannot be read now")
+    return bool(owner) and owner == now
 
 
 def existing_store() -> Optional[EventHeldTexts]:
@@ -255,6 +283,7 @@ def holding_sender(
     here, before anything is sent, so the entry stays owed in the row and is sent again
     later, never plain. *rows* is the source's ``LocalEvents``."""
     from kiro_crew.channel_host import held_text
+    from kiro_crew.events import bot_rows
 
     async def held_send(address: str, event: dict[str, Any]) -> Any:
         found = event.get("data")
@@ -285,7 +314,8 @@ def holding_sender(
         # The same id, a pure function of the row and the eventId: committed before the
         # reference is sent, so a send that fails sends the same ref again.
         ref = str(sent["id"])
-        await asyncio.to_thread(texts.put, ref, row_id, address, str(data.get("text") or ""))
+        owner = bot_rows.owner_of(row)
+        await asyncio.to_thread(texts.put, ref, row_id, address, str(data.get("text") or ""), owner)
         sent["data"][held_text.HELD_KEY] = held_text.reference(KIND, ref)
         return await send(address, sent)
 

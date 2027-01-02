@@ -42,7 +42,7 @@ async def test_shutdown_during_a_ledger_extension_lands_it_whole_or_drops_it(
     Cut while the ``update`` waits on the lock, the write drains and lands; cut while
     the tick reads the ledger, no write starts. Store and memory agree either way.
     """
-    from kiro_crew.autonudge_service import firing
+    from kiro_crew.autonudge_service import tick_bounds
 
     class _ObservedLock(asyncio.Lock):
         def __init__(self) -> None:
@@ -76,8 +76,8 @@ async def test_shutdown_during_a_ledger_extension_lands_it_whole_or_drops_it(
     if pending_setup:
         await asyncio.wait_for(asyncio.gather(*pending_setup), timeout=_LOST_RUN_SECS)
     lock.contended.clear()
-    monkeypatch.setattr(firing, "_ledger_has_open_items", _ledger_has_open_items)
-    monkeypatch.setattr(firing, "_ledger_backstop_secs", lambda: 7 * 24 * 3600)
+    monkeypatch.setattr(tick_bounds, "_ledger_has_open_items", _ledger_has_open_items)
+    monkeypatch.setattr(tick_bounds, "_ledger_backstop_secs", lambda: 7 * 24 * 3600)
     monkeypatch.setattr(AutoNudgeService, "_observes_work_ledger", lambda self, lp: True)
     real_timer = svc._timer
     armed_after_closure: list[str] = []

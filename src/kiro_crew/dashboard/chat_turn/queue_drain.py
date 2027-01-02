@@ -46,6 +46,7 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     AUTOMATION_STEER_META,
     CARRIED_USER_SEGMENT_META_KEY,
     GATEWAY_PROMPT_INJECT_KINDS,
+    KAS_MARKER_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
     REQUEUED_STEER_ROW_MID_META,
     RESOURCE_WAKE_KIND,
@@ -702,7 +703,7 @@ async def _start_next_queued_turn(
         return False
 
     # A card whose parked Shared Crew work a person stopped never runs. This and
-    # the read after it are the only awaits in the drain that suspend, so they come
+    # the reads after it are the only awaits in the drain that suspend, so they come
     # before the sweep below: every decision from there to the dequeue reads the
     # slot as it is at the pop.
     from kiro_crew.dashboard import decision_cards_busy, decision_cards_kept, webhook_queue
@@ -717,14 +718,21 @@ async def _start_next_queued_turn(
             if work_ids and await service._cancelled_parked(work_ids) is not None:
                 decision_cards_busy.drop_unread(state, slot, item)
 
+    # An app's chat whose grant ran out or stopped, or whose grant record cannot be read,
+    # holds what waits and takes nothing (``crew_api_app_chats.settle_if_stopped``).
+    from kiro_crew.dashboard.crew_api_app_chats import settle_if_stopped
+
     # What the store says of the webhook connections the queue names, for the two
     # sweeps below. Read last, so access cut during the probes above is seen. A turn
     # another drain started while the file was read runs first: this queue drains at
     # its end.
     task_before = slot.task
+    settled = await settle_if_stopped(state, slot)
+    if settled not in ("", "active"):
+        return False
     paged = await decision_cards_busy.put_pages_back(state, slot)
     connections = await webhook_queue.read_connections(slot)
-    if (connections or paged) and (slot.task is not task_before or slot.is_closing):
+    if (connections or paged or settled) and (slot.task is not task_before or slot.is_closing):
         return False
 
     # Queued app text cannot be re-admitted on an ordinary reopened slot.
@@ -1271,7 +1279,7 @@ async def _start_next_queued_turn(
         # alone (no `chat_message` echo follows for a user row), so the lists
         # AND the quote ride it: without the quote the rebuilt row shows the
         # blockquote as text until a reload.
-        _pop_meta = {
+        _pop_meta: dict[str, Any] = {
             **attachment_meta(item.get("meta")),
             **quote_meta(item.get("meta"), user_origin=queue_entry_is_user_origin(item)),
             **banner_meta(item.get("meta")),
@@ -1306,6 +1314,9 @@ async def _start_next_queued_turn(
             )
             if _pop_relay_record is not None:
                 _pop_meta["relay"] = _pop_relay_record
+        # The rebuilt row is a workflow notice on an open tab too, as the stored one is.
+        if (item.get("meta") or {}).get(KAS_MARKER_META_KEY) is True:
+            _pop_meta[KAS_MARKER_META_KEY] = True
         if superseded_steer_row is not None:
             # The rebuilt row must carry these before the drain hides the old row.
             _carry_superseded_steer_meta(superseded_steer_row, _pop_meta)
@@ -1912,10 +1923,12 @@ async def _start_next_queued_turn(
         trace_workflows.delivering(trace_workflows.run_of(consumed)),
         trace_steps.drained(consumed),
     ):
+        from kiro_crew.dashboard.crew_api_app_chats import capped_turn
+
         task = spawn_guarded_turn(
             state,
             slot,
-            _run_chat(state, slot, next_msg, **_run_kwargs),
+            capped_turn(state, slot, consumed, _run_chat(state, slot, next_msg, **_run_kwargs)),
         )
     # A retry the ending turn queued for itself (``_is_own_recovery``) is that
     # turn again under a new generation: it keeps the turn's first generation.

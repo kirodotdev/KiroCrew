@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -11,6 +11,9 @@ import { createTranscriptRenderers } from '../pages/chat/transcriptRenderers'
 import en from '../i18n/locales/en.json'
 import '../i18n/all'
 import { i18next } from '../i18n'
+
+// The app loads the error card on first use (lazyErrorCard.tsx); these specs read the loaded card.
+vi.mock('../pages/chat/lazyErrorCard', async () => ({ ErrorCard: (await import('../pages/chat/ErrorCard')).ErrorCard }))
 
 /**
  * Frontend half of the gateway status-row notice contract, starting with the

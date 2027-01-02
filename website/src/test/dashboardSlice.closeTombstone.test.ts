@@ -423,7 +423,7 @@ describe('dashboardSlice close tombstone', () => {
       const recreated = { ...B, title: 'resumed', messages: 9 }
       s = reducer(s, sseSlots([A, C, recreated]))
       const onScreen = s.slots.find(x => x.key === 'chat-b')
-      s = reducer(s, httpReply([A, { ...B, title: 'pre-pop' }, C], 'stalled'))
+      s = reducer(s, httpReply([A, { ...B, title: 'pre-pop', owner_drafting: true }, C], 'stalled'))
       expect(keys(s)).toEqual(['chat-a', 'chat-b', 'chat-c'])
       expect(s.slots.find(x => x.key === 'chat-b')).toBe(onScreen)
       expect(s.staleSlotFetches).toEqual({})

@@ -271,6 +271,7 @@ async def _context_cap_trim(
     hold: Callable[[], bool] | None = None,
 ) -> str:
     from kiro_crew.agent_sdk.backends import ACP_BACKENDS_HARNESS_MANAGED_COMPACTION
+    from kiro_crew.dashboard.background_tasks import jobs_keep_session
     from kiro_crew.dashboard.handlers.usage import read_effective_agent
     from kiro_crew.dashboard.session_directive_apply import _slot_has_pending_interaction
 
@@ -334,7 +335,7 @@ async def _context_cap_trim(
             # The teardown releases the runtime the children run on.
             _withdraw_context_cap_seed(state, session_key, owed, check)
             return "subagents_attached"
-        if _jobs_held(slot, provider):
+        if jobs_keep_session(provider):
             # A running job ends with its session, and a queued job wake is read by
             # nobody.
             _withdraw_context_cap_seed(state, session_key, owed, check)
@@ -401,7 +402,7 @@ def _idle_cap_held(state: DashboardState, slot: _ChatSlot, session_key: str) -> 
     launch, and a background compaction summary written or ready for the chat. Each is
     a turn on its way, or a session the trim must not end; the turn start checks again.
     """
-    from kiro_crew.dashboard.background_tasks import jobs_held
+    from kiro_crew.dashboard.background_tasks import jobs_keep_session
     from kiro_crew.dashboard.slot_retention import kas_run_held
 
     if state.get_slot(slot.key) is not slot or slot.running or slot.durable_source():
@@ -411,7 +412,7 @@ def _idle_cap_held(state: DashboardState, slot: _ChatSlot, session_key: str) -> 
     if session_key in _BG_COMPACT_SUMMARIES or session_key in _BG_COMPACT_LAUNCHES:
         return True
     provider = state.sessions.get_provider(session_key)
-    return provider is None or jobs_held(provider) or kas_run_held(state, slot)
+    return provider is None or jobs_keep_session(provider) or kas_run_held(state, slot)
 
 
 def _idle_cap_session_shared(state: DashboardState, slot: _ChatSlot, session_key: str) -> bool:
@@ -485,15 +486,6 @@ async def _idle_context_cap(state: DashboardState, slot: _ChatSlot, session_key:
     except Exception:
         logger.warning("Context cap: slot %s: idle check failed", slot.key, exc_info=True)
         return "error"
-
-
-def _jobs_held(slot: Any, provider: Any) -> bool:
-    """Whether a Bot *slot*'s live session runs a background job or holds or awaits its
-    wake (``background_tasks.jobs_held``). Only a Bot's: every other chat keeps main's cap.
-    """
-    from kiro_crew.dashboard.background_tasks import is_bot_slot, jobs_held
-
-    return is_bot_slot(slot) and jobs_held(provider)
 
 
 def _context_cap_rule(
@@ -607,6 +599,8 @@ async def _context_cap_discard(
     that start would then register the old conversation again. *hold*, when given,
     refuses there too while it answers True.
     """
+    from kiro_crew.dashboard.background_tasks import jobs_keep_session
+
     try:
         discarded = await state.sessions.discard_conversation(
             session_key,
@@ -614,7 +608,7 @@ async def _context_cap_discard(
             skip_if_busy=True,
             # Read again under the lock: a wake can queue while the discard waits.
             refuse_if=lambda: state.sessions.restoring_start_in_flight(session_key)
-            or _jobs_held(slot, state.sessions.get_provider(session_key))
+            or jobs_keep_session(state.sessions.get_provider(session_key))
             or (hold is not None and hold()),
         )
     except Exception:

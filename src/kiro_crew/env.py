@@ -36,6 +36,7 @@ from kiro_crew.env_spec import (  # noqa: F401  (re-exported from env)
     emit_env,
     expand_spec_args,
     sanitize_spec_env,
+    spec_launch_command,
     spec_path_key,
     windows_twin_fills,
 )
@@ -809,9 +810,9 @@ def rescan_node_all_bin_dirs() -> None:
         found = tuple(d for d in _node_all_bin_dirs.__wrapped__(*roots) if os.pathsep not in d)
         _RESCANNED_NODE_DIRS = () if set(found) <= set(known) else found
         # Deliberate: no release is checked for what is found here. The install check treats
-        # these folders like any on the PATH, where an old Pi also reads as installed, and
-        # the start of a chat refuses it and names the release it needs. "Check again" waits
-        # for this look as for the scan above, which reads the same home with no limit.
+        # these folders like any on the PATH, where an old Pi reads as missing and names the
+        # release it needs, as the start of a chat does. "Check again" waits for this look as
+        # for the scan above, which reads the same home with no limit.
         look_for_node_trees(home)
 
 

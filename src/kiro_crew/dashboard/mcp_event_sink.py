@@ -24,7 +24,9 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
+from kiro_crew.channel_host.bot_id import caller_owner
 from kiro_crew.dashboard.resource_event_sink import ChatInbox, store_path
+from kiro_crew.events import bot_rows
 from kiro_crew.events.api import TYPE_MATCH, Refused
 from kiro_crew.events.local import LocalEvents
 from kiro_crew.events.mcp_source import McpSource
@@ -48,14 +50,17 @@ def signed_event(
 ) -> dict[str, Any]:
     """One MCP event wake, signed as never following the chat's mode. Blocking.
 
-    For a Bot's address it raises ``Fault("unavailable")`` while this process cannot read
-    the signing key: a Bot runs only signed events, so an unsigned one would be dropped
-    after any later start. Raised, it stays owed in the row's outbox and is sent again."""
+    For a Bot's address, and for a pull request watch's wake (its payload names its row),
+    it raises ``Fault("unavailable")`` while this process cannot read the signing key: a
+    Bot runs only signed events, and a chat knows a watch's wake, to drop a stopped
+    watch's and tell the row its turn, only by its signature. Raised, it stays owed in the
+    row's outbox and is sent again."""
     from kiro_crew.channel_host import bot_inbox, wake_rights
-    from kiro_crew.portable_events.api import Fault
+    from kiro_crew.events.api import KeyUnreadable
 
-    if bot_inbox.slug_in(row["to"]) is not None and not wake_rights.key_readable():
-        raise Fault("unavailable")
+    held = bot_inbox.slug_in(row["to"]) is not None or payload.get("watch") == row["id"]
+    if held and not wake_rights.key_readable():
+        raise KeyUnreadable()
 
     source = row["source"]
     return wake_rights.signed_event(
@@ -72,6 +77,8 @@ def signed_event(
             "source": f"mcp:{source['server']}",
             "subject": f"sub:{row['id']}",
             "payload": payload,
+            # The bot_id it is for (``bot_rows``): another Bot at the address drops it.
+            **({"owner": source["owner"]} if source.get("owner") else {}),
         },
     )
 
@@ -315,6 +322,7 @@ async def start_mcp_events(
         )
         return None
     from kiro_crew.channel_host import chat_gone
+    from kiro_crew.channel_host.bot_id import owner_at
     from kiro_crew.channel_host.bot_inbox import BotInbox
 
     bots = BotInbox(orch, lambda: getattr(orch, "_wakes", None))
@@ -340,6 +348,7 @@ async def start_mcp_events(
         compose_wake=mcp_watch_turns.wake_body,
         turn_running=mcp_watch_turns.holds,
         on_watch_ended=mcp_watch_turns.watch_ended,
+        owner_now=owner_at,
     )
     holders: Any = EventHolders(
         socket_path,
@@ -450,10 +459,12 @@ async def answer(
     body: dict[str, Any],
     *,
     binding: tuple[str, str],
+    owner_turn: bot_rows.OwnerTurn = bot_rows.never_owners_turn,
 ) -> str:
     """The text one MCP events call answers the agent with. *binding* is the (agent, app)
     of the tab the handler validated, so another tab of the session never lends it its
-    rights."""
+    rights. *owner_turn* says, when asked, whether the calling turn is still its owner's
+    own (``dashboard.owner_turn``): a Bot's rows change only then (``bot_rows.may_change``)."""
     found: Optional[McpEvents] = getattr(state, "_mcp_events", None)
     if found is None:
         from kiro_crew.scheduling.default_store import events_not_running
@@ -504,7 +515,9 @@ async def answer(
             none = f"No MCP event wakes {_whom(body)}."
             if to is None:
                 return refused or none
-            page = await found.source.rows(session_key, to, _text_arg(body, "after", 64))
+            page = await found.source.rows(
+                session_key, to, _text_arg(body, "after", 64), owner=await caller_owner(to)
+            )
             return _answer(page, outside=True) if page["rows"] else none
         if op == "cancel":
             # The chat's own rows first, then, from a Bot's own thread, its Bot's.
@@ -514,7 +527,9 @@ async def answer(
             if await found.source.cancel(session_key, chat.inbox, row_id):
                 return "Cancelled. Nothing more from it wakes this chat."
             bot = await _bot_of(state, chat)
-            if bot is not None and await found.source.cancel(session_key, bot, row_id):
+            if bot is not None and await found.source.cancel(
+                session_key, bot, row_id, owner=await caller_owner(bot), owner_turn=owner_turn
+            ):
                 return (
                     "Cancelled. Nothing new from it wakes this Bot; an event it sent already "
                     "may still come once."
@@ -522,7 +537,10 @@ async def answer(
             return "No such subscription wakes this chat."
         if _text_arg(body, "server", 128) in hidden:
             return OWNED_REFUSAL.format(server=body.get("server"))
-        return await _subscribe(found, session_key, chat, body, binding, state)
+        if "id" in body or "revision" in body:
+            # Either one makes it an edit, which needs both: never a plain subscribe.
+            return await _update(found, session_key, chat, body, state, binding, owner_turn)
+        return await _subscribe(found, session_key, chat, body, binding, state, owner_turn)
     except Refused as refused:
         # A reason may quote the server, so it is outside data too.
         return f"Refused ({refused.code}). {_OUTSIDE}\n" + json.dumps(
@@ -568,6 +586,7 @@ async def _subscribe(
     body: dict[str, Any],
     binding: tuple[str, str],
     state: Any = None,
+    owner_turn: bot_rows.OwnerTurn = bot_rows.never_owners_turn,
 ) -> str:
     from kiro_crew.scheduling.chat_wakes import TEXT_MAX
 
@@ -592,15 +611,19 @@ async def _subscribe(
     to, refused = await _target(state, chat, body)
     if to is None:
         return refused
-    if to != chat.inbox and _remote_of(found) is not None:
-        if server in await _remote_of(found).names(session_key):
-            return (
-                f"Refused (bot_not_supported): {server!r} is a remote MCP server, and a Bot "
-                "cannot subscribe to a remote server's events yet; subscribe this chat."
-            )
     try:
         held = await found.source.subscribe(
-            session_key, to, server, event, arguments, text, binding=binding
+            session_key,
+            to,
+            server,
+            event,
+            arguments,
+            text,
+            binding=binding,
+            owner=await caller_owner(
+                to, subscribing=True, owns_rows=lambda: found.source.owns_rows(to)
+            ),
+            owner_turn=owner_turn,
         )
     except Refused as refused:
         if refused.code != "server_not_attached" or to == (chat.inbox if chat else None):
@@ -638,6 +661,56 @@ async def _subscribe(
                 "wakes it as well; resource_unsubscribe that one if one wake is enough."
             )
     return text
+
+
+async def _update(
+    found: McpEvents,
+    session_key: str,
+    chat: "Conversation | None",
+    body: dict[str, Any],
+    state: Any,
+    binding: tuple[str, str],
+    owner_turn: bot_rows.OwnerTurn,
+) -> str:
+    """subscribe with ``id`` and ``revision``: that row's text replaced, compare-and-swap.
+    The server, event and any arguments given name the row as it is; only its text moves."""
+    from kiro_crew.scheduling.chat_wakes import TEXT_MAX
+
+    row_id = _text_arg(body, "id", 64)
+    revision = _text_arg(body, "revision", 64)
+    text = body.get("text")
+    arguments = body.get("arguments")
+    if row_id is None or revision is None:
+        return "Refused (bad_arguments): id and revision must both be as list gave them."
+    if arguments is not None and not isinstance(arguments, dict):
+        return "Refused (bad_arguments): arguments must be an object."
+    if not isinstance(text, str) or not text.strip() or len(text) > TEXT_MAX:
+        return (
+            f"Refused (bad_arguments): text must say what to do, in at most {TEXT_MAX} characters."
+        )
+    if chat is None:
+        return "No such subscription wakes this chat."
+    to, refused = await _target(state, chat, body)
+    if to is None:
+        return refused
+    done = await found.source.update(
+        session_key,
+        to,
+        row_id,
+        revision,
+        text,
+        named=(_text_arg(body, "server", 128), _text_arg(body, "event", 128)),
+        arguments=arguments,
+        binding=binding,
+        owner=await caller_owner(to),
+        owner_turn=owner_turn,
+    )
+    if done is None:
+        return f"No such subscription wakes {_whom(body)}."
+    return (
+        f"Updated. Events from now on carry the new text; a wake already sent keeps the old "
+        f"one. id: {done['id']}, revision: {done['revision']}"
+    )
 
 
 def _resource_key_held(session_key: str, server: str, event: str, arguments: dict[str, Any]) -> str:

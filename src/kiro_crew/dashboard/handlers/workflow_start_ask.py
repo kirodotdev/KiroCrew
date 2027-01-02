@@ -368,6 +368,9 @@ async def model_start_refusal(
 
     fingerprint = _fingerprint(request, body)
     manager = getattr(state, "subagents", None)
+    from kiro_crew.dashboard import answering_mode
+
+    await answering_mode.refresh_job(arrival.launch.lender or "", state)
     rung = _rung(manager, session_key, arrival) if manager is not None else ""
     if rung:
         await _audit(session_key, tool, "auto_approved_workflow_start", rung)

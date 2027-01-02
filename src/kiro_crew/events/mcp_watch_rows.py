@@ -16,7 +16,13 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.events import pr_watch_gated
-from kiro_crew.events.api import HEALTH_GONE, HEALTH_OK, HEALTH_PAUSED, SOURCE_WATCH
+from kiro_crew.events.api import (
+    HEALTH_GONE,
+    HEALTH_OK,
+    HEALTH_PAUSED,
+    HEALTH_RETRYING,
+    SOURCE_WATCH,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.events.local import LocalEvents
@@ -29,6 +35,8 @@ logger = logging.getLogger("kiro_crew.events.mcp_source")
 #: next number, and a row applies them in that order. A counter, not a clock: two facts can
 #: share a timestamp, and the wall clock can step.
 _SEQ = itertools.count(1)
+#: A watch row's reason while its wake waits for a signing key this process cannot read.
+KEY_WAIT = "its wake waits: the signing key cannot be read; it is sent after a restart"
 #: The causes ``recovery.cycle_failure_kind`` gives a wake turn, as the loop reads the same
 #: turn: one that died after it started counts one failed turn (``notify_cycle_failed``),
 #: and a structural rejection stops the watch at once, with the loop's own stop reason
@@ -202,6 +210,7 @@ class WatchRows:
                     _count_ticks(step.state, [OUTCOME_FAILED])
                 raise
             self._note_flight(row, step.state)
+            await self._watch_changed(row["id"])
             if entries:
                 self._send_soon(row["id"])
             if written:
@@ -252,6 +261,55 @@ class WatchRows:
             if _src().source_kind(row) == SOURCE_WATCH:
                 self._note_flight(row, row["state"], live=not _src()._terminal(row))
         self.__dict__["_flights_seeded"] = True
+
+    def _wake_taken(self, row: dict[str, Any], body: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """The state that owes the watch wake *body*, which the inbox just took, its turn
+        by a deadline from now, however long it was held (``pr_watch_gated.wake_taken``),
+        to store with the entry's removal; None for any other send."""
+        if "wake" not in body:
+            return None
+        occurrence = str(body["wake"]["occurrence"])
+        return pr_watch_gated.wake_taken(row["state"], occurrence, now=self._now())
+
+    async def _unsent_wake(
+        self, row: dict[str, Any], body: dict[str, Any]
+    ) -> tuple[dict[str, Any], str]:
+        """Before the sender sends *body*: a gated row's wake no turn took, whose runtime
+        budget ran out while it waited (a signing key unreadable until a restart), is not
+        sent. The watch stops as its next page would stop it (``runtime_spent``), under
+        the sender's row lock. The row as it is now, and why the wake was dropped ("" to
+        send it)."""
+        flight = row["state"].get(pr_watch_gated.FLIGHT)
+        if "wake" not in body or _src()._terminal(row) or not isinstance(flight, dict):
+            return row, ""
+        if flight.get("chat"):
+            return row, ""
+        spent = pr_watch_gated.runtime_spent(row["state"])
+        if spent is None:
+            return row, ""
+        await self._apply_watch(row, spent)
+        ended = {**row, "health": HEALTH_GONE, "state": {**spent.state, "ended": HEALTH_GONE}}
+        return ended, "a wake was dropped: the watch's runtime budget ran out"
+
+    async def _key_wait(self, row: dict[str, Any], body: dict[str, Any]) -> str:
+        """The signer will not build *body* unsigned (``KeyUnreadable``). An ended row's
+        wake can never run, so it is dropped: why, and the outbox goes on to its stop
+        notice. Anything else stays owed (raises ``KeyUnreadable`` again), said once in the
+        log; a live watch row reads ``retrying`` with :data:`KEY_WAIT`, set again when a
+        holder's trouble replaced it, so its owner sees why nothing comes."""
+        from kiro_crew.events.api import KeyUnreadable
+
+        waits: set[str] = self.__dict__.setdefault("_key_waits", set())
+        if row["id"] not in waits:
+            waits.add(row["id"])
+            logger.warning("events: %s waits: the signing key cannot be read", row["id"])
+        if "wake" not in body:
+            raise KeyUnreadable()  # A Bot's event: it stays owed, as it always has.
+        if _src()._terminal(row):
+            return "a wake was dropped: its watch ended before it could be signed"
+        if row["health"] in (HEALTH_OK, HEALTH_RETRYING) and row["reason"] != KEY_WAIT:
+            await asyncio.to_thread(self._events.set_health, row["id"], HEALTH_RETRYING, KEY_WAIT)
+        raise KeyUnreadable()
 
     def _note_flight(
         self, row: dict[str, Any], state: dict[str, Any], *, live: bool = True
@@ -478,12 +536,31 @@ class WatchRows:
         self._flights.pop(row["id"], None)
         self.__dict__.get("_gated_ids", set()).discard(row["id"])
         self._cleared.pop(row["id"], None)
+        await self._watch_changed(row["id"])
         if self._on_watch_ended is None or not pr_watch_gated.is_gated(row.get("state") or {}):
             return
         try:
             await self._on_watch_ended(row)
         except Exception:  # noqa: BLE001 - the end is stored; only the note may stay
             logger.warning("events: the end of %s was not told", row["id"], exc_info=True)
+
+    def watch_view(self, told: Optional[Callable[[str, Optional[dict[str, Any]]], None]]) -> None:
+        """Tell *told* ``(row id, row or None)`` each watch row as this source stored or
+        deleted it (the auto-nudge service's view of them, ``event_bridge``); None stops."""
+        self.__dict__["_view_told"] = told
+
+    async def _watch_changed(self, row_id: str) -> None:
+        """Tell the view of watch rows (:meth:`watch_view`) that *row_id* was stored or
+        deleted, as it is on disk now: the view never runs ahead of the store. A failure
+        is logged: the write is stored, and the next one tells it again."""
+        told = self.__dict__.get("_view_told")
+        if told is None:
+            return
+        try:
+            row = await asyncio.to_thread(self._events.get, row_id)
+            told(row_id, row)
+        except Exception:  # noqa: BLE001 - only the popover's view is late
+            logger.warning("events: the view of watch %s was not told", row_id, exc_info=True)
 
     def _turn_running_of(self, row_id: str) -> Optional[Callable[[str], bool]]:
         """Whether the turn that took one of *row_id*'s wakes still runs here, or None
@@ -645,6 +722,8 @@ class WatchRows:
             written = await asyncio.to_thread(
                 functools.partial(self._events.take, row_id, state=state)
             )
+            if written:
+                await self._watch_changed(row_id)  # The popover's view reads the labels too.
         loop = pr_watch_gated._loop_of(state)
         if written and changed and loop is not None:
             gated_tick.append_judge_labels(

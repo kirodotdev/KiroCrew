@@ -1459,7 +1459,13 @@ custom-rules:
         the same holds on a Bot connected to WeCom through a channel server,
         for a one-to-one message its server received from WeCom in its
         current run, from a sender whose id is written in `allow_senders`
-        ("*" admits nobody there). Still findings
+        ("*" admits nobody there). By
+        docs/decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md,
+        it holds too for a live message in a WeCom group the Bot lists in
+        `allow_conversations`, from a sender whose id is written in
+        `allow_senders` or, under "*", from anyone in that group; never for
+        a group the Bot does not list, nor for a message that carries
+        `compat_info` (WeCom's AI assistant, a WeCom channel). Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
@@ -2770,6 +2776,13 @@ custom-rules:
         does not give its fake every field the condition reads.
       - FLAG a new or edited test of such a path that reads the platform value
         from the host, so that each host checks only one branch.
+      - FLAG a new or edited test that sets one platform flag (`IS_WINDOWS` to
+        True) and leaves another that the path reads (`IS_MACOS`) to the host,
+        above all when it also replaces `subprocess.Popen` or `subprocess.run`
+        for the whole process. On a Mac the real macOS branch runs and its
+        spawn lands in the fake (`launchctl getenv` after #63587, four
+        `test_pod_self_contained.py` tests). Set every flag, and replace the
+        name in the module under test only.
 
       Allowed (do NOT flag): a test parametrized or looped over the platform
       values; a test that needs the real host and is skipped elsewhere with a

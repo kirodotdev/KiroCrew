@@ -212,6 +212,14 @@ def test_a_prompt_with_a_picture_and_a_request_with_no_kiro_meta_are_left_alone(
     assert other == {"prompt": [text]}
 
 
+def test_a_sub_agents_prompt_keeps_the_sentence_that_stands_for_it():
+    text = {"type": "text", "text": _LONG_CONTEXT + "rm -rf old"}
+    kiro = {"displayText": afm.SUBAGENT_DISPLAY_TEXT}
+    params: dict[str, Any] = {"prompt": [text], "_meta": {"kiro": dict(kiro)}}
+    afm.show_own_words(_Handle("on"), params, "rm -rf old")
+    assert params["_meta"] == {"kiro": kiro}
+
+
 @pytest.mark.parametrize("letter", ["a", "\n", '"', "\U0001f600"])
 def test_words_the_check_would_cut_are_not_sent(letter):
     """The part it would not read may take the request back. JSON escapes count."""
@@ -748,6 +756,26 @@ def test_the_picker_keeps_the_pick_while_a_turn_the_owner_did_not_send_runs(
         assert _permitted.picker_shows(state, "dashboard:1") is True
 
 
+@pytest.mark.parametrize("card", [False, True])
+def test_an_engine_a_turn_the_owner_did_not_send_starts_can_hold_the_mode(
+    _permitted, monkeypatch, card
+):
+    """The engine reads the switch once, so it follows the pick. That turn still asks."""
+    import contextlib
+
+    from kiro_crew.dashboard import card_send
+
+    monkeypatch.setattr(afm, "engine_supported", lambda: True)
+    wake = _slot("dashboard:1", running=True, owner_sent=card)
+    _permitted.install(_state([wake], keys={"dashboard:1"}))
+    with card_send.card_turn("dashboard:1") if card else contextlib.nullcontext():
+        assert afm.may_stay_on("dashboard:1") is False
+        assert afm.session_env("dashboard:1", None) == {afm.CLASSIFIER_MODE_ENV: "enforce"}
+    # The owner's next turn on that engine has the mode.
+    wake._turn_owner_sent = True
+    assert afm.may_stay_on("dashboard:1") is True
+
+
 @pytest.mark.parametrize(
     "slot, state",
     [
@@ -761,6 +789,9 @@ def test_the_picker_shows_no_pick_that_does_not_stand(_permitted, monkeypatch, s
     monkeypatch.setattr(afm, "engine_supported", lambda: True)
     held = _state([_slot("dashboard:1", **slot)], **{"keys": {"dashboard:1"}, **state})
     assert _permitted.picker_shows(held, "dashboard:1") is False
+    # Nor does an engine start with the switch on for one.
+    _permitted.install(held)
+    assert afm.session_env("dashboard:1", None) is None
 
 
 def test_the_picker_shows_no_pick_on_an_engine_without_support(_permitted, monkeypatch):
@@ -1230,8 +1261,11 @@ def _afm_turn(
     by: str = "classifier",
     flagged: str = "",
     allow: tuple[str, ...] = (),
+    fields: dict[str, Any] | None = None,
     **slot: Any,
 ):
+    """One turn whose agent makes one call, with Kiro Agent's verdict *by*; *fields* are
+    further fields of its permission request."""
     import asyncio
 
     from turn_harness import UNANSWERED, Do, SlotSpec, TurnScript, run_turn
@@ -1264,6 +1298,7 @@ def _afm_turn(
         tool_name=tool_name,
         kas_auto_approval=by,
         kas_flagged=flagged,
+        **(fields or {}),
     )
     done = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
     return asyncio.run(

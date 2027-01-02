@@ -36,6 +36,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 import weakref
@@ -93,6 +94,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
+    member_dispatch_backends,
 )
 from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
@@ -766,7 +768,6 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     mounted = _predicted_dispatch_mount(self)
     try:
         from kiro_crew.acp.session_mcp import session_mcp_projection
-        from kiro_crew.mate_spec_policy import applies_spec_policy
 
         def project(session_control_mounted: bool | None) -> SessionMcpProjection:
             return session_mcp_projection(
@@ -775,7 +776,7 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
                 work_dir=self._work_dir,
                 session_key=self._session_key or "",
                 worker_tool_limits_honoured=self.backend in ACP_BACKENDS_MATE_WORKER_TOOL_LIMITS,
-                spec_policy_honoured=applies_spec_policy(self.backend),
+                spec_policy_backend=self.backend,
                 # What this start mounts for a crewmate's worker, so its kit follows it.
                 session_control_mounted=session_control_mounted,
                 # A Bot's own chat gets its extra servers on a host that carries a
@@ -1093,7 +1094,9 @@ def _append_member_dispatch_server(
     # them (see :attr:`member_dispatch_mounted`).
     started = getattr(self, "_member_dispatch_mounted", None)
     self._member_dispatch_mounted = False
-    if self.backend not in ACP_BACKENDS_MEMBER_DISPATCH:
+    # Asked now, not read off a set fixed at import: strands holds the mount only
+    # while this gateway serves an agent socket (``member_dispatch_backends``).
+    if self.backend not in member_dispatch_backends():
         return servers
     # circular import: members' module graph is heavy; resolved at call time.
     from kiro_crew.members import (
@@ -1535,13 +1538,39 @@ async def _claim_stubs_before_session(self: AcpClient) -> None:
 
 
 async def _discard_pi_mcp_handoff(self: AcpClient) -> None:
-    """Remove the MCP handoff file and forget it. Off-loop: an unlink."""
+    """Remove the MCP handoff file and forget it once it is gone. Off-loop: an unlink."""
     from kiro_crew.acp.harness.pi import discard_pi_mcp_handoff
 
-    path, _payload = getattr(self, "_pi_mcp_handoff", ("", b""))
+    handoff = getattr(self, "_pi_mcp_handoff", ("", b""))
+    path = handoff[0]
+    if not path:
+        self._pi_mcp_handoff = ("", b"")
+        return
+    deleting = asyncio.get_running_loop().run_in_executor(None, discard_pi_mcp_handoff, path)
     self._pi_mcp_handoff = ("", b"")
-    if path:
-        await asyncio.to_thread(discard_pi_mcp_handoff, path)
+    try:
+        await asyncio.shield(deleting)
+    except asyncio.CancelledError:
+        while not deleting.done():
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(deleting)
+        if deleting.cancelled() or deleting.exception() is not None:
+            _keep_pi_mcp_handoff(self, handoff, deleting)
+        raise
+    except BaseException:
+        _keep_pi_mcp_handoff(self, handoff, deleting)
+        raise
+
+
+def _keep_pi_mcp_handoff(
+    client: AcpClient, handoff: tuple[str, bytes], deleting: asyncio.Future[None]
+) -> None:
+    if not client._pi_mcp_handoff[0]:
+        client._pi_mcp_handoff = handoff
+    if deleting.done() and not deleting.cancelled():
+        exc = deleting.exception()
+        if isinstance(exc, OSError):
+            logger.warning("could not remove the pi MCP handoff file (errno %s)", exc.errno)
 
 
 async def _discard_copilot_mcp_config(self: AcpClient) -> None:

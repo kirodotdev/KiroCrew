@@ -327,6 +327,7 @@ def _remove_reservation_now(self: SessionAllocationService, key: str, token: obj
     if token in self.state.spawning_reservations and key in self.state.ending_keys:
         self.state.refused_spawns[key] = self.state.refused_spawns.get(key, 0) + 1
     self.state.spawning_reservations.discard(token)
+    self.state.starting_providers.pop(token, None)
     fence = self.state.ending_keys.get(key)
     if fence is not None:
         fence.discard(token)
@@ -947,8 +948,8 @@ async def _get_or_create_impl(
                 bound_profile,
             )
         extra_env = bound_env
-    # KAS approve-for-me: only a session a person opted in starts its engine with
-    # the switch on, and it keys onto a process of its own (``acp.kas_approve_for_me``).
+    # KAS approve-for-me: only a session a person opted in, or a sub-agent that follows it,
+    # starts its engine with the switch on, on a process of its own (``acp.kas_approve_for_me``).
     extra_env = kas_approve_for_me.session_env(key, extra_env)
 
     # Reconciliation can publish a new template model. Resolve only after
@@ -1134,6 +1135,7 @@ async def _get_or_create_impl(
         # ending caller's read, and is never a process the record forgets.
         if _reservation is not None:
             self.state.spawning_reservations.add(_reservation)
+            self.state.starting_providers[_reservation] = provider
         cast(Any, provider).memory_mode = memory_mode
         if self._deps.is_acp_provider(provider):
             cast(Any, provider).member_context = member_context
@@ -1559,6 +1561,7 @@ async def _get_or_create_impl(
                     # checks above.
                     if _reservation is not None:
                         self.state.spawning_reservations.add(_reservation)
+                        self.state.starting_providers[_reservation] = provider
                     pre_spawn = await pre_spawn_identity(
                         getattr(owner, "spawn_identity_reader", None)
                     )

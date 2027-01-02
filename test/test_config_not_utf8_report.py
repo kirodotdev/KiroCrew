@@ -195,7 +195,7 @@ def test_the_terminal_gets_one_notice_and_every_other_failure(
         assert console.count(AT) == 1 and "Traceback" not in console
     assert ("then restart Kiro Crew" in console) is (command == "gateway")
     log = (config_path().parent / "gateway.log").read_text(encoding="utf-8")
-    assert "boot step failed\nTraceback (" in log
+    assert "boot step failed\n    Traceback (" in log
     assert log.count("then restart Kiro Crew") == (command == "gateway")
 
 

@@ -176,7 +176,8 @@ def test_only_the_harness_that_defers_the_tools_is_told_how_to_load_them(
 
 def test_the_paragraph_names_the_real_tools_server_and_skill() -> None:
     assert note.SERVER == SERVER_NAME
-    assert set(note.TOOLS) == set(mcp_mate._DECISION_CARD_TOOLS)
+    assert {*note.TOOLS, note.PICTURE_TOOL} == set(mcp_mate._DECISION_CARD_TOOLS)
+    assert note.PICTURE_TOOL not in note.GUIDANCE and note.PICTURE_TOOL not in note.CLAUDE_LOAD
     for name in note.TOOLS:
         assert name in note.GUIDANCE
         assert f"mcp__{SERVER_NAME}__{name}" in note.CLAUDE_LOAD

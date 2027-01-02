@@ -277,6 +277,13 @@ describe('launch helpers', () => {
     expect(cleanInputs(undefined)).toBeUndefined()
   })
 
+  it.each(['constructor', '__proto__', 'toString'])('sends an input named %s', name => {
+    // Given / When: the inputs of a launch that filled it, as the request body carries them
+    const body = JSON.stringify(cleanInputs(Object.fromEntries([[name, 'x']])))
+    // Then: it is there under its own name
+    expect(body).toBe(`{"${name}":"x"}`)
+  })
+
   it('creates nothing for a recipe KAS listed without a source (gap 18)', async () => {
     const { steps } = recordingSteps()
     await expect(

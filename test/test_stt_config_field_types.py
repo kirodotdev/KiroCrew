@@ -150,6 +150,7 @@ async def test_explicit_chinese_language_survives_provider_switch() -> None:
     assert json.loads(response.text)["language_code"] == "zh-CN"
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("provider", ["apple", "transcribe"])
 @pytest.mark.parametrize("language", ["auto", "en-US", "zh-CN"])

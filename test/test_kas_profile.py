@@ -292,10 +292,14 @@ def _runtime(backend: str) -> tuple[AcpSessionHandle, AcpRuntime]:
 
 
 async def _run_one_turn(
-    backend: str, message: str = "hello", options: "list[dict[str, Any]] | None" = None
+    backend: str,
+    message: str = "hello",
+    options: "list[dict[str, Any]] | None" = None,
+    session_key: str = "",
 ) -> tuple[dict[str, Any], AcpSessionHandle, list]:
     """Send one prompt; the engine answers with a chunk, its footer, and the response."""
     handle, rt = _runtime(backend)
+    handle.bind_session_key(session_key)
     handle._config_options = options or []
     sent: dict[str, Any] = {}
 

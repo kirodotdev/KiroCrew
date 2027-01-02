@@ -16,6 +16,7 @@ import os
 import stat
 from pathlib import Path
 from types import ModuleType
+from typing import TYPE_CHECKING
 
 import kiro_crew as _kiro_crew_pkg
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
@@ -34,6 +35,9 @@ from kiro_crew.sandbox_leaves import (
     _crew_home_entries,
 )
 from kiro_crew.security.paths_lists import _DESKTOP_COOKIE_DIRS
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -1302,6 +1306,10 @@ _CC_FILES: list[str] = [
 ]
 
 
+#: What a Coder workspace puts in every process it starts. ``CODER_AGENT_TOKEN`` signs
+#: in as the workspace and can fetch the owner's Coder-managed Git SSH key.
+_CODER_AGENT_ENV_PREFIX = "CODER_AGENT_"
+
 # Sensitive env var prefixes to scrub from the child environment.
 # Scrubbed in ALL modes (standard + strict) — credential_process reads
 # from ~/.aws/config, not env vars, so scrubbing is always safe.
@@ -1326,7 +1334,34 @@ _SENSITIVE_ENV_PREFIXES: list[str] = [
     "SSH_AUTH_SOCK",
     "GNUPGHOME",
     "GIT_ASKPASS",
+    _CODER_AGENT_ENV_PREFIX,
 ]
+
+
+def has_coder_agent_env(names: Iterable[str]) -> bool:
+    """Whether *names* holds a Coder agent variable, in the spelling the scrub drops."""
+    fold = os.name == "nt"  # Windows env names are case-insensitive
+    return any(
+        (name.upper() if fold else name).startswith(_CODER_AGENT_ENV_PREFIX) for name in names
+    )
+
+
+def scrub_prefixes_for(prefixes: list[str], names: Iterable[str]) -> list[str]:
+    """*prefixes*, minus the Coder one when the owner keeps those variables.
+
+    *names* are the variable names about to be scrubbed. The owner's choice
+    (``ssh_auth_sock_consent.coder_agent_env_granted``) is a file read, made only
+    when one of them is a Coder agent variable, so a host outside Coder reads
+    nothing. Only that one prefix can be lifted. *prefixes* is never mutated.
+    """
+    if not has_coder_agent_env(names):
+        return prefixes
+    from kiro_crew import ssh_auth_sock_consent  # circular import: config.loader reaches here
+
+    if not ssh_auth_sock_consent.coder_agent_env_granted():
+        return prefixes
+    return [p for p in prefixes if p != _CODER_AGENT_ENV_PREFIX]
+
 
 # Python interpreter env that must NOT leak into a *foreign* Python subprocess
 # launched under the sandbox (e.g. the MCP servers kiro-cli spawns, such as

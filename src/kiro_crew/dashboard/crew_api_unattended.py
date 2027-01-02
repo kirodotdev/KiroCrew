@@ -358,11 +358,17 @@ async def approve_listed_call(
     reading that only a person may approve it, and *waivers* the deny waivers every
     approval of the request carries (``_deny_waiver_kwargs``).
     """
+    from kiro_crew.dashboard.crew_api_app_chats import door_grant, running_starter
     from kiro_crew.dashboard.crew_api_app_turn import grant_of
 
     slot = turn.slot
     grant_id = grant_of(slot)
     if not grant_id or person_needed:
+        return ""
+    # In an app's own chat, only a turn its record says the app started takes its list,
+    # until a steer joins it; a call still waiting then is the owner's (``withdrawn_now``).
+    door = bool(door_grant(slot))
+    if door and running_starter(turn.state, slot) != grant_id:
         return ""
     # A gate that judged this call with the owner's card behind it may have let a
     # governance check it could not run pass (``gate_fails_closed``).
@@ -392,7 +398,8 @@ async def approve_listed_call(
         store = await asyncio.to_thread(la.gateway_local_authorization)
 
         def withdrawn_now() -> bool:
-            return not still_approvable(store, grant_id, app, writes)
+            steered = door and running_starter(turn.state, slot) != grant_id
+            return steered or not still_approvable(store, grant_id, app, writes)
 
         try:
             sent = await client.approve_tool(event.request_id, withdraw_if=withdrawn_now, **waivers)

@@ -164,10 +164,11 @@ def _audit_rows(world) -> list[dict[str, Any]]:
 # ── the route's rows in the tables ───────────────────────────────────────────
 
 
-def test_the_route_is_owner_only_in_every_table() -> None:
-    assert ROUTE_KEY not in crew_api_auth.APP_SERVED_ROUTES
-    assert names.ITEMS_PATH in crew_api_auth.app_owner_only_routes()
-    assert ROUTES[ROUTE_KEY].scopes == frozenset()
+def test_the_route_is_one_row_in_every_table() -> None:
+    # Served to an app with ``chats:write`` on its own chats (``crew_api_app_chats``).
+    assert ROUTE_KEY in crew_api_auth.APP_SERVED_ROUTES
+    assert names.ITEMS_PATH not in crew_api_auth.app_owner_only_routes()
+    assert ROUTES[ROUTE_KEY].scopes == frozenset({"chats:write"})
     assert crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES[names.ITEMS_PATH] == items_mod.OPERATION
     assert route_access.ROUTES[ROUTE_KEY].action == items_mod.OPERATION
     op = _PUBLIC["paths"][names.ITEMS_PATH]["get"]
@@ -288,6 +289,7 @@ async def test_a_teammate_is_403_owner_only(world) -> None:
     "scope", ["chats:list", "conversations:read", "chats:list responses:write"]
 )
 async def test_an_app_credential_is_403_before_the_handler(store, clock, scope) -> None:
+    # No scope a grant can hold now opens it: ``chats:write`` is not one yet.
     tokens = _grant(store, clock, scope)
     path = names.ITEMS_PATH.replace("{chat_id}", "chat_" + "0" * 32)
     resp, _, ran = await kit._send(path=path, headers=kit._bearer(tokens["access_token"]))

@@ -553,19 +553,18 @@ def _log_safe_identifier(value: str, fallback: str = "?") -> str:
 def _carry_tool_call_id(caller: CallerContext, msg: dict[str, Any]) -> CallerContext:
     """Return ``caller`` carrying the request's harness ACP ``toolCallId``.
 
-    kiro-cli sends that id as the ``tools/call`` ``_meta.progressToken``. The
-    gateway promotes it onto the caller so :func:`build_caller_meta` emits it in
-    the gateway-authored block, giving an identity-aware backend the SAME id the
-    approval gate keyed its grant by. Returns ``caller`` unchanged when the
-    request carried no token, so the backend's own progressToken fallback still
-    applies.
+    kiro-cli sends that id as the ``tools/call`` ``_meta.progressToken``, Claude
+    Code as its tool-use id (:func:`harness_call_id`). The gateway promotes it
+    onto the caller so :func:`build_caller_meta` emits it in the gateway-authored
+    block, giving an identity-aware backend the SAME id the approval gate keyed
+    its grant by. Returns ``caller`` unchanged when the request carried no id,
+    so the backend's own fallback still applies.
     """
+    from kiro_crew.mcp_caller import harness_call_id
+
     params = msg.get("params")
     meta = params.get("_meta") if isinstance(params, dict) else None
-    token = meta.get("progressToken") if isinstance(meta, dict) else None
-    if isinstance(token, bool) or not isinstance(token, (str, int)):
-        return caller
-    call_id = str(token)
+    call_id = harness_call_id(meta)
     if not call_id:
         return caller
     return replace(caller, tool_call_id=call_id)

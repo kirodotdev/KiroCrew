@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 from redaction_structured_cases import aws_secret, github_classic, session_token
 
+from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import log as log_mod
 from kiro_crew.decisions.points import message_steer as ms
 from kiro_crew.decisions.types import Answer
@@ -110,6 +111,27 @@ class TestTheAnswerIsTheDecision:
         ), "the call row and the outcome row have to name the same turn"
 
 
+class TestASentRequestWithNoAnswerQueues:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            gate_mod.ERROR_TIMEOUT,
+            gate_mod.ERROR_PROVIDER,
+            f"{gate_mod.ERROR_PROVIDER_PREFIX}busy",
+            gate_mod.ERROR_INVALID_RESULT,
+        ],
+    )
+    async def test_a_sent_request_with_no_answer_queues(self, monkeypatch, error):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=error, sent=True)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        decided = await ms.steer_or_queue("hello")
+        assert decided == {"choice": ms.CHOICE_QUEUE, "error": error}
+
+
 class TestEveryRefusalKeepsTheShippedPath:
     @pytest.mark.asyncio
     async def test_a_refused_decision_is_none_not_a_choice_of_steer(self, answer):
@@ -117,6 +139,42 @@ class TestEveryRefusalKeepsTheShippedPath:
         assert (
             await ms.steer_or_queue("hello") is None
         ), "None and a steer answer are different facts: one has a receipt"
+
+    @pytest.mark.asyncio
+    async def test_a_provider_error_before_the_call_keeps_the_steer_path(self, monkeypatch):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=gate_mod.ERROR_PROVIDER, sent=False)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        assert await ms.steer_or_queue("hello") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            None,
+            gate_mod.ERROR_REFUSED_PREFIX + "policy",
+            gate_mod.ERROR_SCRUBBED_CREDENTIAL,
+            f"{gate_mod.ERROR_PROVIDER_PREFIX}busy",
+        ],
+    )
+    async def test_a_request_that_was_never_sent_keeps_the_steer_path(self, monkeypatch, error):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=error, sent=False)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        assert await ms.steer_or_queue("hello") is None
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_refused_after_the_call_keeps_the_steer_path(self, monkeypatch):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=gate_mod.ERROR_REFUSED_PREFIX + "paused", sent=True)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        assert await ms.steer_or_queue("hello") is None
 
     @pytest.mark.asyncio
     async def test_an_answer_outside_the_two_options_is_none(self, monkeypatch):

@@ -480,6 +480,22 @@ def _inherit_pin(parent: "_ChatSlot") -> "Callable[[_ChatSlot], None]":
     return _stamp
 
 
+def _with_forker(
+    stamp: "Callable[[_ChatSlot], None] | None", request: web.Request
+) -> "Callable[[_ChatSlot], None]":
+    """Record who forked, as ``slot_create`` records who opened a chat. The copied user
+    rows would else leave the child with no creator for good (``stamp_creator_if_fresh``)."""
+    from kiro_crew.shared_crew.attribution import stamp_creator
+    from kiro_crew.shared_crew.identity import actor_of
+
+    def _stamp(child: "_ChatSlot") -> None:
+        if stamp is not None:
+            stamp(child)
+        stamp_creator(child, actor_of(request))
+
+    return _stamp
+
+
 def _with_cron_creator(
     stamp: "Callable[[_ChatSlot], None] | None", cron_creator: str
 ) -> "Callable[[_ChatSlot], None] | None":
@@ -746,7 +762,9 @@ async def api_chat_slot_fork(
             # pin rides the child's birth save. Agent ``session_fork`` children
             # never get it: pinned marks a session as human-owned.
             stamp=_with_cron_creator(
-                _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+                _with_forker(
+                    _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None, request
+                ),
                 cron_creator,
             ),
             audit_operation=_operation,
@@ -861,6 +879,12 @@ def _shape_fork_child(
     # Inherit the sidebar folder so the fork appears next to its parent in the UI,
     # unless it is a mate's home (or inside one) the forker may not file into.
     new_slot.folder_id = inherited_folder(folders, slot.folder_id, folder_principal)
+    # The owner's copy of an app's own chat leaves the app's folder.
+    from kiro_crew.dashboard import crew_api_app_chats
+
+    new_slot.folder_id = crew_api_app_chats.copy_folder(
+        folders, slot, new_slot, lambda: KiroCrewConfig.load().dashboard.default_session_folder
+    )
     # Inherit tags (copied, so later edits to either slot's list stay independent).
     new_slot.tags = list(slot.tags)
     # "tags changed => revision changed": the slot was constructed with an empty

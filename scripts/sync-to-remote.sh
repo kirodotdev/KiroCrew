@@ -226,5 +226,6 @@ if $DRY_RUN; then
 else
   echo "=== Done. Remote config: port=$PORT, auto_open_browser=false ==="
   echo "    Next: restart gateway on $HOST ('kirocrew gateway &')"
-  echo "    Then: ssh -fN -L $PORT:localhost:$PORT $HOST"
+  echo "    Then: ssh $HOST and run 'kirocrew doctor'. It prints the ssh command that forwards"
+  echo "          the dashboard; run that one here."
 fi

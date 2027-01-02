@@ -441,7 +441,6 @@ class _Watch:
 @pytest.mark.parametrize("scope", ["once", "session"])
 async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, scope):
     fake, slot, ask = _setup(monkeypatch, (True, scope))
-    ask.event.kas_flagged = "Kiro flagged this: it opens a file."
     watch = _Watch()
     assert await child_deny_override.spawned_child_override(
         "dashboard:chat-1", ask, "deny-rules", "denied: rule-1", watch=watch
@@ -451,8 +450,7 @@ async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, 
     assert fake.cards[0]["slot"] == "chat-1"
     assert fake.cards[0]["deny_override_rule"] == "rule-1"
     assert fake.cards[0]["deny_override_command"] == "chmod 777 ./b"
-    # The card says that the engine flagged the call, as a background one does.
-    assert fake.cards[0]["flagged"] == "1"
+    assert fake.cards[0]["flagged"] is None
     # The wait is the run's approval prompt: flagged, and closed as a person's answer.
     assert watch.events == ["opened", ("closed", "token", "approved", "", "")]
     # Nothing is kept until the second judgement allowed the call.
@@ -463,6 +461,19 @@ async def test_an_allowed_card_waives_the_rule_as_a_persons_answer(monkeypatch, 
     assert "deny_override_session_only" not in fake.cards[0]
     assert "deny_override_once_only" not in fake.cards[0]
     assert slot._session_approvals == set()
+
+
+@pytest.mark.asyncio
+async def test_a_yes_to_a_call_kiro_agent_flagged_is_for_that_call_alone(monkeypatch):
+    """The card says that it is flagged and offers one call; a stale client's session
+    answer is kept for nothing."""
+    fake, slot, ask = _setup(monkeypatch, (True, "session"))
+    ask.event.kas_flagged = "Kiro's safety check flagged this: It opens the file to all."
+    assert await _override(ask) == {"rule-1"}
+    (card,) = fake.cards
+    assert card["flagged"] == "1" and card["deny_override_once_only"] == "1"
+    assert ask.deny_waiver_scope == "once"
+    assert ask.deny_commit() is True and slot._deny_waivers == set()
 
 
 _CHMOD_777 = "chmod 777.*"

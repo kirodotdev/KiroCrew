@@ -10,12 +10,14 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
+import { CancelledError, useMutation, useQueries, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 
-import { ApiError } from '../../../api/apiError'
-import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
-import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
-import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
+import { ApiError, apiErrorCode } from '../../../api/apiError'
+import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
+import { queryClient } from '../../../api/queryClient'
+import { safeGetItem } from '../../../utils/safeStorage'
+import { savePrefExplicitly } from '../../../lib/uiPrefs'
+import { approvalAsker, dockRuns, isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn, twinMarks } from './kasModel'
 
 /**
  * The prefix of every Kiro Workflows query but the engine probe. No app owns
@@ -44,15 +46,63 @@ export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as
  * surfaces stay exactly as they are.
  */
 export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean } {
-  const engine = useQuery({
+  const engine = useKasEngine()
+  return {
+    enabled: engine.data?.engine === 'kas',
+    loading: engine.isLoading,
+  }
+}
+
+/** The engine probe, one cached request for every reader of it. */
+function useKasEngine() {
+  return useQuery({
     queryKey: KAS_ENGINE_KEY,
     queryFn: () => api.workflowEngine(),
     staleTime: 60_000,
     retry: false,
   })
-  return {
-    enabled: engine.data?.engine === 'kas',
-    loading: engine.isLoading,
+}
+
+/**
+ * Whether a chat's live runs are shown and guarded, and how much of a run the
+ * gateway still serves. `shown` holds with Kiro Workflows on, and also with the
+ * switch off while the gateway holds a run that has not ended (the probe's
+ * `kas_held_runs`): that run keeps going, so its chat keeps showing it, with
+ * Stop, until it ends. `stopOnly` is that second case, where the gateway
+ * serves the state read and Stop and refuses everything else. False on a
+ * gateway that holds no such run, so a person who never ran a workflow sends no
+ * request beyond the probe.
+ */
+export function useKasLiveRuns(): { shown: boolean; stopOnly: boolean } {
+  const engine = useKasEngine()
+  const on = engine.data?.engine === 'kas'
+  const stopOnly = !on && engine.data?.kas_held_runs === true
+  return { shown: on || stopOnly, stopOnly }
+}
+
+/**
+ * The switch as the engine probe of {@link useKasWorkflowsEnabled} last
+ * answered it, for code that runs outside a component (the composer's
+ * `/workflow-*` intercept). Off until a probe has answered, so a command typed
+ * before then reaches the model, as it does with the switch off; the chat's
+ * transcript runs the probe, so it has answered by the time a chat takes input.
+ */
+export function kasWorkflowsOnNow(client: QueryClient = queryClient): boolean {
+  return client.getQueryData<WorkflowEngineInfo>(KAS_ENGINE_KEY)?.engine === 'kas'
+}
+
+/**
+ * The live state as every reader of `KAS_STATE_KEY` asks for it. A gateway that
+ * refuses it with `engine_not_kas` serves no run (Kiro Workflows went off and it
+ * holds none, as after a restart), so that is an answer with no runs, not a
+ * failed read that would leave the last runs on screen.
+ */
+async function readKasState(): Promise<KasRunsSnapshot> {
+  try {
+    return await api.kasState()
+  } catch (error) {
+    if (apiErrorCode(error) === 'engine_not_kas') return { runs: [], approvals: [], revision: 0 }
+    throw error
   }
 }
 
@@ -68,7 +118,7 @@ export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean }
 export function useKasState(enabled: boolean) {
   return useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled,
   })
 }
@@ -86,14 +136,16 @@ export function useKasRecipes(cwd: string, enabled: boolean) {
 /**
  * The project's run history from disk. Re-read whenever the live state learns
  * of a run it did not know (`knownIds` changes), so a run launched from here
- * joins the project list without a disk scan on every state read.
+ * joins the project list without a disk scan on every state read. The rows stay
+ * up for that re-read of the same project only: another project's rows would
+ * offer controls that act on that project's runs.
  */
 export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: string) {
   return useQuery({
     queryKey: [...kasRunsKey(cwd), knownIds],
     queryFn: () => api.kasRuns(cwd),
     enabled: enabled && !!cwd,
-    placeholderData: keepPreviousData,
+    placeholderData: (rows, read) => (read?.queryKey[2] === cwd ? rows : undefined),
   })
 }
 
@@ -168,7 +220,7 @@ export function useKasParityActions() {
   return { retry, restart, step, question }
 }
 
-// ── Workflow dock layout: a device-local display preference ──
+// ── Workflow dock layout: a display preference the settings backup carries ──
 
 /** How several live workflows in one chat collapse: stacked cards, or one combined card. */
 export type KasDockMode = 'stack' | 'combined'
@@ -180,7 +232,9 @@ export function readKasDockMode(): KasDockMode {
 }
 
 export function writeKasDockMode(mode: KasDockMode): void {
-  safeSetItem(KAS_DOCK_MODE_KEY, mode)
+  // The settings backup carries this key (DURABLE_PREF_KEYS); the explicit
+  // seam marks the choice so a failed restore does not put an older one over it.
+  savePrefExplicitly(KAS_DOCK_MODE_KEY, mode)
   window.dispatchEvent(new Event(KAS_DOCK_MODE_EVENT))
 }
 
@@ -211,17 +265,13 @@ export const KAS_WORKFLOWS_CONFIG_KEY = 'agent.kas_workflows'
  * `on` is the stored `agent.kas_workflows` value (reflected even off a Kiro
  * Agent backend, so the toggle shows what is saved); `kasBackend` is whether the
  * backend could serve KAS workflows at all, so the UI can say the switch has no
- * effect until the backend is Kiro Agent. Written through the ordinary config
- * PATCH, which re-reads the probe after.
+ * effect until the backend is Kiro Agent; `known` is whether the saved value has
+ * been read at all; `readError` is why the last probe failed, or null. Written through the ordinary config PATCH, which re-reads the probe
+ * after.
  */
 export function useKasWorkflowsSetting() {
   const queryClient = useQueryClient()
-  const engine = useQuery({
-    queryKey: KAS_ENGINE_KEY,
-    queryFn: () => api.workflowEngine(),
-    staleTime: 60_000,
-    retry: false,
-  })
+  const engine = useKasEngine()
   const save = useMutation({
     mutationFn: (on: boolean) => api.patchConfig(KAS_WORKFLOWS_CONFIG_KEY, on),
     onSettled: () => queryClient.invalidateQueries({ queryKey: KAS_ENGINE_KEY }),
@@ -229,7 +279,8 @@ export function useKasWorkflowsSetting() {
   return {
     on: save.isPending ? !!save.variables : !!engine.data?.kas_workflows,
     kasBackend: !!engine.data?.kas_backend,
-    loaded: engine.isSuccess,
+    known: engine.data !== undefined,
+    readError: engine.error ? (engine.error instanceof Error ? engine.error.message : String(engine.error)) : null,
     save,
   }
 }
@@ -431,11 +482,27 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
   const { enabled } = useKasWorkflowsEnabled()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: enabled && !!slotKey,
     select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
   })
   return enabled ? data : undefined
+}
+
+/**
+ * Whether the shared live state holds a run of chat *slotKey*, finished ones
+ * included: the side panel offers its Workflows tab on it. False, with no
+ * request, until the preview is on and the gateway answers `kas`.
+ */
+export function useKasChatHasRuns(slotKey: string): boolean {
+  const { enabled } = useKasWorkflowsEnabled()
+  const { data } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: readKasState,
+    enabled: enabled && !!slotKey,
+    select: (snap: KasRunsSnapshot) => (snap.runs ?? []).some(r => r.slotKey === slotKey),
+  })
+  return enabled && data === true
 }
 
 /**
@@ -449,27 +516,35 @@ export function approvalsForSlot(snap: KasRunsSnapshot, slotKey: string): KasApp
   return (snap.approvals ?? []).filter(a => ids.has(a.workflowId))
 }
 
+/** An approval above the composer, with the run and step that ask: a chat can have several of both. */
+export type KasComposerApproval = KasApproval & { asker: string | null }
+
+/** `approvalsForSlot`, each with its asker, whose run is named as its dock row names it. */
+export function composerApprovals(snap: KasRunsSnapshot, slotKey: string): KasComposerApproval[] {
+  const runs = (snap.runs ?? []).filter(r => r.slotKey === slotKey)
+  const marks = twinMarks(dockRuns(runs))
+  return approvalsForSlot(snap, slotKey).map(approval => ({
+    ...approval,
+    asker: approvalAsker(approval, runs.find(r => r.workflowId === approval.workflowId), { mark: marks.get(approval.workflowId) }),
+  }))
+}
+
 /**
  * Gap 9: this chat's held KAS approvals, for a nested card ABOVE the composer,
  * so a step waiting on a person can be answered without hunting for the run
  * card (which scrolls away). Uses the ONE shared live state (react-query dedupes
- * on `KAS_STATE_KEY`), narrowed to this slot's runs, plus the same answer
- * mutation the run cards use. Inert — no request, no approvals — unless the KAS
- * preview is on and this chat has a slot key.
+ * on `KAS_STATE_KEY`), narrowed to this slot's runs. Inert — no request, no
+ * approvals — unless the KAS preview is on and this chat has a slot key.
  */
-export function useKasComposerApprovals(slotKey: string | null | undefined): {
-  approvals: KasApproval[]
-  answer: ReturnType<typeof useKasRunActions>['answer']
-} {
+export function useKasComposerApprovals(slotKey: string | null | undefined): KasComposerApproval[] {
   const { enabled } = useKasWorkflowsEnabled()
-  const { answer } = useKasRunActions()
   const { data } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: enabled && !!slotKey,
-    select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
+    select: (snap: KasRunsSnapshot) => composerApprovals(snap, slotKey as string),
   })
-  return { approvals: enabled ? (data ?? []) : [], answer }
+  return enabled ? (data ?? []) : []
 }
 
 /**
@@ -490,7 +565,7 @@ export function useKasStepStatus(
   const on = enabled && !!workflowId && !!nodeId
   const { data: live } = useQuery({
     queryKey: KAS_STATE_KEY,
-    queryFn: () => api.kasState(),
+    queryFn: readKasState,
     enabled: on,
     select: (snap: KasRunsSnapshot) => stepStatusIn(snap.runs ?? [], workflowId as string, nodeId as string),
   })

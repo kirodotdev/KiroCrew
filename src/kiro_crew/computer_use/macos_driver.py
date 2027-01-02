@@ -55,6 +55,7 @@ from kiro_crew.computer_use import (
     disabled_target,
     effect,
     floors,
+    front_macos,
     keymap,
     launch_macos,
     line_breaks,
@@ -67,6 +68,7 @@ from kiro_crew.computer_use import (
     other_space_macos,
     permissions,
     point_click,
+    point_guard_macos,
     point_hit_macos,
     point_refusals_macos,
     pointer_toolkit_macos,
@@ -83,7 +85,7 @@ from kiro_crew.computer_use import (
     window_name_macos,
     window_state_macos,
 )
-from kiro_crew.computer_use.backend import ComputerUseBackend
+from kiro_crew.computer_use.backend import ComputerUseBackend, RunningResult
 from kiro_crew.computer_use.backend import run_guarded as _guarded
 from kiro_crew.computer_use.backend import run_launch
 from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the import path
@@ -97,6 +99,8 @@ from kiro_crew.computer_use.macos_driver_texts import (  # noqa: F401 - the impo
     _REASON_UNSUPPORTED_TARGET,
     _REFUSAL_PAGE_NEVER_DRAWN,
     _REFUSAL_PAGE_TAKES_NO_PRESS,
+    _SECOND_STEP,
+    LAUNCH_STAYED,
     _action_failed,
     _ancestor_pressed_text,
     _ancestor_sent_text,
@@ -117,6 +121,8 @@ from kiro_crew.computer_use.types import (
     AX_MENU_LADDER,
     AX_PRESS_ACTION,
     AX_PRESS_LADDER,
+    AX_RAISE_ACTION,
+    AX_TEXT_ROLES,
     AX_VALUE,
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_APP_POST,
@@ -428,6 +434,36 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         result = _guarded("click", run)
         return found[0] if found else result.text
 
+    def under_sky_click(
+        self, app: AppRef, point: "tuple[float, float]"
+    ) -> "tuple[AppRef, ...] | None":
+        """The other apps' windows over *point*, on a macOS that has ``sky_click``, where *app* says
+        that nothing is to press there (:func:`point_hit_macos.nothing_at`).
+
+        The window list has no titles without Screen Recording, and shortens long ones. So such a
+        window is asked for its own, and one that does not say it is a list that cannot be read.
+        """
+        if app.off_screen or not macos_skylight.available().is_available:
+            return None
+
+        def asked() -> DriverResult:
+            return DriverResult(ok=point_hit_macos.nothing_at(app, point))
+
+        if not _guarded("click", asked).ok:
+            return None
+        over = point_guard_macos.windows_over(app.pid, app.window_id, point)
+        if over is None:
+            return None
+        refs: list[AppRef] = []
+        for info in over:
+            title: "str | None" = info.title
+            if info.layer == 0 and (not title or other_space_macos.ELIDED in title):
+                title = other_space_macos.title_of(info.window_id, info.pid)
+            if title is None:
+                return None
+            refs.append(AppRef(name=info.owner_name, pid=info.pid, window_title=title))
+        return tuple(refs)
+
     def window_bounds_refusal(self, app: AppRef) -> "str | None":
         """The dialog's refusal when *app* names an app-modal dialog, which has no rect."""
         return point_refusals_macos.modal_dialog(app)
@@ -463,7 +499,15 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 launched_unread=lambda who: _unusable(who, ERR_LAUNCHED_UNUSABLE),
             )
 
-        return _guarded("launch_app", run)
+        result = _guarded("launch_app", run)
+        if isinstance(result, RunningResult) and result.running is not None:
+            if apps_macos.is_frontmost(result.running.pid) is not True:
+                fact = result.fact + LAUNCH_STAYED
+                return replace(result, text=result.text.replace(result.fact, fact, 1), fact=fact)
+        return result
+
+    def as_shown_now(self, app: AppRef) -> AppRef:
+        return window_state_macos.as_shown_now(app)
 
     def snapshot(self, app: AppRef, req: SnapshotRequest) -> DriverResult:
         def run() -> DriverResult:
@@ -526,9 +570,16 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
 
         def run() -> DriverResult:
             if req.method == CLICK_METHOD_ACCESSIBILITY:
-                at = req.resolved_from
+                at, itself = req.resolved_from, req.resolved_to
                 result = self._click_accessibility(
-                    app, rec, req.button, count=req.count, budget=budget, at=at
+                    app,
+                    rec,
+                    req.button,
+                    count=req.count,
+                    budget=budget,
+                    at=at,
+                    itself=itself,
+                    alone=req.for_it_alone,
                 )
                 if rec is None or at is None:
                     return result
@@ -544,39 +595,43 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # toolkit cannot take a point posted to it in the background
                 # (``pointer_toolkit_macos``). That read can take a quarter second, so
                 # the window's rect is read again after it and the app's own windows
-                # are read last: no wait sits between those reads and the post.
+                # are read last. For a call that asked nobody they are read again right
+                # before each press (``owned``): its look at the control waits for the app,
+                # and the first of two clicks can open a window there.
                 # ``sky_click`` takes the left button and two clicks at most, so only for
                 # those is it asked whether the app is in front.
                 sky = req.button == MOUSE_BUTTON_LEFT and req.count <= 2
                 behind = sky and apps_macos.is_frontmost(app.pid) is not True
                 bounds = apps_macos.window_bounds(app.window_id, app.pid)
+                points = (req.point,)
+                owned = partial(point_refusals_macos.under_own_window, app, points, req.method)
                 refused = (
-                    point_refusals_macos.outside_target_window(
-                        app, bounds, (req.point,), req.method
-                    )
+                    point_refusals_macos.outside_target_window(app, bounds, points, req.method)
                     or pointer_toolkit_macos.refusal(app.name, app.pid, req.method, "click")
                     or point_refusals_macos.window_changed(app, bounds, req.point)
-                    or point_refusals_macos.under_own_window(app, (req.point,), req.method)
+                    or owned()
                 )
                 if refused:
                     return DriverResult(ok=False, text=refused)
                 served_call.check()
-                macos_ffi.post_mouse_click(
-                    app.pid,
-                    req.point[0],
-                    req.point[1],
-                    button=req.button,
-                    count=req.count,
-                )
+                with served_call.asking_last(owned):
+                    macos_ffi.post_mouse_click(
+                        app.pid,
+                        req.point[0],
+                        req.point[1],
+                        button=req.button,
+                        count=req.count,
+                    )
                 note = _POSTED_BEHIND if behind else ""
                 if sky and req.count == 1 and req.requested_method == CLICK_METHOD_AUTO:
                     # ``point_click`` looked for one
                     note = _POSTED_ANOTHER if req.another_there else _POSTED_NO_CONTROL
                 return DriverResult(ok=True, text=_click_text(req, app) + note, app=app)
             if req.method == CLICK_METHOD_SKY_CLICK:
-                # The PRIVATE background-window path. Reached only when the model
-                # NAMED it (``auto`` never resolves here), and implemented entirely
-                # in the quarantined ``macos_skylight`` module.
+                # The PRIVATE background-window path. Reached when the model NAMED it, and
+                # as the second step of ``auto`` where nothing is to press at the point
+                # (``point_click``). Implemented entirely in the quarantined
+                # ``macos_skylight`` module.
                 #
                 # No ``point_verdict`` check, and that is correct rather than an
                 # omission: this path carries the TARGET pid and window id in the
@@ -601,7 +656,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 if refused:
                     return DriverResult(ok=False, text=refused)
                 macos_skylight.click_at(app, req.point, bounds, count=req.count, button=req.button)
-                return DriverResult(ok=True, text=_click_text(req, app), app=app)
+                note = _SECOND_STEP if req.requested_method == CLICK_METHOD_AUTO else ""
+                return DriverResult(ok=True, text=_click_text(req, app) + note, app=app)
             if req.method == CLICK_METHOD_GLOBAL:
                 # THE pointer-moving path. Both permits were checked upstream; this
                 # driver must not re-derive or relax them.
@@ -612,19 +668,20 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # over a denied one (a terminal, a password manager) would pass the
                 # policy check on app A and click app B. Every other input path is
                 # app-scoped and needs no such check.
-                if refused := point_refusals_macos.on_other_space(app):
+                owned = partial(point_refusals_macos.not_ours, app, (req.point,))
+                if refused := point_refusals_macos.on_other_space(app) or owned():
                     return DriverResult(ok=False, text=refused)
-                verdict = apps_macos.point_verdict(app.pid, (req.point,), app.window_id)
-                if not verdict.granted:
-                    return DriverResult(
-                        ok=False, text=point_refusals_macos.point_not_owned(app, verdict, req.point)
+                # Again right before each press of a call that asked nobody: its look at the
+                # control waits for the app, and the first of two clicks can open a window
+                # there. In every mode another app's window gets no second one.
+                others = partial(point_refusals_macos.under_another_app, app, req.point)
+                with served_call.asking_last(owned, later=others):
+                    macos_ffi.post_mouse_global(
+                        req.point[0],
+                        req.point[1],
+                        button=req.button,
+                        count=req.count,
                     )
-                macos_ffi.post_mouse_global(
-                    req.point[0],
-                    req.point[1],
-                    button=req.button,
-                    count=req.count,
-                )
                 return DriverResult(ok=True, text=_click_text(req, app), app=app)
             return DriverResult(ok=False, text=ERR_UNKNOWN_CLICK_METHOD.format(method=req.method))
 
@@ -692,35 +749,36 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                 # rectangle, which magnifies and spring-loads under a drag. A
                 # ``curved`` path also bows up to 110px off the chord. ``drag_path`` is
                 # the one owner of that list, and the same list is what gets posted.
-                if refused := point_refusals_macos.on_other_space(app):
+                # It is read once more right before the press where a click's point is.
+                owned = partial(point_refusals_macos.not_ours, app, posted)
+                if refused := point_refusals_macos.on_other_space(app) or owned():
                     return DriverResult(ok=False, text=refused)
-                verdict = apps_macos.point_verdict(app.pid, posted, app.window_id)
-                if not verdict.granted:
-                    return DriverResult(
-                        ok=False, text=point_refusals_macos.point_not_owned(app, verdict, req.start)
+                with served_call.asking_last(owned):
+                    macos_ffi.post_mouse_drag_global(
+                        req.start, req.end, button=req.button, points=posted
                     )
-                macos_ffi.post_mouse_drag_global(
-                    req.start, req.end, button=req.button, points=posted
-                )
             elif req.method == CLICK_METHOD_APP_POST:
                 # Every posted point stays inside the window the call names, the
                 # interpolated motion included, from the same list that is posted, no
                 # other window of the app covers one, and the toolkit must take a
                 # point posted to it in the background. Ordered as the click's checks
-                # are: the rect again and the app's own windows after the toolkit read.
+                # are: the rect again and the app's own windows after the toolkit read, and
+                # those once more right before the press where a click's are.
                 bounds = apps_macos.window_bounds(app.window_id, app.pid)
+                owned = partial(point_refusals_macos.under_own_window, app, posted, req.method)
                 refused = (
                     point_refusals_macos.outside_target_window(app, bounds, posted, req.method)
                     or pointer_toolkit_macos.refusal(app.name, app.pid, req.method, "drag")
                     or point_refusals_macos.window_changed(app, bounds, req.start)
-                    or point_refusals_macos.under_own_window(app, posted, req.method)
+                    or owned()
                 )
                 if refused:
                     return DriverResult(ok=False, text=refused)
                 served_call.check()
-                macos_ffi.post_mouse_drag(
-                    app.pid, req.start, req.end, button=req.button, points=posted
-                )
+                with served_call.asking_last(owned):
+                    macos_ffi.post_mouse_drag(
+                        app.pid, req.start, req.end, button=req.button, points=posted
+                    )
             else:
                 # ``accessibility`` has no drag form at all — no AX action expresses
                 # a sweep between two points — so an unusable method is refused
@@ -753,12 +811,14 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         budget: "SnapshotRequest | None",
         press_only: bool = False,
         at: "tuple[float, float] | None" = None,
+        itself: "int | tuple[int, ...] | None" = None,
+        alone: bool = False,
     ) -> DriverResult:
         """Activate the addressed element through accessibility — no pointer at all.
 
         *press_only*: one ``AXPress`` of this very element and nothing in its place.
-        *at*: the point the element was found at. Nothing is sent when another control is
-        there by now.
+        *at*: the point the element, *itself*, was found at. Nothing is sent when another
+        control is there by now. *alone*: nothing is pressed in its place.
 
         Tries a LADDER of actions rather than ``AXPress`` alone. A single press was
         the biggest avoidable refusal in the driver: ``AXPress`` returns
@@ -839,7 +899,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             first = _first_ladder_action(ladder, advertised)
             if _refuses_while_disabled(element, first):
                 return disabled_target.refusal(app, rec, first)
-            if at is not None and (another := point_hit_macos.confirm(app, at, element, rec)):
+            if at is not None and (
+                another := point_hit_macos.confirm(app, at, element, rec, itself)
+            ):
                 return DriverResult(ok=False, text=another)
             last_action, last_err = ladder[0], macos_ffi.AX_ERR_ACTION_UNSUPPORTED
             for action in ladder:
@@ -885,6 +947,8 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
             # compare against: without geometry there is no way to tell the row
             # from the page, and pressing the page would activate something the
             # model never addressed. See :func:`_ancestor_press`.
+            #
+            # Not for a control that was judged or allowed alone: what is around it was not.
             unsupported = last_err in (
                 macos_ffi.AX_ERR_ACTION_UNSUPPORTED,
                 macos_ffi.AX_ERR_ATTRIBUTE_UNSUPPORTED,
@@ -895,7 +959,7 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
                     return clicked
             if press_only and unsupported:
                 structured.not_known()
-            elif button != MOUSE_BUTTON_RIGHT and unsupported:
+            elif button != MOUSE_BUTTON_RIGHT and unsupported and not alone:
                 outcome = _ancestor_press(element, rec, page_of=app if page else None)
                 if outcome == _ANCESTOR_PRESSED:
                     text = _ancestor_pressed_text(rec.index) + (
@@ -1296,6 +1360,9 @@ class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
         *,
         budget: "SnapshotRequest | None" = None,
     ) -> DriverResult:
+        if action == AX_RAISE_ACTION and rec.role == front_macos.WINDOW_ROLE:
+            return front_macos.raise_window(app, _addressed(app, rec, budget))
+
         def run() -> DriverResult:
             press = action == AX_PRESS_ACTION
             with _for_a_press(app, rec, budget, press) as (element, page, unsure):
@@ -1337,7 +1404,7 @@ def _in_a_field(rec: "ElementRec | None", button: str) -> bool:
     """Is it a left or middle click in a text or password field?"""
     if rec is None or button == MOUSE_BUTTON_RIGHT:
         return False
-    return rec.secure or rec.role in type_text_macos.TEXT_ROLES
+    return rec.secure or rec.role in AX_TEXT_ROLES
 
 
 def _keys_need_screen(app: AppRef, rec: ElementRec, element: object) -> bool:
@@ -1349,7 +1416,7 @@ def _keys_need_screen(app: AppRef, rec: ElementRec, element: object) -> bool:
     """
     if not app.off_screen or isinstance(element, DriverResult):
         return False
-    drawn = rec.role not in type_text_macos.TEXT_ROLES and type_text_macos.is_native(element)
+    drawn = rec.role not in AX_TEXT_ROLES and type_text_macos.is_native(element)
     return app.off_screen == OFF_MINIMIZED or drawn
 
 
@@ -1431,12 +1498,18 @@ def _addressed(
             yield lookup_drift.refused(rec.index, None)
             return
         same = render.fingerprint(found) == render.fingerprint(rec)
-        if same and not rec.title.strip() and (rec.described or what_changed.is_menu_item(rec)):
-            # An icon button is known by its description alone, so that is its title, and an
+        button = rec.iconic or found.iconic
+        bare = not rec.title.strip() and (rec.described or what_changed.is_menu_item(rec))
+        if same and (button or bare):
+            # An icon is known by its description alone, so that is its title, and an
             # item of a page's list by its value. It is read for itself: a field that was
-            # filled in shows its text instead.
+            # filled in shows its text instead. A button can be known by either.
             attribute = snapshot_macos.AX_DESCRIPTION if rec.described else AX_VALUE
-            text = macos_ffi.ax_str(element, attribute)
+            text = (
+                snapshot_macos._first_text(element, rec.role, rec.title)[0]
+                if button
+                else macos_ffi.ax_str(element, attribute)
+            )
             if macos_ffi.ax_read_timed_out():
                 raise stuck_windows.not_responding(app.bundle_id or app.name)
             same = credential_fields.text_key(text) == render.known_by(rec)[1]

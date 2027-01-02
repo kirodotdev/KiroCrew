@@ -90,3 +90,11 @@ def test_carries_the_anatomy_mit_notice_and_points_to_it() -> None:
         "copies or substantial portions of the Software." in notice
     )
     assert _LICENSE_LINK in _body(), "SKILL.md does not point at its licence notice"
+
+
+def test_existing_kit_widgets_use_the_widgets_lint_instead_of_the_preview() -> None:
+    body = " ".join(_body().split())
+    assert "The preview draws neither Tailwind nor the widget kit" in body
+    assert "When editing an existing widget with a `kc` root" in body
+    assert "`widgets` skill's `python3 scripts/lint.py body.html --shots" in body
+    assert "Do not add the kit to a new widget" in body

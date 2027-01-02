@@ -317,6 +317,13 @@ describe('CSS selector lists are exempt', () => {
   })
 })
 
+describe('a page height built from a number is exempt', () => {
+  it('stays quiet on the CSS value but still reports copy that opens like it', async () => {
+    expect(await lint('export const f = (n: number) => `calc(100dvh + ${n}px)`')).toEqual([])
+    expect(await lint('export const f = (n: number) => `calc(100dvh + the keyboard ${n}px)`')).toHaveLength(1)
+  })
+})
+
 describe('string comparison is a position exemption', () => {
   it('stays quiet on a literal compared with startsWith', async () => {
     // The argument is the value being compared AGAINST, so the call cannot

@@ -23,7 +23,7 @@ from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
-from kiro_crew.cli_commands_memory import _finding_store_suffix
+from kiro_crew.cli_commands_memory import _finding_store_suffix, _marked_cut
 from kiro_crew.config import config_dir
 from kiro_crew.config.loader import read_config_text
 from kiro_crew.security import (  # noqa: F401 -- BUILTIN_DENIED_RULES stays a facade name
@@ -283,7 +283,7 @@ def _security(args: argparse.Namespace) -> None:
                     f"  [{f['type']}] {safe_terminal_line(f['key'])}"
                     f"{_finding_store_suffix(f)}: {f['warning']}"
                 )
-                print(f"    {safe_terminal_line(f['value'][:120])}\n")
+                print(f"    {safe_terminal_line(_marked_cut(f['value']))}\n")
         elif not findings:
             pass
         else:

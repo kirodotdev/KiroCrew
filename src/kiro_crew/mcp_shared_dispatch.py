@@ -108,17 +108,15 @@ def _tool_call_name(params: dict[str, Any]) -> str | None:
 def _approved_tool_call_id(params: dict[str, Any], caller: "CallerContext | None") -> str:
     """The harness ACP ``toolCallId`` a ``tools/call`` was approved under, or ``""``.
 
-    The gateway-authored caller block wins; the request's own
-    ``_meta.progressToken`` (the same value, before the gateway promoted it) is
-    the fallback for the non-pooled topology, where no block is injected.
+    The gateway-authored caller block wins; the id the request's own ``_meta``
+    names (:func:`harness_call_id`, the same value before the gateway promoted it)
+    is the fallback for the non-pooled topology, where no block is injected.
     """
+    from kiro_crew.mcp_caller import harness_call_id
+
     if caller is not None and caller.tool_call_id:
         return caller.tool_call_id
-    meta = params.get("_meta")
-    token = meta.get("progressToken") if isinstance(meta, dict) else None
-    if isinstance(token, bool) or not isinstance(token, (str, int)):
-        return ""
-    return str(token)
+    return harness_call_id(params.get("_meta"))
 
 
 #: Backstop wait while only a worker runs. Not a latency: the wake pipe ends
@@ -1214,7 +1212,7 @@ def _run_stdio_dispatch_loop(
             _sel_audit("cancelled", entry.tool_name, entry.req_id, entry.session_key)
             return True
         except Exception as exc:  # noqa: BLE001 - a step must not end the server
-            if entry.cancelled:
+            if entry.cancelled and not entry.deferred.committed():
                 # Same as the normal-return arm: the cancel hook still runs,
                 # so a question card is withdrawn even when its slice raised.
                 del _deferred[key]
@@ -1224,9 +1222,9 @@ def _run_stdio_dispatch_loop(
             else:
                 _settle_deferred(key, entry, exc, error=True)
             return True
-        if entry.cancelled:
-            # Cancel landed while this step ran: a cancelled request gets no
-            # response, whatever the step produced.
+        if entry.cancelled and not (outcome is not None and entry.deferred.committed()):
+            # Cancel landed while this step ran: no response, unless the step
+            # committed a write, when the cancel came too late and it settles.
             del _deferred[key]
             _cancelled_ids.discard(key)
             _cancel_quietly(entry.deferred, entry.req_id, entry.caller_ctx, entry.tenant_nonce)

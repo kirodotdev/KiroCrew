@@ -783,11 +783,18 @@ async def _open_new_card(
     ask[_UPLOAD_FIELD] = groups
     ask[_TRUST_FIELD] = trust_host
     ask[_PAGE_FIELD] = page_host
+    from kiro_crew.browser_harness import windows
     from kiro_crew.browser_harness.live_hub import get_live_hub
 
     get_live_hub().ask_dropped(slot_key)  # this one is what is asked now
+    sess = get_live_hub().get(slot_key)
+    if sess is not None:
+        sess.cards.add(ask["future"])
 
-    def _settled(_done: asyncio.Future[Any]) -> None:
+    def _settled(done: asyncio.Future[Any]) -> None:
+        if sess is not None:
+            sess.cards.discard(done)
+            windows.touch(slot_key)  # the step comes for its answer now
         if ask.get("reason") == "expired" and not ask.get(_REPLACED_FIELD):
             get_live_hub().ask_ran_out(slot_key, ask_id, op)
 
@@ -931,6 +938,23 @@ def _unattended_answer(state: Any, session_key: str) -> Answer:
     return answering_mode.of_run(state, run, root, auto=auto)
 
 
+async def refresh_job_mode(state: Any, session_key: str, op: str, approval: str) -> None:
+    """Read the scheduled job behind *session_key*, or behind its sub-agent run or workflow
+    step, from the store (``answering_mode.refresh_job``). Awaited once per call, before
+    :func:`site_grant_host` and :func:`gate`, so both read the same mode. An *op* that
+    asks no card, and one a card's answer (*approval*) came for, read no mode."""
+    if op not in OPS or approval:
+        return
+    from kiro_crew.dashboard import answering_mode
+    from kiro_crew.dashboard.deny_override import live_run_on
+
+    behind: str | None = session_key
+    if session_key.startswith("subagent:"):
+        run = live_run_on(state, session_key)
+        behind = None if run is None else answering_mode.followed_session(run, state)
+    await answering_mode.refresh_job(behind or "", state)
+
+
 def site_grant_host(
     state: Any,
     session_key: str,
@@ -1011,6 +1035,7 @@ __all__ = [
     "card_questions",
     "gate",
     "open_card",
+    "refresh_job_mode",
     "site_grant_host",
     "take_approval",
     "trust_label",

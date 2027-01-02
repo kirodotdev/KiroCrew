@@ -347,6 +347,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CGROUP_SCOPE_PROBE_TTL_SECONDS,
         _CGROUP_WARNED,
         _CPU_DELEGATED,
+        _USER_MANAGER_CGROUP_BASE,
         _agents_slice_name,
         _cgroup_limits_from_config,
         _cgroup_scope_epoch,
@@ -697,7 +698,6 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _SLICE_THROTTLE_EDGE_AT,
         _SLICE_THROTTLE_EDGE_HOLD_SECS,
         _SLICE_THROTTLE_PROBE_SEEN,
-        _USER_MANAGER_CGROUP_BASE,
         _WINDOWS_INERT_LIMITS_WARNED,
         _WINDOWS_INERT_RESOURCE_LIMIT_KEYS,
         _agents_slice_cgroup_dir,
@@ -804,6 +804,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CC_EXPOSE_FILES,
         _CC_FILES,
         _CGROUP_AGENTS_SLICE,
+        _CODER_AGENT_ENV_PREFIX,
         _IN_SANDBOX_LEVEL_VAR,
         _IN_SANDBOX_MARKER,
         _PACKAGED_INSTALL_DIR_NAMES,
@@ -858,7 +859,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         crew_home_visible_spellings,
         effective_sandbox_mode,
         enterprise_policy_cache_view,
+        has_coder_agent_env,
         install_root_targets_for,
+        scrub_prefixes_for,
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401

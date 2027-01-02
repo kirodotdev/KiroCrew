@@ -577,25 +577,12 @@ def test_schedule_card_undo_through_the_hook_refuses_a_delete_raced_by_another_t
             [{"added": ["a"]}],
         ),
         ("connection.connect", {"slug": "github"}, {"known": True, "granted": False}, [{}]),
-        ("trust.app", {"name": "radar"}, {"trusted": False}, [{}]),
-        (
-            "denied_command",
-            {"action": "add", "pattern": "curl evil.example", "note": "n"},
-            {"exists": False},
-            [{}],
-        ),
-        (
-            "schedule.update",
-            {"id": "j1", "fields": {"message": "new text"}},
-            {"exists": True, "fields": {"message": "old text"}},
-            [{}],
-        ),
     ],
 )
 def test_a_card_whose_undo_would_delete_by_name_offers_no_undo(kind, raw, snapshot, evidence):
-    # Their stores take no revision, so an Undo could delete an entry the user
-    # put back under the same name since, or (schedule.update) overwrite an edit
-    # another tab saved; the card says up front it has none.
+    # Their removals check no revision under the lock they write under, so an Undo
+    # could delete an entry the user put back under the same name since; the card
+    # says up front it has none. The guarded kinds: test_change_cards_guarded_undo.py.
     p = catalog.validate_params(kind, raw)
     preview = catalog.build_preview(kind, p, snapshot, {})
     assert preview["undo_unavailable_reason"] == catalog.UNDO_NO_IDENTITY_CHECK

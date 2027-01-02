@@ -340,6 +340,7 @@ _PACKAGE_REEXPORTS = (
     "api_notification_dnd_put",
     "api_notification_feedback",
     "api_notification_inbox_dismiss",
+    "api_notification_mute",
     "api_notification_unack",
     "api_notifications",
     "api_notifications_ack_all",

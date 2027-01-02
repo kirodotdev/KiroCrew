@@ -183,8 +183,7 @@ async def spawned_child_override(
     if by == answering_mode.SESSION:
         # A yes to the same kinds on another card, which kept them.
         ask.deny_kinds |= frozenset(kinds)
-    if scope == "session" and mode and deny_scope.held_for_a_person(key):
-        # A rule held for a person is never kept while a mode is on.
+    if scope == "session" and _covers_one_call(ask.event, key, mode):
         scope = "once"
     if scope not in ("once", "session") or not await asyncio.to_thread(deny_override_enabled):
         # Rejected, expired, or the switch went off while the card showed.
@@ -321,6 +320,14 @@ def sweep_yolo_override_cards(
             audit(aid)
 
 
+def _covers_one_call(event: Any, key: str, mode: str) -> bool:
+    """Whether a yes to *event*'s override card is never kept: with the chat on a *mode*, to
+    a rule held for a person; on any chat, to a call Kiro Agent flagged, as on the chat's own
+    card (``override_card._flagged_card_meta``)."""
+    held = bool(mode) and deny_scope.held_for_a_person(key)
+    return held or bool(person_ask.flagged(event))
+
+
 async def _ask_owner(
     state: Any,
     slot: Any,
@@ -358,7 +365,7 @@ async def _ask_owner(
     command = extract_bash_command(getattr(event, "tool_input", "") or "") or ""
     if command:
         card["deny_override_command"] = command
-    if mode and deny_scope.held_for_a_person(key):
+    if _covers_one_call(event, key, mode):
         card[session_approvals.ONCE_ONLY_META_KEY] = "1"
     elif kinds:
         card[session_approvals.SESSION_ONLY_META_KEY] = session_approvals.card_value(kinds)
@@ -400,6 +407,7 @@ async def _ask_owner(
             decision = "approved"
         elif approved or not expired:
             decision, by = ("approved" if approved else "rejected"), ""
+            ask.deny_card_rejected = not approved
         else:
             cause = expired[0]
         return (card.get("scope", ""), answered_by) if approved else ("", "")

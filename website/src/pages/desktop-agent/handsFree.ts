@@ -166,6 +166,33 @@ const SENTENCE_ENDS = new Set(['.', '!', '?', '…', '。', '！', '？', '؟', 
 /** The marks that change the word they touch, as in "-5", "$5", "5%" or "C++". */
 const SIGNS = new Set(['-', '−', '+', '#', '%', '°', '$', '€', '£', '¥'])
 
+/** Whether *word* has a digit in it. */
+function hasDigit(word: string): boolean {
+  return [...word].some(mark => mark >= '0' && mark <= '9')
+}
+
+/** Whether *line* is known only by its very words, since what is like it can be the person's: an answer is like its
+ *  question ("Open Maps." to "Open Mail?"), and "fifty five" is like "50". The number of a list item does not count: one word, first, with
+ *  one of these marks behind it. */
+function onlyWordForWord({ forms: [text], said }: ReadLine): boolean {
+  return asksQuestion(text) || tokens(said).length > tokens(text).length ||
+    wordsOf(text).some(({ token, end }, n) => hasDigit(token) && (n > 0 || !',.，、'.includes(text.charAt(end))))
+}
+
+/** Whether a sentence of *text* ends with the *n*th of its *words*. */
+function endsSentence(text: string, words: readonly Word[], n: number): boolean {
+  return n === words.length || [...text.slice(words[n - 1].end, words[n].start)].some(mark => SENTENCE_ENDS.has(mark))
+}
+
+/** *text* behind the sentence that ends with the *n*th of its *words*. */
+function behind(text: string, words: readonly Word[], n: number): string {
+  if (n === words.length) return ''
+  let at = words[n - 1].end
+  while (!SENTENCE_ENDS.has(text[at])) at++
+  while (SENTENCE_ENDS.has(text[at])) at++
+  return text.slice(at).trim()
+}
+
 /** *heard* without the lines of *played* it begins with (*off*), and the lines the rest can be an echo of:
  *  each comes off whole and word for word, in the order they played, and only where a sentence of *heard*
  *  ends with it. Null where none does. */
@@ -173,27 +200,76 @@ export function withoutLines(heard: string, played: readonly ReadLine[]): { rest
   const sign = (mark: string) => (SIGNS.has(mark) ? mark : '')
   const signed = (text: string) => wordsOf(text).map(w => ({ ...w, token: sign(text[w.start - 1]) + w.token + sign(text[w.end]) }))
   const words = signed(heard)
-  const endsSentence = (n: number) => n === words.length || [...heard.slice(words[n - 1].end, words[n].start)].some(mark => SENTENCE_ENDS.has(mark))
   let n = 0
-  const off = played.filter(({ forms, whole }) => {
-    const line = whole && forms.map(signed).find(form => form.length > 0 && form.every((w, i) => w.token === words[n + i]?.token) && endsSentence(n + form.length))
+  const off = played.filter(({ forms, said, whole }) => {
+    const line = whole && [...forms, ...(tokens(forms[0]).length > 1 ? [said] : [])].map(signed).find(form => form.length > 0 && form.every((w, i) => w.token === words[n + i]?.token) && endsSentence(heard, words, n + form.length))
     if (line) n += line.length
     return line
   })
   if (n === 0) return null
   // Once the last line read came off, its sound is over.
   const left = off.at(-1) === played.at(-1) ? [] : played.filter(line => !off.includes(line))
-  if (n === words.length) return { rest: '', off, left }
-  let at = words[n - 1].end
-  while (!SENTENCE_ENDS.has(heard[at])) at++
-  while (SENTENCE_ENDS.has(heard[at])) at++
-  return { rest: heard.slice(at).trim(), off, left }
+  return { rest: behind(heard, words, n), off, left }
 }
 
-/** Whether *line* ends as a question. */
+/** The edits that make each start of *heard* out of a text and *more*, from those for the text alone. */
+function editsWith(heard: string, more: string, alone: readonly number[] = Array.from({ length: heard.length + 1 }, (_, i) => i)): readonly number[] {
+  return [...more].reduce((before, letter) => {
+    const edits = [before[0] + 1]
+    for (let i = 1; i <= heard.length; i++) edits.push(Math.min(before[i] + 1, edits[i - 1] + 1, before[i - 1] + (heard[i - 1] === letter ? 0 : 1)))
+    return edits
+  }, alone)
+}
+
+/** What a start of *end* letters has in common with the text of these *edits*, over `ECHO_SHARE` of it. */
+function overShare(edits: readonly number[], end: number): number {
+  return Math.max(end, edits[0]) * (1 - ECHO_SHARE) - edits[end]
+}
+
+/** Whether *heard* is lines of *played*, one after the other from the first, and nothing else, where some of
+ *  them were heard wrongly. A short line can then share no word with itself ("One, poweeds." for "1. Pull
+ *  weeds."), so this goes by the letters: each sentence of *heard* has `ECHO_SHARE` of the letters of a line,
+ *  or of a few heard as one sentence, and each of these begins with a word as like its own ("No, Sunday." over
+ *  "2. Sunday." is the person's). One word alone is not enough, and every word of the line with one more is the
+ *  person's. Some lines go only word for word (`onlyWordForWord`). */
+export function areMisheard(heard: string, played: readonly ReadLine[]): boolean {
+  const all = wordsOf(heard)
+  if (all.length === 0) return true
+  // The next one can be heard right.
+  const exact = withoutLines(heard, played.slice(0, 1))
+  if (exact) return areMisheard(exact.rest, played.slice(1))
+  // The number of a list item can be written as a sentence of its own ("8. Guess list."), but "1. Stop." is two.
+  const last = all.findIndex(({ token }, n) => (n > 0 || !hasDigit(token)) && endsSentence(heard, all, n + 1))
+  if (last < 1 || (last === 1 && endsSentence(heard, all, 1))) return false
+  const words = all.slice(0, last + 1).map(w => w.token)
+  const ends = words.map((_, n) => words.slice(0, n + 1).join('').length)
+  let most = 0
+  let next = 0
+  for (const form of [(line: ReadLine) => line.forms[0], (line: ReadLine) => line.said]) {
+    let edits = editsWith(words.join(''), '')
+    let read: readonly string[] = []
+    let at = 0
+    for (let n = 0; n < played.length && played[n].whole && !onlyWordForWord(played[n]) && edits[0] * ECHO_SHARE <= ends[last]; n++) {
+      const more = tokens(form(played[n]))
+      if (more.length === 0 || at === words.length || overShare(editsWith(words[at], more[0]), words[at].length) < 0) break
+      read = [...read, ...more]
+      edits = editsWith(words.join(''), more.join(''), edits)
+      const over = ends.map(end => overShare(edits, end))
+      at = over.indexOf(Math.max(...over)) + 1
+      // Words that go on after the line are not its own ("One, pull weeds, stop.").
+      if (over[last] < Math.max(most, ...over) || (words.length > read.length && read.every(word => words.includes(word)))) continue
+      most = over[last]
+      next = n + 1
+    }
+  }
+  return next > 0 && areMisheard(behind(heard, all, last + 1), played.slice(next))
+}
+
+/** Whether *line* ends as a question: no word stands behind its last question mark, but a closing quote or
+ *  bracket can. */
 export function asksQuestion(line: string): boolean {
-  const end = line.trimEnd()
-  return end.endsWith('?') || end.endsWith('？') || end.endsWith('؟')
+  const mark = Math.max(...['?', '？', '؟'].map(sign => line.lastIndexOf(sign)))
+  return mark >= 0 && tokens(line.slice(mark + 1)).length === 0
 }
 
 /** *words* after what the field holds, or *words* alone in an empty field. */
@@ -328,65 +404,73 @@ export class BargeIn {
   }
 }
 
+/** A stretch of sound, and when it went quiet: null while it goes on. */
+export interface Stretch {
+  from: number
+  until: number | null
+}
+
+/** Whether *stretch* goes on at *now*: a shorter break does not end it. */
+function goesOn({ until }: Stretch, now: number): boolean {
+  return until === null || now - until < BARGE_IN_QUIET_MS
+}
+
+/** Whether what began at *since* can be *line* from its start on. The line's own sound is the first of *sounds* that
+ *  begins with it or later, by `ECHO_TAIL_MS` after it, or one that goes on past then; what ends sooner is the end
+ *  of the line before. With none, *since* alone tells. */
+export function beganWith({ from }: ReadLine, since: number, sounds: readonly Stretch[]): boolean {
+  const latest = from + ECHO_TAIL_MS
+  const sound = sounds.find(s => s.from >= from || s.until === null || s.until > latest)
+  return Math.max(since, sound?.from ?? since) <= latest
+}
+
 /**
- * The first moment the capture level reached *floor*, kept until the level has
- * been under it for `SOUND_WITHOUT_WORDS_MS`, and when the stretch of sound
- * last heard began: after `BARGE_IN_QUIET_MS` under the floor, the next sound
- * starts a new stretch.
+ * The stretches of sound at *floor* since the last utterance ended: after
+ * `BARGE_IN_QUIET_MS` under it, the next sound starts a new one. The onset is the
+ * first of them, or the first since the level was last under *floor* for
+ * `SOUND_WITHOUT_WORDS_MS`.
  */
 class Onset {
-  private since: number | null = null
-  private quietAt: number | null = null
-  private stretch: number | null = null
+  /** Oldest first. */
+  stretches: readonly Stretch[] = []
 
   constructor(private readonly floor: number) {}
 
   level(now: number, value: number): void {
-    this.forget(now)
+    const last = this.stretches.at(-1)
     if (value >= this.floor) {
-      this.since ??= now
-      if (this.stretch === null || (this.quietAt !== null && now - this.quietAt >= BARGE_IN_QUIET_MS)) {
-        this.stretch = now
-      }
-      this.quietAt = null
-    } else if (this.since !== null && this.quietAt === null) {
-      this.quietAt = now
+      this.stretches = last && goesOn(last, now)
+        ? [...this.stretches.slice(0, -1), { ...last, until: null }]
+        : [...this.stretches, { from: now, until: null }]
+    } else if (last?.until === null) {
+      this.stretches = [...this.stretches.slice(0, -1), { ...last, until: now }]
     }
   }
 
-  /** Keep only a stretch still going at *now* (under the floor for less than
-   *  `BARGE_IN_QUIET_MS`) that began after *after*, as the onset. */
+  /** The stretch still going at *now* (under the floor for less than
+   *  `BARGE_IN_QUIET_MS`) that began after *after*, if any. */
+  going(now: number, after: number): readonly Stretch[] {
+    return this.stretches.slice(-1).filter(last => last.from > after && goesOn(last, now))
+  }
+
+  /** Keep only what is `going`, as the onset. */
   keepGoing(now: number, after: number): void {
-    this.forget(now)
-    const going = this.stretch !== null && this.stretch > after
-      && (this.quietAt === null || now - this.quietAt < BARGE_IN_QUIET_MS)
-    if (going) this.since = this.stretch
-    else this.clear()
+    this.stretches = this.going(now, after)
   }
 
   /** The onset kept at *now*, if any. */
   at(now: number): number | null {
-    this.forget(now)
-    return this.since
+    const over = this.stretches.findLastIndex(({ until }, n, all) => until !== null && (all[n + 1]?.from ?? now) - until >= SOUND_WITHOUT_WORDS_MS)
+    return this.stretches[over + 1]?.from ?? null
   }
 
   /** Whether an onset is kept at *now*. */
   heard(now: number): boolean {
-    return this.since !== null && !this.lapsed(now)
+    return this.at(now) !== null
   }
 
   clear(): void {
-    this.since = null
-    this.quietAt = null
-    this.stretch = null
-  }
-
-  private lapsed(now: number): boolean {
-    return this.quietAt !== null && now - this.quietAt >= SOUND_WITHOUT_WORDS_MS
-  }
-
-  private forget(now: number): void {
-    if (this.lapsed(now)) this.clear()
+    this.stretches = []
   }
 }
 
@@ -398,12 +482,12 @@ class Onset {
  * (`words`). `at` is the first moment since the last utterance ended that the
  * level reached `BARGE_IN_LEVEL`, or, with none, `SPEECH_ONSET_LEVEL`, so a
  * quiet voice is dated by its own sound; a sound that went quiet for
- * `SOUND_WITHOUT_WORDS_MS` with no words is forgotten. With no such sound, `at` is that end: the earliest the utterance
+ * `SOUND_WITHOUT_WORDS_MS` with no words dates nothing. With no such sound, `at` is that end: the earliest the utterance
  * can have begun. A sound already going when that end came (`ended`) is the
  * next utterance's, dated where its stretch began. Once words came, `at` keeps
  * the moment it gave then.
  * `speaking` is the session's one answer to whether the person is speaking:
- * words came, or a sound at `BARGE_IN_LEVEL` that is not forgotten, which is
+ * words came, or a sound at `BARGE_IN_LEVEL` that is not over so long, which is
  * often before any words.
  */
 export class SpeechStart {
@@ -462,6 +546,13 @@ export class SpeechStart {
   /** When they last came: what plays only after that is not in them. */
   lastWords(now: number): number {
     return this.last ?? now
+  }
+
+  /** The sounds of the utterance that ends at *now*, at the onset level, oldest first, also where its words
+   *  end long after them. What began after its last words is not in them, and what `ended` keeps is the next one's. */
+  sounds(now: number): readonly Stretch[] {
+    const next = this.low.going(now, this.at(now))
+    return this.low.stretches.filter(sound => sound.from <= this.lastWords(now) && !next.includes(sound))
   }
 
   private sound(now: number): number | null {

@@ -50,7 +50,7 @@ import asyncio
 import functools
 import logging
 import weakref
-from collections.abc import Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from aiohttp import web
@@ -182,33 +182,103 @@ def work_spend(value: Any) -> dict[str, Any]:
     return {"status": "reported", "credits": round(sum(spent.values()), 6), "partial": partial}
 
 
-def _read_work_spend(cfg: KiroCrewConfig, slug: str, member: str) -> dict[str, Any] | None:
+def wake_spend(state: Mapping[str, Any], running: Collection[str]) -> dict[str, Any]:
+    """What the workers of each of the owner's wakes used, from the ``workstreams`` fold's
+    state, the wake that had work last first. *running* are the refs at work now
+    (``wake_lineage.running_wakes``). A figure nobody reported is left out, never 0.
+    """
+    rows = []
+    for ref, held in reversed(state["wakes"].items()):
+        row: dict[str, Any] = {"wake_ref": ref}
+        if held["reported"]:
+            row["credits"] = round(held["credits"], 6)
+        row.update(
+            unreported=held["unreported"],
+            open_items=len(held["open"]),
+            running=ref in running,
+        )
+        rows.append(row)
+    spent: dict[str, Any] = {"wakes": rows, "wakes_omitted": state["wakes_omitted"]}
+    if state["no_wake_reported"]:
+        spent["no_wake_credits"] = round(state["no_wake_credits"], 6)
+    return spent
+
+
+def _spend_slot(cfg: KiroCrewConfig, slug: str, member: str) -> str | None:
+    """The Bot's own thread slot, whose fold its spend comes from, or ``None``. FILE I/O."""
+    from kiro_crew.dashboard.handlers.members import _member_thread_slot
+
+    slot, _store = _member_thread_slot(cfg, member, slug)
+    # The thread's own binding must name this Bot and this slot. A slug two
+    # Bots share, or one a deleted Bot left behind, derives the same slot, and
+    # its spend is that thread owner's, never the requester's.
+    binding = members_mod.read_dm_binding(slug)
+    if binding is None or binding.get("member") != member or binding.get("slot_key") != slot:
+        return None
+    return slot
+
+
+def _read_work_spend(
+    cfg: KiroCrewConfig, slug: str, member: str, running: Collection[str] | None = None
+) -> dict[str, Any] | None:
     """:func:`work_spend` for the Bot's own thread slot, or ``None`` when it cannot
-    be read. FILE I/O: call off the loop.
+    be read; with *running*, :func:`wake_spend` beside it. FILE I/O: call off the loop.
 
     The request path never folds cold: a slot with no warm cell reads ``pending``
     and asks one background prime, so the next open of the tab has the number.
     """
     from kiro_crew.crew_log import projection, slot_prime
     from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
-    from kiro_crew.dashboard.handlers.members import _member_thread_slot
 
     try:
-        slot, _store = _member_thread_slot(cfg, member, slug)
-        # The thread's own binding must name this Bot and this slot. A slug two
-        # Bots share, or one a deleted Bot left behind, derives the same slot, and
-        # its spend is that thread owner's, never the requester's.
-        binding = members_mod.read_dm_binding(slug)
-        if binding is None or binding.get("member") != member or binding.get("slot_key") != slot:
+        if (slot := _spend_slot(cfg, slug, member)) is None:
             return None
         try:
-            folded = projection.read_slot_projection(slot, WORKSTREAMS_FOLD_NAME, cold=False)
+            checkpoint, _revision = projection.read_slot_state(
+                slot, WORKSTREAMS_FOLD_NAME, cold=False
+            )
         except projection.SlotFoldNotReady:
             slot_prime.schedule(slot, WORKSTREAMS_FOLD_NAME, for_reader=True)
             return {"status": "pending"}
-        return work_spend(folded.value)
+        spend = work_spend(projection.projection_of(checkpoint).value)
+        return spend if running is None else {**spend, **wake_spend(checkpoint.state, running)}
     except Exception:
         logger.debug("no work spend for %r", slug, exc_info=True)
+        return None
+
+
+async def _running_wakes(
+    request: web.Request, cfg: KiroCrewConfig, slug: str, member: str
+) -> set[str] | None:
+    """The refs of the owner's wakes at work now, or ``None`` for a caller who is not told of
+    the wakes. Only the machine owner and a remote owner credential are.
+
+    A worker whose chat is closed is asked about while the spend's own fold holds its task
+    (``WORKSTREAMS_TASK_LIMIT`` of each board)."""
+    from kiro_crew.crew_log import projection
+    from kiro_crew.crew_log.projection_catalogue import WORKSTREAMS_FOLD_NAME
+    from kiro_crew.dashboard import wake_lineage
+    from kiro_crew.dashboard.handlers.source_providers import (
+        is_host_owner_dashboard_request,
+    )
+
+    if admitted(request) is None and not is_host_owner_dashboard_request(request):
+        return None
+    try:
+        slot = await asyncio.to_thread(_spend_slot, cfg, slug, member)
+        if slot is None:
+            return None
+        fold, _revision = await asyncio.to_thread(
+            projection.read_slot_state, slot, WORKSTREAMS_FOLD_NAME, cold=False
+        )
+        boards = fold.state["boards"].values()
+        keys = {task["worker_session_key"] for board in boards for task in board["items"].values()}
+        return await wake_lineage.running_wakes(request.app["state"], slot, keys - {None})
+    except projection.SlotFoldNotReady:
+        return None  # the spend, which this is for, reads the same fold and says ``pending``
+    except Exception:
+        # Not "none runs": a program would take that for the end of the work.
+        logger.warning("the running wakes of %r were not read", slug, exc_info=True)
         return None
 
 
@@ -284,7 +354,9 @@ async def api_member_goals_get(request: web.Request) -> web.Response:
         return _unreadable()
     # Read on the GET only: a goal write answers with the record, and the tab keeps
     # the spend line it already has rather than every save reading the crew log.
-    spend = await asyncio.to_thread(_read_work_spend, cfg, slug, member)
+    spend = await asyncio.to_thread(
+        _read_work_spend, cfg, slug, member, await _running_wakes(request, cfg, slug, member)
+    )
     view = await _view(request, slug, rec)
     return web.json_response({"slug": slug, "member": member, **view, "spend": spend})
 

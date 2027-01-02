@@ -23,6 +23,13 @@ export const CATEGORICAL_HUES: readonly string[] = [
 export const CARD_STATUS_HUES = { ok: '#2c8549', warn: '#b7791f', danger: '#d0402b' } as const
 export const CARD_INKS = { dark: '#111113', light: '#ffffff' } as const
 
+/** A command card's own colours where its Bot chose none, and the dark ground every command stands on. */
+export const COMMAND_CARD = {
+  dark: { surface: '#1e1c22', ink: '#f4f4f6', muted: '#a8a5b0', accent: '#7ee2a2' },
+  light: { surface: '#ffffff', ink: '#1b1a1f', muted: '#63606b', accent: '#157a45' },
+} as const
+export const COMMAND_STRIP = { surface: '#08090b', ink: '#e8e6ec', muted: '#98959f' } as const
+
 export function paletteSize(name: PaletteName): number {
   return name === 'categorical' ? CATEGORICAL_HUES.length : PALETTE_SIZE
 }

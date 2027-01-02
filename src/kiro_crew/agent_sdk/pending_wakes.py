@@ -65,12 +65,14 @@ class PendingWakes:
         self._read: set[str] = set()
         self._turn = _UNKNOWN
 
-    def add(self, key: str, notice: PendingNotice) -> None:
-        """A notice's row arrived. *key* is its id, or its job's when it has none."""
+    def add(self, key: str, notice: PendingNotice) -> bool:
+        """A notice's row arrived; whether it is kept (:data:`NOTICES_MAX`). *key* is its id,
+        or its job's when it has none."""
         if key in self._notices or len(self._notices) < NOTICES_MAX:
             self._notices[key] = notice
-        else:
-            _count_drop()
+            return True
+        _count_drop()
+        return False
 
     def note_queued(self, notice_id: str) -> None:
         """KAS queued Kiro Crew's note *notice_id* on a job it stops, for the running turn.

@@ -17,6 +17,7 @@ import { i18nT } from '../../i18n/t'
 import { fmtDateTime, fmtList } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
 import { isOwnerGateRefusal } from './SecurityPanelRedaction'
+import { CoderTokenRow } from './SecurityPanelCoderToken'
 
 /* ── SSH agent forwarding consent ───────────────────────────────────────────
  *
@@ -316,6 +317,10 @@ export function SshAgentConsentCard() {
       )}
       {(grant.isError || revoke.isError) && (
         <ErrorNotice variant="inline" className="mt-1.5" message={i18nT('pages.settings.securityPanel.ssh_agent_save_failed')} askAgent />
+      )}
+      {/* Only inside a Coder workspace, or while the grant is held so it can be removed. */}
+      {view?.coder_agent_env && (view.coder_agent_env.present || view.coder_agent_env.granted) && (
+        <CoderTokenRow granted={view.coder_agent_env.granted} onSettled={invalidate} />
       )}
     </SettingsCard>
   )

@@ -65,6 +65,10 @@ def vault_credential() -> Credential:
         raise NotLaneSignIn(NOT_SIGNED_IN) from None
     if not token_is_lane_user(token) or not token.access_token:
         raise NotLaneSignIn(NOT_SIGNED_IN)
+    from kiro_crew.auth.store import LOGIN_NONCE_EXTRA_KEY
+
     seed = token.refresh_token or token.client_id or token.access_token
     sign_in = hashlib.sha256(seed.encode("utf-8")).hexdigest()[:16]
-    return Credential(token.access_token, sign_in, kas_profile_arn(token) or "")
+    login = token.extra.get(LOGIN_NONCE_EXTRA_KEY) if isinstance(token.extra, dict) else ""
+    login = login if isinstance(login, str) else ""
+    return Credential(token.access_token, sign_in, kas_profile_arn(token) or "", login)

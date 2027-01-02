@@ -257,6 +257,20 @@ def _share_as_drive(raw: str) -> str:
     return _share_as_drive(raw)
 
 
+def _readable_project(project: str | None) -> str | None:
+    """*project*, or ``None`` for a WSL distro folder the readers here may not open.
+
+    The project gate admits that folder and the file gate refuses it
+    (``chat_folders_paths._wsl_share_without_drive``), so the essentials are built as for a
+    member with no project and open nothing under the folder. Other code, such as the
+    harness itself, may still read there. Every other project is returned as given, and
+    ``_admitted_project_root`` still refuses an unsafe one.
+    """
+    from kiro_crew.dashboard.chat_folders_paths import _wsl_share_without_drive
+
+    return None if project and _wsl_share_without_drive(project) else project
+
+
 def _comparable_root(root: Path, *, refuse_unverifiable: bool = False) -> Path:
     """The spelling a root is compared against in :func:`_refuse_managed_source`.
 

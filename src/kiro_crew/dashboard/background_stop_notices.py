@@ -7,7 +7,9 @@ A stop of Kiro Crew's own has two readers, both told by ``dashboard.background_t
   a sub-agent the one its spawn tree started from.
 * **The model**, with a note on the job's own session (:func:`tell_model`). KAS names every
   stop a client asks for ``stopReason="user"`` in the job's end notice, so without the note
-  the model tells the person that they cancelled the job.
+  the model tells the person that they cancelled the job. The host memory guard ends a
+  tool tree's processes itself and tells the chat on its own seam, and its stop has the
+  same note (:func:`tell_model_guard_stop`).
 
 A person's own Stop (the dashboard's Stop and Stop all, a run's Stop, a Slack thread's
 ``!jobs stop``) reads the same in that notice, so the model is told of it too
@@ -58,6 +60,10 @@ _STOP_NOTE = (
     "{notice} No person asked for this stop. If the end notice of this job ({job}) gives "
     '`stopReason="user"`, name Kiro Crew as the one that stopped the job when you report it, '
     "and say why."
+)
+_GUARD_STOP_NOTE = (
+    "{notice} No person asked for this stop: Kiro Crew's memory guard made it, even where an "
+    'end notice gives `stopReason="user"`.'
 )
 _STOP_FAILED_NOTE = "Kiro Crew could not stop {jobs}: {still_runs}. Do not report {it} as stopped."
 _STOP_UNCONFIRMED_NOTE = (
@@ -236,6 +242,16 @@ async def tell_model(provider: Any, session_id: str, task: bt.BackgroundTask, no
     await _tell(provider, session_id, task.id, _STOP_NOTE.format(notice=said, job=task.id))
 
 
+async def tell_model_guard_stop(provider: Any, session_id: str, notice: str) -> None:
+    """Tell the model that the memory guard stopped a tool tree, in the chat's *notice*'s words.
+
+    The guard ends the tree's processes itself, so it knows no job id: the note names the
+    tree as the notice does (``session_memory_guard.chat_notice``).
+    """
+    said = bt.one_line(notice, _NOTICE_MAX)
+    await _tell(provider, session_id, "memory guard stop", _GUARD_STOP_NOTE.format(notice=said))
+
+
 def _named(tasks: Sequence[bt.BackgroundTask]) -> str:
     """*tasks* as a note names them: what each one is, with its id.
 
@@ -394,6 +410,7 @@ __all__ = [
     "stop_place",
     "tell_model",
     "tell_model_failed",
+    "tell_model_guard_stop",
     "tell_model_person_stop",
     "tell_model_still_runs",
     "tell_model_turns_paused",

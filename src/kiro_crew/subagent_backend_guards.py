@@ -719,7 +719,10 @@ def spawn_holds(
     """
     from kiro_crew.execution_context import execution_from_record
     from kiro_crew.mate_held_rules import held_spawn_limits
+    from kiro_crew.platform.governance_profiles import poll_profiles_fresh
 
+    # The gate reads the profiles from memory (``dashboard.approve_for_me.owner_allows``).
+    poll_profiles_fresh()
     held: list[str] = []
     if parent:
         held.extend(held_spawn_limits(parent, manager._sessions.get_agent(parent) or live_agent))

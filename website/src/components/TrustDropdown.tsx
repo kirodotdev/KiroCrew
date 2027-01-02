@@ -100,6 +100,10 @@ interface TrustDropdownProps {
       only closes the menu instead of also reaching the control under it (see
       `DropdownMenu`). */
   modal?: boolean
+  /** Keeps the menu when one tier is left. The decision tray sets it: its row sits
+      under a thumb, where the widest grant as a wide button of its own is one slip
+      from Allow once. The tier, what it grants and its two clicks stay the same. */
+  alwaysMenu?: boolean
   /** `ttlSeconds` is present only for a timed grant, and is the grant's
       lifetime in whole seconds. */
   onAction: (action: string, pattern?: string, ttlSeconds?: number) => void
@@ -252,7 +256,7 @@ export default function TrustDropdown(props: TrustDropdownProps) {
   return props.timedGrants ? <TimedTrustMenu {...props} /> : <PlainTrustMenu {...props} />
 }
 
-function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
+function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, alwaysMenu = false, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   // `confirmTrustAll`: the all-tools row is armed by its first choice; closing
   // the menu disarms it.
@@ -401,7 +405,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   // tier's own label, so the scope is on the control the user clicks. Two or
   // more tiers keep the disclosure, where the verb plus a chevron reads as
   // "there are choices behind this".
-  if (tiers.length === 1) {
+  if (tiers.length === 1 && !alwaysMenu) {
     const only = tiers[0]
     if (only.action === 'trust' && confirmTrustAll) {
       return <LoneTrustAllButton disabled={disabled} className={className} idleLabel={trustAllLabel} confirmLabel={confirmLabel} onConfirm={only.fire} />
@@ -473,7 +477,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
  * inside it is out of the keyboard's reach, while radio items sit in the same
  * arrow-key order as the rows below and announce which lifetime is in effect.
  */
-function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
+function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, alwaysMenu = false, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   const [lifetime, setLifetime] = useState<Lifetime>('session')
   // When a timed lifetime ends, fixed at the moment it is chosen: the caption
@@ -537,7 +541,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   // A ONE-tier menu is not a menu (see `PlainTrustMenu`): the control carries
   // the tier's own label. Only the tiers that take no lifetime can stand
   // alone this way; a lone command tier still has a duration to choose.
-  if (!showCommand && !showBase && [showReads, showTrustAll, showAlways].filter(Boolean).length === 1) {
+  if (!alwaysMenu && !showCommand && !showBase && [showReads, showTrustAll, showAlways].filter(Boolean).length === 1) {
     if (showAlways) {
       return (
         <Btn disabled={disabled || !alwaysAllowTool} className={className} onClick={fireAlways}>

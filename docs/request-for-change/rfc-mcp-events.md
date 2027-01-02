@@ -1002,7 +1002,7 @@ Every store keys an occurrence by an id that is a pure function of the row and t
 |---|---|---|
 | `subscribe` on a local server (Event `mcp` rows, #59887) | yes; this already ran so | the row in `events/events.db` |
 | pull request watch rows (`watch`, `kirocrew-watch`) | yes; this already ran so | the row |
-| `subscribe` on a remote (`url`) server (#63220) | yes, and its text is held hidden (step 2) | the row |
+| `subscribe` on a remote (`url`) server (#63220), by push or, when the server offers the event by poll only, by poll (#63531), for a chat or for a Bot (#63764) | yes, and its text is held hidden (step 2) | the row |
 | `resource_subscribe` with an `mcp-event:` key on the remote holder (§11.1, #58859) | **no**: unchanged | the holder record; it moves when the event is dispatched (marked `shortcut:` in `resource_events_http.py`) |
 | the automatic events shim (§10) | **no**: unchanged | its own file, written after `deliver` took the event |
 | the `EventSubscriptionService` design of §4 | not built; §4.4 stays its rule | — |
@@ -1028,7 +1028,12 @@ Every store keys an occurrence by an id that is a pure function of the row and t
   outbox owes. A remote row counts its outbox entries and its held texts; at 50 the next
   occurrence is dropped for that row alone, its cursor still moves past it, it is lost for
   that row, and the row and its next wake both say so. Other rows on the same key are not
-  touched.
+  touched. A remote row read by poll (#63531) stops asking at 50 instead, as a local row
+  does; one page with more new events than the room left keeps what fits, and the rest of
+  that page is lost for the row, said on the row and as a gap in its next wake. The server
+  may drop old events or expire the cursor while the row waits, so an answer that says
+  `truncated`, or a refusal that names the cursor sent, is stored as a gap that the next
+  wake reports.
 - **Waiting cap** (§4.7): 50 per remote row, as above, in place of 256 per subscription.
 - **Stored payloads** (§7): the occurrence's bounded `data` is stored, in the row's outbox
   (`events/`, hidden from the sandbox) until the inbox confirmed it, and for a remote row in

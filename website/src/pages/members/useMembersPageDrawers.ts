@@ -85,7 +85,7 @@ export function useMembersPageDrawers({
   // drawer and its scrim to the visible band, as the chat page's drawer does,
   // so the lower roster rows are not left behind the keyboard. Both terms are
   // 0 at rest.
-  const vv = useVisualViewport()
+  const vv = useVisualViewport(rosterDrawerMounted)
   const keyboardInset =
     typeof window === 'undefined' ? 0 : Math.max(0, window.innerHeight - vv.offsetTop - vv.height)
   /** The drawer's own width as its travel, plus the safe-area inset it is

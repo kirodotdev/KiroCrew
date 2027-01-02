@@ -127,12 +127,18 @@ a pattern pi cannot spell (`acp.harness.pi.pi_unhideable_servers`) is withheld w
 On a member session pi's
 pooled stubs pass the spec's `tools` allowlist, as a mirror's do. strands is outside every
 member-facing set (`ACP_BACKENDS_MEMBER_CAPABILITIES`, `ACP_BACKENDS_MEMBER_DISPATCH`,
-`ACP_BACKENDS_MEMBER_PANEL`, `ACP_BACKENDS_MATE_WORKER_KIT`): a member or worker
-session's Crew servers (`kirocrew-core`, the dashboard and panel mounts) are stdio
-children inside its sandbox, and the enforced credential mask hides the gateway
-credential from them, so their gateway-backed calls would be refused. Its mirror
+`ACP_BACKENDS_MEMBER_PANEL`, `ACP_BACKENDS_MATE_WORKER_KIT`). One thing it still
+mounts: a Bot's own chat on it gets session control where the gateway serves an
+agent socket (`member_dispatch_backends()`), whose server is a stdio child inside the
+sandbox that authenticates on that socket, so the enforced credential mask stays as
+it is. Native Windows has no agent socket, and elsewhere the bind can fail; with no
+socket strands mounts nothing. A gateway that is pid 1 (a container's first process)
+mounts nothing either: the server's pickup client drops a pickup that names pid 1. It gets no crew
+panel, because that set also mounts the goal server (`kirocrew-mate`), which has no
+credential under the mask; and a Bot with a saved agent and a Bot's worker are
+refused before spawn. Its mirror
 already confirms a saved spec (`strands/saved-spec-projection-live.jsonl`, recorded
-with no mask); it joins once a host-side control-plane transport exists.
+with no mask).
 `ACP_BACKENDS_MEMBER_TOOL_LIMITS`
 (Kiro, KAS, claude) says which honour a saved spec's per-tool `disabledTools`; on any
 other backend such a spec is refused before spawn with

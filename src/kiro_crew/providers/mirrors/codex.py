@@ -491,6 +491,7 @@ def codex_projection(
         # A crewmate's worker reads its own spec by its session's record, and its
         # conducting kit follows what the runtime decided this start mounts.
         session_key=session_key,
+        spec_policy_backend=ACP_BACKEND_CODEX,
         default_crew_servers=ACP_BACKEND_CODEX in ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
         session_control_mounted=session_control_mounted,
         bot_app_tools_carried=ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_KIT,

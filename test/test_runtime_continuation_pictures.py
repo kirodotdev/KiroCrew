@@ -866,6 +866,7 @@ SITES = {
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
         "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
+        "answer_text -> marker APPROVAL_ANSWERED_RECOVERY_PREFIX",
     ],
     # A steer; the run's next prompt is sent as injected context, like its others.
     "late_approvals.py": ["_tell -> steer_notice_into_refused_turn"],

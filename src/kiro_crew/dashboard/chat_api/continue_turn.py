@@ -118,11 +118,13 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     import contextlib
 
     from kiro_crew import bot_pause, crew_pause
+    from kiro_crew.dashboard import remote_woken
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
         continues_first,
         drain_held_queue,
         memory_ready_for_drain,
+        runs_queued,
     )
     from kiro_crew.dashboard.outside_text import asked_by_owner
     from kiro_crew.shared_crew.turn_sender import sender_of
@@ -130,6 +132,10 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     paused_text = bot_pause.paused_text(slot, "turn")
     if crew_pause.root_paused(slot.key) and crew_pause.slot_is_pause_root(slot):
         return web.json_response({"error": paused_text, "code": "crew_paused"}, status=409)
+    still = "The earlier work of its Bot is still being stopped. Try again in a moment."
+    if remote_woken.ending_over(state, slot.key):
+        # As at the Bot's Resume: what goes on now would be stopped again.
+        return web.json_response({"error": still, "code": "still_stopping"}, status=503)
     released: dict[str, dict[str, Any]] = {}
     past_automatic = False
     async with contextlib.AsyncExitStack() as root_locks:
@@ -155,6 +161,12 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             # Until this Continue is decided no other write spends the room the
             # release frees on a memory-only owed turn: a refusal puts it back.
             root_locks.enter_context(crew_pause.continuing(slot.key))
+            roots = crew_pause.roots_naming(slot.key)
+            ended = [r for r in roots if (crew_pause.record(r) or {}).get("owner_only")]
+            # Of what waits for it, only what the owner typed goes on, as at the Bot's Resume.
+            if ended and not await remote_woken.clear(state, ended[0], slot.key):
+                return web.json_response({"error": still, "code": "still_stopping"}, status=503)
+            cards_wait = bool(ended) or crew_pause.cards_wait(slot.key)
             released = await asyncio.to_thread(crew_pause.release, slot.key)
             queue = list(slot._queue or [])
             owed = any("stopped" in taken.get("fields", []) for taken in released.values())
@@ -171,8 +183,8 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
             if owed and not slot.running:
                 # As on Resume all: the stopped turn goes on before what queued by itself.
                 past_automatic = await continues_first(state, slot)
-                queue = list(slot._queue or [])
-            if queue and not slot.running and (owed or not restored) and not past_automatic:
+            runs = runs_queued(slot, stopped=owed, cards_wait=cards_wait)
+            if runs and not slot.running and not past_automatic:
                 # What queued while it was paused carries the thread on, as on resume.
                 # A member the pause stopped sends its first restored card too (a
                 # restart during the pause); otherwise Continue below runs over a
@@ -184,6 +196,8 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 if drained == "drained" or (drained == "held" and owed and restored):
                     state.push_slots_update()
                     return web.json_response({"ok": True, "slot": slot.key})
+            # As on Resume all: a card from before a restart waits, and does not refuse this.
+            past_automatic = past_automatic or cards_wait
 
         try:
             await continue_slot_turn(
@@ -596,6 +610,7 @@ async def continue_slot_turn(
             }
             from kiro_crew import crew_pause as _crew_pause
             from kiro_crew.dashboard import stop_report_hold
+            from kiro_crew.dashboard.slot_queue_repository import stamp_typed_for_check
 
             # A Continue ends a Stop's hold: the reports it kept follow this turn.
             stop_report_hold.release(state, slot)
@@ -626,6 +641,8 @@ async def continue_slot_turn(
                     ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                # It goes on with the last turn (``turn_own_words.with_asked_words``).
+                stamp_typed_for_check(slot, _queue_id, slot._typed_for_check)
                 if (_outside or _card_meta) and _reached:
                     # A turn that takes no mode still runs their words: whatever it
                     # starts rests on them too (``turn_sender.RESTS_ON_KEY``).

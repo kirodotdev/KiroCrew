@@ -196,15 +196,16 @@ def page_mark(session_key: str) -> str:
     return get_live_hub().page_mark(browser_session_key(session_key)) if session_key else ""
 
 
-def chats_own_call(event: Any, client: Any, server: str) -> bool:
-    """Whether *event* is the chat's own call of *server*, by an identity the client proved."""
+def chats_own_call(event: Any, client: Any, server: str, *, or_helpers: bool = False) -> bool:
+    """Whether *event* is the chat's own call of *server*, by an identity the client proved. With
+    *or_helpers* also one of a sub-agent that the engine runs inside the chat's session."""
     if not (
         getattr(event, "mcp_identity_trusted", False)
         and getattr(event, "raw_params_trusted", False)
         and not getattr(event, "mcp_identity_unreadable", False)
         and not getattr(event, "is_shell", False)
         and not getattr(event, "sub_session_id", "")
-        and not getattr(event, "native_child_call", False)
+        and (or_helpers or not getattr(event, "native_child_call", False))
         and getattr(event, "mcp_server_name", "") == server
         and isinstance(getattr(event, "raw_tool_params", None), dict)
     ):

@@ -12,6 +12,8 @@
 // the launch log. The maxWaitMs timeout stays purely as the backstop for a
 // gateway that is alive but slow to bind its port.
 
+const { currentAttemptLog } = require("./bundle-integrity");
+
 const DEFAULT_GATEWAY_WAIT_MS = 30_000;
 // A first launch imports a freshly installed bundled Python tree and probes its
 // MCP servers before the gateway binds, which can exceed the ordinary connection
@@ -531,18 +533,32 @@ function rotateLaunchLog(logPath, { fs, capBytes = DEFAULT_LAUNCH_LOG_CAP_BYTES,
   }
 }
 
+const PORT_IN_USE_RE = /address already in use|already in use|EADDRINUSE/i;
+// The gateway's own give-up on a held port (listener.py `_log_port_still_in_use`)
+// when a Kiro Crew gateway holds or may hold it. Its "not a Kiro Crew gateway"
+// variant stays out: force-stop never stops a port holder it cannot identify as
+// Kiro Crew. Pinned to the gateway's real output by `test/test_dashboard_start_site.py`;
+// change them together.
+const GATEWAY_PORT_GIVE_UP_RE = /Port \d+ still in use after .*another Kiro Crew gateway/i;
+
 /**
  * True if the log text indicates the gateway could not bind its port because
  * something already holds it (a wedged or other KiroCrew gateway). This is a
  * distinct, recoverable failure from a crash: a plain retry can't help while
  * the holder is still there, but force-stopping it can. Pure (no fs/network).
  *
+ * The gateway's own give-up counts only in the current launch attempt
+ * (`currentAttemptLog`): the log is append-only, and one an earlier attempt
+ * left says nothing about this one. A tail that has lost the attempt's spawn
+ * marker counts no give-up.
+ *
  * @param {string} text  launch-log tail
  * @returns {boolean}
  */
 function isPortInUse(text) {
   if (!text) return false;
-  return /address already in use|already in use|EADDRINUSE/i.test(String(text));
+  const log = String(text);
+  return PORT_IN_USE_RE.test(log) || GATEWAY_PORT_GIVE_UP_RE.test(currentAttemptLog(log));
 }
 
 /**

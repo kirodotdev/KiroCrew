@@ -862,6 +862,7 @@ def rebuild_agent_config(
         is_missing_mute,
         is_rebuild_mute,
         mount_only_entry_names,
+        tool_choice_unreadable,
     )
     from kiro_crew.mcp_utils import mcp_server_alias
 
@@ -894,6 +895,13 @@ def rebuild_agent_config(
         sources.kirocrew, sources.kiro_global, sources.provider_global
     )
     _mount_only |= _stamped | {mounted[n] for n in _stamped if n in mounted}
+    for _name, _entry in sources.kirocrew.items():
+        if tool_choice_unreadable(_entry):
+            logger.warning(
+                "The saved tool choices of MCP server %r cannot be read, so they approve"
+                " none of its tools. Save them again on the MCP Servers page.",
+                _name,
+            )
     from kiro_crew.platform import operator_deny_grants
 
     operator_deny_grants.spec_build_started()
@@ -905,6 +913,12 @@ def rebuild_agent_config(
         config, fresh_install=fresh_install
     )
     mate_grant_pending = guide_platform.grant_mate_platform_once(
+        config, fresh_install=fresh_install
+    )
+    # Imported here: an MCP server loads this module as it starts, and rebuilds nothing.
+    from kiro_crew import command_picture_grant
+
+    picture_grant_pending = command_picture_grant.grant_command_picture_once(
         config, fresh_install=fresh_install
     )
     edition_refs_pending = guide_platform.grant_edition_refs_once(
@@ -999,6 +1013,8 @@ def rebuild_agent_config(
         guide_platform.mark_guide_platform_granted()
     if mate_grant_pending:
         guide_platform.mark_mate_platform_granted()
+    if picture_grant_pending:
+        command_picture_grant.mark_command_picture_granted()
     if edition_refs_pending:
         guide_platform.mark_edition_refs_offered(edition_refs_pending)
 

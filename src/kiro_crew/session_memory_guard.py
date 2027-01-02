@@ -26,7 +26,9 @@ which:
   signalling it; elsewhere it stops nothing, because the pinned terminator signals
   nothing there;
 * writes one log line, and hands the owning chat's notice and, for a stop, the
-  ledger summary to ``SessionManager.on_memory_guard_stop``.
+  ledger summary to ``SessionManager.on_memory_guard_stop``; after a stop of a tree
+  one session's own runtime ran, it has that session's model told that no person
+  stopped it (``SessionManager.memory_guard_tell_model``).
 
 The next pass runs on the next notifier sample and only while the trigger holds,
 so one tree is stopped per pass and memory is re-read in between.
@@ -97,6 +99,12 @@ TRIGGER_FALL = "fall"
 GROWTH_REMEASURE_SECS = 1.0
 #: The least a tree must grow between the two measures to be stopped on ``fall``.
 GROWTH_TREE_MIN_MB = 256
+#: When the confirm after the re-measure finds the fall slowed, the pass reads free
+#: memory again this many times, :data:`FALL_CONFIRM_SECS` apart, before it gives
+#: up: a runaway that pauses for up to 3 s is stopped inside this pass instead of
+#: waiting a whole new signal and pass.
+FALL_CONFIRM_RETRIES = 3
+FALL_CONFIRM_SECS = 1.0
 #: How long a pass's view of a tree member names it for a later kernel OOM kill.
 SEEN_TTL_SECS = 300.0
 #: Members kept at most; the oldest view is dropped past it.
@@ -197,6 +205,12 @@ class MemoryGuardState:
     #: Whether the last pass chose a tree or job to stop; None while one runs or
     #: after one failed. The idle pressure recycle acts only on False.
     last_found: bool | None = None
+    #: Whether free memory still falls, read fresh after a ``fall`` pass's re-measure
+    #: (``ResourcePressureNotifier.fall_continues``), passed whether this is the
+    #: pass's last read: True goes on, False slowed (retry), None gives up. It
+    #: reads procfs, so the pass calls it on the guard executor. None when not
+    #: wired: act anyway.
+    fall_continues: Callable[[bool], bool | None] | None = None
 
 
 def _safe_label(raw: bytes) -> str:
@@ -813,6 +827,28 @@ def owners(
     return candidate_sharers
 
 
+def model_owner(
+    candidate: Candidate,
+    tenants: dict[int, list[str]],
+    acp_ids: dict[str, str],
+    claims: frozenset[str],
+) -> str | None:
+    """The session whose model started *candidate*, or None when Crew's records name none.
+
+    The chat a notice goes to is not proof of that (:func:`owners` may pick it by the
+    root's own environment), so this asks the gateway's records: the runtime holds one
+    session, no sub-agent claims it (*claims*, ``RUNTIME_TENANCY.tenant_keys_on_pid``:
+    a sub-agent sharing a runtime is recorded only there), and the root's
+    ``KIRO_SESSION_ID`` is that session's ACP id. A sub-agent's job that outlived its
+    claim still names the sub-agent's session there, so it names no owner.
+    """
+    held = tenants.get(candidate.runtime_pid, [])
+    if len(held) != 1 or claims:
+        return None
+    acp_id = acp_ids.get(held[0])
+    return held[0] if acp_id and candidate.acp_session == acp_id else None
+
+
 def remember(
     state: MemoryGuardState,
     candidates: list[Candidate],
@@ -1089,15 +1125,42 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
         del state.stopped_at[key]
     grew_mb: int | None = None
     if trigger == TRIGGER_FALL:
+
+        async def remeasure() -> list[Candidate]:
+            again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
+            # A chat that started its first tool between the scans is read now too.
+            fresh = await loop.run_in_executor(
+                executor, bound_items, manager, again or [], tenants, acp_ids
+            )
+            items.update({k: v for k, v in fresh.items() if k not in items})
+            remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
+            return again or []
+
         await asyncio.sleep(GROWTH_REMEASURE_SECS)
-        again = await loop.run_in_executor(executor, scan_host, runtimes, protected, spawned)
-        # A chat that started its first tool between the scans is read now too.
-        fresh = await loop.run_in_executor(
-            executor, bound_items, manager, again or [], tenants, acp_ids
-        )
-        items = {**fresh, **items}
-        remember(state, again or [], time.monotonic(), tenants, acp_ids, items, inputs.unheld)
-        growing = pick_growing(candidates, again or [])
+        again = await remeasure()
+        confirm = state.fall_continues
+        if confirm is not None:
+            held = 0
+            goes = await loop.run_in_executor(executor, confirm, not FALL_CONFIRM_RETRIES)
+            while goes is False and held < FALL_CONFIRM_RETRIES:
+                await asyncio.sleep(FALL_CONFIRM_SECS)
+                held += 1
+                goes = await loop.run_in_executor(executor, confirm, held == FALL_CONFIRM_RETRIES)
+            if not goes:
+                # Fresh reads show the fall slowed during the re-measure and stayed
+                # slow, or the confirm gave up (the guard is off, free memory rose,
+                # or it is under the critical line, which the ``critical`` trigger
+                # handles): the tree that grew in that second is not what made free
+                # memory fall, so nothing is stopped. The pass's trigger is gone, so
+                # its verdict stays unknown (None): the idle pressure recycle acts
+                # only on a pass that still held and found nothing.
+                state.last_found = None
+                return
+            if held:
+                # The fall resumed after a pause: measure growth over the whole wait,
+                # not over the second it paused in.
+                again = await remeasure()
+        growing = pick_growing(candidates, again)
         if growing is None:
             state.last_found = False
             return  # memory falls, but no Crew tree is the one growing
@@ -1184,3 +1247,11 @@ async def _pass(manager: Any, status: Any, psi: float | None, trigger: str) -> N
     reported = stopped and chosen.runtime_pid not in inputs.unheld
     summary = ledger_summary(chosen, status, trigger, rate) if reported else None
     callback(sharers[0], notice, summary)
+    tell_model = getattr(manager, "memory_guard_tell_model", None)
+    if reported and tell_model is not None:
+        from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+        claims = RUNTIME_TENANCY.tenant_keys_on_pid(chosen.runtime_pid)
+        owner = model_owner(chosen, tenants, acp_ids, claims)
+        if owner is not None:
+            tell_model(owner, acp_ids[owner], notice)

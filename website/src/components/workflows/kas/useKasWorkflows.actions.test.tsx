@@ -141,7 +141,7 @@ describe('the Kiro Workflows client hooks', () => {
     mocked.patchConfig.mockReturnValue(new Promise(resolve => { finishSave = resolve }) as ReturnType<typeof api.patchConfig>)
     const invalidate = vi.spyOn(qc, 'invalidateQueries')
     const { result } = renderHook(() => useKasWorkflowsSetting(), { wrapper })
-    await waitFor(() => expect(result.current.loaded).toBe(true))
+    await waitFor(() => expect(result.current.known).toBe(true))
     expect(result.current).toMatchObject({ on: false, kasBackend: true })
 
     // When: the person turns the switch on

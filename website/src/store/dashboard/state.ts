@@ -125,7 +125,9 @@ export interface DashboardState extends CloseWatchState, ShortListState {
    *  arrived, its key set (`completeKeys`) is the authority the reply's drain
    *  defers to, so the reply drains only what both lists omit. `listedKeys` is
    *  the key set of the last frame, complete or not: its rows still on screen stay
-   *  when the reply omits them. Entries leave when the request settles. */
+   *  when the reply omits them. `framedKeys` are the keys whose row a frame changed,
+   *  added or dropped since the dispatch: the reply leaves those rows as the frame
+   *  left them. Entries leave when the request settles. */
   slotFetchWriteMark: Record<string, {
     writeSeq: number
     unreadDrainHeld: boolean
@@ -133,6 +135,7 @@ export interface DashboardState extends CloseWatchState, ShortListState {
     holdChannels: boolean
     completeKeys: string[] | null
     listedKeys: string[]
+    framedKeys: string[]
   }>
   // Slot keys in the order the session sidebar actually DISPLAYS them
   // (pinned-first + the user's sort, flat-view aware). Published by

@@ -658,9 +658,15 @@ def _emit_watchdog_metric(
         logger.debug("watchdog metric emit failed", exc_info=True)
 
 
-def _terminate_stalled_shell_tree(oracle: LivenessOracle, runtime_pid: int) -> int:
-    """Terminate the oracle-matched shell subtree, never the shared runtime."""
-    targets = oracle.stalled_shell_tree(runtime_pid)
+def _terminate_stalled_shell_tree(
+    oracle: LivenessOracle, runtime_pid: int, before: list[tuple[int, str]]
+) -> int:
+    """Terminate the shell subtree as matched now and *before* the cancel, never the runtime."""
+    targets = before
+    try:
+        targets = list(dict.fromkeys((*oracle.stalled_shell_tree(runtime_pid), *before)))
+    except Exception:
+        logger.debug("no shell tree after the cancel", exc_info=True)
     if not targets:
         return 0
     return platform_compat.terminate_pids_pinned(targets, protected_pids=(runtime_pid,))
@@ -702,8 +708,10 @@ async def _end_stalled_tool(
     """Cancel this session, clean its matched shell tree, and end the turn.
 
     The ACP runtime can host co-tenant sessions, so it is never killed.
-    ``session/cancel`` remains session-scoped; after it returns, a shell tool's
-    identity-bound child tree is terminated off-loop with a bounded grace. An
+    ``session/cancel`` remains session-scoped. A shell tool's identity-bound child
+    tree is read before the cancel and again after it: the engine may answer the
+    cancel by ending the shell, and a child outside the shell's process group is
+    then not found. Both lists are terminated off-loop with a bounded grace. An
     MCP stall has no process attribution and therefore sends no signal. The
     turn then waits the cancel grace for the engine's answer to ``req_id``, the
     stalled ``session/prompt``, as a Stop and a stale probe do; a turn the agent
@@ -727,6 +735,16 @@ async def _end_stalled_tool(
         verdict,
         evidence,
     )
+    runtime_pid = getattr(self._runtime, "pid", None)
+    before: list[tuple[int, str]] = []
+    if tool is not None and tool.is_shell and type(runtime_pid) is int and runtime_pid > 1:
+        try:
+            look = asyncio.get_running_loop().run_in_executor(
+                subprocess_executor(), self._oracle.stalled_shell_tree, runtime_pid
+            )
+            before = await asyncio.wait_for(look, timeout=2.0)
+        except Exception:
+            logger.debug("no shell tree before the cancel of %s", self._session_id, exc_info=True)
     try:
         await asyncio.wait_for(self.cancel(recovery=True), timeout=5.0)
     except Exception:
@@ -737,7 +755,6 @@ async def _end_stalled_tool(
         )
 
     terminated = 0
-    runtime_pid = getattr(self._runtime, "pid", None)
     if tool is not None and tool.is_shell and type(runtime_pid) is int and runtime_pid > 1:
         try:
             loop = asyncio.get_running_loop()
@@ -747,6 +764,7 @@ async def _end_stalled_tool(
                     _terminate_stalled_shell_tree,
                     self._oracle,
                     runtime_pid,
+                    before,
                 ),
                 timeout=8.0,
             )

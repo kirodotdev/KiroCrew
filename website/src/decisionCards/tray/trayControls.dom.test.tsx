@@ -38,6 +38,7 @@ import { i18next } from '../../i18n/all'
 import { store } from '../../store'
 import { RowMotion } from './rowMotion'
 import { RowShift } from './rowShift'
+import { PAGE_DIM_SLOT_ID } from './pageDimSlot'
 import { TrayStand } from './trayStand'
 import { PILL_H, WAIT_POLL_MS } from './constants'
 import { TOPBAR_BOX_H } from '../../utils/topbarBox'
@@ -70,6 +71,7 @@ async function mount({ cards = [card(1), card(2), card(3)], settings = {}, slot,
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   render(
     <Provider store={store}><QueryClientProvider client={qc}><MemoryRouter>
+      <div id={PAGE_DIM_SLOT_ID} data-testid="page-dim-slot" />
       <header>{slot && <DecisionBarSlot place={slot} />}</header>
       <main>{page}</main>
       <DecisionTray />
@@ -107,7 +109,7 @@ const settingsPanel = () => {
 
 describe('the tray\'s controls', () => {
   beforeEach(() => { get.mockReset(); post.mockReset(); post.mockImplementation(() => Promise.resolve(new Response('{}'))) })
-  afterEach(() => { hideDialog(); delete (document as { hidden?: boolean }).hidden; vi.unstubAllGlobals(); localStorage.removeItem(TRAY_SETTINGS_KEY); localStorage.removeItem(TRAY_OPENED_KEY); motion.reduced = true })
+  afterEach(() => { hideDialog(); delete (document as { hidden?: boolean }).hidden; vi.unstubAllGlobals(); localStorage.removeItem(TRAY_SETTINGS_KEY); localStorage.removeItem(TRAY_OPENED_KEY); localStorage.removeItem('mc-keyboard-size'); motion.reduced = true })
 
   it('keeps room for as many cards when it is measured while it unfolds, drawn smaller than it is', async () => {
     let scale = 1
@@ -1418,6 +1420,328 @@ describe('the tray\'s controls', () => {
         await run(i % 3 ? 900 : 60)
         expect(openTitle()).toBe('Card 3')
       }
+    })
+
+    it.each([0, 4, 8, 12])('sets its card off with the keyboard, before the phone has laid the page out for it, and keeps it where it is when that is called back, tapped %i ms into a frame', async into => {
+      // Only `run` moves this clock: one that runs on by itself has a busy computer lay the page out late, and the card goes by that.
+      vi.setTimerTickMode('manual')
+      vi.stubGlobal('CSS', { supports: () => true })
+      vi.stubGlobal('screen', { width: 390, height: TALL + 84 })
+      Object.assign(view, { width: 390 })
+      localStorage.setItem('mc-keyboard-size', JSON.stringify({ 390: { height: KB, lead: 107 } }))
+      const seen: ResizeObserverCallback[] = []
+      vi.stubGlobal('ResizeObserver', class { constructor(private cb: ResizeObserverCallback) {} observe(el: Element) { if (el.matches('[data-testid=decision-tray-scrim]')) seen.push(this.cb) } unobserve() {} disconnect() {} })
+      const shift = () => Number(/^0px (.+)px$/.exec(document.querySelector<HTMLElement>('[data-testid=decision-tray-area]')?.style.translate ?? '')?.[1] ?? 0)
+      /** What the area leaves free under it for a keyboard the page has yet to be laid out for. */
+      const stands = () => Number(/max\((\d+)px/.exec(document.querySelector('[data-testid=decision-tray-area]')?.getAttribute('style') ?? '')?.[1] ?? 0)
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(function (this: Element) {
+        return new DOMRect(0, tall - stands() + shift() - 100, 390, 100)
+      })
+      /** How far the card stands over the page's bottom, and how far the keyboard does *ms* after it set off. */
+      const over = () => TALL - tall + stands() - shift()
+      const keyboard = (ms: number) => KB - (KB + 64) * (1 + 0.0235 * ms) * Math.exp(-0.0235 * ms)
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500 + into)
+      fireEvent.click(within(screen.getByRole('article', { name: 'Card 3' })).getByRole('button', { name: 'Type a reply' }))
+      const at = performance.now() + 107 + 8
+      await run(107)
+      expect(over()).toBe(0)
+      await run(8 + 50)
+      // It is on its way, and the page's own layout, a frame later than most, changes nothing in that.
+      expect(over()).toBeGreaterThan(0)
+      Object.defineProperty(screen.getByTestId('decision-tray-scrim'), 'clientHeight', { get: () => tall })
+      tall = TALL - KB
+      act(() => seen.at(-1)!([], {} as ResizeObserver))
+      for (let i = 0; i < 20; i++) {
+        // Where the keyboard was in the last frame, or up to 10 ms before that.
+        const ms = performance.now() - at
+        expect(over()).toBeLessThanOrEqual(Math.max(0, keyboard(ms)) + 0.1)
+        expect(over()).toBeGreaterThanOrEqual(Math.max(0, keyboard(ms - 17 - 10)) - 0.1)
+        await run(1000 / 60)
+      }
+      await run(400)
+      expect(over()).toBe(KB)
+      // Put away with its Done key, and the reply tapped again before the card is down.
+      const relay = (h: number) => { tall = h; act(() => seen.at(-1)!([], {} as ResizeObserver)) }
+      const reply = document.activeElement as HTMLElement
+      act(() => reply.blur())
+      await run(66)
+      relay(TALL)
+      // It has stayed until now, and goes after the keyboard fast from here. Tapped on the first frame that is part of the way.
+      expect(over()).toBeCloseTo(KB, 1)
+      while (over() > KB - 60) await run(1000 / 60)
+      const seenAt = over()
+      expect(seenAt).toBeGreaterThan(20)
+      act(() => reply.focus())
+      for (let ms = 0; ms < 107 + 35; ms += 1000 / 60) {
+        await run(1000 / 60)
+        // Until the keyboard is on its way again, and then up with it.
+        if (ms < 80) expect(over()).toBeCloseTo(seenAt, 1)
+        else expect(over()).toBeGreaterThanOrEqual(seenAt - 0.1)
+      }
+      const again = performance.now() - 35
+      relay(TALL - KB)
+      let was = over()
+      for (let i = 0; i < 24; i++) {
+        await run(1000 / 60)
+        expect(over()).toBeGreaterThanOrEqual(Math.max(was, keyboard(performance.now() - again - 20)) - 0.1)
+        expect(over() - was).toBeLessThan(53 * 2)
+        was = over()
+      }
+      await run(400)
+      expect(over()).toBe(KB)
+    })
+
+    it('keeps the top of a tall card on the page when its reply is tapped again as the keyboard leaves, and turns its height from where it is drawn', async () => {
+      // Only `run` moves this clock.
+      vi.setTimerTickMode('manual')
+      vi.stubGlobal('CSS', { supports: () => true })
+      vi.stubGlobal('screen', { width: 390, height: TALL + 84 })
+      Object.assign(view, { width: 390 })
+      const seen: ResizeObserverCallback[] = []
+      vi.stubGlobal('ResizeObserver', class { constructor(private cb: ResizeObserverCallback) {} observe(el: Element) { if (el.matches('[data-testid=decision-tray-scrim]')) seen.push(this.cb) } unobserve() {} disconnect() {} })
+      const area = () => document.querySelector<HTMLElement>('[data-testid=decision-tray-area]')
+      const stands = () => Number(/max\((\d+)px/.exec(area()?.getAttribute('style') ?? '')?.[1] ?? 0)
+      const over = () => TALL - tall + stands() - Number(/^0px (.+)px$/.exec(area()?.style.translate ?? '')?.[1] ?? 0)
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, TALL - over() - 100, 390, 100))
+      // What it has to show is taller than any room.
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.hasAttribute('data-open-face') ? parseFloat(this.style.maxHeight) || 2000 : 100 })
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500)
+      const open = screen.getByRole('article', { name: 'Card 3' })
+      const height = () => parseFloat(open.style.height)
+      Object.defineProperty(screen.getByTestId('decision-tray-scrim'), 'clientHeight', { get: () => tall })
+      const relay = (h: number) => { tall = h; act(() => seen.at(-1)!([], {} as ResizeObserver)) }
+      const full = height()
+      fireEvent.click(within(open).getByRole('button', { name: 'Type a reply' }))
+      const reply = document.activeElement as HTMLElement
+      await run(142)
+      relay(TALL - KB)
+      await run(900)
+      const small = height(), highest = Math.max(full, KB + small) + 0.5
+      expect(over()).toBe(KB)
+      expect(small).toBeLessThan(full - 60)
+      /** Every frame of *ms*: its top stays on the page, and its height goes one way only. */
+      const goes = async (ms: number, way: 1 | -1, past = 0) => {
+        for (let at = 0, was = height(); at < ms; at += 1000 / 60) {
+          await run(1000 / 60)
+          expect(over() + height()).toBeLessThanOrEqual(highest + past)
+          expect((height() - was) * way).toBeGreaterThanOrEqual(-0.1)
+          was = height()
+        }
+      }
+      // Down with its Done key, and tapped again with the card part of the way to its full height.
+      act(() => reply.blur())
+      await run(66)
+      relay(TALL)
+      await goes(33, 1)
+      expect(height()).toBeGreaterThan(small + 20)
+      expect(height()).toBeLessThan(full - 1)
+      act(() => reply.focus())
+      await run(142)
+      relay(TALL - KB)
+      await goes(60, -1)
+      // And Done again while it still gets smaller.
+      expect(height()).toBeGreaterThan(small + 5)
+      act(() => reply.blur())
+      // It and what it stands on are as far on their ways in every frame, the first one too.
+      const left: number[] = []
+      for (let i = 0; i < 6; i++) {
+        await run(1000 / 60)
+        left.push((full - height()) / over())
+      }
+      left.forEach(share => expect(share).toBeCloseTo(left[5], 2))
+      relay(TALL)
+      // Turned while it still went up, it goes a little past its place first and comes back to it.
+      await goes(900, 1, 2)
+      expect([over(), height()]).toEqual([0, full])
+    })
+
+    it.each([
+      ['in time', { told: 142 }, 107],
+      ['later than any keyboard', { told: 400 }, 107],
+      ['late by a busy page', { told: 180, stuck: 100 }, 107],
+      ['after a press that brought none', { seen: null, told: 1200 }, null],
+    ] as const)('keeps a time for the chat\'s next keyboard only as the chat does: told %s', async (_, { told, stuck = 0, seen: known = { height: KB, lead: 107 } }: { told: number; stuck?: number; seen?: { height: number; lead: number } | null }, lead) => {
+      // Only `run` moves this clock.
+      vi.setTimerTickMode('manual')
+      vi.stubGlobal('CSS', { supports: () => true })
+      vi.stubGlobal('screen', { width: 390, height: TALL + 84 })
+      Object.assign(view, { width: 390 })
+      localStorage.setItem('mc-keyboard-size', JSON.stringify({ 390: known }))
+      const kept = () => JSON.parse(localStorage.getItem('mc-keyboard-size')!)[390]
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500)
+      fireEvent.click(within(screen.getByRole('article', { name: 'Card 3' })).getByRole('button', { name: 'Type a reply' }))
+      await run(told - stuck)
+      // A busy page draws no frame, and its clock goes on.
+      if (stuck) { const held = performance.now.bind(performance); vi.spyOn(performance, 'now').mockImplementation(() => held() + stuck) }
+      act(() => KEYBOARD.iPhone(true))
+      await run(900)
+      if (lead === null) expect(kept()).toBeNull()
+      else expect(Math.abs(kept().lead - lead)).toBeLessThanOrEqual(told === 142 ? 8 : 0)
+    })
+
+    it.each([
+      ['grows on its way up', [100, 300]],
+      ['is told lower on its way out', [300, 150]],
+    ] as const)('keeps the tallest the keyboard has been for the next tap, and the time it kept first, when it %s', async (_, [first, then]) => {
+      // Only `run` moves this clock.
+      vi.setTimerTickMode('manual')
+      vi.stubGlobal('CSS', { supports: () => true })
+      vi.stubGlobal('screen', { width: 390, height: TALL + 84 })
+      Object.assign(view, { width: 390 })
+      localStorage.setItem('mc-keyboard-size', JSON.stringify({ 390: { height: KB, lead: 107 } }))
+      const kept = () => JSON.parse(localStorage.getItem('mc-keyboard-size')!)[390]
+      const covers = (h: number) => act(() => { view.height = TALL - h; view.dispatchEvent(new Event('resize')) })
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500)
+      fireEvent.click(within(screen.getByRole('article', { name: 'Card 3' })).getByRole('button', { name: 'Type a reply' }))
+      await run(142)
+      covers(first)
+      await run(100)
+      const { lead } = kept()
+      covers(then)
+      await run(900)
+      expect(kept()).toEqual({ height: 300, lead })
+    })
+
+    it.each([
+      ['an Android phone with reduced motion', () => { vi.stubGlobal('CSS', { supports: () => false }); motion.reduced = true }],
+      ['a page pinched larger', () => { vi.stubGlobal('CSS', { supports: () => true }); vi.stubGlobal('screen', { width: 390, height: TALL + 84 }); view.scale = 2 }],
+    ])('waits for no keyboard on %s', async (_, set) => {
+      Object.assign(view, { width: 390 })
+      const known = { height: KB, lead: 107 }
+      localStorage.setItem('mc-keyboard-size', JSON.stringify({ 390: known }))
+      set()
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500)
+      fireEvent.click(within(screen.getByRole('article', { name: 'Card 3' })).getByRole('button', { name: 'Type a reply' }))
+      // None comes: one that was waited for would be kept as none from here on.
+      await run(1000)
+      expect(JSON.parse(localStorage.getItem('mc-keyboard-size')!)[390]).toEqual(known)
+    })
+
+    it('gives a card in one step what it grows by on its way with a keyboard the page is told of twice', async () => {
+      // Only `run` moves this clock.
+      vi.setTimerTickMode('manual')
+      vi.stubGlobal('CSS', { supports: () => true })
+      vi.stubGlobal('screen', { width: 390, height: TALL + 84 })
+      Object.assign(view, { width: 390 })
+      const seen: ResizeObserverCallback[] = []
+      vi.stubGlobal('ResizeObserver', class { constructor(private cb: ResizeObserverCallback) {} observe(el: Element) { if (el.matches('[data-testid=decision-tray-scrim]')) seen.push(this.cb) } unobserve() {} disconnect() {} })
+      const at = () => document.querySelector<HTMLElement>('[data-testid=decision-tray-area]')
+      const stands = () => Number(/max\((\d+)px/.exec(at()?.getAttribute('style') ?? '')?.[1] ?? 0)
+      const over = () => TALL - tall + stands() - Number(/^0px (.+)px$/.exec(at()?.style.translate ?? '')?.[1] ?? 0)
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(() => new DOMRect(0, TALL - over() - 100, 390, 100))
+      let has = 500
+      vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockImplementation(function (this: HTMLElement) { return this.hasAttribute('data-open-face') ? Math.min(has, parseFloat(this.style.maxHeight) || 2000) : 100 })
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500)
+      const open = screen.getByRole('article', { name: 'Card 3' })
+      const height = () => parseFloat(open.style.height)
+      Object.defineProperty(screen.getByTestId('decision-tray-scrim'), 'clientHeight', { get: () => tall })
+      const relay = (h: number) => { tall = h; act(() => seen.at(-1)!([], {} as ResizeObserver)) }
+      const full = height()
+      fireEvent.click(within(open).getByRole('button', { name: 'Type a reply' }))
+      const reply = document.activeElement as HTMLElement
+      await run(142)
+      relay(TALL - KB)
+      await run(50)
+      act(() => KEYBOARD.iPhone(true))
+      await run(900)
+      expect(height()).toBeLessThan(full - 60)
+      act(() => reply.blur())
+      await run(66)
+      relay(TALL)
+      await run(33)
+      // The page is told of the same keyboard once more, by what is seen of it, and the card has more to show from here on.
+      act(() => KEYBOARD.iPhone(false))
+      has += 30
+      const heights: number[] = []
+      for (let i = 0; i < 50; i++) {
+        await run(1000 / 60)
+        heights.push(height())
+      }
+      // With the keyboard to the height it had, and from there to its own in one step.
+      expect(heights[0]).toBeLessThan(full - 1)
+      expect(heights.filter(h => h > full && h < full + 30)).toEqual([])
+      expect(heights.at(-1)).toBe(full + 30)
+    })
+
+    it('dims the ground behind the keyboard as far as the page in every frame', async () => {
+      const layer = () => screen.queryByTestId('decision-tray-dim')
+      const ground = () => document.body.hasAttribute('data-page-dim') ? parseFloat(document.body.style.getPropertyValue('--page-dim') || '100') / 100 : 0
+      /** Each frame of *ms*: how far the ground is dimmed, as far as the page is. */
+      const frames = async (ms: number) => {
+        const seen: number[] = []
+        for (let at = 0; at < ms; at += 1000 / 60) {
+          await run(1000 / 60)
+          seen.push(ground())
+          expect(ground()).toBeCloseTo(layer() ? Number(getComputedStyle(layer()!).opacity) : 0, 5)
+        }
+        return seen
+      }
+      const between = (seen: number[]) => seen.filter(v => v > 0.01 && v < 0.99).length
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      expect(ground()).toBe(0)
+      const comes = await frames(1000)
+      expect(between(comes)).toBeGreaterThan(4)
+      expect(comes.at(-1)).toBe(1)
+      const close = () => { fireEvent.pointerDown(screen.getByTestId('decision-tray-scrim')); fireEvent.click(screen.getByTestId('decision-tray-scrim')) }
+      close()
+      const goes = await frames(1500)
+      expect(between(goes)).toBeGreaterThan(4)
+      expect(goes.at(-1)).toBe(0)
+      expect([layer(), document.body.hasAttribute('data-page-dim'), document.body.style.getPropertyValue('--page-dim')]).toEqual([null, false, ''])
+    })
+
+    it('dims the page in the page itself, not on the window that ends above a keyboard', async () => {
+      const dim = () => screen.queryByTestId('decision-tray-dim'), ground = () => document.body.hasAttribute('data-page-dim')
+      expect([dim(), ground()]).toEqual([null, false])
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      for (const up of [true, false, true]) {
+        await run(1500)
+        expect(screen.getByTestId('page-dim-slot')).toContainElement(dim())
+        expect(dim()!.className).toMatch(/\babsolute inset-0\b/)
+        // The line under the cards goes down with it, so no edge of either stands above the keyboard.
+        expect(dim()).toContainElement(screen.getByTestId('decision-tray-foot'))
+        // Once, not twice.
+        expect(screen.getByTestId('decision-tray-scrim')).toBeEmptyDOMElement()
+        expect(ground()).toBe(true)
+        act(() => KEYBOARD.iPhone(up))
+      }
+      act(() => KEYBOARD.iPhone(false))
+      await run(900)
+      fireEvent.pointerDown(screen.getByTestId('decision-tray-scrim'))
+      fireEvent.click(screen.getByTestId('decision-tray-scrim'))
+      await run(2000)
+      expect([dim(), ground()]).toEqual([null, false])
+    })
+
+    it.each([['iPhone', 5], ['Android', 0]] as const)('ends its keys where what is seen ends on the keyboard of an %s', async (kind, sinks) => {
+      vi.stubGlobal('CSS', { supports: () => kind === 'iPhone' })
+      fireEvent.pointerDown(toggle()!)
+      fireEvent.click(toggle()!)
+      await run(1500)
+      const ends = () => { const [, all, under] = /calc\((\d+)px - max\((\d+)px/.exec(area().getAttribute('style')!)!; return Number(all) - Number(under) }
+      expect(ends()).toBe(TALL)
+      fireEvent.click(within(screen.getByRole('article', { name: 'Card 3' })).getByRole('button', { name: 'Type a reply' }))
+      act(() => KEYBOARD[kind](true))
+      await run(1500)
+      expect(ends()).toBe(TALL - KB + sinks)
+      act(() => (document.activeElement as HTMLElement).blur())
+      act(() => KEYBOARD[kind](false))
+      await run(1500)
+      expect(ends()).toBe(TALL)
     })
 
     it('stands on the keyboard again when the owner types on', async () => {

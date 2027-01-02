@@ -347,6 +347,11 @@ async def handle_enable_app(request: web.Request) -> web.Response:
     # install/update/uninstall of the same app (e.g. enabling while an
     # off-loop uninstall is deleting the app directory).
     async with app_lifecycle_lock(name):
+        # A change card's step goes only while the app is as the card read it.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import app_card_refusal
+
+        if (card_refusal := await app_card_refusal(request, name)) is not None:
+            return card_refusal
         # A re-enable repeats every step but the Python hooks: the flag does not prove
         # onEnable ran (a file-only CLI enable skips it), while hook_reconcile loads hooks.
         was_enabled = await asyncio.to_thread(app_enabled_state, name) is True
@@ -676,6 +681,11 @@ async def handle_disable_app(request: web.Request) -> web.Response:
     # the disabled-state write, so no Bot chat mounts the app in between. A gateway
     # still starting the app holds that lock, and gives it up for as long as this lasts.
     async with boot_start.given_up(name), app_lifecycle_lock(name), app_stop_fence(name):
+        # A change card's step goes only while the app is as the card read it.
+        from kiro_crew.dashboard.handlers.undo_identity_guard import app_card_refusal
+
+        if (card_refusal := await app_card_refusal(request, name)) is not None:
+            return card_refusal
         startup_refusal = await _refuse_while_startup_hook_runs(name, action="disable")
         if startup_refusal is not None:
             return startup_refusal

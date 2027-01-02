@@ -8,8 +8,9 @@ names taught again, and so is a recall (``memory_recall``) line, as the lessons 
 list of lessons no prompt carried marks each of them ``recalled Nx``. A prompt line also carries,
 for the standing rules and for the findings, how many lessons its block left out: those over the
 block's size budget, or every finding when the block withheld them as unrelated to the request.
-The report counts the prompt lines that left some out and the largest count in one; a line
-carries a count and no key, so the report cannot say which lessons those were. It reads the
+Of the prompt lines that name a lesson, the report counts those that left some out and the
+largest count in one; a line that names none is skipped with its counts. A line carries a count
+and no key, so the report cannot say which lessons those were. It reads the
 shards and the store's file ``mode=ro``, writing nothing.
 
 Prompt receipts cover dashboard turns only. A channel, cron, heartbeat, hook or CLI turn and an
@@ -213,8 +214,9 @@ def render_text(report: dict[str, Any], *, limit: int = 20) -> list[str]:
     )
     if not report["receipts"] and not again:
         return [
-            f"No prompt or re-teach receipt names a lesson of store {report['store']} in this "
-            "window: nothing to count. Prompt receipts are written by dashboard turns only."
+            f"No prompt or re-teach receipt names a lesson that store {report['store']} holds in "
+            "this window. A prompt receipt that names no lesson is not counted, and neither is "
+            "what it left out. Prompt receipts are written by dashboard turns only."
         ]
     window = report["since"] or report["first_receipt"]
     out = [

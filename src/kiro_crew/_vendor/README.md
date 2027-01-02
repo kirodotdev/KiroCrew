@@ -59,13 +59,15 @@ What was changed relative to the upstream wheel:
 platform, extracted from the official prebuilt CPU wheels
 (https://abetlen.github.io/llama-cpp-python/whl/cpu) — except `macos_x86_64/`
 and `linux_aarch64_dotprod/`, which upstream does not publish and are built
-from the pinned PyPI sdist (see below), and `linux_x86_64/libllama.so`, which
+from the pinned PyPI sdist (see below), `linux_x86_64/libllama.so`, which
 is built from that sdist with one patch (see "LM head skipped on
-linux_x86_64" below):
+linux_x86_64" below), and `linux_x86_64/libggml-cpu-*.so.0`, which is built
+from that sdist's unchanged ggml source with a newer compiler (see "ggml CPU
+library rebuilt with GCC 13 on linux_x86_64" below):
 
 | Dir | Source wheel |
 |-----|--------------|
-| `linux_x86_64/`  | `llama_cpp_python-0.3.34-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (sha256 f34c26f51ec4fd4e0355c5384b7056f877bf7a38c9d7897a46c78118ca900366); `libllama.so` built from sdist `llama_cpp_python-0.3.34.tar.gz` with a patch — see below |
+| `linux_x86_64/`  | `llama_cpp_python-0.3.34-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl` (sha256 f34c26f51ec4fd4e0355c5384b7056f877bf7a38c9d7897a46c78118ca900366); `libllama.so` built from sdist `llama_cpp_python-0.3.34.tar.gz` with a patch, `libggml-cpu` built from the same sdist with GCC 13 — see below |
 | `linux_aarch64/` | `llama_cpp_python-0.3.34-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl` (sha256 725d8a324032b3f1143c20eee62e47415476eb85127e8a134e3a431d666d21d1) |
 | `linux_aarch64_dotprod/` | built from sdist `llama_cpp_python-0.3.34.tar.gz` with `+dotprod` — see below |
 | `macos_arm64/`   | `llama_cpp_python-0.3.34-py3-none-macosx_11_0_arm64.whl` (sha256 d42e069db63c11494f429589fb0b7b5d3862d72d4ad5e8ef311e0ece7865b33d) |
@@ -219,26 +221,65 @@ inside each of its 115 model graphs, so the general change does not apply.
 A context without embeddings (generation) builds the same graph as before.
 Drop the patch on a bump to a llama.cpp that has #30445.
 
-Only `libllama.so` is rebuilt; the ggml and `libgomp` files keep upstream's
-bytes. `scripts/build-vendored-libllama.sh` runs upstream's own Linux wheel
+`libllama.so` is rebuilt here; `libggml-cpu` is rebuilt by the next section;
+the other ggml files and `libgomp` keep upstream's bytes. `scripts/build-vendored-libllama.sh` runs upstream's own Linux wheel
 job (`build-and-release.yaml` in the sdist: cibuildwheel's manylinux2014 image,
 `CMAKE_ARGS=-DGGML_NATIVE=off`, `auditwheel repair`, source at `/project`)
 with the patch, takes `libllama.so` from the repaired wheel and points its
 `NEEDED` entries at the private ggml names. `.github/workflows/build-vendored-libllama.yml`
 runs it on a pull request that touches the script or a patch, twice: with the
 patch and without. Without the patch it gives upstream's file byte for byte
-(9c1b95c4… before the rename, 4ea570af… after), so the patch is the only
+(9c1b95c4… before the rename, 4e7adeb7… after), so the patch is the only
 difference:
 
 ```
 # sdist sha256 d849d286d808284f1d3ec1bd6875572430d29d1f9574a010232caa4e9cef0e35
 # image quay.io/pypa/manylinux2014_x86_64:2026.03.20-1 (gcc 10.2.1)
 86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202  libllama.so (before the rename)
-40776e5ce34c9ed6ae04a0bc92cad4e0211951c180523871a02a68f0835d587b  libllama.so (shipped)
+33897f2beb5ef112929f7457ca89918438cedcc4a2353b8eb30f33ac6536b857  libllama.so (shipped)
 ```
 
-The other five directories still compute the LM head: their builds have not
-been checked for byte-identical vectors with the patch.
+The other five directories still compute
+the LM head: their builds have not been checked for byte-identical vectors with
+the patch.
+
+### ggml CPU library rebuilt with GCC 13 on linux_x86_64
+
+Upstream's `libggml-cpu.so.0` is built by manylinux2014's GCC 10.2.1. The same
+ggml source (the 0.3.34 sdist's `vendor/llama.cpp`, no patch) with the same
+CPU flags (`GGML_NATIVE=off`: SSE4.2, F16C, FMA, BMI2, AVX, AVX2) built by
+GCC 13.4 gives the shipped Qwen3-Embedding-0.6B the same vectors bit for bit
+(120 of 120 query vectors) and a faster decode: warm `memory_recall` p50 at
+23,000 rows went 217.6 -> 198.4 ms, embed 164.6 -> 145.1 ms, on a Xeon 8259CL.
+
+`scripts/build-vendored-libggml-cpu.sh` builds it with conda-forge GCC 13.4
+against a glibc 2.17 sysroot, pinned by URL and md5 in
+`scripts/llama-cpp/ggml-cpu-toolchain.lock`. libstdc++ and libgcc are linked
+in statically and kept out of the export table (`--exclude-libs,ALL`,
+`-z defs`), and symbols are stripped. So the floor does not move: the file
+needs no glibc symbol newer than `GLIBC_2.17` (`secure_getenv`, from
+libstdc++; `libggml-base` and `libgomp` already need 2.17) and no `libstdc++`
+or `libgcc_s` at all. Every other symbol it leaves open is one the vendored
+`libggml-base` exports. The script fails if any of the three checks fails.
+It gives the file its private name, points it at the vendored `libggml-base`
+and `libgomp`, and sets the same `RPATH` the other files carry. It also renames
+`libggml.so.0` from upstream's wheel again in one pass, with the new name in
+its `NEEDED` entry (run with the old name, that pass gives the old
+`libggml-f8c1924a.so.0` byte for byte). `scripts/build-vendored-libllama.sh`
+points `libllama.so` at the new name, since it reads the vendored names.
+Two runs give the same bytes. `.github/workflows/build-vendored-libllama.yml`
+runs both scripts on a pull request that touches them or the lock, and fails
+when a built file differs from the committed one.
+
+```
+# sdist sha256 d849d286d808284f1d3ec1bd6875572430d29d1f9574a010232caa4e9cef0e35
+# conda-forge gcc_impl_linux-64 13.4.0 h649a46b_20, sysroot_linux-64 2.17 h0157908_18
+ee0ee194c74ac20213a43c23ee0179620766c410ae6ef222008cb2c12ca121cc  libggml-cpu.so.0 (before the rename)
+e011a0652b9521dc04e7faa0084555f92f69c63785b2a4eb3151f5e6438561eb  libggml-cpu-ee0ee194.so.0 (shipped)
+```
+
+A build with `-march=native` (AVX-512) decodes faster still but moves every
+vector, so it is not used.
 
 ### Private ggml names on Linux
 
@@ -290,10 +331,10 @@ every upgrade):
 
 | Dir | Before | After |
 |-----|--------|-------|
-| `linux_x86_64/` | `libllama.so` 86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202 (patched build) | `libllama.so` 40776e5ce34c9ed6ae04a0bc92cad4e0211951c180523871a02a68f0835d587b |
-| `linux_x86_64/` | `libggml.so.0` f8c1924a465a5cb65beab9a441472ad6404c47da946ea4fb07f0f5b4c3324832 | `libggml-f8c1924a.so.0` b2aac95dfa2da41086d6a72fd70f0fdcfceac5e8105b3d77673c7aeaea0f221c |
+| `linux_x86_64/` | `libllama.so` 86720f9443142516863215aaabfd3e1696e18382fba39148593a7c53de191202 (patched build) | `libllama.so` 33897f2beb5ef112929f7457ca89918438cedcc4a2353b8eb30f33ac6536b857 |
+| `linux_x86_64/` | `libggml.so.0` f8c1924a465a5cb65beab9a441472ad6404c47da946ea4fb07f0f5b4c3324832 | `libggml-f8c1924a.so.0` a0232aae51547fe990b602c29986270ae65f3a07d08331e90811efb1a2edb003 |
 | `linux_x86_64/` | `libggml-base.so.0` 5cdc9aad31bf77160b64bd1275a55bec4e809408cd8e26427bd8e035ffffd3b2 | `libggml-base-5cdc9aad.so.0` d67918267231fcf4f35dc2aac76733d078f3f9b8180e5e27a8919dd3c0dad483 |
-| `linux_x86_64/` | `libggml-cpu.so.0` c29a841c67b6ac4df1e8acbfd20fab16345eaad816b6e421e3dd2b18456cd97c | `libggml-cpu-c29a841c.so.0` 7295b019b79af98aa55fcfee179f85cb604227eb1d86714a06ae295d9d39197a |
+| `linux_x86_64/` | `libggml-cpu.so.0` ee0ee194c74ac20213a43c23ee0179620766c410ae6ef222008cb2c12ca121cc (GCC 13 build) | `libggml-cpu-ee0ee194.so.0` e011a0652b9521dc04e7faa0084555f92f69c63785b2a4eb3151f5e6438561eb |
 | `linux_aarch64/` | `libllama.so` c9b722bd52645d605f07698dc0d646dd4719588957f76ef6183132387f1cdc45 | `libllama.so` cd6e195169dd95b67227e586161a28f30c9619f693b03d62efbc901e527ff807 |
 | `linux_aarch64/` | `libggml.so.0` de95cd8d39ef2f9222681a01a40897c4099aa28460f28e33ef864b4960f95fb5 | `libggml-de95cd8d.so.0` d4e885fe69b8aa3ba8a197c9a1011bbf4d3b790ff35c9c0a0f104f808d48f34b |
 | `linux_aarch64/` | `libggml-base.so.0` 6da567d19c7f7e87667e08033c4b81b57c8082842e2b60ba4c825214497ef315 | `libggml-base-6da567d1.so.0` b584d420ee4c6fcdc06ededcba2c3b86554d85f96e3a6f8c9317d28a193e6196 |

@@ -604,6 +604,11 @@ def _reset_platform_context(_floor_monkeypatch):
     runs after this autouse fixture), or composes the context directly via
     ``set_context`` without booting.
 
+    It also clears the legacy SSO probe name (``profile._LEGACY_SSO_PROBE_ENV``), which
+    deployed launchers still export: a test that lifts the profile pin to resolve the
+    profile would otherwise read the operator's opt-in and resolve enterprise on a host
+    with a marker directory. A test of the probe sets it itself.
+
     Lives HERE, at the rootdir, for the same reason ``_isolate_kirocrew_home`` does:
     the ~108 test modules under ``src/kiro_crew/apps/builtins/*/tests/`` never see
     ``test/conftest.py``.  With the pin only there, an inherited
@@ -613,8 +618,10 @@ def _reset_platform_context(_floor_monkeypatch):
     """
     from kiro_crew.platform.bootstrap import _reset_boot_state
     from kiro_crew.platform.context import reset_context
+    from kiro_crew.platform.profile import _LEGACY_SSO_PROBE_ENV
 
     _floor_monkeypatch.setenv("KIROCREW_PROFILE", "standalone")
+    _floor_monkeypatch.delenv(_LEGACY_SSO_PROBE_ENV, raising=False)
     reset_context()
     _reset_boot_state()
     yield

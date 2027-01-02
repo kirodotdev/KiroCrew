@@ -1502,6 +1502,10 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                 slot.messages = prospective_slot.messages + arrived_rows
                 retire_cut_cards(slot, slot.messages)
                 withdraw_put_backs(state, slot, gone)
+                from kiro_crew.dashboard import failed_job_turns
+
+                # The edited turn is not told a job's result the cut part left unread.
+                failed_job_turns.forget(state, slot.key, session_key)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
                 slot._pending[:] = [
                     row

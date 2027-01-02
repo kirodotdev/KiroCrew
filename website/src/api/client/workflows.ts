@@ -71,6 +71,9 @@ export interface WorkflowEngineInfo {
   kas_backend?: boolean
   /** `agent.kas_workflows`: the single opt-in into Kiro Agent's native workflows. */
   kas_workflows?: boolean
+  /** The opt-in is off and a run started before it went off has not ended: the
+   *  gateway still serves the runs' reads and Stop. */
+  kas_held_runs?: boolean
 }
 
 /** One plan node, as KAS describes it before a run (`NodeDescriptor.to_payload`). */
@@ -175,7 +178,7 @@ export interface KasRunNode {
    *  before the first poll. Gap 23. */
   watchOutcome?: { outcome: 'idle' | 'new-activity' | 'terminal-state'; at: string | null } | null
   /** This instance has an open wait in `attention`: a tool/plan approval, or a
-   *  question/reply. Drives "Needs approval" / "Waiting for you". Gap 23. */
+   *  question/reply. Drives "Needs approval" / "Needs you". Gap 23. */
   waitingFor?: 'approval' | 'input' | null
   /** Top-level not-yet-started node the queued plan (`queuedSteps`) will replace
    *  ("Will be replaced"). False below the top level and when nothing is queued. Gap 11. */
@@ -300,10 +303,20 @@ export interface KasRunRow {
   lastPlanUpdate?: { outcome: 'applied' | 'rejected' | 'dropped'; reason: string | null; at: string } | null
 }
 
+/** What picking an option grants. `session`: the yes is also kept for the chat's
+ *  session, for each held Bot limit in `sessionLimits`. */
+export interface KasOptionGrant {
+  scope: 'once' | 'step' | 'session'
+  match: 'command' | 'tool' | null
+  sessionLimits?: string[]
+}
+
 export interface KasApprovalOption {
   optionId: string
   kind: 'allow_once' | 'allow_always' | 'reject_once' | 'reject_always'
   name: string
+  /** Null on a plan's options, absent from an older gateway. */
+  grant?: KasOptionGrant | null
 }
 
 /** One step permission request waiting for a person. `plan` is KAS's
@@ -314,6 +327,9 @@ export interface KasApproval {
   nodeId: string
   title: string
   command: string | null
+  /** The file or folder a read or write step asks for; null or absent for any
+   *  other request. */
+  path?: string | null
   options: KasApprovalOption[]
   /** KAS's plan payload; on a plan approval it may carry `text` and the
    *  structured plan as `nodes` (run-node shaped), drawn as a step tree. */

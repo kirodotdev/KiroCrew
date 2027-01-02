@@ -300,6 +300,7 @@ async def test_repeated_cancellation_cannot_leak_the_maintenance_lock(svc, monke
             maintenance_lock.release()
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 @pytest.mark.asyncio
 async def test_maintenance_quiesce_wakes_a_firing_remove_waiter(tmp_path, monkeypatch):
     from kiro_crew import autonudge as an

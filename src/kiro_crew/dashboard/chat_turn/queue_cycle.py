@@ -67,7 +67,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
     from kiro_crew.dashboard.chat_turn.turn_reply_seams import (
-        _notify_turn_limit,
+        _notify_turn_tail,
         _turn_full_reply_text,
         _turn_reply_segments,
     )
@@ -827,6 +827,7 @@ class _TurnExit:
         "runner",
         "session_key",
         "stop_reason",
+        "turn",
         "turn_id",
         "turn_no",
     )
@@ -837,7 +838,7 @@ class _TurnExit:
         self.actor = ""
         self.turn_id = ""
         # The turn rang its own dead-turn note, or a person stopped it: its time
-        # limit rings none (``_notify_turn_limit``).
+        # limit rings none (``_notify_turn_tail``).
         self.bell_settled = False
         # What the engine billed the turn it ended itself (``turn_end_event.note_engine_end``);
         # None for nothing.
@@ -871,6 +872,8 @@ class _TurnExit:
         self.session_key = ""
         # The terminal event's stop reason; None while the turn reached none.
         self.stop_reason: str | None = None
+        # The turn, once it reached its ``finally``, for the tail's note (``_notify_turn_tail``).
+        self.turn: _ChatTurn | None = None
         # The turn's crew-log turn number, set as its crew-log turn opens: the
         # ``turn`` of the Crew API's ``chat.turn.completed``. None while none opened.
         self.turn_no: int | None = None
@@ -910,7 +913,9 @@ def _note_owner_wake_end(
 ) -> None:
     """Tell the owner's wake that ran as this turn, if one did, how it ended."""
     try:
-        from kiro_crew.dashboard import crew_api_owner_bot_wake
+        from kiro_crew.dashboard import crew_api_owner_bot_wake, wake_lineage
+
+        wake_lineage.note_turn_end(state, slot, actor=turn_exit.actor, turn_id=turn_exit.turn_id)
 
         crew_api_owner_bot_wake.note_turn_end(
             state,
@@ -1001,7 +1006,9 @@ async def _end_turn_tail(
             # full cold start the eager path exists to hide. Keyed on what
             # actually tore down, not on what was queued -- a discard left armed
             # behind attached sub-agents changed nothing to respawn for.
-            if await _consume_pending_reset(state, slot, allow_discard=True, own_turn=True):
+            if await _consume_pending_reset(
+                state, slot, allow_discard=True, own_turn=True, holds_for_jobs=True
+            ):
                 schedule_eager_spawn(state, slot, start_priority=outcome.start_priority)
         except Exception:
             logger.debug("_consume_pending_reset failed", exc_info=True)
@@ -1170,9 +1177,12 @@ async def _end_turn_tail(
         predecessor_actor=turn_exit.actor,
         predecessor_turn_id=turn_exit.turn_id,
     )
+    # Taken off the record, which the turn holds too: the cycle would keep an ended turn
+    # and its client alive until a collection.
+    turn, turn_exit.turn = turn_exit.turn, None
     # After the hand-off: a chat whose next turn started has not stopped.
     if getattr(slot, "_turn_generation", None) == generation:
-        _notify_turn_limit(state, slot, turn_exit)
+        _notify_turn_tail(state, slot, turn_exit, turn)
 
 
 def _hand_off_unstarted_turn(

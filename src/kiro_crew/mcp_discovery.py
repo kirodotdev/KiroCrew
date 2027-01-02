@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew import _facade_mirror, mcp_quarantine, platform_compat
-from kiro_crew.env import denied_spec_env_keys, emit_env, spec_env_path
+from kiro_crew.env import denied_spec_env_keys, emit_env, spec_env_path, spec_launch_command
 from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
 from kiro_crew.mcp_discovery_config import (
@@ -163,6 +163,10 @@ _same_process_users: dict[tuple[str, ...], int] = {}
 async def same_process_lock(server: McpServerInfo) -> AsyncIterator[None]:
     """Wait until no other name that starts the same process as *server* is running.
 
+    The key names the file that starts (``env.spec_launch_command``), so a command
+    saved in a removed runtime directory of the desktop app shares the lock of the one
+    that replaces it.
+
     A server that starts no process (remote, or no command) waits for nothing. A
     caller that also takes a fan-out slot takes this FIRST, so a name waiting on
     its sibling holds no slot another server could use. Not reentrant: code
@@ -174,6 +178,8 @@ async def same_process_lock(server: McpServerInfo) -> AsyncIterator[None]:
     if key is None:
         yield
         return
+    started = await asyncio.to_thread(spec_launch_command, server.command, server=server.name)
+    key = (_launcher_key(started), *key[1:])
     lock = _same_process_locks.get(key)
     if lock is None:
         lock = _same_process_locks[key] = LoopBoundLock()
@@ -351,12 +357,10 @@ def _commands_diverged(source_cmd: str, agent_cmd: str) -> bool:
     does not resolve is therefore divergence.
 
     *source_cmd* is compared with its home/login names expanded
-    (``env.expand_spec_args``), the form the agent config resolves and stores.
+    and a moved desktop-app runtime followed (``env.spec_launch_command``), the form
+    the agent config resolves and stores.
     """
-    from kiro_crew.env import expand_spec_args as _expand
-
-    if isinstance(source_cmd, str):
-        source_cmd = _expand([source_cmd])[0]
+    source_cmd = spec_launch_command(source_cmd)
     if source_cmd == agent_cmd:
         return False
     # Two RESOLVED paths for one binary, differing only in separator flavour or
@@ -1127,6 +1131,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _MAX_CHALLENGE_LEN,
         _MAX_REDIRECT_TARGET_LEN,
         _expand_header_placeholders,
+        _finish_probe,
         _header_reference_unresolved,
         _hold_answer,
         _is_bearer_challenge,

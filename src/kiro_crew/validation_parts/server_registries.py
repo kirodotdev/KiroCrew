@@ -242,8 +242,12 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "workflow_author": WORKFLOW_AUTHOR_SCHEMA,
     "workflow_run": WORKFLOW_RUN_SCHEMA,
     "workflow_status": WORKFLOW_RUN_ID_SCHEMA,
-    "workflow_result": WORKFLOW_RUN_ID_SCHEMA,
-    "workflow_cancel": WORKFLOW_RUN_ID_SCHEMA,
+    "workflow_result": ToolSchema(
+        tool_name="workflow_result", fields=WORKFLOW_RUN_ID_SCHEMA.fields
+    ),
+    "workflow_cancel": ToolSchema(
+        tool_name="workflow_cancel", fields=WORKFLOW_RUN_ID_SCHEMA.fields
+    ),
     "workflow_rerun_subtree": WORKFLOW_RERUN_SCHEMA,
     "workflow_library_list": WORKFLOW_LIBRARY_LIST_SCHEMA,
     "deploy_artifact": DEPLOY_ARTIFACT_SCHEMA,

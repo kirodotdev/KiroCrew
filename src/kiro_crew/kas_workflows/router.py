@@ -66,6 +66,8 @@ import weakref
 from typing import Any, Awaitable, Callable, Mapping
 
 from kiro_crew._facade_bindings import own_methods
+from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import DENY_CAUSE_NO_ALLOW_OFFERED, DENY_CAUSE_UNROUTABLE
 from kiro_crew.kas_workflows import asks, policy
 from kiro_crew.kas_workflows import router_answers as _r_answers
 from kiro_crew.kas_workflows import router_controls as _r_controls
@@ -645,6 +647,8 @@ class KasWorkflowRouter:
         owner: tuple[str, str] | None,
         reason: str,
         command: str | None = None,
+        *,
+        cause: str = "",
     ) -> None:
         """Refuse a step's permission request without holding it, and audit why.
 
@@ -657,10 +661,20 @@ class KasWorkflowRouter:
         tool_call = wire.as_mapping(params.get("toolCall")) or {}
         title = wire.as_str(tool_call.get("title")) or "Tool call"
         workflow_id, node_id = owner if owner is not None else (None, None)
+        slot_key = self.slot_of(workflow_id) if workflow_id else None
+        # The chat's session key, which its own ``debug_refusals`` reads by. An
+        # unreadable identity is itself a refusal, logged under the slot instead.
+        chat_key = None
+        reader = self._slot_identity.get(slot_key or "")
+        if reader is not None:
+            try:
+                chat_key = reader()[2]
+            except Exception:  # noqa: BLE001 -- the row is written regardless
+                logger.debug("chat identity unreadable for a refused step", exc_info=True)
         try:
             await asyncio.to_thread(
                 self._audit,
-                session_key=(self.slot_of(workflow_id) if workflow_id else None) or "kas-workflow",
+                session_key=chat_key or slot_key or "kas-workflow",
                 agent="kas-workflow",
                 source="dashboard",
                 tool_name=_redact(command or title),
@@ -675,7 +689,8 @@ class KasWorkflowRouter:
             )
         except Exception:  # noqa: BLE001 -- the refusal goes out regardless
             logger.warning("workflow step refusal not logged", exc_info=True)
-        await self._send(claim, _reject_result(params))
+        cause = cause or getattr(reason, "cause", "") or DENY_CAUSE_POLICY
+        await self._send(claim, _reject_result(params, reason, cause))
 
     async def _audit_question(
         self,
@@ -724,7 +739,9 @@ class KasWorkflowRouter:
                 await self._audit_question(claim, "decline", "request id too long")
                 await self._send(claim, asks.dismiss_result_for(method))
             else:
-                await self._reject_unheld(claim, params, None, "request id too long")
+                await self._reject_unheld(
+                    claim, params, None, "request id too long", cause=DENY_CAUSE_SURFACE_POLICY
+                )
             return
         owner = self.mirror.run_for_step_session(session_id)
         if method == METHOD_USER_INPUT:
@@ -737,7 +754,9 @@ class KasWorkflowRouter:
             await self._hold_question(claim, owner, params)
             return
         if owner is None:
-            await self._reject_unheld(claim, params, None, "no run owns this step")
+            await self._reject_unheld(
+                claim, params, None, "no run owns this step", cause=DENY_CAUSE_UNROUTABLE
+            )
             return
         resolved = policy.resolve_step_command(params)
         command = resolved.text
@@ -750,13 +769,15 @@ class KasWorkflowRouter:
                     owner[0],
                     _rid(owner[1]),
                 )
-                await self._reject_unheld(claim, params, owner, f"deny rule: {reason}", command)
+                await self._reject_unheld(claim, params, owner, reason, command)
                 return
         options = tuple(
             {**o, "name": _shown_name(o["name"], o["optionId"])} for o in _offered_options(params)
         )
         if not options:
-            await self._reject_unheld(claim, params, owner, "no option offered")
+            await self._reject_unheld(
+                claim, params, owner, "no option offered", cause=DENY_CAUSE_NO_ALLOW_OFFERED
+            )
             return
         tool_call = wire.as_mapping(params.get("toolCall")) or {}
         full_title = wire.as_str(tool_call.get("title")) or "Tool call"
@@ -816,9 +837,15 @@ class KasWorkflowRouter:
         if not claim.owed():
             return  # its step was stopped or its turn ended meanwhile: answered cancelled, no card
         if len(self._pending) >= self._max_pending:
-            await self._reject_unheld(claim, params, owner, "too many asks waiting", command)
+            await self._reject_unheld(
+                claim,
+                params,
+                owner,
+                "too many asks waiting",
+                command,
+                cause=DENY_CAUSE_SURFACE_POLICY,
+            )
             return
-        plan_text = _tool_call_text(tool_call) if is_plan else None
         approval = PendingApproval(
             key=uuid.uuid4().hex,
             request_id=request_id,
@@ -827,6 +854,7 @@ class KasWorkflowRouter:
             node_id=owner[1],
             title=_redact(full_title),
             command=_redact(command) if command else None,
+            path=_redact(path) if (path := policy.request_path(params)) else None,
             options=options,
             plan=_plan_meta(params),
             created_at=self._clock(),
@@ -835,7 +863,7 @@ class KasWorkflowRouter:
             raw_title=title,
             is_plan=is_plan,
             command_unreadable=resolved.unreadable,
-            plan_text=_redact_plan(plan_text) if plan_text else None,
+            plan_text=_redact_plan(t) if is_plan and (t := _tool_call_text(tool_call)) else None,
             grant_key=grant_key,
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),

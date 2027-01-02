@@ -1288,6 +1288,17 @@ class TestMemoryPressure:
         assert "not applicable" in out
         assert issues == []
 
+    @pytest.mark.parametrize("wsl", [True, False])
+    def test_wsl_says_the_figures_are_the_virtual_machines(self, monkeypatch, capsys, wsl) -> None:
+        issues = self._arrange(monkeypatch, swap_kib=8388604, killer=False)
+        monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: wsl)
+
+        cli_doctor._doctor_memory_pressure(issues)
+
+        out = capsys.readouterr().out
+        assert ("do not show what Windows has free" in out) is wsl
+        assert issues == ["pre-existing"]
+
     def test_ceiling_and_rss_print_on_every_platform(self, monkeypatch, capsys) -> None:
         """The Linux-only freeze check must not hide the two readings a Windows
         or macOS operator asking "what bounds a runaway tree?" needs."""

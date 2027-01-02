@@ -572,6 +572,27 @@ def _policy_of_spec(
     )
 
 
+async def _with_command_picture(
+    policy: dict[str, Any] | None, state: DashboardState, session_key: str
+) -> dict[str, Any] | None:
+    """*policy*, with ``command_picture: true`` where a Bot's own chat calls it unasked.
+
+    Read only for a Bot's own chat with the Decision cards preview on: no other session
+    may use the tool (``kiro_crew.command_picture_grant``).
+    """
+    from kiro_crew.command_picture_grant import bot_chat_lists_it, with_command_picture
+    from kiro_crew.members import is_member_session_key
+
+    listed = False
+    if is_member_session_key(session_key):
+        from kiro_crew.agent_sdk import capabilities_of
+
+        provider = state.sessions.get_provider(session_key) if state.sessions else None
+        running = capabilities_of(provider).backend if provider is not None else None
+        listed = await asyncio.to_thread(bot_chat_lists_it, session_key, running)
+    return with_command_picture(policy, listed)
+
+
 async def api_session_tool_policy(request: web.Request) -> web.Response:
     """GET /api/session-tool-policy — return managedToolPolicy for the
     calling session's agent.
@@ -790,6 +811,7 @@ async def api_session_tool_policy(request: web.Request) -> web.Response:
     # The desktop agent's chat lists its session tools (``desktop_agent_sessions``), and no
     # other session does, whatever its agent's file says.
     policy = with_desktop_tools(policy, desktop)
+    policy = await _with_command_picture(policy, state, session_key)
     # The caller's own listing, built off the loop like the read above. Asked for
     # by a server, so only an internally authenticated request is answered one.
     listing_body = ""

@@ -367,7 +367,9 @@ class TestKnowledgeStore:
         a blob-only precondition would still match and would stamp the blob's
         initial state over a transition that had just landed.
         """
-        import sqlite3
+        # The store's own driver: a second SQLite library in this process drops the store's
+        # file locks, and its close then deletes the log.
+        from kiro_crew._sqlite_compat import sqlite3
 
         db_path = str(tmp_path / "test.db")
         sid = str(uuid4())

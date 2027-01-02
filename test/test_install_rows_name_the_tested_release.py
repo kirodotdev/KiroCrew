@@ -81,6 +81,8 @@ def fresh_probe():
 def _missing_row(backend: str, monkeypatch) -> str:
     seam, absent = _ABSENT[backend]
     monkeypatch.setattr(probe.acp_driver, seam, absent)
+    # The pi probe also reads the found pi's release, a host fact: it passes here.
+    monkeypatch.setattr(probe.acp_driver, "pi_too_old", lambda adapter=True: ("", "", "", ""))
     state = probe.probe_backend(backend)
     assert state.installed == probe.MISSING
     return state.install_command

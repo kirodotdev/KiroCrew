@@ -62,6 +62,7 @@ from kiro_crew.computer_use.types import (
     AX_ROLE,
     AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
+    AX_TEXT_ROLES,
     AX_VALUE,
     READBACK_INCONCLUSIVE,
     READBACK_MATCHED,
@@ -96,8 +97,6 @@ PART_CHARS: Final = 200
 #: No new part starts when it would end later than this. The tool server's caller gives up
 #: after 90 s, and an answer it does not get invites a second try.
 TYPING_BUDGET_SECS: Final = 45.0
-#: Elements whose missing value is an empty text and not a value they do not have.
-TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
 #: Where a walk over the parents of an element ends.
 _TOP_ROLES: Final = ("AXWindow", "AXApplication")
 #: How long the window stays borrowed after a key.
@@ -701,7 +700,7 @@ def _read_own(element: object, typed: str) -> "Reading | None":
             role = macos_ffi.ax_str(element, AX_ROLE)
             if scope.timed_out:
                 return None
-            if role in TEXT_ROLES:
+            if role in AX_TEXT_ROLES:
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE

@@ -68,7 +68,7 @@ def _stored(world: SimpleNamespace, record: Any) -> Any:
         get_job=lambda _id: record,
         raise_if_store_unreadable=lambda: None,
         list_jobs_async=AsyncMock(return_value=[]),
-        file_later_end=AsyncMock(),
+        **{"get_job_async": AsyncMock(return_value=record), "file_later_end": AsyncMock()},
     )
     return record
 

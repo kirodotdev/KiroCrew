@@ -1,9 +1,9 @@
 /**
- * A Bot's chat (the Members page thread) draws the Background tasks bar, so a
- * job the Bot runs can be stopped from the dashboard as in any chat.
+ * A Bot's chat (the Members page thread) draws no Background tasks bar: its
+ * running tasks are rows of the Bot's Sessions list (`MateSessionsList`).
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, render, screen, waitFor } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
@@ -41,36 +41,25 @@ vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: 
 
 const SLOT = 'member-rtbot.memory-1'
 
-// Each observed element's callback, so a test can fire a resize by hand.
-const observed = new Map<Element, () => void>()
-beforeEach(() => {
-  observed.clear()
-  vi.stubGlobal('ResizeObserver', class {
-    cb: ResizeObserverCallback
-    constructor(cb: ResizeObserverCallback) { this.cb = cb }
-    observe(el: Element) { observed.set(el, () => this.cb([], this as unknown as ResizeObserver)) }
-    unobserve() {}
-    disconnect() {}
-  })
-})
+const RUNNING = {
+  slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, wake_paused_until: null,
+  tasks: [{
+    id: 'job-1', slot: SLOT, backend: 'kas', kind: 'shell', description: 'sleep 900', status: 'running',
+    stop_reason: null, started_at: '2026-12-20T19:00:00Z', ended_at: null, duration_ms: null, exit_code: null,
+    tool_call_id: 'job-1', can_cancel: true, can_read_output: true, updated_at: '',
+  }],
+} as unknown as Awaited<ReturnType<typeof api.backgroundTasks>>
 
-afterEach(() => { cleanup(); localStorage.clear(); vi.unstubAllGlobals() })
+afterEach(() => { cleanup(); localStorage.clear() })
 
 describe('ChatPane background tasks in a Bot chat', () => {
-  it('draws the Background tasks bar with a Stop for a running job', async () => {
-    vi.mocked(api.backgroundTasks).mockResolvedValue({
-      slot: SLOT, enabled: true, backend: 'kas', actions: { cancel: true, move: true, output: true }, wake_paused_until: null,
-      tasks: [{
-        id: 'job-1', slot: SLOT, backend: 'kas', kind: 'shell', description: 'sleep 900', status: 'running',
-        stop_reason: null, started_at: '2026-12-20T19:00:00Z', ended_at: null, duration_ms: null, exit_code: null,
-        tool_call_id: 'job-1', can_cancel: true, can_read_output: true, updated_at: '',
-      }],
-    } as unknown as Awaited<ReturnType<typeof api.backgroundTasks>>)
+  const renderPane = (crewmate?: { name: string }) => {
     Object.defineProperty(window, 'matchMedia', {
       configurable: true,
       writable: true,
       value: vi.fn().mockReturnValue({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }),
     })
+    vi.mocked(api.backgroundTasks).mockResolvedValue(RUNNING)
     const store = configureStore({
       reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
       preloadedState: {
@@ -83,43 +72,26 @@ describe('ChatPane background tasks in a Bot chat', () => {
         } as unknown as RootState['dashboard'],
       } as Partial<RootState>,
     })
-    render(
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    return render(
       <Provider store={store}>
-        <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <QueryClientProvider client={client}>
           <ThemeProvider>
             <MemoryRouter>
-              <ChatPane slotKey={SLOT} frameless crewmate={{ name: 'rtbot' }} historyKnown={false} />
+              <ChatPane slotKey={SLOT} frameless crewmate={crewmate} historyKnown={false} />
             </MemoryRouter>
           </ThemeProvider>
         </QueryClientProvider>
       </Provider>,
     )
-    await waitFor(() => expect(screen.getByTestId('activity-dock')).toBeInTheDocument())
-    // A long list scrolls inside a capped box, as the chat page's stack does.
-    expect(screen.getByTestId('bot-activity-dock-scroll').className).toContain('max-h-[50svh] overflow-y-auto')
-    expect(screen.getByTestId('background-task-stop')).toBeInTheDocument()
-    // The Members page's side panel does not follow the chat page's open request:
-    // no link that would open it. Hide stays; that panel's Show in chat undoes it.
-    expect(screen.queryByTestId('background-tasks-all')).toBeNull()
-    expect(screen.queryByTestId('background-task-row-output')).toBeNull()
-    expect(screen.getByTestId('background-tasks-hide')).toBeInTheDocument()
-    // The full-width box lets the wheel through beside a short bar, and catches
-    // input (its own scrollbar) only while it overflows.
-    const box = screen.getByTestId('bot-activity-dock-scroll')
-    expect(box.classList.contains('dock-inert')).toBe(true)
-    const fire = observed.get(box)
-    expect(fire).toBeDefined()
-    fire!()
-    expect(box.dataset.overflowing).toBe('false')
-    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 500 })
-    Object.defineProperty(box, 'clientHeight', { configurable: true, value: 100 })
-    fire!()
-    expect(box.dataset.overflowing).toBe('true')
-    // At the cap only the list inside grows, so it is watched too.
-    expect(observed.has(box.firstElementChild!)).toBe(true)
-    // The bar's entrance slides it in without a resize: measured again once it lands.
-    Object.defineProperty(box, 'scrollHeight', { configurable: true, value: 100 })
-    box.firstElementChild!.dispatchEvent(new Event('animationend', { bubbles: true }))
-    expect(box.dataset.overflowing).toBe('false')
+  }
+
+  it('draws no bar and no Stop above the composer while a job runs', async () => {
+    renderPane({ name: 'rtbot' })
+    await waitFor(() => expect(screen.getByTestId('composer-status-stack')).toBeInTheDocument())
+    // The pane's reads settle first, so a bar that reads the job list would be up.
+    for (let i = 0; i < 20; i++) await act(async () => { await Promise.resolve() })
+    expect(screen.queryByTestId('activity-dock')).toBeNull()
+    expect(screen.queryByTestId('background-task-stop')).toBeNull()
   })
 })

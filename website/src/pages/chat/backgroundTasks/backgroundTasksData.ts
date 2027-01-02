@@ -311,8 +311,8 @@ export function useBackgroundTasksRead(slot: string | null | undefined): { list:
 
 /** The chat's list as the cache holds it, read without starting a read and
  *  without a `QueryClientProvider`: a tool row renders in hosts that mount
- *  none, where `useQuery` would throw. The dock, mounted beside the
- *  transcript, is what reads the list. */
+ *  none, where `useQuery` would throw. The dock beside the transcript, or
+ *  the Bot page's header, is what reads the list. */
 function useCachedBackgroundTasks(slot: string | null | undefined): BackgroundTaskList | null {
   const client = useBgQueryClient()
   const key = slot ?? ''

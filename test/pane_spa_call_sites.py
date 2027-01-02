@@ -64,13 +64,33 @@ _METHOD_RE = re.compile(r"method:\s*['\"]([A-Z]+)['\"]")
 _SPA_ROOT = Path(__file__).resolve().parents[1] / "website" / "src"
 
 
+#: The characters each walk below acts on. It jumps from one to the next, because
+#: stepping through the SPA's source a character at a time costs far more than
+#: everything done at those characters.
+_STRING_STOPS = {
+    "'": re.compile(r"[\\']"),
+    '"': re.compile(r'[\\"]'),
+    "`": re.compile(r"[\\`$]"),
+}
+_MATCH_STOPS = re.compile(r"""[()\[\]{}'"`/]""")
+_CONST_STOPS = re.compile(r"""[{}'"`/c]""")
+
+
 def _read_string(text: str, i: int) -> tuple[str, int]:
     """The string literal starting at ``text[i]`` (a quote) with each template
     interpolation replaced by the sample, and the index just past it."""
     quote = text[i]
     out: list[str] = []
     i += 1
-    while i < len(text) and text[i] != quote:
+    stops = _STRING_STOPS[quote]
+    while i < len(text):
+        stop = stops.search(text, i)
+        end = stop.start() if stop else len(text)
+        if end > i:
+            out.append(text[i:end])
+            i = end
+        if stop is None or text[i] == quote:
+            break
         if text[i] == "\\":
             out.append(text[i + 1 : i + 2])
             i += 2
@@ -245,7 +265,8 @@ def _top_level_constants(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
     depth = 0
     i = 0
-    while i < len(text):
+    while stop := _CONST_STOPS.search(text, i):
+        i = stop.start()
         past = _past_comment(text, i) if text[i] == "/" else i
         if past != i:
             i = past
@@ -501,6 +522,11 @@ def _matching(text: str, i: int) -> int:
     stack = [pairs[text[i]]]
     j = i + 1
     while j < len(text) and stack:
+        stop = _MATCH_STOPS.search(text, j)
+        if stop is None:
+            j = len(text)
+            break
+        j = stop.start()
         ch = text[j]
         if ch == "/" and _past_comment(text, j) != j:
             j = _past_comment(text, j)
@@ -549,7 +575,9 @@ def _split_top(text: str, sep: str) -> list[str]:
     ``+`` of ``++`` or ``+=`` is not a separator."""
     parts: list[str] = []
     depth, start, j = 0, 0, 0
-    while j < len(text):
+    stops = re.compile(r"""[()\[\]{}'"`""" + re.escape(sep) + "]")
+    while stop := stops.search(text, j):
+        j = stop.start()
         ch = text[j]
         if ch in "'\"`":
             _, j = _read_string(text, j)

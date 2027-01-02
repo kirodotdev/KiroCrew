@@ -1243,6 +1243,29 @@ OPTIONS_BRIEF_SENTENCE = (
 )
 
 
+def _bot_chat_dispatches_in_one_call(
+    config: Any, session_key: str | None, dispatch_mounted: bool | None
+) -> bool:
+    """Whether the Bot chat on *session_key* is taught ``work_dispatch``: the same
+    three facts ``member.operating_mode_part`` reads (the session holds the dispatch
+    tools, the Bot has ledger tools, its mode is ``trust``). An unknown Bot keeps
+    the four calls."""
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.context_assembly import member as _member
+    from kiro_crew.crewmate_harness import crewmate_for_session
+    from kiro_crew.member_mate_tools import binding_has_ledger_tools
+
+    crewmate = crewmate_for_session(config, session_key)
+    agents = getattr(config, "agents", None)
+    record = agents.get(crewmate) if isinstance(agents, dict) else None
+    return (
+        record is not None
+        and ctx._member_dispatch_held(dispatch_mounted, config, crewmate)
+        and binding_has_ledger_tools(record)
+        and _member.dispatches_in_one_call(record)
+    )
+
+
 def interactive_guidance(
     *,
     interactive: bool,
@@ -1253,6 +1276,7 @@ def interactive_guidance(
     conductor_thread: bool = False,
     project: str | None = None,
     provider_type: str | None = None,
+    dispatch_mounted: bool | None = None,
 ) -> list[str]:
     """The ``[OPTIONS:]``, slow-work and dashboard-tool guidance paragraphs of a turn.
 
@@ -1271,6 +1295,9 @@ def interactive_guidance(
 
     *project* is the session's workspace root, where a conductor's project worker
     guidance files are read from (``worker_guidance.conductor_note``).
+
+    *dispatch_mounted* is the session's ``member_dispatch_mounted``: a Bot's chat is
+    offered worker guidance only while it holds the dispatch tools.
 
     *provider_type* names the harness serving the session: a Bot's own chat with the
     decision card preview on is told how that harness loads the card tools
@@ -1335,9 +1362,18 @@ def interactive_guidance(
                     _interactive_guidance.append(_grill)
                 # The worker guidance files a conductor may pick from: only when at
                 # least one file is usable. The LTS edition reads and adds nothing.
+                # A Bot's chat only while it dispatches in one call: its four calls
+                # carry no guidance.
                 from kiro_crew.worker_guidance import conductor_note
 
-                _worker_guidance = conductor_note(agent, project)
+                _worker_guidance = (
+                    conductor_note(agent, project)
+                    if agent != "kirocrew-mate-conductor"
+                    or _bot_chat_dispatches_in_one_call(
+                        current_config, session_key, dispatch_mounted
+                    )
+                    else ""
+                )
                 if _worker_guidance:
                     _interactive_guidance.append(_worker_guidance)
             _interactive_guidance.append(

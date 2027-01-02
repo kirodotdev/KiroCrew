@@ -112,7 +112,7 @@ need a pattern of their own.
 those `@kirocrew-core` tools. Once one runs, its agent steps run with automatic
 approval whatever the chat's mode ([Dynamic workflows](workflows.md#starting-one)).
 Under the gateway's `interactive` and `reads` approval modes the start itself asks
-first, as a sub-agent spawn does: a workflow the agent starts or reruns waits for
+first: a workflow the agent starts or reruns waits for
 one approval card unless YOLO, Trust on that chat, a cron job set to `auto` or
 `hooks.auto_approve_subagent_spawn` lets it start.
 
@@ -256,7 +256,8 @@ organization's policy can set another rule to ask even in YOLO. Rules with no ca
 no stop and keep their switch, and they refuse under YOLO as well.
 
 What Trust and YOLO answer covers the chat's sub-agents and background turns too.
-Approve for me answers only the agent's own call on a turn you sent. A chat's Trust
+Approve for me answers these cards only for the agent's own call on a turn you
+sent. A chat's Trust
 counts whoever turned it on: you, the session that created the chat, or the Bot's
 **Permissions**. A per-command trust rule and the `auto` default never answer these
 cards. An answer a mode gives is not kept, so turning the mode off stops it at once;
@@ -670,13 +671,13 @@ that should drive the host-versus-container decision at the end.
   alone, with network access. Codex adds no sandbox of its own there, because it
   cannot start inside Kiro Crew's.
 
-- **On Windows, Codex, OpenCode, Copilot CLI and Strands run behind a credential mask,
+- **On Windows, Codex, OpenCode, Copilot CLI, Pi and Strands run behind a credential mask,
   not a sandbox.** They run at Low integrity: they cannot read the credential
   files Kiro Crew masks (`.aws`, `.ssh`, `.netrc`, Kiro Crew's own secrets) and
   can write only their project, state, scratch and temp folders. The rest of
   your user folder stays readable, the network stays open, and Windows
   Credential Manager is not covered. The
-  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-and-strands-the-harness-mask)
+  [Windows install guide](https://github.com/kirodotdev/KiroCrew/blob/main/docs/guides/windows-install.md#codex-opencode-copilot-cli-pi-and-strands-the-harness-mask)
   lists the limits.
 
 - **A denied-command rule can be waived by its owner.** Where the override card
