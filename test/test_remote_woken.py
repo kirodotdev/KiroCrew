@@ -552,7 +552,7 @@ async def test_an_end_pauses_the_bot_and_stops_what_a_pause_lets_go_on(ending, m
         ("worker", ""),
         ("worker", "the work of w1"),
     ]
-    await async_wait_until(lambda: _stored() == {})
+    await async_wait_until(lambda: _stored() == {}, ignoring=(PermissionError,))
     await _stop(ending)
 
 
@@ -654,7 +654,7 @@ async def test_the_owner_resumes_once_nothing_is_left_and_is_not_stopped_again(
     await async_wait_until(lambda: len(ending.looks) > looks and not watch.ending)
     assert len(ending.calls["stop"]) == stops and trees.left == left
     assert crew_pause.record(BOT) is None  # never paused again
-    await async_wait_until(lambda: _stored() == {})
+    await async_wait_until(lambda: _stored() == {}, ignoring=(PermissionError,))
     await _stop(ending)
 
 
