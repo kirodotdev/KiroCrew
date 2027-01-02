@@ -1196,7 +1196,11 @@ def test_a_record_a_deferred_unit_gains_while_the_carry_folds_folds_it_again(car
 
 def test_a_late_carry_is_found_where_its_successors_close_says(carrying, monkeypatch):
     """Fail-before: the head search stopped before the group, so every unit was examined again."""
+    from kiro_crew.crew_log import projection_readers
+
     slot = "chat-late-carry"
+    # A short head search, so the late group stays inside the read budget this suite runs under.
+    monkeypatch.setattr(projection_readers, "CARRY_HEAD_RECORDS", 8)
     previous = ""
     for number in range(1, 5):
         unit = f"{slot}-s{number}"
@@ -1218,7 +1222,7 @@ def test_a_late_carry_is_found_where_its_successors_close_says(carrying, monkeyp
             )
         previous = unit
     newest = CrewLog.open(lg.KIND_SESSION, previous)
-    for number in range(projection.CARRY_HEAD_RECORDS + 10):  # the group lands past the head
+    for number in range(projection_readers.CARRY_HEAD_RECORDS + 10):  # lands past the head
         newest.append(
             "dashboard/goal_recorded",
             {"goals": [{"text": f"g{number}"}], "milestones": []},
