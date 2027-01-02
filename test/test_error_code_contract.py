@@ -102,6 +102,8 @@ import re
 import sys
 from collections.abc import Sequence
 
+import file_facts
+
 # Value shape for the identifier. lower_snake rather than AIP-193's UPPER_SNAKE:
 # what the authorities above make normative is that the field be a stable
 # machine-readable identifier the client switches on, not its casing, and the one
@@ -209,37 +211,44 @@ def _scan_uncached(src: pathlib.Path) -> tuple[_Finding, ...]:
         if "json_response" not in text:
             continue
         rel = path.relative_to(src).as_posix()
-        tree = ast.parse(text, filename=str(path))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call) or _callee_name(node) != "json_response":
-                continue
-            kind, status = _status(node)
-            if kind == "absent":
-                continue  # defaults to 200
-            if kind == "dynamic":
-                body = _body(node)
-                transparent, has_code, value = (
-                    _dict_code(body) if isinstance(body, ast.Dict) else (False, False, None)
-                )
-                if transparent and has_code:
-                    findings.append(_Finding(rel, node.lineno, "compliant", value))
-                else:
-                    findings.append(_Finding(rel, node.lineno, "dynamic_status"))
-                continue
-            if status is None or status < 400:
-                continue
-            body = _body(node)
-            if not isinstance(body, ast.Dict):
-                findings.append(_Finding(rel, node.lineno, "opaque_body"))
-                continue
-            transparent, has_code, value = _dict_code(body)
-            if not transparent:
-                findings.append(_Finding(rel, node.lineno, "opaque_body"))
-            elif has_code:
-                findings.append(_Finding(rel, node.lineno, "compliant", value))
-            else:
-                findings.append(_Finding(rel, node.lineno, "missing_code"))
+        findings.extend(_Finding(rel, *row) for row in _findings_in(text))
     return tuple(findings)
+
+
+@file_facts.per_text
+def _findings_in(text: str) -> list[tuple[int, str, str | None]]:
+    """``(line, bucket, literal code)`` for each error-response site of one file."""
+    found: list[tuple[int, str, str | None]] = []
+    for node in ast.walk(ast.parse(text)):
+        if not isinstance(node, ast.Call) or _callee_name(node) != "json_response":
+            continue
+        kind, status = _status(node)
+        if kind == "absent":
+            continue  # defaults to 200
+        if kind == "dynamic":
+            body = _body(node)
+            transparent, has_code, value = (
+                _dict_code(body) if isinstance(body, ast.Dict) else (False, False, None)
+            )
+            if transparent and has_code:
+                found.append((node.lineno, "compliant", value))
+            else:
+                found.append((node.lineno, "dynamic_status", None))
+            continue
+        if status is None or status < 400:
+            continue
+        body = _body(node)
+        if not isinstance(body, ast.Dict):
+            found.append((node.lineno, "opaque_body", None))
+            continue
+        transparent, has_code, value = _dict_code(body)
+        if not transparent:
+            found.append((node.lineno, "opaque_body", None))
+        elif has_code:
+            found.append((node.lineno, "compliant", value))
+        else:
+            found.append((node.lineno, "missing_code", None))
+    return found
 
 
 def tally(findings: Sequence[_Finding]) -> dict[str, dict[str, int]]:

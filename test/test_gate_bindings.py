@@ -40,6 +40,7 @@ from types import CodeType, FunctionType, ModuleType
 from typing import Any
 
 import pytest
+import source_corpus
 from facade_mirror_scan import patched_names
 
 import kiro_crew.subagent as subagent_module
@@ -54,7 +55,6 @@ SHARED_BINDINGS_CHECKS = (
     "the_resolution_scan_can_fail",
     "nothing_else_in_src_imports_an_owner",
     "the_class_only_scan_sees_each_shape",
-    "the_test_tree_walk_reaches_every_collected_tree",
     "leaf_test_scope_derives_this_file_as_a_corpus_gate",
 )
 
@@ -349,13 +349,10 @@ def _owner_importers(src: Path) -> list[str]:
     """Every ``src`` module other than the gate that imports a ``gate_*`` owner."""
     owners = {f"{_PACKAGE}.{name}" for name in _OWNERS}
     found = []
-    for path in sorted(src.rglob("*.py")):
+    for path, text in source_corpus.texts_with("gate_", under=src):
         rel = path.relative_to(src).with_suffix("")
         module = ".".join(rel.parts)
         if module in owners | {_GATE}:
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "gate_" not in text:
             continue
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.ImportFrom):
@@ -456,26 +453,10 @@ def test_each_owner_names_the_fields_it_writes_and_reads(owner: str) -> None:
 # No name a test patches through the gate module is read by an owner.
 
 
-def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
-    and the crew image."""
-    files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    for tree in (("apps", "builtins"), ("crew_image",)):
-        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
-        for path in sorted(tree_root.rglob("*.py")):
-            rel = path.relative_to(tree_root).as_posix()
-            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-                files.append(path)
-    return files
-
-
-def _patched_through_the_gate(files: list[Path]) -> set[str]:
+def _patched_through_the_gate(tree: Path | tuple[str, ...]) -> set[str]:
     names: set[str] = set()
-    for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        # Every spelling of the gate module, and every alias a test binds to it, says "gate".
-        if "admission" not in text or "gate" not in text:
-            continue
+    # Every spelling of the gate module, and every alias a test binds to it, says "gate".
+    for _, text in source_corpus.texts_with("admission", "gate", under=tree):
         try:
             found = patched_names(text, {_GATE: _GATE})
         except SyntaxError:
@@ -486,7 +467,7 @@ def _patched_through_the_gate(files: list[Path]) -> set[str]:
 
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
-    return frozenset(_patched_through_the_gate(_test_tree_files()))
+    return frozenset(_patched_through_the_gate(source_corpus.TEST_TREES))
 
 
 def _owner_reads() -> dict[str, set[str]]:
@@ -520,7 +501,7 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
         "        pass\n",
         encoding="utf-8",
     )
-    patched = _patched_through_the_gate([probe])
+    patched = _patched_through_the_gate(tmp_path)
     assert patched == {"_SPAWN_APPROVAL_TOOL", "read_memory_pressure_level"}
     assert _reach_gaps(patched, _owner_reads()) == [
         f"{_PACKAGE}.gate_pressure.read_memory_pressure_level",

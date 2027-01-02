@@ -33,18 +33,15 @@ from __future__ import annotations
 
 import ast
 import re
-import subprocess
-from pathlib import Path
 from typing import Union
 
-from source_corpus import repo_files_named, repo_root
+from source_corpus import repo_root, texts_with
 
 #: The faked callables whose first argument may arrive as ``\\?\...`` on Windows.
 _FAKED = frozenset({"rmtree"})
 #: Text a file must hold for any install of a fake above to exist in it: the quoted
-#: target name. Plain substring tests, because a regex search over every test file
-#: costs seconds.
-_PREFILTER = tuple(f"{name}{quote}" for name in sorted(_FAKED) for quote in "\"'")
+#: target name.
+_INSTALLS = tuple(f"{name}{quote}" for name in sorted(_FAKED) for quote in "\"'")
 _FOLDS = frozenset({"same_path", "strip_extended_length_prefix"})
 _OK = re.compile(r"#\s*path-fold-ok:\s*\S")
 _WRAPS = frozenset(
@@ -277,8 +274,6 @@ def _fakes(bindings: _Bindings, replacement: ast.expr, at: ast.Call) -> list[_Fa
 
 def offenders_in(source: str, label: str) -> list[str]:
     """``<label>:<line>: <compare>`` for every unfolded path compare in an ``rmtree`` fake."""
-    if not any(literal in source for literal in _PREFILTER):
-        return []
     tree = ast.parse(source)
     bindings = _Bindings(tree)
     lines = source.splitlines()
@@ -300,39 +295,10 @@ def offenders_in(source: str, label: str) -> list[str]:
     return sorted(out)
 
 
-def _candidate_files() -> list[Path]:
-    """The test files holding a :data:`_PREFILTER` literal.
-
-    ``git grep`` answers in well under a second; reading every one of the ~10k
-    test files in Python costs seconds more on a Windows runner. It reads the same
-    tracked and not-ignored files :func:`source_corpus.repo_files` lists, which is
-    the fallback when git cannot answer.
-    """
-    root = repo_root()
-    patterns = [arg for literal in _PREFILTER for arg in ("-e", literal)]
-    argv = ["git", "-C", str(root), "grep", "--untracked", "-l", "-z", "-F", *patterns]
-    try:
-        out = subprocess.run(
-            [*argv, "--", "test/*.py"],
-            capture_output=True,
-            timeout=60,  # flake-ok: bounds a git subprocess, not a wait on a condition
-            cwd=str(root),
-        )
-    except (OSError, subprocess.SubprocessError):
-        out = None
-    if out is not None and out.returncode in (0, 1):  # 1: no file matched
-        names = out.stdout.decode("utf-8", "surrogateescape").split("\0")
-        return sorted(root / name for name in names if name)
-    test_root = root / "test"
-    return [p for p in repo_files_named(".py") if p.is_relative_to(test_root)]
-
-
 def test_no_rmtree_fake_compares_an_unfolded_path() -> None:
-    root = repo_root()
     offenders: list[str] = []
-    for path in _candidate_files():
-        source = path.read_text(encoding="utf-8")
-        offenders += offenders_in(source, path.relative_to(root).as_posix())
+    for path, source in texts_with(_INSTALLS, under="test"):
+        offenders += offenders_in(source, path.relative_to(repo_root()).as_posix())
     assert not offenders, (
         "A fake installed as shutil.rmtree compares its path argument as given. On "
         "Windows rmtree_force passes the \\\\?\\ spelling, so this never matches there. "

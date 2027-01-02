@@ -45,7 +45,7 @@ from ci_test_selection_ledger_fake import (
 from scripts import ci_test_selection_ledger as ledger
 from scripts import ci_test_selection_ledger_causes as causes
 
-shadow = ledger.shadow
+gh_runs = ledger.gh_runs
 
 NOW = datetime(2026, 11, 19, tzinfo=timezone.utc)
 MISS = "test/test_win.py"
@@ -62,8 +62,9 @@ def gh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeGh:
 
 def _pass(tmp_path: Path, *extra: str, now: datetime = NOW) -> int:
     """One pass that keeps notes beside the ledger, at `now`."""
-    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--rates-out", str(tmp_path / "rates.json")]
-    argv += [
+    argv = [
+        "--ledger",
+        str(tmp_path / "ledger.jsonl"),
         "--summary-out",
         str(tmp_path / "summary.md"),
         "--notes",
@@ -130,10 +131,10 @@ def test_a_miss_is_a_flake_only_when_another_branch_passed_the_file_on_a_rerun(
     assert row["miss"] and not row["rerun_green"] and not row["shared"]
     assert (row.get("flake", False), row["diff_caused"]) == (flake, not flake)
     cell = "flake" if flake else ""
-    assert f"| #8 | aaaaaaaaaaaa | 2 | {MISS} | unclear | shadow |  | {cell} |" in summary(tmp_path)
+    assert f"| #8 | aaaaaaaaaaaa | 2 | {MISS} | unclear |  | {cell} |" in summary(tmp_path)
 
 
-def test_a_linux_failure_another_branch_passed_on_a_rerun_is_a_flake_in_the_fit(
+def test_a_linux_failure_another_branch_passed_on_a_rerun_is_a_flake_too(
     gh: FakeGh, tmp_path: Path
 ) -> None:
     failed_run(gh, 1, 7, ["test/test_a.py"], date=_day(13))
@@ -210,7 +211,7 @@ def test_a_windows_miss_is_a_flake_when_the_shard_retry_passed_its_file_elsewher
     assert row["miss"] and not row["rerun_green"] and not row["shared"]
     assert (row["flake"], row["diff_caused"]) == (flake, not flake)
     text, cell = summary(tmp_path), "flake" if flake else ""
-    assert f"| #8 | aaaaaaaaaaaa | 2 | {MISS} | unclear | shadow |  | {cell} |" in text
+    assert f"| #8 | aaaaaaaaaaaa | 2 | {MISS} | unclear |  | {cell} |" in text
     assert f"Windows misses caused by the diff: {0 if flake else 1};" in text
 
 
@@ -267,7 +268,7 @@ def test_a_windows_miss_never_rerun_and_seen_once_is_noted_one_off_and_no_count_
 
     assert _windows(tmp_path)[1]["one_off"] and _windows(tmp_path)[1]["diff_caused"]
     text = summary(tmp_path)
-    assert f"| #7 | aaaaaaaaaaaa | 1 | {MISS} | os | shadow |  |  | one_off |" in text
+    assert f"| #7 | aaaaaaaaaaaa | 1 | {MISS} | os |  |  | one_off |" in text
     assert text.count("one_off") == 1
     held = ledger.current(rows(tmp_path), None)
     marked = [*ledger.classify(held, 3.0), *ledger.classify_windows(held, 3.0)]
@@ -386,7 +387,7 @@ def _issue(
     **changed: Any,
 ) -> dict[str, Any]:
     """A main-red issue as the REST listing gives it, with the watcher's state record."""
-    watch = shadow.watch_module()
+    watch = gh_runs.watch_module()
     url = "https://github.com/kirodotdev/KiroCrew/actions/runs/5"
     state = {"first_sha": "abc123", "first_run_id": first_run, "first_url": url, "streak": 1}
     state.update({"last_sha": "abc123", "last_run_id": first_run, "last_url": url})
@@ -598,7 +599,7 @@ def test_a_pass_a_failed_read_ended_is_not_settled(
             raise subprocess.CalledProcessError(1, args)
         return gh.gh_json(args, root)
 
-    monkeypatch.setattr(shadow, "_gh_json", no_listing)
+    monkeypatch.setattr(gh_runs, "_gh_json", no_listing)
     assert _pass(tmp_path, now=NOW + timedelta(hours=1)) == ledger.EXIT_NOT_RECORDED
 
     assert [(n["settled"], n["ok"]) for n in _notes(tmp_path, "pass")] == [
@@ -821,14 +822,16 @@ def test_every_note_a_pass_writes_reads_back(gh: FakeGh, tmp_path: Path) -> None
 
 
 def _failure(run: int, file: str, miss: bool, attempt: int = 1, rerun_green: bool = False) -> dict:
-    return {"run": run, "attempt": attempt, "file": file, "miss": miss, "rerun_green": rerun_green}
+    """A failure of a file that a selected run leaves out (`miss`) or runs, whole either way."""
+    row = {"run": run, "attempt": attempt, "file": file, "miss": miss, "caught": not miss}
+    return {**row, "rerun_green": rerun_green}
 
 
 def test_misses_with_a_selected_failure_in_their_run_stayed_red() -> None:
     missed = [_failure(1, "test/test_a.py", True), _failure(1, "test/test_b.py", True)]
     failures = [*missed, _failure(1, "test/test_gate.py", False)]
     assert causes.run_outcomes(missed, failures) == (
-        " In 1 run: 1 stayed red (a selected file failed too), 0 would have gone green."
+        " In 1 run: 1 stayed red (a selected test failed too), 0 would have gone green."
     )
 
 
@@ -848,7 +851,14 @@ def test_misses_with_a_selected_failure_in_their_run_stayed_red() -> None:
 def test_misses_alone_in_their_run_would_have_gone_green(selected: list[dict]) -> None:
     missed = [_failure(1, "test/test_a.py", True)]
     assert causes.run_outcomes(missed, [*missed, *selected]) == (
-        " In 1 run: 0 stayed red (a selected file failed too), 1 would have gone green (run 1)."
+        " In 1 run: 0 stayed red (a selected test failed too), 1 would have gone green (run 1)."
+    )
+
+
+def test_a_file_that_runs_in_part_holds_its_run_red_when_a_test_that_runs_failed_too() -> None:
+    missed = [{**_failure(1, "test/test_a.py", True), "caught": True}]
+    assert causes.run_outcomes(missed, missed) == (
+        " In 1 run: 1 stayed red (a selected test failed too), 0 would have gone green."
     )
 
 
@@ -860,7 +870,7 @@ def test_runs_are_counted_once_each_and_no_miss_says_nothing() -> None:
     ]
     failures = [*missed, _failure(2, "test/test_gate.py", False)]
     assert causes.run_outcomes(missed, failures) == (
-        " In 2 runs: 1 stayed red (a selected file failed too), 1 would have gone green (run 1)."
+        " In 2 runs: 1 stayed red (a selected test failed too), 1 would have gone green (run 1)."
     )
     assert causes.run_outcomes([], failures) == ""
 
@@ -872,6 +882,6 @@ def test_a_rerun_held_red_by_a_selected_failure_is_named_to_read_by_hand() -> No
     red = [_failure(3, "test/test_a.py", True), _failure(3, "test/test_gate.py", False)]
     missed = [row for row in [*held, *alone, *red] if row["miss"]]
     assert causes.run_outcomes(missed, [*held, *alone, *red]) == (
-        " In 4 runs: 1 stayed red (a selected file failed too), 2 would have gone green"
+        " In 4 runs: 1 stayed red (a selected test failed too), 2 would have gone green"
         " (run 9, run 10), 1 rerun to read by hand (run 11)."
     )

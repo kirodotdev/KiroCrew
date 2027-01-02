@@ -41,7 +41,6 @@ OWNERS = (
     "kiro_crew.apps.job_sdk_returns",
 )
 APPS_DIR = Path(job_sdk.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 #: The ``from __future__ import annotations`` feature, as a module binds it.
 _POSTPONED = importlib.import_module("__future__").annotations
 
@@ -118,24 +117,11 @@ def _imports(source: str) -> set[str]:
     return found
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "job_sdk" not in text:
-            continue
+    for _, text in source_corpus.texts_with("job_sdk", under=source_corpus.TEST_TREES):
         found |= facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
     return frozenset(found)
 
@@ -226,9 +212,3 @@ def test_the_record_owner_keeps_postponed_annotations() -> None:
     fields = job_sdk.JobRun.__dataclass_fields__
     assert (fields["pid"].type, fields["cancellable"].type) == ("int", "bool")
     assert job_sdk.JobRun.from_dict({"pid": 7, "cancellable": True}).pid == 7
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_job_sdk.py" in walked

@@ -19,14 +19,16 @@ import pytest
 
 from scripts import ci_test_selection_ledger as ledger
 
-# The script's own binding of the shadow module: the one its calls go through.
-shadow = ledger.shadow
+# The script's own binding of the module: the one its calls go through.
+gh_runs = ledger.gh_runs
 
 ROOT = Path(__file__).resolve().parents[1]
 DAY = "2026-11-18T00:00:00Z"
 # `gh api` on a log the token may not read, as the Actions token may not here.
 REFUSED = "gh: Resource not accessible by integration (HTTP 403)"
 LATER = "2026-11-18T01:00:00Z"
+# Added to a run's id, the id of its parts artifact; its verdict's has the run's own.
+PARTS = 5000
 VERDICT: dict[str, Any] = {
     "schema": 1,
     "base": "b" * 40,
@@ -40,6 +42,7 @@ VERDICT: dict[str, Any] = {
         "G": ["test/test_a.py", "test/test_c.py"],
     },
     "would_skip": ["test/test_a.py", "test/test_c.py"],
+    "partly": [],
     "would_run_share": 0.5,
 }
 SKIP: dict[str, Any] = {
@@ -63,17 +66,19 @@ FULL: dict[str, Any] = {
 }
 
 
+def _job(job_id: int, name: str, conclusion: str, step: str, ran: bool) -> dict[str, Any]:
+    steps = [
+        {"name": "Select test scope", "conclusion": "success"},
+        {"name": step, "conclusion": "success" if ran else "skipped"},
+        {"name": f"{ledger.TEST_STEP}shard 1/2)", "conclusion": conclusion},
+    ]
+    return {"id": job_id, "name": name, "conclusion": conclusion, "steps": steps}
+
+
 def job(job_id: int, shard: int, conclusion: str = "success", full: bool = True) -> dict[str, Any]:
-    step = {
-        "name": f"{ledger.FULL_SUITE_STEP} (shard {shard}/8)",
-        "conclusion": "success" if full else "skipped",
-    }
-    return {
-        "id": job_id,
-        "name": f"Backend Tests (3.12, {shard})",
-        "conclusion": conclusion,
-        "steps": [{"name": "Select test scope", "conclusion": "success"}, step],
-    }
+    """A Linux shard, which shows the full suite by a step before its tests."""
+    name = f"Backend Tests (3.12, {shard})"
+    return _job(job_id, name, conclusion, ledger.FULL_SUITE_STEP["Linux"], full)
 
 
 class FakeGh:
@@ -84,10 +89,13 @@ class FakeGh:
         self.runs: list[dict[str, Any]] = []
         self.jobs: dict[tuple[int, int], list[dict[str, Any]]] = {}
         self.logs: dict[int, list[str]] = {}
-        # A job's failure annotations, as test files; a job not listed has none.
+        # A job's failure annotations, like its log as test files, each for its `test_one`,
+        # or as node ids; a job not listed has none.
         self.annotations: dict[int, list[str]] = {}
         self.messages: dict[str, str] = {}
         self.artifacts: dict[int, list[str]] = {}
+        # The `parts.json` of each run that uploaded one.
+        self.parts: dict[int, str] = {}
         self.issues: list[dict[str, Any]] = []
         self.calls: list[str] = []
         self.page_size = 100
@@ -128,6 +136,7 @@ class FakeGh:
         date: str = DAY,
         branch: str | None = None,
         fork: bool = False,
+        parts: object = None,
     ) -> dict[str, Any]:
         run = {
             "id": run_id,
@@ -143,6 +152,9 @@ class FakeGh:
         self.set_attempts(run_id, attempts)
         if verdict is not None:
             (self.verdicts / f"{run_id}.json").write_text(json.dumps(verdict), encoding="utf-8")
+        if parts is not None:
+            held = self.verdicts / f"{run_id}.parts.json"
+            held.write_text(json.dumps(parts), encoding="utf-8")
         return run
 
     def set_attempts(self, run_id: int, attempts: list[list[dict[str, Any]]]) -> None:
@@ -152,19 +164,26 @@ class FakeGh:
             if run["id"] == run_id:
                 run["run_attempt"] = len(attempts)
 
-    def _artifacts(self) -> list[dict[str, Any]]:
-        """One artifact a run, its id the run's, created when the run was, newest first."""
+    def _artifacts(self, url: str) -> list[dict[str, Any]]:
+        """The artifacts of the name `url` asks for, one a run, as old as it, newest first."""
+        name = url.split("?name=", 1)[1].split("&", 1)[0]
+        held, first = {
+            "test-selection-verdict": (list(self.artifacts), 0),
+            "test-selection-parts": (list(self.parts), PARTS),
+        }[name]
         dated = {run["id"]: run["created_at"] for run in self.runs}
         listed = [
             {
-                "id": run_id,
-                "name": "test-selection-verdict",
-                "expired": run_id in self.expired,
-                "size_in_bytes": self.listed_size.get(run_id, len(self.archive(run_id))),
+                "id": first + run_id,
+                "name": name,
+                "expired": first + run_id in self.expired,
+                "size_in_bytes": self.listed_size.get(
+                    first + run_id, len(self.archive(first + run_id))
+                ),
                 "created_at": dated[run_id],
                 "workflow_run": {"id": run_id},
             }
-            for run_id in sorted(self.artifacts, key=lambda r: (dated[r], r), reverse=True)
+            for run_id in sorted(held, key=lambda r: (dated[r], r), reverse=True)
         ]
         again = [{**item, "id": item["id"] + 1000} for item in listed if item["id"] in self.twice]
         return listed + again
@@ -190,6 +209,11 @@ class FakeGh:
         start = (int(found.group(1)) - 1) * (self.page_size - self.overlap) if found else 0
         return items[start : start + self.page_size]
 
+    def _failing(self, name: str) -> tuple[str, str]:
+        """A failing test's node id, and that with what it said."""
+        nodeid = name if "::" in name else f"{name}::test_one"
+        return nodeid, f"{nodeid} - {self.messages.get(name, 'assert 1 == 2')}"
+
     def gh_json(self, args: list[str], root: Path) -> Any:
         url = args[1]
         self.calls.append(url)
@@ -205,12 +229,10 @@ class FakeGh:
             if int(annotated.group(1)) in self.unreadable:
                 raise subprocess.CalledProcessError(1, args)
             return [
-                {
-                    "annotation_level": "failure",
-                    "title": f"{name}::test_one",
-                    "message": f"{name}::test_one - {self.messages.get(name, 'assert 1 == 2')}",
-                }
-                for name in self.annotations.get(int(annotated.group(1)), [])
+                {"annotation_level": "failure", "title": nodeid, "message": message}
+                for nodeid, message in map(
+                    self._failing, self.annotations.get(int(annotated.group(1)), [])
+                )
             ]
         attempt = re.search(r"/runs/(\d+)/attempts/(\d+)/jobs\?", url)
         if attempt:
@@ -224,13 +246,13 @@ class FakeGh:
             return {"total_count": len(jobs), "jobs": self._page(url, jobs)}
         own = re.search(r"/actions/runs/(\d+)/artifacts\?name=", url)
         if own:
-            mine = [a for a in self._artifacts() if a["workflow_run"]["id"] == int(own[1])]
+            mine = [a for a in self._artifacts(url) if a["workflow_run"]["id"] == int(own[1])]
             return {"total_count": len(mine), "artifacts": mine}
         if "/actions/artifacts?name=" in url:
             page = re.search(r"[?&]page=(\d+)", url)
             if self.before_artifact_page is not None and page:
                 self.before_artifact_page(int(page[1]))
-            listed = self._artifacts()
+            listed = self._artifacts(url)
             return {"total_count": len(listed), "artifacts": self._page(url, listed)}
         if url == "rate_limit":
             return {"resources": {"core": {"remaining": self.pool}}}
@@ -239,14 +261,16 @@ class FakeGh:
         raise AssertionError(f"unexpected gh call: {url}")
 
     def archive(self, artifact: int) -> bytes:
-        """An artifact's archive: one JSON file for each text the run's artifact holds."""
+        """An artifact's archive: a JSON file for each text a verdict's holds, or the parts."""
         if artifact in self.torn:
             return b"PK not an archive"
         if artifact in self.damaged:
             return self.damaged[artifact]
         held = io.BytesIO()
         with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
-            for number, text in enumerate(self.artifacts[artifact]):
+            if artifact > PARTS:
+                archive.writestr("parts.json", self.parts[artifact - PARTS])
+            for number, text in enumerate(self.artifacts.get(artifact, [])):
                 archive.writestr(f"verdict-{number}.json", text)
             for name, padding in self.padding.get(artifact, []):
                 archive.writestr(name, padding)
@@ -266,12 +290,11 @@ class FakeGh:
             if subject not in self.logs:
                 raise subprocess.CalledProcessError(1, argv)
             printed = "".join(
-                f"2026-11-18T00:00:00.0Z FAILED {name}::test_one - "
-                f"{self.messages.get(name, 'assert 1 == 2')}\n"
+                f"2026-11-18T00:00:00.0Z FAILED {self._failing(name)[1]}\n"
                 for name in self.logs[subject]
             ).encode("utf-8")
         # As the real reader does: never more than the limit is handed over.
-        return shadow.capped(io.BytesIO(printed), most)
+        return gh_runs.capped(io.BytesIO(printed), most)
 
     def run(self, argv: list[str], root: Path) -> str:
         raise AssertionError(f"unexpected gh call: {argv}")
@@ -282,14 +305,14 @@ def install(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeGh:
     verdicts = tmp_path / "verdicts"
     verdicts.mkdir()
     fake = FakeGh(verdicts)
-    monkeypatch.setattr(shadow, "_gh_json", fake.gh_json)
-    monkeypatch.setattr(shadow, "_run", fake.run)
-    monkeypatch.setattr(shadow, "_gh_bytes", fake.raw)
+    monkeypatch.setattr(gh_runs, "_gh_json", fake.gh_json)
+    monkeypatch.setattr(gh_runs, "_run", fake.run)
+    monkeypatch.setattr(gh_runs, "_gh_bytes", fake.raw)
     return fake
 
 
 def run_main(tmp_path: Path, *extra: str, offline: bool = True) -> int:
-    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--rates-out", str(tmp_path / "rates.json")]
+    argv = ["--ledger", str(tmp_path / "ledger.jsonl")]
     argv += ["--summary-out", str(tmp_path / "summary.md")]
     if offline:
         argv += ["--verdict-dir", str(tmp_path / "verdicts")]
@@ -303,11 +326,6 @@ def rows(tmp_path: Path, kind: str | None = None) -> list[dict[str, Any]]:
     return [row for row in parsed if kind is None or row["kind"] == kind]
 
 
-def rates(tmp_path: Path) -> dict[str, Any]:
-    loaded: dict[str, Any] = json.loads((tmp_path / "rates.json").read_text(encoding="utf-8"))
-    return loaded
-
-
 def summary(tmp_path: Path) -> str:
     return (tmp_path / "summary.md").read_text(encoding="utf-8")
 
@@ -318,13 +336,19 @@ def failed_run(gh: FakeGh, run_id: int, pr: int, files: list[str], **kwargs: Any
     gh.logs[run_id * 10 + 2] = files
 
 
-WIN_SELECT = {**VERDICT, "windows": {"verdict": "select", "run": ["test/test_in.py"]}}
+WIN_SELECT = {
+    **VERDICT,
+    "windows": {"verdict": "select", "run": ["test/test_in.py"], "partly": []},
+}
+WIN_FULL = {"verdict": "full", "reason": "linux_full: no record", "run": [], "partly": []}
 
 
 def win_job(
     job_id: int, shard: int, conclusion: str = "success", full: bool = True
 ) -> dict[str, Any]:
-    return {**job(job_id, shard, conclusion, full), "name": f"Backend Tests (Windows) ({shard})"}
+    """A Windows shard, which shows the full suite by a step before its tests."""
+    step = f"{ledger.FULL_SUITE_STEP['Windows']} (Windows shard {shard}/8)"
+    return _job(job_id, f"Backend Tests (Windows) ({shard})", conclusion, step, full)
 
 
 def win_run(
@@ -336,9 +360,10 @@ def win_run(
     full: bool = True,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """A full Linux run failing `linux`, beside two Windows shards, the second failing `windows`."""
+    """A full Linux run failing `linux` in the first of its two shards, beside two Windows
+    shards, the second failing `windows`."""
     base = run_id * 10
-    jobs = [job(base + 1, 1, "failure" if linux else "success")]
+    jobs = [job(base + 1, 1, "failure" if linux else "success"), job(base + 4, 2)]
     red = "failure" if windows else "success"
     jobs += [win_job(base + 2, 1, full=full), win_job(base + 3, 2, red, full=full)]
     gh.logs.update({base + 1: list(linux), base + 3: windows})

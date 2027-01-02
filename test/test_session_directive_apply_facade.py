@@ -44,7 +44,6 @@ SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 FACADE = "kiro_crew.dashboard.session_directive_apply"
 OWNER_PREFIX = "kiro_crew.dashboard.session_directive_apply_"
 DASHBOARD_DIR = Path(session_directive_apply.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one of each seam it has:
 #: the dispatcher's audit and the dispatcher itself (both kept here), the monitor binding (monitor) and the user-surface test (outcome). The scan below must find all of them, so a scanner that stops
@@ -89,25 +88,13 @@ def _family() -> list[ModuleType]:
     return [session_directive_apply, *(sys.modules[name] for name in _index().owners)]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    tests = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(tests) or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "session_directive_apply" not in text:
-            continue
+    for _, text in source_corpus.texts_with(
+        "session_directive_apply", under=source_corpus.TEST_TREES
+    ):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -275,9 +262,3 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
         **UTF8_TEXT,
     )
     assert out.returncode == 0, out.stdout + out.stderr
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_monitor_directive_apply.py" in walked

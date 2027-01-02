@@ -68,7 +68,6 @@ OWNERS = (
     "kiro_crew.apps.manifest_lifecycle_timeouts",
 )
 APPS_DIR = Path(manifest.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 #: The ``from __future__ import annotations`` feature, as a module binds it.
 _POSTPONED = importlib.import_module("__future__").annotations
 
@@ -131,26 +130,11 @@ def _imports(source: str) -> set[str]:
     return found
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        # Every spelling of the facade, merged ``from kiro_crew.apps import a, manifest``
-        # imports included, names the leaf, so this skips only files that cannot patch it.
-        if "manifest" not in text:
-            continue
+    for _, text in source_corpus.texts_with("manifest", under=source_corpus.TEST_TREES):
         found |= facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
     return frozenset(found)
 
@@ -249,9 +233,3 @@ def test_every_owner_keeps_postponed_annotations() -> None:
     """The dataclasses' annotations name each other across owners and the facade, so
     they must stay strings, as they were in the one module."""
     assert [o.__name__ for o in _owners() if vars(o).get("annotations") is not _POSTPONED] == []
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_file_menu_items.py" in walked

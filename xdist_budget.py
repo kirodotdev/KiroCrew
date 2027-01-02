@@ -145,6 +145,9 @@ def _gib_per_worker_available() -> int:
 # Lock files this process holds for its whole lifetime -- the fds MUST stay open,
 # because the lock lives exactly as long as the fd does.
 _held_slots: list[int] = []
+# The process that took them. One forked from it has the same fds, and the lock belongs
+# to all of them: unlocking through any would give away the slots of a run that goes on.
+_held_by: int | None = None
 
 
 def _int_env(name: str, default: int) -> int:
@@ -463,6 +466,7 @@ def _claim_worker_slots(
     except (OSError, RuntimeError, ValueError):
         return min(capacity, cap)  # fail open to the unbudgeted ceiling
 
+    global _held_by
     taken = 0
     unlockable = False
     for index in range(capacity):
@@ -509,6 +513,7 @@ def _claim_worker_slots(
             unlockable = True
             continue
         if acquired:
+            _held_by = os.getpid()
             _held_slots.append(fd)  # keep the fd -- closing it drops the lock
             taken += 1
         else:
@@ -778,7 +783,8 @@ def claim_explicit_workers(requested: int) -> int:
 
 
 def budget_explicit_workers(config: object) -> None:
-    """Apply :func:`claim_explicit_workers` to a pytest config's explicit ``-n N``.
+    """Apply :func:`claim_explicit_workers` to a pytest config's explicit ``-n N``, or
+    to the ``--fork-workers=N`` of ``scripts/ci_fork_runner.py``.
 
     The body of the rootdir ``pytest_cmdline_main`` hook, kept here so tests reach it
     (``import conftest`` from ``test/`` binds the wrong conftest). ``auto``/``logical``
@@ -787,10 +793,12 @@ def budget_explicit_workers(config: object) -> None:
     slots: its controller already claimed them.
     """
     option = getattr(config, "option", None)
-    requested = getattr(option, "numprocesses", None)
-    if type(requested) is not int or requested < 1 or hasattr(config, "workerinput"):
+    if hasattr(config, "workerinput"):
         return
-    setattr(option, "numprocesses", claim_explicit_workers(requested))
+    for workers in ("numprocesses", "fork_workers"):
+        requested = getattr(option, workers, None)
+        if type(requested) is int and requested >= 1:
+            setattr(option, workers, claim_explicit_workers(requested))
 
 
 def release_worker_slots() -> None:
@@ -798,8 +806,11 @@ def release_worker_slots() -> None:
 
     Not strictly required -- the kernel releases every lock when the process
     exits -- but it returns capacity at the end of the run rather than at
-    interpreter teardown, and is a no-op in xdist workers, which hold no slots.
+    interpreter teardown, and is a no-op in xdist workers, which hold no slots, and in
+    the processes ``scripts/ci_fork_runner.py`` forks, whose slots are their parent's.
     """
+    if _held_by != os.getpid():
+        return
     while _held_slots:
         fd = _held_slots.pop()
         platform_compat.release_lock(fd)

@@ -49,6 +49,8 @@ import re
 import sys
 from pathlib import Path
 
+import file_facts
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SRC_ROOT = REPO_ROOT / "src" / "kiro_crew"
 PACKAGE = "kiro_crew"
@@ -121,39 +123,74 @@ def _whole_value_pattern(call: ast.Call, first_flag: int) -> str | None:
     return pattern
 
 
+def _bound(node: ast.Assign | ast.AnnAssign) -> dict[str, str]:
+    """The names *node* binds to a compiled ``$`` pattern."""
+    value = node.value
+    if value is None or not _is_re_call(value, frozenset({"compile"})):
+        return {}
+    assert isinstance(value, ast.Call)
+    pattern = _whole_value_pattern(value, 1)
+    if pattern is None:
+        return {}
+    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+    return {target.id: pattern for target in targets if isinstance(target, ast.Name)}
+
+
+def _partial_check(node: ast.Call) -> tuple[str, str, str | None, str | None] | None:
+    """``(how, label, name, pattern)`` of a ``match`` or ``search`` call, None for any other.
+
+    It checks the literal *pattern*, or the one *name* is bound to.
+    """
+    if not isinstance(node.func, ast.Attribute) or node.func.attr not in _PARTIAL:
+        return None
+    how = node.func.attr
+    owner = node.func.value
+    if isinstance(owner, ast.Name) and owner.id in _RE_MODULES:
+        first = node.args[0] if node.args else None
+        if isinstance(first, ast.Name):
+            return how, f"re.{how}({first.id})", first.id, None
+        return how, f"re.{how}(literal)", None, _whole_value_pattern(node, 2)
+    if isinstance(owner, ast.Name):
+        return how, f"{owner.id}.{how}", owner.id, None
+    if _is_re_call(owner, frozenset({"compile"})):
+        assert isinstance(owner, ast.Call)
+        return how, f"re.compile(literal).{how}", None, _whole_value_pattern(owner, 1)
+    return None
+
+
+Checks = list[tuple[int, str, str, str | None, str | None]]
+
+
+@file_facts.per_text
+def _facts(source: str) -> tuple[dict[str, str], list[tuple[str | None, int, str, str]], Checks]:
+    """The ``$`` patterns *source* binds, its ``from`` imports, and its checks without an excuse."""
+    lines = source.splitlines()
+    patterns: dict[str, str] = {}
+    imports: list[tuple[str | None, int, str, str]] = []
+    checks: Checks = []
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call):
+            check = _partial_check(node)
+            if check is not None and not _excused(lines, node):
+                checks.append((node.lineno, *check))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            patterns.update(_bound(node))
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                imports.append((node.module, node.level, alias.name, alias.asname or alias.name))
+    return patterns, imports, checks
+
+
 class Module:
-    """One parsed file: the ``$`` patterns it binds and the names it imports."""
+    """One file: the ``$`` patterns it binds, the names it imports and what it checks."""
 
     def __init__(self, source: str, dotted: str, is_package: bool = False) -> None:
-        self.lines = source.splitlines()
-        self.tree = ast.parse(source)
-        self.patterns: dict[str, str] = {}
-        self.imports: dict[str, tuple[str, str]] = {}
-        self.partial_calls: list[ast.Call] = []
+        self.patterns, imports, self.checks = _facts(source)
         package = dotted if is_package else dotted.rpartition(".")[0]
-        for node in ast.walk(self.tree):
-            if isinstance(node, ast.Call):
-                if isinstance(node.func, ast.Attribute) and node.func.attr in _PARTIAL:
-                    self.partial_calls.append(node)
-            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-                self._bind(node)
-            elif isinstance(node, ast.ImportFrom):
-                base = _absolute(node.module, node.level, package)
-                for alias in node.names:
-                    self.imports[alias.asname or alias.name] = (base, alias.name)
-
-    def _bind(self, node: ast.Assign | ast.AnnAssign) -> None:
-        value = node.value
-        if value is None or not _is_re_call(value, frozenset({"compile"})):
-            return
-        assert isinstance(value, ast.Call)
-        pattern = _whole_value_pattern(value, 1)
-        if pattern is None:
-            return
-        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-        for target in targets:
-            if isinstance(target, ast.Name):
-                self.patterns[target.id] = pattern
+        self.imports = {
+            bound: (_absolute(module, level, package), name)
+            for module, level, name, bound in imports
+        }
 
 
 def _absolute(module: str | None, level: int, package: str) -> str:
@@ -171,7 +208,7 @@ def _dotted(rel: str) -> tuple[str, bool]:
 
 
 class Tree:
-    """The package's files, parsed on demand, for following an import to its pattern."""
+    """The package's files, read on demand, for following an import to its pattern."""
 
     def __init__(self, sources: dict[str, str]) -> None:
         self.sources = sources
@@ -201,32 +238,12 @@ class Tree:
 
     def sites_in(self, module: Module) -> list[Site]:
         found: list[Site] = []
-        for node in module.partial_calls:
-            assert isinstance(node.func, ast.Attribute)
-            how = node.func.attr
-            owner = node.func.value
-            pattern: str | None = None
-            label = ""
-            if isinstance(owner, ast.Name) and owner.id in _RE_MODULES:
-                first = node.args[0] if node.args else None
-                if isinstance(first, ast.Name):
-                    pattern = self.pattern_of(module, first.id)
-                    label = f"re.{how}({first.id})"
-                else:
-                    pattern = _whole_value_pattern(node, 2)
-                    label = f"re.{how}(literal)"
-            elif isinstance(owner, ast.Name):
-                pattern = self.pattern_of(module, owner.id)
-                label = f"{owner.id}.{how}"
-            elif _is_re_call(owner, frozenset({"compile"})):
-                assert isinstance(owner, ast.Call)
-                pattern = _whole_value_pattern(owner, 1)
-                label = f"re.compile(literal).{how}"
+        for line, how, label, name, pattern in module.checks:
+            if name is not None:
+                pattern = self.pattern_of(module, name)
             if pattern is None or (how == "search" and not _starts_anchored(pattern)):
                 continue
-            if _excused(module.lines, node):
-                continue
-            found.append((node.lineno, label))
+            found.append((line, label))
         return sorted(found)
 
 

@@ -20,6 +20,7 @@ import functools
 import re
 from pathlib import PurePath
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -53,11 +54,16 @@ def _image_destination_fields(joined: ast.JoinedStr) -> list[ast.FormattedValue]
     return fields
 
 
-def _destination_writers(tree: ast.AST, source: str) -> tuple[set[str], set[str]]:
-    """``(raw, encoded)``: the source of what fills each image destination in *tree*."""
+@file_facts.per_text
+def _destination_writers(source: str) -> tuple[set[str], set[str]]:
+    """``(raw, encoded)``: the source of what fills each image destination in *source*."""
     raw: set[str] = set()
     encoded: set[str] = set()
     fstring_parts: set[int] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return raw, encoded
     for node in ast.walk(tree):
         if isinstance(node, ast.JoinedStr):
             fstring_parts.update(id(part) for part in node.values)
@@ -87,11 +93,11 @@ def _scan() -> tuple[frozenset[tuple[str, str]], frozenset[tuple[str, str]]]:
     raw: set[tuple[str, str]] = set()
     encoded: set[tuple[str, str]] = set()
     with source_corpus.untraced():
-        for path, text, tree in source_corpus.parsed_candidates():
+        for path, text in source_corpus.iter_source_texts():
             relative = path.relative_to(root)
             if not _is_product_code(relative):
                 continue
-            file_raw, file_encoded = _destination_writers(tree, text)
+            file_raw, file_encoded = _destination_writers(text)
             raw |= {(relative.as_posix(), written) for written in file_raw}
             encoded |= {(relative.as_posix(), written) for written in file_encoded}
     return frozenset(raw), frozenset(encoded)
@@ -114,6 +120,6 @@ def test_the_scan_flags_a_raw_destination_and_passes_an_encoded_one() -> None:
         '    f = "![x]({})".format(shot)\n'
         '    g = "!" f"[x]({glued})"\n'
     )
-    raw, encoded = _destination_writers(ast.parse(source), source)
+    raw, encoded = _destination_writers(source)
     assert raw == {"shot", "folder", "glued", "![x](%s", "![x]({}"}
     assert encoded == {"_encode_destination(name, angle_wrapped=False)"}

@@ -71,8 +71,9 @@ import io
 import pathlib
 import tokenize
 
+import file_facts
 import pytest
-from source_corpus import parsed_candidates, src_root, untraced
+from source_corpus import iter_source_texts, src_root, untraced
 
 # module name -> attribute names that block when run on the loop AND have no
 # legitimate on-loop use (so a hard failure is always correct).
@@ -198,20 +199,20 @@ def _suppressed_lines(source: str) -> set[int]:
     return out
 
 
-def find_violations(
-    source: str, path: str = "<source>", *, tree: ast.Module | None = None
-) -> list[tuple[str, int, str]]:
-    """Return ``(path, lineno, dotted_name)`` for banned calls in async bodies.
+def find_violations(source: str, path: str = "<source>") -> list[tuple[str, int, str]]:
+    """Return ``(path, lineno, dotted_name)`` for banned calls in async bodies."""
+    return [(path, lineno, dotted) for lineno, dotted in _blocking_calls(source)]
 
-    ``tree`` lets a caller that already parsed *source* hand the tree over; it
-    must be the parse of *source*, since the suppression scan re-tokenizes the
-    text.
-    """
-    if tree is None:
-        tree = ast.parse(source)
+
+@file_facts.per_text
+def _blocking_calls(source: str) -> list[tuple[int, str]]:
+    """``(lineno, dotted_name)`` of each banned call in an async body of *source*."""
+    if not all(literal in source for literal in _REQUIRE_ALL):
+        return []
+    tree = ast.parse(source)
     module_aliases, func_aliases = _import_bindings(tree)
     suppressed = _suppressed_lines(source)
-    out: list[tuple[str, int, str]] = []
+    out: list[tuple[int, str]] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.AsyncFunctionDef):
             continue
@@ -231,7 +232,7 @@ def find_violations(
                 span = range(call.lineno, (call.end_lineno or call.lineno) + 1)
                 if any(ln in suppressed for ln in span):
                     continue
-                out.append((path, call.lineno, dotted))
+                out.append((call.lineno, dotted))
     return out
 
 
@@ -252,15 +253,20 @@ def collect_repo_violations() -> list[tuple[str, int, str]]:
     base = _src_root().parent
     out: list[tuple[str, int, str]] = []
     with untraced():
-        for py, src, tree in parsed_candidates(_REQUIRE_ALL):
-            # A syntactically-invalid module is the compiler's problem, not this
-            # gate's, so `parsed_candidates` skips it rather than masking the real
-            # build error.
+        for py, src in iter_source_texts():
+            try:
+                calls = _blocking_calls(src)
+            except SyntaxError:
+                # A syntactically-invalid module is the compiler's problem, not this
+                # gate's: skip it rather than mask the real build error.
+                continue
+            if not calls:
+                continue
             try:
                 rel = str(py.relative_to(base))
             except ValueError:
                 rel = str(py)
-            out.extend(find_violations(src, rel, tree=tree))
+            out.extend((rel, lineno, dotted) for lineno, dotted in calls)
     return out
 
 

@@ -276,6 +276,9 @@ slow setup step.
 A test that walks `src/kiro_crew` for a name parses only the files that spell it:
 `source_corpus.parsed_candidates(require_any=...)`, never `rglob` plus `ast.parse`
 of every module (testing-conventions.md, "Filter the source tree before parsing it").
+A guard over any other tree asks `source_corpus.texts_with(*words, under=...)` for the
+files that hold its words. CI runs it for a pull request that touches such a file, and a
+guard that reads every file for nearly all of them ("A guard names the words it looks for").
 A source scan whose call takes over 30 s in CI's `linux-pytest-progress` artifacts
 and cannot filter takes a `tree_scan_<module>` group on that test.
 

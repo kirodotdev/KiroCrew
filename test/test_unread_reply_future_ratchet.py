@@ -254,7 +254,7 @@ def _src_scan() -> dict[str, list[int]]:
     found: dict[str, list[int]] = {}
     with source_corpus.untraced():
         for path, text in source_corpus.iter_candidate_sources(
-            require_any=("create_future", "Future(")
+            require_any=("create_future", source_corpus.called("Future"))
         ):
             rel = path.relative_to(package.parent)
             if "tests" in rel.parts:

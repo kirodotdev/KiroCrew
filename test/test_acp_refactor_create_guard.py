@@ -30,21 +30,23 @@ from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
+import file_facts
 import pytest
 import source_corpus
+from facade_mirror_scan import MOCK_PATCH, from_import, words_reaching
 from stale_package_attribute import package_attribute_replaced
 
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp import runtime as acp_runtime
+from scripts.ci_test_deps_words import question
 
 # The scan parses every test file once per module; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_acp_refactor_create_guard")
 
-#: Each forwarding facade, by the dotted name a patch target spells.
-_FACADES = {module.__name__: module for module in (acp_client, acp_runtime)}
+#: The names each forwarding facade forwards, by the dotted name a patch target spells.
+_FACADES = {module.__name__: frozenset(module._EXPORTS) for module in (acp_client, acp_runtime)}
 _DYNAMIC = "<dynamic>"
 _REPO = Path(__file__).resolve().parents[1]
-_SRC = _REPO / "src" / "kiro_crew"
 
 #: What a ``mock.patch`` callable resolves to, per module that provides one: the
 #: standard library, its PyPI backport, and pytest-mock's ``mocker`` fixture.
@@ -292,7 +294,7 @@ def _patched_names(call: ast.Call, form: str, scope: _Scope) -> list[tuple[str, 
 
 
 def _forwarded(facade: str, name: str) -> bool:
-    return facade == _DYNAMIC or name == _DYNAMIC or name in _FACADES[facade]._EXPORTS
+    return facade == _DYNAMIC or name == _DYNAMIC or name in _FACADES[facade]
 
 
 def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> frozenset[str]:
@@ -301,8 +303,10 @@ def _parameters(node: ast.FunctionDef | ast.AsyncFunctionDef | ast.Lambda) -> fr
     return frozenset(arg.arg for arg in named if arg is not None)
 
 
-def _create_patches(tree: ast.Module) -> list[tuple[int, str, str]]:
+@file_facts.per_text
+def _create_patches(source: str) -> list[tuple[int, str, str]]:
     """``(line, test function, name)`` for each patch that may create a forwarded name."""
+    tree = ast.parse(source)
     scope = _Scope(tree)
     found: list[tuple[int, str, str]] = []
 
@@ -335,16 +339,21 @@ def _create_patches(tree: ast.Module) -> list[tuple[int, str, str]]:
     return found
 
 
-#: ``from kiro_crew import acp`` (or ``acp as X``), also inside a parenthesized list.
-_FROM_IMPORT_ACP = re.compile(r"from\s+kiro_crew\s+import\s+\(?[\w\s,]*?\bacp\b(?!_)")
+#: ``kiro_crew.acp`` by its dotted name, and ``from kiro_crew import acp`` (or ``acp as X``),
+#: also inside a parenthesized list.
+_NAMES_ACP = [
+    re.compile(rf"kiro_crew{source_corpus.TOKEN_GAP}\.{source_corpus.TOKEN_GAP}acp\b"),
+    re.compile(rf"{from_import('kiro_crew').pattern}[\w\s,\\(]*?\bacp\b"),
+]
+#: What a file that can get at a facade names: that package and the facade in it.
+_NAMES_A_FACADE = (_NAMES_ACP, *words_reaching(*_FACADES))
+#: What a test file that could hold a patch of a facade names.
+_WORDS = (*_NAMES_A_FACADE, [MOCK_PATCH])
 
 
 def _worth_parsing(text: str) -> bool:
-    """Whether a test file could hold a patch of a facade at all: it mentions a patch
-    and a facade's module path, or imports the ``kiro_crew.acp`` package itself."""
-    if "patch" not in text:
-        return False
-    return "kiro_crew.acp" in text or _FROM_IMPORT_ACP.search(text) is not None
+    """Whether the scan reads a test file."""
+    return question(source_corpus.TEST_TREES, [".py"], _WORDS).holds(text)
 
 
 _IMPORT_CLIENT = "from kiro_crew.acp import client\n"
@@ -608,7 +617,7 @@ _CASES: list[tuple[str, list[str]]] = [
 
 @pytest.mark.parametrize(("source", "expected"), _CASES)
 def test_the_detector_answers_both_ways(source: str, expected: list[str]) -> None:
-    assert [name for _line, _function, name in _create_patches(ast.parse(source))] == expected
+    assert [name for _line, _function, name in _create_patches(source)] == expected
 
 
 def test_the_case_names_are_what_the_cases_claim() -> None:
@@ -620,28 +629,33 @@ def test_the_case_names_are_what_the_cases_claim() -> None:
     assert _KEPT_RT not in acp_runtime._EXPORTS and _KEPT_RT in vars(acp_runtime)
 
 
+#: The imports :func:`_facade_binding_lines` reports: ``from kiro_crew.acp import`` and
+#: ``import kiro_crew.acp.client as``.
+_BINDS_A_FACADE = [
+    from_import("kiro_crew.acp"),
+    re.compile(rf"{source_corpus.attribute('client', 'runtime').pattern}[\s\\]+as\b"),
+]
+
+
+@file_facts.per_text
+def _facade_binding_lines(source: str) -> list[int]:
+    """The line of each module-level import in *source* that binds a facade to a name."""
+    lines: list[int] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.Import):
+            lines += [node.lineno for a in node.names if a.name in _FACADES and a.asname]
+        elif isinstance(node, ast.ImportFrom) and node.module == "kiro_crew.acp":
+            lines += [node.lineno for a in node.names if f"kiro_crew.acp.{a.name}" in _FACADES]
+    return lines
+
+
 def test_no_src_module_binds_a_facade_at_module_level() -> None:
     """The scan knows each facade by its dotted name. A src module that bound one at
     import time would be another spelling of it, which this guard would have to learn;
     today every src reader imports a facade inside a function."""
     bound: list[str] = []
-    for path in sorted(_SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "kiro_crew.acp" not in text:
-            continue
-        for node in ast.parse(text).body:
-            if isinstance(node, ast.Import):
-                bound += [
-                    f"{path.name}:{node.lineno}"
-                    for alias in node.names
-                    if alias.name in _FACADES and alias.asname
-                ]
-            elif isinstance(node, ast.ImportFrom) and node.module == "kiro_crew.acp":
-                bound += [
-                    f"{path.name}:{node.lineno}"
-                    for alias in node.names
-                    if f"kiro_crew.acp.{alias.name}" in _FACADES
-                ]
+    for path, text in source_corpus.texts_with("acp", _BINDS_A_FACADE):
+        bound += [f"{path.name}:{line}" for line in _facade_binding_lines(text)]
     assert bound == [], bound
 
 
@@ -685,21 +699,11 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
 
 
 def test_no_test_patches_a_forwarded_name_that_it_may_create() -> None:
-    roots = [_REPO / "test", *sorted(_SRC.rglob("tests"))]
-    scanned = parsed = 0
     hits: dict[tuple[str, str], list[str]] = {}
     with source_corpus.untraced():
-        for root in roots:
-            for path in sorted(root.rglob("*.py")):
-                text = path.read_text(encoding="utf-8")
-                scanned += 1
-                if not _worth_parsing(text):
-                    continue
-                parsed += 1
-                relative = path.relative_to(_REPO).as_posix()
-                for line, function, name in _create_patches(ast.parse(text)):
-                    hits.setdefault((relative, function), []).append(f"line {line}: {name}")
-    assert scanned > 100, f"the scan read only {scanned} test files, so it measured nothing"
-    assert parsed > 50, f"the scan parsed only {parsed} files, so its prefilter is too tight"
+        for path, text in source_corpus.texts_with(*_WORDS, under=source_corpus.TEST_TREES):
+            relative = path.relative_to(_REPO).as_posix()
+            for line, function, name in _create_patches(text):
+                hits.setdefault((relative, function), []).append(f"line {line}: {name}")
     assert set(hits) == _ALLOWED, hits
     assert [len(hits[key]) for key in sorted(_ALLOWED)] == [1] * len(_ALLOWED), hits

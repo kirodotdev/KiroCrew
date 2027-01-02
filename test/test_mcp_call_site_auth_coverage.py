@@ -36,9 +36,11 @@ a granted prefix is granted; bucket disjointness, which
 from __future__ import annotations
 
 import ast
+import functools
 import re
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -53,9 +55,10 @@ from kiro_crew.dashboard.token_auth import (
 )
 
 # One xdist worker for the whole module: every test here derives from ONE module-cached
-# scan of src/ (rglob + ast.parse, ~30s). Under `--dist loadgroup` an unmarked module is
-# spread across workers and each worker re-pays that scan -- measured at 5 workers x 40-75s
-# per full run for this file alone. Grouping keeps the cache single-copy per run.
+# scan of src/ (rglob + ast.parse, ~30s without the answers test/file_facts.py keeps). Under
+# `--dist loadgroup` an unmarked module is spread across workers and each worker re-pays that
+# scan -- measured at 5 workers x 40-75s per full run for this file alone. Grouping keeps the
+# cache single-copy per run.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_mcp_call_site_auth_coverage")
 
 _SRC = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
@@ -347,6 +350,52 @@ def _sends_secret(text: str, tree: ast.Module) -> bool:
     return False
 
 
+#: A module that gives a reason below names the header, or else ``mcp_core`` or its usual
+#: short name together with a helper.
+_REACHES = (
+    [_SECRET_HEADER, "core"],
+    [_SECRET_HEADER, re.compile(rf"\b(?:{'|'.join(sorted(_TRANSPORT_HELPERS))})\b")],
+)
+
+
+@file_facts.per_text
+def _secret_reasons(text: str) -> list[str]:
+    """What shows that a module reaches the dashboard with the internal secret."""
+    tree = ast.parse(text)
+    reasons: list[str] = []
+    if _sends_secret(text, tree):
+        reasons.append(f"sets {_SECRET_HEADER}")
+    aliases = {"mcp_core", "core"}
+    imported: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom) and (node.module or "").endswith("mcp_core"):
+            for alias in node.names:
+                if alias.name in _TRANSPORT_HELPERS:
+                    imported.add(alias.asname or alias.name)
+                elif alias.name == "mcp_core":
+                    aliases.add(alias.asname or alias.name)
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.endswith("mcp_core"):
+                    aliases.add(alias.asname or alias.name.split(".")[-1])
+    if imported:
+        reasons.append(f"imports {sorted(imported)}")
+    qualified = sorted(
+        {
+            node.func.attr
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _TRANSPORT_HELPERS
+            and isinstance(node.func.value, ast.Name)
+            and node.func.value.id in aliases
+        }
+    )
+    if qualified:
+        reasons.append(f"calls {qualified}")
+    return reasons
+
+
 def _wrapper_path_arg_index() -> dict[str, dict[str, int]]:
     """Path-argument position for every wrapper that forwards a path to the wire.
 
@@ -467,9 +516,10 @@ _LOOPBACK_SRC = _SRC / "mcp_tools" / "dashboard_client.py"
 _LOOPBACK_OWNERS = frozenset({"mcp_tools/dashboard_client.py", "mcp_tools/table.py"})
 
 
-def _builds_loopback_client(tree: ast.Module) -> bool:
+@file_facts.per_text
+def _builds_loopback_client(text: str) -> bool:
     """True when a module names the loopback client or the context that builds one."""
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(text)):
         if isinstance(node, ast.Name) and node.id == "LoopbackDashboardClient":
             return True
         if isinstance(node, ast.Attribute) and node.attr in {
@@ -609,12 +659,18 @@ def _scan() -> tuple[dict[str, set[str]], set[str]]:
     return paths, unresolved
 
 
+@functools.lru_cache(maxsize=1)
+def _scan_once() -> tuple[dict[str, set[str]], set[str]]:
+    """:func:`_scan` of the sources as they are, for every test that plants none."""
+    return _scan()
+
+
 def _call_sites() -> dict[str, set[str]]:
-    return _scan()[0]
+    return _scan_once()[0]
 
 
 def _unresolved_sites() -> set[str]:
-    return _scan()[1]
+    return _scan_once()[1]
 
 
 def _is_allowlisted(path: str) -> bool:
@@ -704,11 +760,11 @@ class TestDeclaredDashboardRoutes:
         """
         builders = set()
         with source_corpus.untraced():
-            for path in sorted(_SRC.rglob("*.py")):
+            for path, text in source_corpus.texts_with(["LoopbackDashboardClient", "for_frame"]):
                 rel = path.relative_to(_SRC).as_posix()
                 if "/tests/" in f"/{rel}" or path.name.startswith("test_"):
                     continue
-                if _builds_loopback_client(ast.parse(path.read_text(encoding="utf-8"))):
+                if _builds_loopback_client(text):
                     builders.add(rel)
         assert builders - _LOOPBACK_OWNERS == set(_TABLE_SERVERS), sorted(builders)
         # Inside a table server the client is built once, for the frame the table
@@ -780,12 +836,12 @@ class TestDeclaredDashboardRoutes:
             "from kiro_crew.mcp_tools import dashboard_client as dc\nc = dc.LoopbackDashboardClient()",
             "ctx = ToolContext.for_frame('kirocrew-x')",
         ):
-            assert _builds_loopback_client(ast.parse(flagged)), flagged
+            assert _builds_loopback_client(flagged), flagged
         for ignored in ("client.post('/api/x', {})", "from kiro_crew.mcp_tools.table import Tool"):
-            assert not _builds_loopback_client(ast.parse(ignored)), ignored
+            assert not _builds_loopback_client(ignored), ignored
         for rel in _TABLE_SERVERS:
-            tree = ast.parse((_SRC / rel).read_text(encoding="utf-8"))
-            assert _builds_loopback_client(tree), f"{rel} no longer builds a loopback client"
+            text = (_SRC / rel).read_text(encoding="utf-8")
+            assert _builds_loopback_client(text), f"{rel} no longer builds a loopback client"
 
 
 class TestMcpCallSiteAuthCoverage:
@@ -1016,7 +1072,7 @@ class TestMcpCallSiteAuthCoverage:
         scanned = {p.resolve() for p in _SOURCES}
         unscanned: dict[str, list[str]] = {}
         with source_corpus.untraced():
-            for path in sorted(_SRC.rglob("*.py")):
+            for path, text in source_corpus.texts_with(*_REACHES):
                 rel = path.relative_to(_SRC).as_posix()
                 if path.resolve() in scanned:
                     continue
@@ -1033,41 +1089,7 @@ class TestMcpCallSiteAuthCoverage:
                 # holds, so adding it to ``_SOURCES`` is not available either.
                 if rel.startswith("crew_image/runtime/"):
                     continue
-                text = path.read_text(encoding="utf-8")
-                tree = ast.parse(text)
-                reasons: list[str] = []
-                if _sends_secret(text, tree):
-                    reasons.append(f"sets {_SECRET_HEADER}")
-                aliases = {"mcp_core", "core"}
-                imported: set[str] = set()
-                for node in ast.walk(tree):
-                    if isinstance(node, ast.ImportFrom) and (node.module or "").endswith(
-                        "mcp_core"
-                    ):
-                        for alias in node.names:
-                            if alias.name in _TRANSPORT_HELPERS:
-                                imported.add(alias.asname or alias.name)
-                            elif alias.name == "mcp_core":
-                                aliases.add(alias.asname or alias.name)
-                    elif isinstance(node, ast.Import):
-                        for alias in node.names:
-                            if alias.name.endswith("mcp_core"):
-                                aliases.add(alias.asname or alias.name.split(".")[-1])
-                if imported:
-                    reasons.append(f"imports {sorted(imported)}")
-                qualified = sorted(
-                    {
-                        node.func.attr
-                        for node in ast.walk(tree)
-                        if isinstance(node, ast.Call)
-                        and isinstance(node.func, ast.Attribute)
-                        and node.func.attr in _TRANSPORT_HELPERS
-                        and isinstance(node.func.value, ast.Name)
-                        and node.func.value.id in aliases
-                    }
-                )
-                if qualified:
-                    reasons.append(f"calls {qualified}")
+                reasons = _secret_reasons(text)
                 if reasons:
                     unscanned[rel] = reasons
         assert not unscanned, (

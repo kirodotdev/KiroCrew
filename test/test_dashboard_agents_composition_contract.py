@@ -36,10 +36,12 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import file_facts
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
-from source_corpus import repo_files_named, repo_root, untraced
+from facade_mirror_scan import from_import, words_naming, words_reaching
+from source_corpus import TEST_TREES, repo_root, texts_with, untraced
 
 import kiro_crew.dashboard.handlers as handlers_pkg
 import kiro_crew.dashboard.handlers.agents as agents
@@ -407,11 +409,8 @@ def test_the_routes_and_the_package_reach_the_facade_objects() -> None:
 def _facade_importers() -> dict[str, set[str]]:
     """``{module path: names}`` every source file imports from the facade by name."""
     found: dict[str, set[str]] = {}
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        if path.resolve() == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if _FACADE not in text:
+    for path, text in texts_with(from_import(_FACADE), under=_SRC / "kiro_crew"):
+        if path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.ImportFrom) and node.module == _FACADE:
@@ -789,12 +788,8 @@ def test_the_owner_edge_check_sees_every_spelling(source: str, flagged: bool) ->
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface."""
     importers = []
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "agent_admin" not in text:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         importers.extend(
             f"{path.relative_to(_SRC)}:{node.lineno}"
@@ -818,10 +813,11 @@ def test_an_owner_imports_project_modules_only_for_type_checking() -> None:
     assert offenders == {}
     for source in _owner_sources().values():
         tree = ast.parse(source)
+        type_checking = _type_checking_nodes(tree)
         guarded = [
             node
             for node in ast.walk(tree)
-            if id(node) in _type_checking_nodes(tree) and isinstance(node, ast.ImportFrom)
+            if id(node) in type_checking and isinstance(node, ast.ImportFrom)
         ]
         assert [node.module for node in guarded] in ([], [_FACADE])
 
@@ -1029,16 +1025,11 @@ def _resolve_target(
     return None
 
 
+@file_facts.per_text
 def _patched_names_in(text: str) -> tuple[set[str], set[str]]:
     """``(names, dynamic)``: first-level names one test source rebinds on the
     facade, and the enclosing functions of each patch whose name the scan cannot
     resolve -- which fails the reach test closed unless it is a resolved one."""
-    # Every spelling below names the facade's dotted path or imports ``agents`` from
-    # the handlers package, so a source with neither holds no facade patch.
-    if "handlers.agents" not in text and not (
-        "kiro_crew.dashboard.handlers import" in text and re.search(r"\bagents\b", text)
-    ):
-        return set(), set()
     tree = ast.parse(text)
     aliases = _facade_aliases(tree)
     strings = _facade_strings(tree, aliases)
@@ -1094,19 +1085,14 @@ def _patched_names_in(text: str) -> tuple[set[str], set[str]]:
 
 
 def _facade_patched_names() -> set[str]:
-    root = repo_root()
     here = Path(__file__).resolve()
     found: set[str] = set()
     unresolved = []
     # The scan only parses test source, so it runs with the coverage tracer paused.
     with untraced():
-        for path in repo_files_named(".py"):
-            parts = path.relative_to(root).parts
-            in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-            if in_tests and path.resolve() != here:
-                names, dynamic = _patched_names_in(
-                    path.read_text(encoding="utf-8", errors="replace")
-                )
+        for path, text in texts_with(*words_naming(_FACADE), under=TEST_TREES):
+            if path != here:
+                names, dynamic = _patched_names_in(text)
                 found |= names
                 for label in dynamic:
                     key = (path.name, label)
@@ -1475,13 +1461,12 @@ def test_the_error_code_rows_match_each_owner(tmp_path: Path) -> None:
         for path, counts in baseline["files"].items()
         if path == "dashboard/handlers/agents.py" or path.startswith("dashboard/agent_admin/")
     }
-    live = guard.tally(guard.scan())
-    assert rows == {path: live[path] for path in rows}
-    assert {path for path in live if path.startswith("dashboard/agent_admin/")} <= set(rows)
     root = _mirror(tmp_path) / "kiro_crew"
     owner = root / "dashboard/agent_admin/roster.py"
     scan = guard._scan_uncached.__wrapped__
     before = guard.tally(scan(root))
+    assert rows == {path: before[path] for path in rows}
+    assert {path for path in before if path.startswith("dashboard/agent_admin/")} <= set(rows)
     owner.write_text(
         owner.read_text(encoding="utf-8")
         + '\n\nasync def _planted():\n    return web.json_response({"error": "x"}, status=400)\n',

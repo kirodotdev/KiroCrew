@@ -37,7 +37,9 @@ from pathlib import Path
 
 import coverage
 import pytest
+from ci_shards_helpers import full_run_shards
 from coverage.exceptions import ConfigError, CoverageWarning
+from source_corpus import TEST_TREES, texts_with
 from yaml_helpers import load_yaml_file
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
@@ -599,13 +601,17 @@ def test_a_lane_deselects_the_marker_exactly_when_it_measures_with_sysmon(
     monkeypatch.setenv(SWITCH, switch)
     assert coverage_core.main(["lane-marker"]) == 0
     assert capsys.readouterr().out.strip() == coverage_core.lane_marker(event, switch)
+    marked = ["test/test_deep.py", "test/test_deeper.py"]
+    monkeypatch.setattr(coverage_core, "marked_files", lambda: marked)
     assert coverage_core.main(["deselected-files"]) == 0
-    listed = capsys.readouterr().out.split()
-    assert listed == (coverage_core.marked_files() if on else [])
+    assert capsys.readouterr().out.split() == (marked if on else [])
 
 
 def test_a_sysmon_step_deselects_the_marker_or_names_files_that_do_not_carry_it():
-    marked = set(coverage_core.marked_files())
+    marked = {
+        path.relative_to(ROOT).as_posix()
+        for path, _text in texts_with(f"mark.{MARKER}", under=TEST_TREES)
+    }
     assert marked, "the tree has a test at the recursion limit"
     for job_id, job in LANES.items():
         commands = _commands(_measuring_step(job)["run"])
@@ -659,7 +665,7 @@ def test_every_deselected_test_runs_in_a_c_tracer_step_before_the_data_is_upload
             scope = re.search(r"steps\.scope\.outputs\.\w+", str(upload["if"])).group(0)
             assert f"{scope} == 'false'" in second["if"], second["if"]
             (leg,) = re.findall(r"matrix\.(\w+) == (\d+)", second["if"])
-            assert int(leg[1]) in job["strategy"]["matrix"][leg[0]], leg
+            assert leg[0] == "group" and int(leg[1]) in full_run_shards(job), leg
             assert not second.get("continue-on-error")
     assert deselecting, "no lane deselects the marker, so no test at the limit is protected"
 
@@ -682,6 +688,17 @@ python() {
 """
 
 
+MARKED_TEST = f"@pytest.mark.{MARKER}\ndef test_x(): pass\n"
+
+
+def _checkout(root: Path, files: dict[str, str]) -> Path:
+    """The script in a small tree with *files*: a step that lists the tests at the recursion
+    limit reads every test file of the tree its script stands in."""
+    (root / SCRIPT).parent.mkdir(parents=True)
+    shutil.copyfile(ROOT / SCRIPT, root / SCRIPT)
+    return _tree(root, files)
+
+
 def _seen(event: str, core: str) -> str:
     """What the stand-in pytest records for the two variables, in ``SWITCH_ENV`` order."""
     exported = _exported(event, core)
@@ -694,10 +711,12 @@ def _run_lane(
     event: str,
     out: str,
     status: int = 0,
-    repo: Path = ROOT,
+    repo: Path | None = None,
     switch: str = "",
     main_red: str = "",
 ):
+    if repo is None:
+        repo = _checkout(tmp_path / "checkout", {"test/test_deep.py": MARKED_TEST})
     bash = shutil.which("bash")
     assert bash, "the lane steps are bash scripts"
     body = EXPRESSION.sub("1", str(step["run"]))
@@ -858,14 +877,9 @@ def test_the_c_tracer_step_passes_on_no_test_selected_only_under_a_main_red_plan
 @lane_bodies
 @pytest.mark.parametrize("marked", [0, 2])
 def test_the_c_tracer_step_hands_pytest_exactly_the_files_that_name_the_marker(marked, tmp_path):
-    files = {
-        f"test/test_deep_{index}.py": f"@pytest.mark.{MARKER}\ndef test_x(): pass\n"
-        for index in range(marked)
-    }
-    repo = _tree(tmp_path / "repo", {**files, "test/test_plain.py": "def test_y(): pass\n"})
-    script = repo / SCRIPT
-    script.parent.mkdir(parents=True)
-    shutil.copyfile(ROOT / SCRIPT, script)
+    files = {f"test/test_deep_{index}.py": MARKED_TEST for index in range(marked)}
+    plain = {"test/test_plain.py": "def test_y(): pass\n"}
+    repo = _checkout(tmp_path / "repo", {**files, **plain})
     runs = tmp_path / "run"
     runs.mkdir()
     (step,) = [s for name, s in STEPS.items() if name.endswith(":ctrace")]

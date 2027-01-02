@@ -33,13 +33,19 @@ here is a ratchet: no test may enumerate the checkout from the filesystem.
 from __future__ import annotations
 
 import ast
+import configparser
+import errno
+import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import types
 from collections.abc import Sequence
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 import test_no_blocking_call_on_loop as blocking
@@ -54,8 +60,12 @@ from source_corpus import (
     repo_files_named,
     repo_root,
     src_root,
+    texts_with,
     unreadable_files,
 )
+
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
+from scripts.ci_test_deps_words import question
 
 # Kept in a tree_scan group (300 s, test/conftest.py): the walk ratchet already filters
 # on its narrowest necessary text, ``walk(`` and ``.parent``, which ``ast.walk`` and
@@ -317,6 +327,7 @@ def _scan_scope(
         _scan_scope(child, accessors, names - shadowed, found)
 
 
+@file_facts.per_text
 def repo_root_scans(text: str) -> list[str]:
     """``"<line>: <call>"`` for every recursive filesystem scan rooted at the repo."""
     found: list[tuple[int, str]] = []
@@ -840,6 +851,135 @@ class TestNoGateEnumeratesTheCheckoutByWalking:
             "tmp-path": "def t(tmp_path):\n    return list(tmp_path.rglob('*'))\n",
         }.items():
             assert repo_root_scans(source) == [], label
+
+
+#: Three files for a guard to find, the last with a fullwidth letter that CPython reads as "a".
+_PLANTED = {"one.py": "alpha\n", "sub/two.py": "alpha beta\n", "three.py": "\uff41lpha\n"}
+
+
+class TestTheQuestions:
+    """``texts_with`` shows a guard the files that hold its words, and no other."""
+
+    @pytest.mark.parametrize(
+        "words,found",
+        [
+            (["alpha"], ["one.py", "sub/two.py", "three.py"]),
+            (["alpha", "beta"], ["sub/two.py"]),
+            ([["beta", "gamma"]], ["sub/two.py"]),
+            ([re.compile(r"^alpha$", re.MULTILINE)], ["one.py", "three.py"]),
+            (["gamma"], []),
+        ],
+    )
+    def test_a_file_must_hold_one_of_each_group(self, tmp_path: Path, words, found) -> None:
+        for name, text in {**_PLANTED, "notes.md": "alpha beta gamma\n"}.items():
+            (tmp_path / name).parent.mkdir(exist_ok=True)
+            (tmp_path / name).write_text(text, encoding="utf-8")
+        seen = {p.relative_to(tmp_path).as_posix() for p, _ in texts_with(*words, under=tmp_path)}
+        assert seen == set(found)
+
+    def test_a_place_is_a_folder_a_file_or_a_name_at_any_depth(self) -> None:
+        here = Path(__file__)
+        for under in (here, here.parent, "test", "test/test_source_corpus.py", "**/test", "."):
+            assert here in {path for path, _ in texts_with("_PLANTED", "gamma", under=under)}
+        assert not list(texts_with("_PLANTED", "gamma", under="src"))
+
+    @pytest.mark.parametrize(
+        "word,held,left_out",
+        [
+            (
+                source_corpus.whole("open", "touch"),
+                ["open(p)", "read = p.open", "(p.touch)()"],
+                ["reopen(p)", "open_file(p)", "touched = 1"],
+            ),
+            (
+                source_corpus.attribute("home", "cwd"),
+                [
+                    "Path.home()",
+                    "Path . home",
+                    "Path.\\\n    cwd()",
+                    "(Path.  # why\n home)",
+                    # The same name to CPython, on another line than the dot before it.
+                    "Path.\\\n    h\uff4fme()",
+                ],
+                ["home = 1", "x.homes", "x.at_home"],
+            ),
+            (
+                source_corpus.called("open"),
+                [
+                    "open(p)",
+                    "io.open (p)",
+                    "(io.open)(p)",
+                    "(open  # why\n )(p)",
+                    "(\uff4fpen  # why\n )(p)",
+                ],
+                ["read = open", "reopen(p)", "open_file(p)", "open.x(p)"],
+            ),
+        ],
+        ids=["whole", "attribute", "called"],
+    )
+    def test_a_name_is_found_however_the_code_around_it_is_spaced(
+        self, word: re.Pattern[str], held: list[str], left_out: list[str]
+    ) -> None:
+        asked = question(["."], [".py"], [[word]])
+        assert [text for text in (*held, *left_out) if asked.holds(text)] == held
+
+    @pytest.mark.parametrize("gone", [FileNotFoundError, NotADirectoryError])
+    def test_a_file_deleted_since_it_was_listed_is_passed_over(
+        self, monkeypatch: pytest.MonkeyPatch, gone: type[OSError]
+    ) -> None:
+        here = Path(__file__)
+        self._fail_to_read(monkeypatch, gone(errno.ENOENT, "gone", str(here)))
+        assert here not in {path for path, _ in texts_with("_PLANTED", "gamma", under="test")}
+
+    @pytest.mark.parametrize(
+        "why",
+        [PermissionError(errno.EACCES, "denied", str(__file__)), OSError(errno.EIO, "disk error")],
+        ids=["named-by-open", "raised-while-reading"],
+    )
+    def test_a_file_that_cannot_be_read_fails_the_guard(
+        self, monkeypatch: pytest.MonkeyPatch, why: OSError
+    ) -> None:
+        """A guard that is not shown a file it asked about would pass without reading it."""
+        self._fail_to_read(monkeypatch, why)
+        with pytest.raises(OSError, match=f"{why.strerror}.*{re.escape(repr(__file__))}") as raised:
+            list(texts_with("_PLANTED", "gamma", under="test"))
+        assert raised.value.errno == why.errno
+
+    @staticmethod
+    def _fail_to_read(monkeypatch: pytest.MonkeyPatch, why: OSError) -> None:
+        """Reading this file raises *why*; every other file is read."""
+        read = Path.read_text
+
+        def read_text(self: Path, *args: str, **options: str) -> str:
+            if self == Path(__file__):
+                raise why
+            return read(self, *args, **options)
+
+        monkeypatch.setattr(Path, "read_text", read_text)
+
+    def test_the_test_trees_hold_every_file_pytest_collects(self) -> None:
+        """A guard over the tests asks ``TEST_TREES``, and would not see a test elsewhere."""
+        config = configparser.ConfigParser()
+        config.read(repo_root() / "setup.cfg", encoding="utf-8")
+        roots = tuple(f"{root}/" for root in config["tool:pytest"]["testpaths"].split())
+        about = question(source_corpus.TEST_TREES, [".py"], []).about
+        names = [path.relative_to(repo_root()).as_posix() for path in repo_files()]
+        collected = re.compile(r"(.*/)?(test_[^/]*|[^/]*_test|conftest)\.py")
+        tests = [name for name in names if name.startswith(roots) and collected.fullmatch(name)]
+        assert len(tests) > 1000 and [name for name in tests if not about(name)] == []
+
+    def test_a_gate_run_as_a_script_can_ask(self, tmp_path: Path) -> None:
+        """``python3 test/<gate>.py --write-baseline`` starts with ``test/`` alone on its path."""
+        code = f"import sys; sys.path[0] = {str(Path(__file__).parent)!r}; import source_corpus"
+        env = {key: value for key, value in os.environ.items() if key != "PYTHONPATH"}
+        ran = subprocess.run(
+            [sys.executable, "-c", code],
+            cwd=tmp_path,
+            env=env,
+            capture_output=True,
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        assert ran.returncode == 0, ran.stderr
 
 
 class TestTheStatementWalk:

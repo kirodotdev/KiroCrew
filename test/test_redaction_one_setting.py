@@ -11,7 +11,6 @@ from __future__ import annotations
 import ast
 import asyncio
 import collections
-import functools
 import hashlib
 import json
 import logging
@@ -19,6 +18,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import source_corpus
 from redaction_structured_cases import github_classic
 
 from kiro_crew import redaction_seams, security
@@ -1295,30 +1295,12 @@ def _callee(call: ast.Call) -> str:
     return func.attr if isinstance(func, ast.Attribute) else ""
 
 
-@functools.lru_cache(maxsize=1)
-def _source_texts() -> dict[str, str]:
-    """Every ``src/`` module's text, read once for this file's tests (about 190 MiB)."""
-    return {
-        path.relative_to(_SRC).as_posix(): path.read_text(encoding="utf-8")
-        for path in sorted(_SRC.rglob("*.py"))
-        if "/tests/" not in path.as_posix() and not path.name.endswith("_test.py")
-    }
-
-
-@pytest.fixture(scope="module", autouse=True)
-def _release_source_texts():
-    """Drop the cached texts when this module ends: pytest keeps the module for the
-    session, so the cache would otherwise stay resident for the rest of the worker."""
-    yield
-    _source_texts.cache_clear()
-
-
-def _source_modules(*needles: str) -> dict[str, ast.Module]:
+def _source_modules(*needles: source_corpus.Word) -> dict[str, ast.Module]:
     """The parsed source modules whose text holds one of *needles*."""
     return {
-        rel: ast.parse(text)
-        for rel, text in _source_texts().items()
-        if any(needle in text for needle in needles)
+        path.relative_to(_SRC).as_posix(): ast.parse(text)
+        for path, text in source_corpus.texts_with(needles)
+        if "/tests/" not in path.as_posix() and not path.name.endswith("_test.py")
     }
 
 
@@ -1369,7 +1351,7 @@ class TestEveryOutputSiteIsListed:
 
     def test_every_module_that_opens_a_seam_is_listed_and_every_listed_one_opens_it(self):
         opened: set[tuple[str, str]] = set()
-        for rel, tree in _source_modules("output_seam(", "in_seam(").items():
+        for rel, tree in _source_modules("output_seam", "in_seam").items():
             if rel == "redaction_seams.py":
                 continue
             for node in ast.walk(tree):
@@ -1392,7 +1374,7 @@ class TestEveryOutputSiteIsListed:
         assert "redaction_seams.published_off()" in inspect.getsource(SecretRedactionFilter.redact)
 
     def test_every_full_pass_inside_a_seam_is_listed_with_its_reason(self):
-        modules = _source_modules("always_scan(", "Context()")
+        modules = _source_modules("always_scan", source_corpus.called("Context"))
         scanning = {
             rel
             for rel, tree in modules.items()
@@ -1419,7 +1401,7 @@ class TestEveryOutputSiteIsListed:
         seam_sites = {rel for sites in redaction_seams.SEAM_SITES.values() for rel in sites}
         callers = {
             rel
-            for rel, tree in _source_modules("display_safe_for(", "redact_log_shapes(").items()
+            for rel, tree in _source_modules("display_safe_for", "redact_log_shapes").items()
             if any(
                 isinstance(n, ast.Call) and _callee(n) in ("display_safe_for", "redact_log_shapes")
                 for n in ast.walk(tree)
@@ -1443,7 +1425,7 @@ class TestEveryOutputSiteIsListed:
         """The code channel's display sink, ``ctx.slack``'s sink and the chat-history tool's
         output pass open the seam inside the sink, so each of their callers follows the
         setting."""
-        tree = _source_modules(function)[rel]
+        tree = ast.parse((_SRC / rel).read_text(encoding="utf-8"))
         (fn,) = [
             n
             for n in ast.walk(tree)

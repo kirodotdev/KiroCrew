@@ -27,6 +27,7 @@ import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer, make_mocked_request
 from jsonschema import Draft202012Validator
+from source_corpus import texts_with
 from turn_harness import APPROVED, Do, Raise, TurnRecord, TurnScript, run_turn
 from yaml_helpers import load_yaml_file
 
@@ -1791,14 +1792,12 @@ class _Sites(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def _scan(needle: str, match: Any) -> set[tuple[str, str]]:
+def _scan(words: list[str | list[str]], match: Any) -> set[tuple[str, str]]:
     found: set[tuple[str, str]] = set()
-    for path in SRC.rglob("*.py"):
-        text = path.read_text(encoding="utf-8")
-        if needle in text:
-            sites = _Sites(path.relative_to(SRC).as_posix(), match)
-            sites.visit(ast.parse(text))
-            found |= sites.found
+    for path, text in texts_with(*words):
+        sites = _Sites(path.relative_to(SRC).as_posix(), match)
+        sites.visit(ast.parse(text))
+        found |= sites.found
     return found
 
 
@@ -1817,7 +1816,7 @@ def _calls(name: str, owner: str | None = None) -> set[tuple[str, str]]:
         called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
         return called == name
 
-    return _scan(name + "(", match)
+    return _scan([name] if owner is None else [owner, name], match)
 
 
 def _wire_frames(kind: str) -> set[tuple[str, str]]:
@@ -1832,7 +1831,7 @@ def _wire_frames(kind: str) -> set[tuple[str, str]]:
             and node.args[0].value == kind
         )
 
-    return _scan(f'"{kind}"', match)
+    return _scan([kind, ["broadcast_ws", "push_wire_frame"]], match)
 
 
 #: Every function that starts a dashboard turn, and what the stream does for it.

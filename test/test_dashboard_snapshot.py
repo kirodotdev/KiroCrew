@@ -14,8 +14,6 @@ Four layers, cheapest first.
   "no image" never names a file.
 """
 
-# guard-tier: not a member -- its tree-reading look tests moved to test_dashboard_snapshot_look.py
-
 from __future__ import annotations
 
 import base64

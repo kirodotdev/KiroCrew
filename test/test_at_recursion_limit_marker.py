@@ -19,9 +19,11 @@ the limit is not it either, because the depth is then a constant the test chose.
 from __future__ import annotations
 
 import ast
+import shutil
 import textwrap
 
 import pytest
+import source_corpus
 
 from scripts.ci import coverage_core
 
@@ -231,11 +233,11 @@ def test_reading_the_limit_or_recursing_alone_is_not_the_shape(body):
     assert stack_filling_tests(_source(body)) == {}
 
 
-def test_every_test_that_fills_the_stack_to_the_limit_carries_the_marker():
+def test_every_test_that_fills_the_stack_to_the_limit_carries_the_marker(tmp_path):
     unmarked, marked_files = [], set()
-    for name, text in coverage_core.test_sources():
-        if "recursionlimit" not in text:
-            continue  # the shape cannot exist without one of the two calls
+    root = source_corpus.repo_root()
+    for path, text in source_corpus.texts_with("recursionlimit", under=source_corpus.TEST_TREES):
+        name = path.relative_to(root).as_posix()
         for test, marked in stack_filling_tests(text).items():
             if marked:
                 marked_files.add(name)
@@ -246,4 +248,8 @@ def test_every_test_that_fills_the_stack_to_the_limit_carries_the_marker():
         f"and the sysmon lanes would run them: {unmarked}"
     )
     # The lanes hand pytest the files that name the marker; every marked test is in one.
-    assert marked_files <= set(coverage_core.marked_files())
+    shutil.copy(root / "setup.cfg", tmp_path)
+    for name in marked_files:
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy(root / name, tmp_path / name)
+    assert set(coverage_core.marked_files(tmp_path)) == marked_files

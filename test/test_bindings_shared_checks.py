@@ -10,7 +10,6 @@ naming those checks in a module-level ``SHARED_BINDINGS_CHECKS`` tuple; discover
 from __future__ import annotations
 
 import ast
-import functools
 import importlib
 import sys
 from pathlib import Path
@@ -36,7 +35,6 @@ KNOWN_CHECKS = frozenset(
         "each_owner_imports_only_owners_listed_before_it",
         "the_class_only_scan_sees_each_shape",
         "each_class_an_owner_defines_carries_its_frozen_module",
-        "the_test_tree_walk_reaches_every_collected_tree",
         "leaf_test_scope_derives_this_file_as_a_corpus_gate",
     }
 )
@@ -189,26 +187,8 @@ def test_each_class_an_owner_defines_carries_its_frozen_module(contract: str) ->
     assert found == subject._CLASS_MODULES
 
 
-@_each("the_test_tree_walk_reaches_every_collected_tree")
-def test_the_test_tree_walk_reaches_every_collected_tree(contract: str) -> None:
-    files = _load(contract)._test_tree_files()
-    assert TEST_DIR / f"{contract}.py" in files
-    assert source_corpus.repo_root() / "conftest.py" in files
-    assert any("/apps/builtins/" in path.as_posix() for path in files)
-    assert len(files) > 1000
-
-
-@functools.lru_cache(maxsize=1)
-def _corpus_gates() -> frozenset[str]:
-    root = source_corpus.repo_root()
-    with source_corpus.untraced():
-        return frozenset(importlib.import_module("leaf_test_scope").corpus_gates(root))
-
-
-#: One group for every param, unlike the other shared checks: this check reads only
-#: ``leaf_test_scope``'s answer, not the contract module's own memo, and the tree-scan
-#: release empties ``_corpus_gates`` whenever the next test is in another group, so a
-#: group per contract recomputes the whole-tree derivation for every param.
+#: One group for every param, unlike the other shared checks: this check asks only
+#: ``leaf_test_scope``, which keeps its answer, not the contract module's own memo.
 @pytest.mark.xdist_group(name="tree_scan_bindings_shared_checks")
 @pytest.mark.parametrize(
     "contract",
@@ -224,4 +204,6 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     """The file reads the whole test tree, so a leaf-only diff must still run it."""
     root = source_corpus.repo_root()
     monkeypatch.syspath_prepend(str(root / "scripts"))
-    assert (TEST_DIR / f"{contract}.py").relative_to(root).as_posix() in _corpus_gates()
+    leaf_test_scope = importlib.import_module("leaf_test_scope")
+    rel = (TEST_DIR / f"{contract}.py").relative_to(root).as_posix()
+    assert leaf_test_scope.is_corpus_gate(rel, root)

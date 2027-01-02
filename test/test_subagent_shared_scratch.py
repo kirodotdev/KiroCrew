@@ -1540,6 +1540,9 @@ class TestEveryProcessSpawnSeamIsAccountedFor:
         found: list[tuple[str, str]] = []
         for path in sorted(cls._SRC.rglob("*.py")):
             text = path.read_text(encoding="utf-8")
+            # Much faster than the pattern, and nearly every file ends here.
+            if "AcpRuntime(" not in text and "AcpClient(" not in text:
+                continue
             for match in cls._CALL.finditer(text):
                 line_start = text.rfind("\n", 0, match.start()) + 1
                 line = text[line_start : text.find("\n", match.start())]

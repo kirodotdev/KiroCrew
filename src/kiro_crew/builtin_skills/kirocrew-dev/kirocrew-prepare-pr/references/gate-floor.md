@@ -253,7 +253,14 @@ regardless, so paying for them serially on a workstation, once per iteration of
 the inner loop, buys a signal CI produces anyway — and with `-n auto` it did
 so with one xdist worker per core, starving every other session on a shared box.
 
-`scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
+**The backend tests come from CI's record.** `scripts/local-gate.py` takes the newest
+record of what each test uses from `test-map.yml`, keeps it in the clone and runs the tests
+the diff can affect, of most files only a few
+(`docs/ci/ci-and-reviews.md`, *Running only the tests a pull request can affect*). With no
+record to be had (no `gh` sign-in, no network, one older than three days), on macOS or with
+`--no-record` it says so and runs the related set below. The frontend always does.
+
+`scripts/run_scoped_tests.py` never escalates to a full suite on its
 own. For the surface it is asked about it runs the union of: test files in the
 diff; `test_<module>.py` / `test_<module>_*.py` (vitest: `<Stem>.*.test.ts`) for
 each changed module; test files that textually reference a changed file (a vitest

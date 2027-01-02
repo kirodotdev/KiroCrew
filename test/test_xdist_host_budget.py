@@ -1165,6 +1165,19 @@ def test_sessionfinish_is_a_noop_without_slots(slot_dir: pathlib.Path) -> None:
     assert ct._held_slots == []
 
 
+def test_a_process_forked_from_the_run_leaves_its_slots_alone(
+    slot_dir: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """It ends its own session with the parent's descriptors, and the lock is theirs in common."""
+    ct._claim_worker_slots(5, 64)
+    with monkeypatch.context() as forked:
+        forked.setattr(os, "getpid", lambda: 1)
+        ct.release_worker_slots()
+    assert len(ct._held_slots) == 5
+    ct.release_worker_slots()
+    assert ct._held_slots == []
+
+
 def test_released_capacity_is_reusable(slot_dir: pathlib.Path) -> None:
     assert ct._claim_worker_slots(4, 64) == 4
     ct.release_worker_slots()
@@ -1273,6 +1286,18 @@ def test_the_hook_leaves_non_counts_alone(budget_host: pathlib.Path, value: obje
     """``-n0``, no xdist, and ``auto`` (resolved later by the auto hook) are untouched."""
     assert _run_cmdline_hook(value) is value
     assert ct._held_slots == []
+
+
+def test_the_fork_runner_claims_slots_too(budget_host: pathlib.Path) -> None:
+    """``-n0 --fork-workers=8`` starts as many processes as ``-n 8``."""
+    budget_host.mkdir(parents=True, exist_ok=True)
+    config = _FakeConfig(0)
+    config.option.fork_workers = 8  # type: ignore[attr-defined]
+    with _holding_slots(budget_host, 7):
+        with pytest.warns(UserWarning, match="clamped to 3"):
+            ct.budget_explicit_workers(config)
+    assert config.option.fork_workers == 3  # type: ignore[attr-defined]
+    assert config.option.numprocesses == 0 and len(ct._held_slots) == 3
 
 
 def test_an_xdist_worker_claims_nothing(budget_host: pathlib.Path) -> None:

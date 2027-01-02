@@ -20,6 +20,7 @@ from types import ModuleType
 from typing import Iterator
 
 import pytest
+import source_corpus
 from git_maintenance_helpers import git_global_config_text
 from refusing_git_hook_helpers import refusing_hooks_config
 
@@ -100,8 +101,16 @@ def gate() -> Iterator[ModuleType]:
 
 @pytest.fixture(scope="module")
 def whole_tree(gate: ModuleType) -> list:
-    """Every violation in the tracked tree, scanned once for the whole module."""
-    return [v for path in gate.tracked_files() for v in gate.scan_file(path)]
+    """Every violation in the tree, scanned once for the whole module."""
+    names = "|".join(sorted(gate.TARGET_METHODS | gate.RESOLVER_FUNCTIONS))
+    roots = [root.rstrip("/") for root in gate.SCAN_ROOTS]
+    return [
+        v
+        for path, text in source_corpus.texts_with(
+            re.compile(rf"\b(?:{names})\b"), under=roots, suffix=gate.SCAN_SUFFIX
+        )
+        for v in gate.scan_source(path.relative_to(_REPO_ROOT).as_posix(), text)
+    ]
 
 
 def _run(
@@ -191,14 +200,6 @@ def test_every_fix_message_names_symbols_that_exist(gate: ModuleType) -> None:
     Every snake_case symbol a message names must exist in the code it talks about;
     obeying a wrong name can reproduce the silent default read the gate prevents.
     """
-    # The gate's OWN source is deliberately NOT in the haystack. Every symbol a
-    # message names appears in the message text, so including the file that holds
-    # the messages makes `missing` empty by construction and the probe can never
-    # fail.
-    haystack = "\n".join(
-        path.read_text(encoding="utf-8")
-        for path in sorted((_REPO_ROOT / "src" / "kiro_crew").rglob("*.py"))
-    )
     named: dict[str, list[str]] = {}
     for rule in gate.ALL_RULES:
         # Matches SCREAMING_SNAKE as well as snake_case: a lowercase-only pattern
@@ -209,7 +210,11 @@ def test_every_fix_message_names_symbols_that_exist(gate: ModuleType) -> None:
         ):
             named.setdefault(token, []).append(rule.rule_id)
     assert named, "probe went vacuous: no symbol extracted from any message"
-    missing = {token: ids for token, ids in named.items() if token not in haystack}
+    # The gate's OWN source is deliberately NOT searched. Every symbol a message names
+    # appears in the message text, so including the file that holds the messages makes
+    # `missing` empty by construction and the probe can never fail.
+    texts = [text for _, text in source_corpus.texts_with(sorted(named))]
+    missing = {t: ids for t, ids in named.items() if not any(t in text for text in texts)}
     assert not missing, f"messages name symbols that do not exist: {missing}"
 
     # The resolver rule is the one that can go wrong while every symbol in it
@@ -640,20 +645,21 @@ def test_the_marker_must_be_on_the_calls_opening_line(gate: ModuleType) -> None:
 # The two probes that stop this gate from being fooled
 
 
-def test_similar_names_in_the_persistence_path_are_not_reported(whole_tree: list) -> None:
+def test_similar_names_in_the_persistence_path_are_not_reported(gate: ModuleType) -> None:
     """Matching is AST-based, not textual.
 
     ``_build_message_entry`` CONTAINS ``build_message`` but is unrelated to memory. The
     count of such lines is measured, so the probe cannot go vacuous after a rename.
     """
     similar: list[str] = []
-    for path in sorted((_REPO_ROOT / "src" / "kiro_crew").rglob("*.py")):
-        for i, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
+    reported: set[str] = set()
+    for path, text in source_corpus.texts_with("_build_message"):
+        rel = path.relative_to(_REPO_ROOT).as_posix()
+        reported |= {f"{v.path}:{v.line_no}" for v in gate.scan_source(rel, text)}
+        for i, line in enumerate(text.splitlines(), start=1):
             if "_build_message" in line:
-                similar.append(f"{path.relative_to(_REPO_ROOT).as_posix()}:{i}")
+                similar.append(f"{rel}:{i}")
     assert len(similar) >= 10, f"probe went vacuous: only {similar}"
-
-    reported = {f"{v.path}:{v.line_no}" for v in whole_tree}
     assert not reported & set(similar), f"substring match reported {reported & set(similar)}"
 
 

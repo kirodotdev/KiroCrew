@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import file_facts
 import source_corpus
 
 # Busy-check helpers, and the slot state each one reads on its caller's behalf.
@@ -32,41 +33,109 @@ _BUSY_HELPERS: dict[str, frozenset[str]] = {
 }
 
 
+@file_facts.per_text
+def _guarded_task_loads(source: str) -> list[tuple[int, str, str]]:
+    """``(line, x, condition)`` of each ``if`` that tests ``x.running`` and reads ``x.task``."""
+    found: list[tuple[int, str, str]] = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, ast.If):
+            continue
+        running_aliases = {
+            attr.value.id
+            for attr in ast.walk(node.test)
+            if isinstance(attr, ast.Attribute)
+            and attr.attr == "running"
+            and isinstance(attr.value, ast.Name)
+        }
+        if not running_aliases:
+            continue
+        loaded = {
+            attr.value.id
+            for attr in ast.walk(ast.Module(body=node.body, type_ignores=[]))
+            if isinstance(attr, ast.Attribute)
+            and attr.attr == "task"
+            and isinstance(attr.value, ast.Name)
+            and isinstance(attr.ctx, ast.Load)
+        }
+        for alias in sorted(running_aliases & loaded):
+            found.append((node.lineno, alias, ast.unparse(node.test)))
+    return found
+
+
 @source_corpus.untraced()
 def test_running_guarded_task_loads_null_check_task() -> None:
     """Every ``x.task`` read under an ``x.running`` guard also checks it is set."""
     dashboard = Path(__file__).parents[1] / "src" / "kiro_crew" / "dashboard"
     guarded_task_loads: list[tuple[str, int]] = []
     for path in dashboard.rglob("*.py"):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.If):
-                continue
-            running_aliases = {
-                attr.value.id
-                for attr in ast.walk(node.test)
-                if isinstance(attr, ast.Attribute)
-                and attr.attr == "running"
-                and isinstance(attr.value, ast.Name)
-            }
-            body_tree = ast.Module(body=node.body, type_ignores=[])
-            for alias in running_aliases:
-                task_loads = [
-                    attr
-                    for attr in ast.walk(body_tree)
-                    if isinstance(attr, ast.Attribute)
-                    and attr.attr == "task"
-                    and isinstance(attr.value, ast.Name)
-                    and attr.value.id == alias
-                    and isinstance(attr.ctx, ast.Load)
-                ]
-                if not task_loads:
-                    continue
-                guarded_task_loads.append((path.name, node.lineno))
-                assert f"{alias}.task is not None" in ast.unparse(node.test)
+        for line, alias, condition in _guarded_task_loads(path.read_text(encoding="utf-8")):
+            guarded_task_loads.append((path.name, line))
+            assert f"{alias}.task is not None" in condition
 
     assert len(guarded_task_loads) == 2
     assert {path for path, _line in guarded_task_loads} == {"slot_lifecycle.py"}
+
+
+@file_facts.per_text
+def _slot_state_uses(source: str) -> tuple[dict[str, set[str]], set[str]]:
+    """``({function: slot states it reads}, {functions that set a slot's task})``."""
+    definitions: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            definitions.append((node.name, node))
+        elif isinstance(node, ast.ClassDef):
+            definitions.extend(
+                (f"{node.name}.{child.name}", child)
+                for child in node.body
+                if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
+            )
+    readers: dict[str, set[str]] = {}
+    publishers: set[str] = set()
+    for symbol, definition in definitions:
+        aliases = {"slot", "removed"}
+        params = definition.args.args
+        # A class method, or an owner's function the class binds (``self: _ChatSlot``).
+        if symbol.startswith("_ChatSlot.") or (
+            params
+            and params[0].arg == "self"
+            and isinstance(params[0].annotation, ast.Name)
+            and params[0].annotation.id == "_ChatSlot"
+        ):
+            aliases.add("self")
+        for assignment in ast.walk(definition):
+            if isinstance(assignment, ast.Assign):
+                targets = assignment.targets
+                value = assignment.value
+            elif isinstance(assignment, ast.AnnAssign):
+                targets = [assignment.target]
+                value = assignment.value
+            else:
+                continue
+            if isinstance(value, ast.Constant) and value.value is None:
+                continue
+            if any(
+                isinstance(target, ast.Attribute)
+                and target.attr == "task"
+                and isinstance(target.value, ast.Name)
+                and target.value.id in aliases
+                for target in targets
+            ):
+                publishers.add(symbol)
+        predicates = {
+            attr.attr
+            for attr in ast.walk(definition)
+            if isinstance(attr, ast.Attribute)
+            and attr.attr in {"running", "turn_running"}
+            and isinstance(attr.value, ast.Name)
+            and attr.value.id in aliases
+            and isinstance(attr.ctx, ast.Load)
+        }
+        for call in ast.walk(definition):
+            if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
+                predicates.update(_BUSY_HELPERS.get(call.func.id, frozenset()))
+        if predicates:
+            readers[symbol] = predicates
+    return readers, publishers
 
 
 @source_corpus.untraced()
@@ -76,62 +145,10 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
     actual: dict[tuple[str, str], frozenset[str]] = {}
     publishers: set[tuple[str, str]] = set()
     for path in sorted(dashboard.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-        definitions: list[tuple[str, ast.FunctionDef | ast.AsyncFunctionDef]] = []
-        for node in tree.body:
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                definitions.append((node.name, node))
-            elif isinstance(node, ast.ClassDef):
-                definitions.extend(
-                    (f"{node.name}.{child.name}", child)
-                    for child in node.body
-                    if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef))
-                )
-        for symbol, definition in definitions:
-            aliases = {"slot", "removed"}
-            params = definition.args.args
-            # A class method, or an owner's function the class binds (``self: _ChatSlot``).
-            if symbol.startswith("_ChatSlot.") or (
-                params
-                and params[0].arg == "self"
-                and isinstance(params[0].annotation, ast.Name)
-                and params[0].annotation.id == "_ChatSlot"
-            ):
-                aliases.add("self")
-            site = (path.relative_to(dashboard).as_posix(), symbol)
-            for assignment in ast.walk(definition):
-                if isinstance(assignment, ast.Assign):
-                    targets = assignment.targets
-                    value = assignment.value
-                elif isinstance(assignment, ast.AnnAssign):
-                    targets = [assignment.target]
-                    value = assignment.value
-                else:
-                    continue
-                if isinstance(value, ast.Constant) and value.value is None:
-                    continue
-                if any(
-                    isinstance(target, ast.Attribute)
-                    and target.attr == "task"
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id in aliases
-                    for target in targets
-                ):
-                    publishers.add(site)
-            predicates = {
-                attr.attr
-                for attr in ast.walk(definition)
-                if isinstance(attr, ast.Attribute)
-                and attr.attr in {"running", "turn_running"}
-                and isinstance(attr.value, ast.Name)
-                and attr.value.id in aliases
-                and isinstance(attr.ctx, ast.Load)
-            }
-            for call in ast.walk(definition):
-                if isinstance(call, ast.Call) and isinstance(call.func, ast.Name):
-                    predicates.update(_BUSY_HELPERS.get(call.func.id, frozenset()))
-            if predicates:
-                actual[site] = frozenset(predicates)
+        module = path.relative_to(dashboard).as_posix()
+        readers, setters = _slot_state_uses(path.read_text(encoding="utf-8"))
+        actual.update({(module, symbol): frozenset(states) for symbol, states in readers.items()})
+        publishers.update((module, symbol) for symbol in setters)
 
     reservation = frozenset({"running"})
     execution = frozenset({"turn_running"})

@@ -39,6 +39,7 @@ from types import ModuleType
 from typing import Any
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -570,6 +571,7 @@ _KNOWN_PATCHES = {
 _SPELLINGS = {_FACADE: _FACADE}
 
 
+@file_facts.per_text
 def _patched_in(text: str) -> set[str]:
     """The names *text* patches through the facade, read by both of ``facade_mirror_scan``'s
     readers: the regular expressions, then the syntax tree for the shapes they cannot see."""
@@ -587,9 +589,9 @@ def _patched_through_the_facade() -> set[str]:
     modules and conftests under ``src/kiro_crew/apps/builtins`` and
     ``src/kiro_crew/crew_image``."""
     patched: set[str] = set()
-    root = source_corpus.repo_root()
+    below_root = len(f"{source_corpus.repo_root().as_posix()}/")
     for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
+        rel = path.as_posix()[below_root:]
         collected = path.name.startswith("test_") or path.name == "conftest.py"
         if not (
             rel == "conftest.py"

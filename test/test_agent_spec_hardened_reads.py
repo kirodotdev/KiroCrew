@@ -32,6 +32,7 @@ import json
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import file_facts
 import pytest
 import source_corpus
 from aiohttp import web
@@ -53,9 +54,9 @@ from kiro_crew.dashboard.handlers.mcp import (
 )
 
 # One xdist worker for the whole module: the call-site ratchet below streams src/ through
-# ``test/source_corpus.py`` once per target and memoises only its own small result. Under
+# ``test/source_corpus.py`` once and memoises only its own small result. Under
 # `--dist loadgroup` an unmarked module is spread across workers and each worker re-pays
-# every one of those scans. Grouping keeps them single-copy per run.
+# that scan. Grouping keeps it single-copy per run.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_agent_spec_hardened_reads")
 
 # The two refusal shapes cheap enough to plant per surface. "oversized" is the
@@ -1337,48 +1338,72 @@ _EXPECTED_WARM_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
 }
 
 
-@functools.lru_cache(maxsize=None)
-def _labelled_call_sites(target: str) -> dict[str, list[tuple[str | None, str | None]]]:
-    """Return every *target* call site and its label pair.
+@file_facts.per_text
+def _labelled_calls(
+    text: str, targets: tuple[str, ...]
+) -> list[tuple[str, str | None, str | None]]:
+    """``(target, operation, source)`` for every call site of one of *targets*.
 
-    A call that passes *target* by reference (``asyncio.to_thread``, ``functools.partial``,
-    an executor) counts too, with labels read from that handing-off call. Cached per
-    *target*; ``test/source_corpus.py`` parses only files naming it, matching
+    A call that passes a target by reference (``asyncio.to_thread``, ``functools.partial``,
+    an executor) counts too, with labels read from that handing-off call.
+    """
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return []
+    found: list[tuple[str, str | None, str | None]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = (
+            func.id
+            if isinstance(func, ast.Name)
+            else func.attr if isinstance(func, ast.Attribute) else ""
+        )
+        # The callee itself, or one the call hands off to be invoked elsewhere
+        # (to_thread, partial, an executor). Positional only: a callee is never
+        # passed by keyword in these shapes.
+        named = {name, *(arg.id for arg in node.args if isinstance(arg, ast.Name))}
+        labels: dict[str, str | None] = {"operation": None, "source": None}
+        for kw in node.keywords:
+            if kw.arg not in labels:
+                continue
+            if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
+                labels[kw.arg] = kw.value.value
+            elif isinstance(kw.value, ast.Name) and kw.value.id == kw.arg:
+                labels[kw.arg] = f"forward:{kw.value.id}"
+        for target in targets:
+            if target in named:
+                found.append((target, labels["operation"], labels["source"]))
+    return found
+
+
+@functools.lru_cache(maxsize=1)
+def _all_labelled_call_sites() -> dict[str, dict[str, list[tuple[str | None, str | None]]]]:
+    """``{target: {path: label pairs}}`` for the whole inventory, from one pass over src/.
+
+    ``test/source_corpus.py`` yields only files naming a target, matching
     NFKC-normalised identifiers as CPython does, so no site is hidden.
     """
     src = source_corpus.src_root().parent
-    sites: dict[str, list[tuple[str | None, str | None]]] = {}
-    for path, _text, tree in source_corpus.parsed_candidates(require_any=(target,)):
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
-                continue
-            func = node.func
-            name = (
-                func.id
-                if isinstance(func, ast.Name)
-                else func.attr if isinstance(func, ast.Attribute) else ""
+    targets = tuple(_RATCHET_INVENTORY)
+    sites: dict[str, dict[str, list[tuple[str | None, str | None]]]] = {
+        target: {} for target in targets
+    }
+    for path, text in source_corpus.iter_candidate_sources(require_any=targets):
+        for target, operation, source in _labelled_calls(text, targets):
+            sites[target].setdefault(path.relative_to(src).as_posix(), []).append(
+                (operation, source)
             )
-            if name != target:
-                # Not the callee itself -- but it is a site if it hands the
-                # callee off to be invoked elsewhere (to_thread, partial, an
-                # executor). Positional only: a callee is never passed by
-                # keyword in these shapes.
-                if not any(isinstance(arg, ast.Name) and arg.id == target for arg in node.args):
-                    continue
-            labels: dict[str, str | None] = {"operation": None, "source": None}
-            for kw in node.keywords:
-                if kw.arg not in labels:
-                    continue
-                if isinstance(kw.value, ast.Constant) and isinstance(kw.value.value, str):
-                    labels[kw.arg] = kw.value.value
-                elif isinstance(kw.value, ast.Name) and kw.value.id == kw.arg:
-                    labels[kw.arg] = f"forward:{kw.value.id}"
-            sites.setdefault(path.relative_to(src).as_posix(), []).append(
-                (labels["operation"], labels["source"])
-            )
+    return sites
+
+
+def _labelled_call_sites(target: str) -> dict[str, list[tuple[str | None, str | None]]]:
+    """Return every *target* call site and its label pair."""
     return {
         path: sorted(pairs, key=lambda pair: tuple((item is not None, item or "") for item in pair))
-        for path, pairs in sites.items()
+        for path, pairs in _all_labelled_call_sites()[target].items()
     }
 
 

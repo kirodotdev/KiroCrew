@@ -21,11 +21,13 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+from gate_checkout_helpers import gate_checkout, git
 
 from kiro_crew.testing.wait import default_timeout
 
@@ -48,11 +50,15 @@ def gate():
 
 
 @pytest.fixture(autouse=True)
-def _frontend_toolchain_present(gate, _floor_monkeypatch):
-    """A plan under test must not depend on whether this host has Node or ran ``npm ci``."""
+def _a_host_like_any_other(gate, _floor_monkeypatch):
+    """A plan under test must not depend on whether this host has Node or ran ``npm ci``,
+    nor on the record of the suite this clone keeps, which it would look up on GitHub."""
+    _floor_monkeypatch.setattr(gate, "record_folder", lambda: None)
     _floor_monkeypatch.setattr(gate, "frontend_install_problem", lambda: None)
     _floor_monkeypatch.setattr(
-        importlib.import_module("run_scoped_tests"), "_node_launcher", lambda name: f"/usr/bin/{name}"
+        importlib.import_module("run_scoped_tests"),
+        "_node_launcher",
+        lambda name: f"/usr/bin/{name}",
     )
 
 
@@ -62,6 +68,7 @@ def _args(**overrides):
         "dry_run": True,
         "full": False,
         "tree_scans": False,
+        "no_record": False,
         "budget_minutes": "0",
     }
     defaults.update(overrides)
@@ -73,6 +80,7 @@ def test_script_exists(gate) -> None:
 
 
 # classify(): the three-bucket rules
+
 
 @pytest.mark.parametrize(
     ("path", "expected"),
@@ -121,6 +129,7 @@ def test_changed_files_keeps_both_rename_endpoints(gate, monkeypatch) -> None:
     path's bucket: ``--no-renames`` splits a rename into delete + add (the
     same contract run_scoped_tests.py and CI's dorny/paths-filter apply).
     """
+
     def fake_run(argv, **_kwargs):
         if argv[:2] in _BASE_LOOKUPS:
             return _GitProc("abc123\n")
@@ -148,8 +157,7 @@ def test_changed_files_reads_non_ascii_frontend_paths_verbatim(gate, monkeypatch
 
     def c_quoted(path: str) -> str:
         escaped = "".join(
-            ch if ch.isascii() else "".join(f"\\{byte:03o}" for byte in ch.encode())
-            for ch in path
+            ch if ch.isascii() else "".join(f"\\{byte:03o}" for byte in ch.encode()) for ch in path
         )
         return f'"{escaped}"'
 
@@ -187,9 +195,7 @@ def test_changed_files_refuses_a_base_that_is_not_a_commit(gate, monkeypatch, ba
 
 
 def test_classify_mixed_diff_sets_both_flags(gate) -> None:
-    frontend, meta, backend = gate.classify(
-        ["website/src/App.tsx", "src/kiro_crew/gateway.py"]
-    )
+    frontend, meta, backend = gate.classify(["website/src/App.tsx", "src/kiro_crew/gateway.py"])
     assert frontend and backend and not meta
 
 
@@ -203,6 +209,7 @@ def test_classify_ignores_blank_lines(gate) -> None:
 
 # CI parity: the buckets MUST be the ones ci.yml uses
 
+
 def test_bucket_prefixes_match_ci_changes_job(gate) -> None:
     """The bucket rules must be exactly ci.yml's — in BOTH directions.
 
@@ -213,6 +220,7 @@ def test_bucket_prefixes_match_ci_changes_job(gate) -> None:
     assert set equality, so any divergence — either direction — fails here.
     """
     import yaml
+
     workflow = yaml.safe_load(_CI_WORKFLOW.read_text(encoding="utf-8"))
     filter_step = next(
         step
@@ -264,8 +272,7 @@ def test_bucket_prefixes_match_ci_changes_job(gate) -> None:
     # real bucket would silently shadow it while the set-union above still
     # passed. Keep the carve-out disjoint from the buckets it is carved from.
     assert not (
-        set(gate._IGNORED_PREFIXES)
-        & (set(gate._FRONTEND_PREFIXES) | set(gate._META_PREFIXES))
+        set(gate._IGNORED_PREFIXES) & (set(gate._FRONTEND_PREFIXES) | set(gate._META_PREFIXES))
     ), "_IGNORED_PREFIXES must not overlap the frontend/meta bucket prefixes"
 
 
@@ -294,6 +301,7 @@ def test_electron_filter_is_still_mirrored_from_ci(gate) -> None:
 
 # build_plan(): never a full suite unless asked; fail closed on doubt
 
+
 def _plan_labels(plan) -> list[str]:
     return [label for label, _cmd, _cwd in plan.commands]
 
@@ -308,9 +316,11 @@ def _related(monkeypatch, gate, table: dict[str, list[str]]) -> None:
     Targets still pass through the real ``backend_argv`` / ``frontend_argv``
     and therefore the real ``validated_targets`` admission check.
     """
+
     def fake_related(surface, paths, root=None):
         targets = table.get(surface, [])
         return targets, f"related: {len(targets)} test file(s) (full suite deferred to CI)"
+
     monkeypatch.setattr(gate, "related_targets", fake_related)
 
 
@@ -344,7 +354,9 @@ def test_an_inherited_tighter_cap_is_never_raised(gate, monkeypatch) -> None:
 
 def test_main_passes_the_capped_env_to_every_command(gate, monkeypatch) -> None:
     plan = gate.Plan("test plan")
-    plan.add("backend (related)", [gate.sys.executable, "-m", "pytest", "-n", "auto"], gate._REPO_ROOT)
+    plan.add(
+        "backend (related)", [gate.sys.executable, "-m", "pytest", "-n", "auto"], gate._REPO_ROOT
+    )
     monkeypatch.setattr(gate, "build_plan", lambda _args: plan)
     monkeypatch.delenv("PYTEST_XDIST_AUTO_NUM_WORKERS", raising=False)
     seen: list[dict] = []
@@ -393,10 +405,33 @@ def test_gate_env_keeps_an_explicit_i18n_base_ref(gate, monkeypatch) -> None:
 def test_gate_env_leaves_the_ref_unset_when_the_base_cannot_resolve(gate, monkeypatch) -> None:
     monkeypatch.delenv("I18N_BASE_REF", raising=False)
     monkeypatch.setattr(
-        gate.subprocess, "run",
+        gate.subprocess,
+        "run",
         lambda cmd, **_k: subprocess.CompletedProcess(cmd, 128, stdout="", stderr="bad"),
     )
     assert "I18N_BASE_REF" not in gate.gate_env("origin/nope")
+
+
+def test_gate_env_keeps_what_the_guards_know_in_the_clone(gate, monkeypatch, tmp_path) -> None:
+    """`test/file_facts.py` answers again for the files the diff left alone."""
+    monkeypatch.setenv("I18N_BASE_REF", "deadbeef")
+    monkeypatch.delenv("KIROCREW_FILE_FACTS", raising=False)
+    assert "KIROCREW_FILE_FACTS" not in gate.gate_env("origin/main")
+    monkeypatch.setattr(gate, "record_folder", lambda: tmp_path)
+    assert gate.gate_env("origin/main")["KIROCREW_FILE_FACTS"] == str(tmp_path / "file-facts")
+    monkeypatch.setenv("KIROCREW_FILE_FACTS", "elsewhere")
+    assert gate.gate_env("origin/main")["KIROCREW_FILE_FACTS"] == "elsewhere"
+
+
+def test_the_record_is_kept_where_every_worktree_finds_it(monkeypatch) -> None:
+    gate = _load_gate()  # with its own `record_folder`
+    shared = gate._REPO_ROOT.parent / "clone" / ".git"
+    monkeypatch.setattr(
+        gate, "_git", lambda *args: str(shared) if "--git-common-dir" in args else None
+    )
+    assert gate.record_folder() == shared / "test-selection"
+    monkeypatch.setattr(gate, "_git", lambda *args: None)
+    assert gate.record_folder() is None
 
 
 def test_unreadable_diff_fails_closed(gate, monkeypatch) -> None:
@@ -442,7 +477,8 @@ def test_evidence_only_diff_runs_nothing(gate, monkeypatch) -> None:
     matrix. Locally there is nothing related to run and the full suite stays
     CI's."""
     monkeypatch.setattr(
-        gate, "changed_files",
+        gate,
+        "changed_files",
         lambda base: ["temp-screenshots/feature/shot.png"],
     )
     plan = gate.build_plan(_args())
@@ -454,13 +490,18 @@ def test_both_surfaces_does_not_run_full(gate, monkeypatch) -> None:
     """One backend file plus one frontend file: each surface gets its related
     set; neither surface, and not the pair, is a reason for the full suite."""
     monkeypatch.setattr(
-        gate, "changed_files",
+        gate,
+        "changed_files",
         lambda base: ["website/src/App.tsx", "src/kiro_crew/gateway.py"],
     )
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/App.deployRoute.test.tsx"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/App.deployRoute.test.tsx"],
+        },
+    )
     plan = gate.build_plan(_args())
     assert not _is_full(plan)
     assert _plan_labels(plan) == ["backend (related)", "frontend (related)"]
@@ -500,7 +541,8 @@ def test_related_set_is_batched_under_the_windows_argv_limit(gate, monkeypatch) 
     many = [f"test/test_widely_referenced_module_{i:04d}.py" for i in range(1100)]
     _related(monkeypatch, gate, {"backend": many})
     monkeypatch.setattr(
-        gate, "backend_argv",
+        gate,
+        "backend_argv",
         lambda targets: ["python", "-m", "pytest", "-q", "-n", "12", "--no-cov", "--", *targets],
     )
     plan = gate.build_plan(_args())
@@ -528,12 +570,17 @@ def test_selector_failure_fails_closed(gate, monkeypatch) -> None:
 
 # build_plan(): the related shapes
 
+
 def test_frontend_only_diff_runs_related_on_both_surfaces(gate, monkeypatch) -> None:
     monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_redaction_mirror_parity.py"],
-        "frontend": ["src/test/App.deployRoute.test.tsx"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_redaction_mirror_parity.py"],
+            "frontend": ["src/test/App.deployRoute.test.tsx"],
+        },
+    )
     plan = gate.build_plan(_args())
     labels = _plan_labels(plan)
     assert labels == ["backend (related)", "frontend (related)"]
@@ -560,10 +607,14 @@ def test_missing_node_does_not_discard_the_backend_plan(gate, monkeypatch, capsy
     saying CI runs those specs. It must NOT surface as ``GateCannotSee``.
     """
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+        },
+    )
 
     def no_node(targets):
         raise gate.LauncherMissing("npx is not on PATH, so the frontend suite cannot be launched")
@@ -576,7 +627,8 @@ def test_missing_node_does_not_discard_the_backend_plan(gate, monkeypatch, capsy
 
     monkeypatch.setattr(gate, "build_plan", lambda _args: plan)
     monkeypatch.setattr(
-        gate.subprocess, "run",
+        gate.subprocess,
+        "run",
         lambda *_a, **_k: subprocess.CompletedProcess([], 0),
     )
     assert gate.main([]) == 0
@@ -596,10 +648,14 @@ def test_installed_website_packages_keep_the_cross_surface_set_without_fetching(
     """With ``npm ci`` done, a backend diff still runs CI's cross-surface specs,
     through node and the vitest entry point the lockfile installed, from website/."""
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+        },
+    )
     plan = gate.build_plan(_args())
     assert _plan_labels(plan) == ["backend (related)", "frontend (related)"]
     _label, fe_cmd, cwd = plan.commands[1]
@@ -633,8 +689,11 @@ def test_only_websites_own_vitest_counts_as_installed(gate, tmp_path, monkeypatc
     assert real_gate.frontend_install_problem() is None
 
 
-def _write_website_lockfiles(website: Path, *, locked: dict[str, str], installed: dict[str, str]) -> None:
+def _write_website_lockfiles(
+    website: Path, *, locked: dict[str, str], installed: dict[str, str]
+) -> None:
     """``package-lock.json`` and the ``node_modules/.package-lock.json`` npm writes on install."""
+
     def entries(packages: dict[str, str]) -> dict[str, dict[str, str]]:
         return {f"node_modules/{name}": {"version": version} for name, version in packages.items()}
 
@@ -681,7 +740,9 @@ def test_an_install_older_than_the_lockfile_stops_a_frontend_diff(
     _no_repeated_names(monkeypatch)
     ran: list[list[str]] = []
     monkeypatch.setattr(
-        gate.subprocess, "run", lambda cmd, *_a, **_k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0)
+        gate.subprocess,
+        "run",
+        lambda cmd, *_a, **_k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0),
     )
 
     assert gate.main([]) == 2
@@ -720,10 +781,14 @@ def test_missing_website_packages_skip_the_cross_surface_set_on_a_backend_diff(
     touched no frontend file keeps its backend run and exits 0, naming the fix."""
     monkeypatch.setattr(gate, "frontend_install_problem", lambda: gate._NO_NODE_MODULES)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+        },
+    )
     plan = gate.build_plan(_args())
     assert _plan_labels(plan) == ["backend (related)"]
     assert plan.skipped == ["frontend"]
@@ -734,24 +799,27 @@ def test_missing_website_packages_skip_the_cross_surface_set_on_a_backend_diff(
 
     monkeypatch.setattr(gate, "build_plan", lambda _args: plan)
     monkeypatch.setattr(
-        gate.subprocess, "run",
+        gate.subprocess,
+        "run",
         lambda *_a, **_k: subprocess.CompletedProcess([], 0),
     )
     assert gate.main([]) == 0
     assert "frontend related set NOT run here" in capsys.readouterr().err
 
 
-def test_missing_website_packages_fail_closed_on_a_frontend_diff(
-    gate, monkeypatch, capsys
-) -> None:
+def test_missing_website_packages_fail_closed_on_a_frontend_diff(gate, monkeypatch, capsys) -> None:
     """A frontend change with nothing installed to test it runs nothing and
     exits 2: a skip here would pass a frontend diff no spec ever ran on."""
     monkeypatch.setattr(gate, "frontend_install_problem", lambda: gate._NO_NODE_MODULES)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/App.deployRoute.test.tsx"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/App.deployRoute.test.tsx"],
+        },
+    )
     _no_repeated_names(monkeypatch)
     ran: list[list[str]] = []
 
@@ -770,10 +838,14 @@ def test_a_website_that_cannot_run_leaves_its_minutes_to_the_backend(gate, monke
     # Each plan reads the host's free memory, which moves between the two plans.
     monkeypatch.setattr(gate, "gate_workers", lambda: 4)
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+        },
+    )
     seen: list[dict[str, float]] = []
 
     def split(minutes, *, frontend_only, seconds):
@@ -781,6 +853,8 @@ def test_a_website_that_cannot_run_leaves_its_minutes_to_the_backend(gate, monke
         return {"backend": minutes, "frontend": minutes}
 
     monkeypatch.setattr(gate, "split_minutes", split)
+    # Which tests fit is another question, and its answer reads the whole source tree.
+    monkeypatch.setattr(gate.run_scoped_tests, "links_to", lambda *_args: {})
     gate.build_plan(_args(budget_minutes="5"))
     monkeypatch.setattr(gate, "frontend_install_problem", lambda: gate._NO_NODE_MODULES)
     gate.build_plan(_args(budget_minutes="5"))
@@ -798,18 +872,25 @@ def test_a_plan_reads_free_memory_once(gate, monkeypatch) -> None:
         lambda: reads.append(1) or 64 * 1024,
     )
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+        },
+    )
     gate.build_plan(_args())
     assert len(reads) == 1
 
 
 @pytest.mark.parametrize(
     ("options", "code", "result"),
-    [([], 5, 5), (["--pytest-args", "-p x -m 'not slow'"], 5, 0),
-     (["--pytest-args", "-p x -m 'not slow'"], 1, 1)],
+    [
+        ([], 5, 5),
+        (["--pytest-args", "-p x -m 'not slow'"], 5, 0),
+        (["--pytest-args", "-p x -m 'not slow'"], 1, 1),
+    ],
 )
 def test_more_pytest_options_reach_the_backend_runs_only(
     gate, monkeypatch, options, code, result
@@ -836,10 +917,14 @@ def test_more_pytest_options_reach_the_backend_runs_only(
 
 def test_backend_only_diff_runs_related_not_full(gate, monkeypatch) -> None:
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
-    _related(monkeypatch, gate, {
-        "backend": ["test/test_gatewayd_diag.py"],
-        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
-    })
+    _related(
+        monkeypatch,
+        gate,
+        {
+            "backend": ["test/test_gatewayd_diag.py"],
+            "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+        },
+    )
     plan = gate.build_plan(_args())
     assert _plan_labels(plan) == ["backend (related)", "frontend (related)"]
     _label, be_cmd, be_cwd = plan.commands[0]
@@ -850,12 +935,108 @@ def test_backend_only_diff_runs_related_not_full(gate, monkeypatch) -> None:
     assert fe_cmd[-1] == "src/test/AcpAdapter.defaults.test.ts"
 
 
+# the backend, by CI's record of what each test uses
+
+_GUARD, _REACHED = "test/test_denied_commands_security.py", "test/test_gatewayd_diag.py"
+_NAMED = "test/test_gatewayd_self_exit.py"
+
+
+def _recorded(monkeypatch, gate, tmp_path: Path, ask) -> None:
+    """A change to one module, in a clone whose record of the suite answers with *ask*."""
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
+    _related(monkeypatch, gate, {"backend": [_NAMED]})
+    monkeypatch.setattr(gate, "record_folder", lambda: tmp_path)
+    monkeypatch.setattr(gate, "tree_id", lambda: "tree")
+    monkeypatch.setattr(
+        gate, "_git", lambda *args: " ".join(args) if args[0] == "merge-base" else str(tmp_path)
+    )
+    monkeypatch.setattr(gate.run_scoped_tests, "resolve_base", lambda base: f"{base}'s commit")
+    monkeypatch.setattr(gate.run_scoped_tests, "tree_scan_targets", lambda: [_GUARD])
+    monkeypatch.setattr(gate.local_gate_record, "ask", ask)
+
+
+def _named_files(cmd: list[str], option: str) -> str:
+    word = next(word for word in cmd if word.startswith(f"{option}="))
+    return Path(word.partition("=")[2]).read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("tree_scans", [False, True])
+def test_the_backend_runs_what_the_diff_reaches(gate, monkeypatch, tmp_path, tree_scans) -> None:
+    part = {"share": 0.25, "skip": ["test_other"]}
+    asked = []
+
+    def ask(*question, named):
+        asked.append((*question, named()))
+        return gate.local_gate_record.Answer((_GUARD, _REACHED), {_REACHED: part})
+
+    _recorded(monkeypatch, gate, tmp_path, ask)
+    plan = gate.build_plan(_args(tree_scans=tree_scans))
+
+    # What main got since the branch left it is not part of the diff.
+    fork = "merge-base HEAD origin/main's commit"
+    assert asked == [(gate._REPO_ROOT, tmp_path, fork, "tree", [_NAMED])]
+    labels = ["backend (related)", "backend (tree scans)"] if tree_scans else ["backend (related)"]
+    assert _plan_labels(plan) == labels
+    named = [_named_files(cmd, "--file-shard-targets") for _label, cmd, _cwd in plan.commands]
+    assert named == [f"{rel}\n" for rel in (_REACHED, _GUARD)][: len(labels)]
+    assert json.loads(_named_files(plan.commands[0][1], "--file-shard-skips")) == {_REACHED: part}
+    assert ("--tree-scans adds the 1 whole-tree guards" in " ".join(plan.notes)) != tree_scans
+
+
+def test_a_guard_that_the_diff_edits_runs_without_being_asked_for(
+    gate, monkeypatch, tmp_path
+) -> None:
+    answer = gate.local_gate_record.Answer((_GUARD, _REACHED), {})
+    _recorded(monkeypatch, gate, tmp_path, lambda *_question, named: answer)
+    monkeypatch.setattr(gate, "changed_files", lambda base: [_GUARD])
+    plan = gate.build_plan(_args(tree_scans=False))
+    assert _plan_labels(plan) == ["backend (related)"]
+    named = _named_files(plan.commands[0][1], "--file-shard-targets")
+    assert sorted(named.split()) == sorted((_GUARD, _REACHED))
+
+
+@pytest.mark.parametrize("name", ["test/test_no_such_file.py", "--config=test/test_evil.py"])
+def test_a_name_from_the_record_passes_the_same_check_as_any_target(
+    gate, monkeypatch, tmp_path, name
+) -> None:
+    answer = gate.local_gate_record.Answer((_REACHED, name), {})
+    _recorded(monkeypatch, gate, tmp_path, lambda *_question, named: answer)
+    with pytest.raises(gate.GateCannotSee, match="target"):
+        gate.build_plan(_args(tree_scans=False))
+
+
+def test_part_of_a_file_costs_that_part_of_its_seconds(gate, monkeypatch, tmp_path) -> None:
+    def cost(share: float) -> float:
+        answer = gate.local_gate_record.Answer((_REACHED,), {_REACHED: {"share": share}})
+        return gate.Selection("backend", [], False, answer).seconds(1)
+
+    monkeypatch.setattr(gate.run_scoped_tests, "tree_scan_targets", lambda: [])
+    fixed = cost(0.0)
+    assert cost(1.0) - fixed == pytest.approx(4 * (cost(0.25) - fixed))
+    assert cost(1.0) > fixed > 0
+
+
+@pytest.mark.parametrize("no_record", [False, True])
+def test_without_an_answer_the_backend_runs_its_related_set(
+    gate, monkeypatch, tmp_path, no_record
+) -> None:
+    def ask(*_question, named):
+        assert not no_record, "the caller asked for the related set"
+        raise gate.local_gate_record.NoAnswer("the record is too old")
+
+    _recorded(monkeypatch, gate, tmp_path, ask)
+    plan = gate.build_plan(_args(no_record=no_record))
+    assert plan.commands[0][1][-1] == _NAMED
+    told = "backend: the related set, because the record is too old" in plan.notes
+    assert told != no_record
+
+
 # admission: a selected target must never reach a runner as an option
 
 HOSTILE_TARGETS = [
-    "--config=evil.ini",       # reaches pytest as an OPTION, not a path
+    "--config=evil.ini",  # reaches pytest as an OPTION, not a path
     "-p=no:randomly",
-    "../outside.py",           # escapes the tree
+    "../outside.py",  # escapes the tree
     "test/does_not_exist.py",  # named but absent: the selection is stale
 ]
 
@@ -929,6 +1110,7 @@ def test_vitest_targets_are_not_preceded_by_a_double_dash(gate, monkeypatch) -> 
 
 # execution: Node's Windows launchers are .cmd shims
 
+
 @pytest.mark.parametrize("name", ["npm", "npx"])
 def test_node_command_resolves_platform_launcher(gate, monkeypatch, name: str) -> None:
     launcher = rf"C:\Program Files\nodejs\{name}.CMD"
@@ -966,8 +1148,11 @@ def test_missing_node_launcher_fails_cleanly(gate, monkeypatch, capsys) -> None:
 def _three_batch_plan(gate):
     plan = gate.Plan("test plan")
     for index in (1, 2, 3):
-        plan.add(f"backend (related) {index}/3", [gate.sys.executable, "-m", "pytest", f"t{index}"],
-                 gate._REPO_ROOT)
+        plan.add(
+            f"backend (related) {index}/3",
+            [gate.sys.executable, "-m", "pytest", f"t{index}"],
+            gate._REPO_ROOT,
+        )
     return plan
 
 
@@ -995,7 +1180,10 @@ def test_a_failing_batch_does_not_stop_the_later_ones(gate, monkeypatch, capsys)
     assert gate.main([]) == 1
     assert ran == ["t1", "t2", "t3"]
     err = capsys.readouterr().err
-    assert "2 of 3 command(s) failed: [backend (related) 1/3] rc=1, [backend (related) 3/3] rc=5" in err
+    assert (
+        "2 of 3 command(s) failed: [backend (related) 1/3] rc=1, [backend (related) 3/3] rc=5"
+        in err
+    )
 
 
 def test_fail_fast_stops_at_the_first_failing_batch(gate, monkeypatch) -> None:
@@ -1013,7 +1201,9 @@ def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> 
     monkeypatch.setattr(
         scoped, "plan", lambda _surface, _base, **_tiers: (["t1", "t2", "t3"], "related")
     )
-    monkeypatch.setattr(scoped, "argv_batches", lambda _build, targets: [["pytest", t] for t in targets])
+    monkeypatch.setattr(
+        scoped, "argv_batches", lambda _build, targets: [["pytest", t] for t in targets]
+    )
     ran: list[str] = []
 
     def fake_batch(cmd, _cwd):
@@ -1028,6 +1218,7 @@ def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> 
 
 # End-to-end dry run against the real repo (no tests executed)
 
+
 def test_dry_run_full_exits_zero_and_prints_plan(gate, capsys) -> None:
     rc = gate.main(["--dry-run", "--full"])
     assert rc == 0
@@ -1037,32 +1228,55 @@ def test_dry_run_full_exits_zero_and_prints_plan(gate, capsys) -> None:
     assert "frontend (full)" in err
 
 
-def test_dry_run_against_the_real_repo_never_plans_a_full_suite(gate, monkeypatch, capsys) -> None:
+def test_a_dry_run_end_to_end_never_plans_a_full_suite(tmp_path: Path) -> None:
     """Whatever the diff looks like, the default plan run END TO END is related-only.
 
-    The selection is real: ``related_targets`` scans this checkout's actual test
-    tree for the changed files, which is what the stubbed-``_related`` tests
-    above never exercise. The DIFF is pinned, though, not read from the
-    developer's working tree. ``changed_files`` reports every untracked path, so
-    a checkout carrying a large evidence tree (a sweep's ``hygiene/tmp`` with
-    tens of thousands of files) hands the reference matcher an alternation of
-    that size and the scan runs for minutes -- the test then measured the
-    developer's clutter, not the gate. One file per surface is the realistic
-    dirty tree; only a ``(full)`` surface label -- the ``--full`` plan's own
-    marker -- would break the invariant.
+    The selection is real: the script scans the tests of the checkout it stands in for the
+    changed files, which is what the stubbed-``_related`` tests above never exercise. Only a
+    ``(full)`` surface label -- the ``--full`` plan's own marker -- would break the invariant.
     """
-    monkeypatch.setattr(
-        gate, "changed_files",
-        lambda base: ["src/kiro_crew/gateway.py", "website/src/App.tsx"],
+    module, page = "src/kiro_crew/gateway.py", "website/src/App.tsx"
+    lock = '{"packages": {}}'
+    root = gate_checkout(
+        tmp_path / "checkout",
+        {
+            module: "",
+            page: "",
+            "test/test_gateway.py": "from kiro_crew import gateway\n",
+            "website/src/test/App.test.tsx": "import App from '../App'\n",
+            # The install the frontend plan asks for.
+            "website/package-lock.json": lock,
+            "website/node_modules/.package-lock.json": lock,
+            "website/node_modules/vitest/vitest.mjs": "",
+        },
     )
-    rc = gate.main(["--dry-run"])
-    err = capsys.readouterr().err
-    assert rc in (0, 2), err
-    assert "(full)" not in err
-    if rc == 0:
-        # Every rc==0 plan names CI as the full suite's owner, in one of two
-        # spellings depending on whether there was anything related to select.
-        assert "full suite deferred to CI" in err or "the full suite runs in CI" in err, err
+    for name in (module, page):
+        (root / name).write_text("// changed\n", encoding="utf-8")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    for name in ("node", "node.cmd"):
+        (tools / name).touch(mode=0o755)
+    done = subprocess.run(
+        [
+            sys.executable,
+            str(root / "scripts" / "local-gate.py"),
+            "--dry-run",
+            "--no-record",
+            "--base",
+            git(root, "rev-parse", "HEAD"),
+        ],
+        cwd=root,
+        env={**os.environ, "PATH": os.pathsep.join([str(tools), os.environ.get("PATH", "")])},
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+    )
+    assert done.returncode == 0, done.stderr
+    for surface in ("backend", "frontend"):
+        assert f"{surface}: related: 1 test file(s)" in done.stderr
+        assert f"[{surface} (related)]" in done.stderr
+    assert "(full)" not in done.stderr and "full suite deferred to CI" in done.stderr
 
 
 def test_the_reference_scan_reads_each_test_file_once_and_drops_it(gate) -> None:
@@ -1285,7 +1499,9 @@ def test_the_leaf_selector_imports_without_pytest_or_kiro_crew(bare_interpreter_
 
 
 @pytest.mark.xdist_group(name=_BARE_INTERPRETER_GROUP)
-def test_an_interpreter_without_pytest_fails_closed_with_its_name(bare_interpreter_verdicts) -> None:
+def test_an_interpreter_without_pytest_fails_closed_with_its_name(
+    bare_interpreter_verdicts,
+) -> None:
     """A fresh worktree with no virtualenv runs the gate under a bare python3.
     Backend selection needs the collector helper, which needs pytest, so the gate
     must stop at exit 2 naming the interpreter, not crash with a traceback."""
@@ -1326,24 +1542,25 @@ def test_the_selector_subtracts_exactly_what_the_hook_ignores(
 
 
 def test_a_windows_excluded_suite_is_not_re_enabled_by_the_related_set(
-    gate, monkeypatch, collect_ignore_helpers
+    gate, monkeypatch, collect_ignore_helpers, tmp_path: Path
 ) -> None:
-    """The reported shape, on the real tree: a suite the Windows list keeps out
+    """The reported shape, with the real list: a suite the Windows list keeps out
     of every shard reaches pytest anyway when a change names it, matches its
     name, or references it, because the related set hands pytest explicit paths.
     Under the Windows list it must be absent; with no list it is selected.
     """
     selector = importlib.import_module("run_scoped_tests")
     names = collect_ignore_helpers.platform_ignore_names("win32")
-    listed = sorted(names)[0]
-    rel = f"test/{listed}"
+    rel = f"test/{sorted(names)[0]}"
     assert (_REPO_ROOT / rel).is_file()
+    (tmp_path / "test").mkdir()
+    (tmp_path / rel).write_text("", encoding="utf-8")
     monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", names)
-    targets, verdict = selector.related_targets("backend", [rel])
+    targets, verdict = selector.related_targets("backend", [rel], root=tmp_path)
     assert rel not in targets
     assert "not collected on this platform" in verdict
     monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
-    targets, _verdict = selector.related_targets("backend", [rel])
+    targets, _verdict = selector.related_targets("backend", [rel], root=tmp_path)
     assert rel in targets
 
 
@@ -1393,7 +1610,9 @@ def test_a_test_pinning_a_re_exported_name_is_selected_for_its_owner(
     selector = importlib.import_module("run_scoped_tests")
     monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
     root = _facade_repo(tmp_path)
-    targets, verdict = selector.related_targets("backend", ["src/kiro_crew/parts/owner.py"], root=root)
+    targets, verdict = selector.related_targets(
+        "backend", ["src/kiro_crew/parts/owner.py"], root=root
+    )
     assert "test/test_pins_static.py" in targets
     assert "test/test_pins_lazy.py" in targets
     assert "test/test_uses_plain.py" not in targets
@@ -1431,22 +1650,50 @@ _COMPOSING_PACKAGE = {
 @pytest.mark.parametrize(
     ("facade", "source", "changed", "extra", "offered"),
     [
-        pytest.param(_SURFACE, f"{_KEPT}  # noqa: F401\n", _OWNER, {}, {"HEADER_RE"}, id="noqa-f401"),
         pytest.param(
-            _SURFACE, f"{_KEPT}  # noqa: E402,F401\n", _OWNER, {}, {"HEADER_RE"}, id="f401-after-a-code"
+            _SURFACE, f"{_KEPT}  # noqa: F401\n", _OWNER, {}, {"HEADER_RE"}, id="noqa-f401"
         ),
         pytest.param(
-            _SURFACE, f"{_KEPT}  # noqa: E402, F401\n", _OWNER, {}, {"HEADER_RE"}, id="f401-after-a-space"
+            _SURFACE,
+            f"{_KEPT}  # noqa: E402,F401\n",
+            _OWNER,
+            {},
+            {"HEADER_RE"},
+            id="f401-after-a-code",
+        ),
+        pytest.param(
+            _SURFACE,
+            f"{_KEPT}  # noqa: E402, F401\n",
+            _OWNER,
+            {},
+            {"HEADER_RE"},
+            id="f401-after-a-space",
         ),
         pytest.param(_SURFACE, f"{_KEPT}  # noqa\n", _OWNER, {}, {"HEADER_RE"}, id="bare-noqa"),
-        pytest.param(_SURFACE, f"{_KEPT}  # noqa: F4\n", _OWNER, {}, {"HEADER_RE"}, id="code-prefix"),
-        pytest.param(_SURFACE, f"{_KEPT}  # noqa: E402\n", _OWNER, {}, set(), id="noqa-without-f401"),
-        pytest.param(_SURFACE, f"{_KEPT}\n", _OWNER, _FILE_WIDE_F401, {"HEADER_RE"}, id="per-file-ignores"),
         pytest.param(
-            _SURFACE, f"{_KEPT}\n", _OWNER, _LISTED_WITH_ANOTHER_FILE, {"HEADER_RE"}, id="per-file-list"
+            _SURFACE, f"{_KEPT}  # noqa: F4\n", _OWNER, {}, {"HEADER_RE"}, id="code-prefix"
         ),
         pytest.param(
-            _SURFACE, f"{_KEPT}\n__all__ = ['HEADER_RE']\n", _OWNER, {}, {"HEADER_RE"}, id="listed-in-all"
+            _SURFACE, f"{_KEPT}  # noqa: E402\n", _OWNER, {}, set(), id="noqa-without-f401"
+        ),
+        pytest.param(
+            _SURFACE, f"{_KEPT}\n", _OWNER, _FILE_WIDE_F401, {"HEADER_RE"}, id="per-file-ignores"
+        ),
+        pytest.param(
+            _SURFACE,
+            f"{_KEPT}\n",
+            _OWNER,
+            _LISTED_WITH_ANOTHER_FILE,
+            {"HEADER_RE"},
+            id="per-file-list",
+        ),
+        pytest.param(
+            _SURFACE,
+            f"{_KEPT}\n__all__ = ['HEADER_RE']\n",
+            _OWNER,
+            {},
+            {"HEADER_RE"},
+            id="listed-in-all",
         ),
         pytest.param(
             _SURFACE,
@@ -1510,13 +1757,28 @@ _COMPOSING_PACKAGE = {
             id="composing-package-unused",
         ),
         pytest.param(
-            _SURFACE, "from kiro_crew.parts import owner as _owner\n", _OWNER, {}, set(), id="no-helper"
+            _SURFACE,
+            "from kiro_crew.parts import owner as _owner\n",
+            _OWNER,
+            {},
+            set(),
+            id="no-helper",
         ),
         pytest.param(
-            _RUNNER, "from ..owner import HEADER_RE  # noqa: F401\n", _OWNER, {}, {"HEADER_RE"}, id="ancestor"
+            _RUNNER,
+            "from ..owner import HEADER_RE  # noqa: F401\n",
+            _OWNER,
+            {},
+            {"HEADER_RE"},
+            id="ancestor",
         ),
         pytest.param(
-            _RUNNER, "from .. import HEADER_RE  # noqa: F401\n", _PACKAGE, {}, {"HEADER_RE"}, id="package"
+            _RUNNER,
+            "from .. import HEADER_RE  # noqa: F401\n",
+            _PACKAGE,
+            {},
+            {"HEADER_RE"},
+            id="package",
         ),
     ],
 )
@@ -1576,15 +1838,18 @@ def test_a_test_importing_from_a_package_facade_is_selected(
 
 
 def test_a_hook_module_change_selects_the_agent_surface_contract(
-    gate, monkeypatch, collect_ignore_helpers
+    gate, monkeypatch, collect_ignore_helpers, tmp_path: Path
 ) -> None:
-    """The reported shape, on the real tree: ``test_agent_refactor_contracts.py``
+    """The reported shape, on the real files: ``test_agent_refactor_contracts.py``
     pins the digest of ``_HOOK_HEADER_RE`` through ``kiro_crew.agent``, which
     re-offers it from ``agent_materialization/kiro_hooks.py``. An edit to that
     owner must select the contract test, or the local gate passes and CI fails."""
     selector = importlib.import_module("run_scoped_tests")
     monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
-    targets, _verdict = selector.related_targets(
-        "backend", ["src/kiro_crew/agent_materialization/kiro_hooks.py"]
-    )
-    assert "test/test_agent_refactor_contracts.py" in targets
+    owner = "src/kiro_crew/agent_materialization/kiro_hooks.py"
+    contract = "test/test_agent_refactor_contracts.py"
+    for name in (owner, "src/kiro_crew/agent.py", contract, "setup.cfg"):
+        (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(_REPO_ROOT / name, tmp_path / name)
+    targets, _verdict = selector.related_targets("backend", [owner], root=tmp_path)
+    assert contract in targets

@@ -27,6 +27,7 @@ import dataclasses
 import functools
 import importlib
 import importlib.util
+import json
 import pkgutil
 import sys
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -35,19 +36,29 @@ from types import ModuleType
 from unittest import mock
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 from facade_mirror_corpus import (
     CorpusFile,
     CorpusTables,
+    corpus_record,
     corpus_records,
     file_events,
     parsed_for_the_corpus,
     read_later,
     record_patched_names,
     routed_patched_names,
+    tree_events,
 )
-from facade_mirror_helpers import Family, build_family, second_facade
+from facade_mirror_helpers import (
+    Family,
+    build_family,
+    patch_reach_failures,
+    second_facade,
+    unreached_readers,
+    unrouted_patches,
+)
 from facade_mirror_scan import (
     _DYNAMIC,
     PatchSite,
@@ -56,7 +67,6 @@ from facade_mirror_scan import (
     _mentions,
     create_true_patches,
     create_true_sites,
-    global_reads,
     may_create,
     names_by_target,
     needs_syntax_tree,
@@ -137,18 +147,52 @@ def _import_package(owner: str) -> str:
     return owner.rpartition(".")[0]
 
 
-def _imported_module(node: ast.ImportFrom, package: str) -> str | None:
-    """The dotted module *node* imports from, its relative dots resolved against *package*.
+def _imported_module(level: int, module: str, package: str) -> str | None:
+    """The dotted module an import names, its *level* dots resolved against *package*.
 
     ``None`` for a relative import that climbs past the top-level package, which fails
     when it runs and so imports nothing.
     """
-    if not node.level:
-        return node.module
+    if not level:
+        return module
     try:
-        return importlib.util.resolve_name("." * node.level + (node.module or ""), package)
+        return importlib.util.resolve_name("." * level + module, package)
     except ImportError:
         return None
+
+
+@file_facts.per_text
+def _runtime_imports(text: str) -> list[tuple[int, str, list[str]]]:
+    """``(level, module, names)`` of each import in *text* outside ``if TYPE_CHECKING:``;
+    an ``import a.b`` is ``(0, "a.b", [])``."""
+    tree = ast.parse(text)
+    typing_only = {
+        id(sub)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"
+        for stmt in node.body
+        for sub in ast.walk(stmt)
+    }
+    found: list[tuple[int, str, list[str]]] = []
+    for node in ast.walk(tree):
+        if id(node) in typing_only:
+            continue  # an annotation-only import, as of a class the facade still holds
+        if isinstance(node, ast.ImportFrom):
+            found.append((node.level, node.module or "", [alias.name for alias in node.names]))
+        elif isinstance(node, ast.Import):
+            found += [(0, alias.name, []) for alias in node.names]
+    return found
+
+
+@file_facts.per_text
+def _global_statements(text: str) -> list[str]:
+    """Each name a ``global`` statement in *text* declares."""
+    return [
+        name
+        for node in ast.walk(ast.parse(text))
+        if isinstance(node, ast.Global)
+        for name in node.names
+    ]
 
 
 def owner_imports_of_facade(
@@ -163,23 +207,9 @@ def owner_imports_of_facade(
     found = set()
     for owner in index.owners:
         package = _import_package(owner)
-        tree = ast.parse(sources[owner])
-        typing_only = {
-            id(sub)
-            for node in ast.walk(tree)
-            if isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"
-            for stmt in node.body
-            for sub in ast.walk(stmt)
-        }
-        for node in ast.walk(tree):
-            if id(node) in typing_only:
-                continue  # an annotation-only import, as of a class the facade still holds
-            if isinstance(node, ast.ImportFrom) and (
-                (module := _imported_module(node, package)) == index.facade
-                or (module == head and leaf in {alias.name for alias in node.names})
-            ):
-                found.add(owner)
-            elif isinstance(node, ast.Import) and index.facade in {a.name for a in node.names}:
+        for level, name, names in _runtime_imports(sources[owner]):
+            module = _imported_module(level, name, package)
+            if module == index.facade or (module == head and leaf in names):
                 found.add(owner)
     return sorted(found)
 
@@ -195,9 +225,9 @@ def shared_global_rebinds(
     }
     found = []
     for module_name, text in sorted(sources.items()):
-        for node in ast.walk(ast.parse(text)):
-            if isinstance(node, ast.Global):
-                found += [f"{module_name}: global {name}" for name in node.names if name in shared]
+        found += [
+            f"{module_name}: global {name}" for name in _global_statements(text) if name in shared
+        ]
     return sorted(found)
 
 
@@ -210,11 +240,8 @@ def facade_global_shadows(
     through the facade, while the owners' own code keeps reading theirs.
     """
     served = set(index.served)
-    found = []
-    for node in ast.walk(ast.parse(sources[index.facade])):
-        if isinstance(node, ast.Global):
-            found += [f"{index.facade}: global {name}" for name in node.names if name in served]
-    return sorted(found)
+    declared = _global_statements(sources[index.facade])
+    return sorted(f"{index.facade}: global {name}" for name in declared if name in served)
 
 
 def resolver_overlaps(facade: ModuleType) -> list[str]:
@@ -229,24 +256,6 @@ def resolver_overlaps(facade: ModuleType) -> list[str]:
         return []
     held = sorted({*index.holders, *index.forwards})
     return [name for name in held if _facade_mirror._answers(facade, resolver, name)]
-
-
-def unrouted_patches(index: _facade_mirror.MirrorIndex, names: Iterable[str]) -> list[str]:
-    """Patched names an owner binds that the mirror does not route to the owners.
-
-    An excluded name, or one outside the facade's surface: a patch of it through the
-    facade lands on the facade alone, so every owner reading it keeps the original.
-    """
-    owners = [importlib.import_module(owner) for owner in index.owners]
-    problems = []
-    for name in sorted(set(names)):
-        if name in index.holders or name in index.forwards or _facade_mirror._is_dunder(name):
-            continue
-        binding = [owner.__name__ for owner in owners if name in vars(owner)]
-        if binding:
-            why = "excluded" if name in index.excluded else "outside the index"
-            problems.append(f"{name}: {why}, so a patch through the facade misses {binding}")
-    return problems
 
 
 def _package_modules(package_name: str) -> set[str]:
@@ -268,44 +277,6 @@ def owner_package_strays(
     if len(parents) != 1 or parents == {index.facade.rpartition(".")[0]}:
         return []
     return sorted(package_modules(parents.pop()) - set(index.owners))
-
-
-def patch_reach_failures(facade: ModuleType, names: Iterable[str]) -> list[str]:
-    """Each name patched through *facade* that does not reach every member binding it."""
-    index: _facade_mirror.MirrorIndex = vars(facade)[_facade_mirror.INDEX_ATTRIBUTE]
-    owners = [importlib.import_module(owner) for owner in index.owners]
-    failures: list[str] = []
-    for name in sorted(set(names)):
-        if name in index.excluded:
-            failures.append(f"{name}: excluded, so a patch through the facade cannot reach it")
-            continue
-        if name.startswith("__") and name.endswith("__"):
-            continue
-        if name in index.forwards:
-            forward_owner = importlib.import_module(index.forwards[name])
-            with pytest.MonkeyPatch.context() as mp:
-                mp.setattr(facade, name, mock.MagicMock(name=f"reach-{name}"))
-                if vars(forward_owner).get(name) is not getattr(facade, name):
-                    failures.append(f"{name}: the patch missed {forward_owner.__name__}")
-            continue
-        before = {module.__name__: name in vars(module) for module in (facade, *owners)}
-        nobody = not any(before.values())
-        sentinel = mock.MagicMock(name=f"reach-{name}")
-        with pytest.MonkeyPatch.context() as mp:
-            mp.setattr(facade, name, sentinel, raising=False)
-            missed = [
-                owner.__name__
-                for owner in owners
-                if (before[owner.__name__] or nobody) and vars(owner).get(name) is not sentinel
-            ]
-            if getattr(facade, name) is not sentinel:
-                missed.append(facade.__name__)
-            if missed:
-                failures.append(f"{name}: the patch missed {missed}")
-        after = {module.__name__: name in vars(module) for module in (facade, *owners)}
-        if after != before:
-            failures.append(f"{name}: the undo left {after}, not {before}")
-    return failures
 
 
 def _family_sources(index: _facade_mirror.MirrorIndex) -> dict[str, str]:
@@ -658,12 +629,11 @@ def test_the_detector_counts_only_names_the_facade_forwards() -> None:
 def _test_tree_files() -> Iterator[Path]:
     """Every file pytest collects tests or fixtures from: the root conftest, ``test/``,
     and the test modules and conftests under ``src/kiro_crew/apps/builtins``."""
-    root = source_corpus.repo_root()
-    test_root = source_corpus.repo_root() / "test"
+    below_root = len(f"{source_corpus.repo_root().as_posix()}/")
     for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
+        rel = path.as_posix()[below_root:]
         name = path.name
-        if rel == "conftest.py" or path.is_relative_to(test_root):
+        if rel == "conftest.py" or rel.startswith("test/"):
             yield path
         elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
             "/tests/" in rel
@@ -699,25 +669,33 @@ def test_the_test_tree_walk_reaches_every_collected_tree() -> None:
     assert len(walked) > 1000
 
 
+@file_facts.per_text
+def _module_bindings(text: str) -> str:
+    """``<name>=<what it is bound to>`` for each absolute import at the top level of *text*,
+    on one line: one string is read back faster than thousands of short ones."""
+    try:
+        body = ast.parse(text).body
+    except SyntaxError:
+        return ""
+    found: list[str] = []
+    for node in body:
+        if isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            found += [f"{a.asname or a.name}={node.module}.{a.name}" for a in node.names]
+        elif isinstance(node, ast.Import):
+            found += [f"{a.asname}={a.name}" for a in node.names if a.asname]
+    return " ".join(found)
+
+
 def facade_spellings() -> dict[str, str]:
     """Each spelling of every mirrored facade: its own name, and every src module's
     module-level binding of it (``<module>.<bound name>``)."""
     spellings = {name: name for name in _FACADES}
-    if not _FACADES:
-        return spellings
-    leaves = tuple({name.rpartition(".")[2] for name in _FACADES})
-    for path, _text, tree in source_corpus.parsed_candidates(require_any=leaves):
+    for path, text in source_corpus.iter_source_texts() if _FACADES else ():
         module = _module_name(path)
-        for node in tree.body:
-            if isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                for alias in node.names:
-                    bound = f"{node.module}.{alias.name}"
-                    if bound in _FACADES and module != bound:
-                        spellings[f"{module}.{alias.asname or alias.name}"] = bound
-            elif isinstance(node, ast.Import):
-                for alias in node.names:
-                    if alias.name in _FACADES and alias.asname:
-                        spellings[f"{module}.{alias.asname}"] = alias.name
+        for binding in _module_bindings(text).split():
+            name, _, bound = binding.partition("=")
+            if bound in _FACADES and module != bound:
+                spellings[f"{module}.{name}"] = bound
     return spellings
 
 
@@ -731,13 +709,87 @@ _OWNERS_FOUND = {
 
 #: The tables the corpus pass (``facade_mirror_corpus``) reads the test trees with.
 _TABLES = CorpusTables(_SPELLINGS_FOUND, _OWNERS_FOUND)
+_FAMILY = _TABLES.names
+
+
+@file_facts.per_text
+def _names_in(text: str) -> str:
+    """The names of ``_FAMILY`` that *text* holds the words to spell, on one line: a word of
+    it begins with the name's last part (:class:`facade_mirror_scan._TextWords`), and the
+    part before is a word of it too, unless the last one is quoted as a relative import."""
+    words = facade_mirror_scan._TextWords(text)
+    by_leaf, leaves, others = facade_mirror_scan._names_by_leaf(_FAMILY)
+    found = [_FAMILY[at] for at in others]
+    for leaf in words.started(leaves, by_leaf):
+        relative = f"'.{leaf}'" in text or f'".{leaf}"' in text
+        names = [_FAMILY[at] for at in by_leaf[leaf]]
+        found += [n for n in names if relative or words.holds_all(n.split(".")[-2:-1])]
+    return " ".join(sorted(found))
+
+
+def _tables_of(text: str) -> tuple[dict[str, str], dict[str, str]]:
+    """The rows of ``_TABLES`` *text* can spell. What is read in a text is kept with these
+    alone, since almost every merge changes some row of the whole tables."""
+    names = _names_in(text).split()
+    return (
+        {name: _SPELLINGS_FOUND[name] for name in names if name in _SPELLINGS_FOUND},
+        {name: _OWNERS_FOUND[name] for name in names if name in _OWNERS_FOUND},
+    )
+
+
+def _judged(events: Iterable[PatchSite], tables: CorpusTables) -> list[tuple]:
+    """The *events* a guard below judges: each on a family member, and each that may pass
+    ``create`` to a patch."""
+    members = {*tables.spellings.values(), *tables.owners}
+    return [
+        dataclasses.astuple(event)
+        for event in events
+        if event.module in members or event.create is not False
+    ]
+
+
+@file_facts.per_text
+def _record_in(text: str, spellings: dict[str, str], owners: dict[str, str]) -> str:
+    """:func:`corpus_record` of one test file, as JSON: one string is read back faster than
+    the lists in it. ``null`` when the file spells no family member."""
+    tables = CorpusTables(spellings, owners)
+    record = corpus_record("", text, tables)
+    if record is None:
+        return "null"
+    fields = {
+        **vars(record),
+        "events": _judged(record.events, tables),
+        "patched": {facade: sorted(names) for facade, names in record.patched.items()},
+    }
+    return json.dumps(fields)
+
+
+def _record_of(path: str, text: str, _tables: CorpusTables) -> CorpusFile | None:
+    fields = json.loads(_record_in(text, *_tables_of(text)))
+    if fields is None:
+        return None
+    fields["path"] = path
+    fields["events"] = tuple(PatchSite(*event) for event in fields["events"])
+    fields["patched"] = {facade: frozenset(names) for facade, names in fields["patched"].items()}
+    return CorpusFile(**fields)
+
+
+@file_facts.per_text
+def _events_in(text: str, spellings: dict[str, str], owners: dict[str, str]) -> str:
+    """:func:`tree_events` of one test file, as JSON like :func:`_record_in`."""
+    tables = CorpusTables(spellings, owners)
+    return json.dumps(_judged(tree_events(text, tables), tables))
+
+
+def _events_of(text: str, _tables: CorpusTables) -> tuple[PatchSite, ...]:
+    return tuple(PatchSite(*event) for event in json.loads(_events_in(text, *_tables_of(text))))
 
 
 @functools.lru_cache(maxsize=1)
 def _corpus_files() -> tuple[CorpusFile, ...]:
     """:func:`corpus_records` of the whole test tree, read once for the three scans."""
     with source_corpus.untraced():
-        return corpus_records(_test_tree_files(), source_corpus.repo_root(), _TABLES)
+        return corpus_records(_test_tree_files(), source_corpus.repo_root(), _TABLES, _record_of)
 
 
 def install_census(root: Path) -> tuple[set[str], set[str]]:
@@ -1020,7 +1072,7 @@ def test_a_patch_through_the_synthetic_facade_reaches_every_reader(family: Famil
 def _later_events() -> dict[str, tuple[PatchSite, ...]]:
     """:func:`read_later` of the whole test tree, read once for the scans that need it."""
     with source_corpus.untraced():
-        return read_later(_corpus_files(), source_corpus.repo_root(), _TABLES)
+        return read_later(_corpus_files(), source_corpus.repo_root(), _TABLES, _events_of)
 
 
 def _corpus_events() -> tuple[tuple[str, PatchSite], ...]:
@@ -1044,6 +1096,7 @@ def _corpus_patched_names() -> dict[str, set[str]]:
     return found
 
 
+@file_facts.per_text
 def one_facade_patched_names(
     text: str, facade: str, spellings: Mapping[str, str], table: Mapping[str, str]
 ) -> set[str]:
@@ -1069,14 +1122,13 @@ def facade_patched_names(facade: str) -> set[str]:
     """Every name the test trees patch through *facade* (:func:`one_facade_patched_names`
     of each test-tree file): one facade's share of :func:`_corpus_patched_names`, without
     reading every file for every facade's spellings."""
-    spellings = {
-        spelling: target for spelling, target in _SPELLINGS_FOUND.items() if target == facade
-    }
-    table = dict(_TABLES.scan)
     found: set[str] = set()
     for path in _test_tree_files():
         text = path.read_text(encoding="utf-8", errors="replace")
-        found |= one_facade_patched_names(text, facade, spellings, table)
+        tables = CorpusTables(*_tables_of(text))
+        spellings = {s: target for s, target in tables.spellings.items() if target == facade}
+        if spellings:
+            found |= one_facade_patched_names(text, facade, spellings, dict(tables.scan))
     return found
 
 
@@ -1096,23 +1148,6 @@ def test_the_one_facade_read_answers_both_ways() -> None:
     assert one_facade_patched_names(source, _FACADE_NAME, _SPELLINGS, table) == {"a", "b"}
     other_only = "import pkg.other as o\no.c = 3\n"
     assert one_facade_patched_names(other_only, _FACADE_NAME, _SPELLINGS, table) == set()
-
-
-def unreached_readers(index: _facade_mirror.MirrorIndex, sources: Mapping[str, str]) -> list[str]:
-    """Owners whose code reads an indexed name as a global without binding it.
-
-    The structural half of patch reach: a write through the facade reaches exactly the
-    holders, so an owner that reads a name it does not hold -- falling through to a
-    builtin of the same name -- is the one place such a patch would miss. Read from the
-    owners' bytecode, so it covers every name at once, patched by a test or not.
-    """
-    problems = []
-    for owner in index.owners:
-        for name in sorted(global_reads(sources[owner], owner)):
-            holders = index.holders.get(name)
-            if holders is not None and owner not in holders:
-                problems.append(f"{owner} reads {name} without binding it")
-    return problems
 
 
 def shared_names(index: _facade_mirror.MirrorIndex) -> frozenset[str]:

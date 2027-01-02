@@ -37,7 +37,6 @@ OWNERS = (
     "kiro_crew.tool_call_title_shell_parse",
     "kiro_crew.tool_call_title_shell_classify",
 )
-_THIS_FILE = Path(__file__).resolve()
 
 
 def _owner_path(owner: str) -> Path:
@@ -105,16 +104,6 @@ def test_every_owner_defined_public_name_is_bound_on_the_facade_as_the_owner_obj
     assert missing == {}
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 def _patched_through_facade(text: str) -> set[str]:
     return facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
 
@@ -122,10 +111,8 @@ def _patched_through_facade(text: str) -> set[str]:
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "tool_call_title" in text:
-            found |= _patched_through_facade(text)
+    for _, text in source_corpus.texts_with("tool_call_title", under=source_corpus.TEST_TREES):
+        found |= _patched_through_facade(text)
     return frozenset(found)
 
 
@@ -150,9 +137,3 @@ def test_the_patch_scan_answers_both_ways() -> None:
         '    monkeypatch.setattr("kiro_crew.other.split_segments", None)\n'
     )
     assert _patched_through_facade(planted) == {"tokenize_shell", "split_segments"}
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_tool_call_title.py" in walked

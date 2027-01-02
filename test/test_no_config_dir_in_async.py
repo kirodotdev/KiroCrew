@@ -12,6 +12,7 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import file_facts
 import pytest
 
 SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
@@ -55,17 +56,18 @@ def _takes_the_turn(node: ast.AST) -> bool:
     )
 
 
-def _sites_in(rel: str, tree: ast.AST) -> dict[str, list[int]]:
-    """``"<rel>::<function>"`` -> config_dir() call lines, for each event-loop function."""
+@file_facts.per_text
+def _sites_in(source: str) -> dict[str, list[int]]:
+    """Function name -> config_dir() call lines, for each event-loop function."""
     sites: dict[str, list[int]] = {}
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(source)):
         if not (isinstance(node, ast.AsyncFunctionDef) or _takes_the_turn(node)):
             continue
         for sub in ast.walk(node):
             if isinstance(sub, ast.Call):
                 name = getattr(sub.func, "id", None) or getattr(sub.func, "attr", None)
                 if name == "config_dir":
-                    sites.setdefault(f"{rel}::{node.name}", []).append(sub.lineno)
+                    sites.setdefault(node.name, []).append(sub.lineno)
     return sites
 
 
@@ -75,7 +77,8 @@ def _async_config_dir_sites() -> dict[str, list[int]]:
     for path in sorted(SRC.rglob("*.py")):
         text = path.read_text(encoding="utf-8")
         if "config_dir" in text:
-            sites.update(_sites_in(path.relative_to(SRC).as_posix(), ast.parse(text)))
+            rel = path.relative_to(SRC).as_posix()
+            sites.update({f"{rel}::{name}": lines for name, lines in _sites_in(text).items()})
     return sites
 
 

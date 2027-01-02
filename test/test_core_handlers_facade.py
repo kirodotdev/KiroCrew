@@ -52,7 +52,6 @@ FACADE = "kiro_crew.dashboard.handlers.core"
 OWNER_PREFIX = "kiro_crew.dashboard.handlers.core_"
 HANDLERS_DIR = Path(core.__file__).resolve().parent
 _SRC = Path(kiro_crew.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one of each seam the
 #: routes have: the SEL accessor, the page shell cache and bundle path, the STT
@@ -189,24 +188,11 @@ def _is_type_checking(node: ast.stmt) -> bool:
     return isinstance(node, ast.If) and ast.unparse(node.test) == "TYPE_CHECKING"
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "handlers" not in text or "core" not in text:
-            continue
+    for _, text in source_corpus.texts_with("handlers", "core", under=source_corpus.TEST_TREES):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -514,9 +500,3 @@ def test_the_driver_delegations_read_the_acp_client_at_call_time() -> None:
         for node in ast.walk(validator)
         if isinstance(node, ast.ImportFrom) and (node.module or "").startswith("kiro_crew.acp")
     ]
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_dashboard_handlers_core_coverage.py" in walked

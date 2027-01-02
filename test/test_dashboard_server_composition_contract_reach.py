@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import file_facts
 import pytest
 from aiohttp import web
 from dashboard_server_composition_contract_helpers import (
@@ -46,7 +47,8 @@ from dashboard_server_composition_contract_helpers import (
     _type_checking_nodes,
 )
 from facade_borrow_helpers import borrowed_owners, imported_owners
-from source_corpus import iter_statements, repo_files_named, repo_root
+from facade_mirror_scan import words_naming, words_reaching
+from source_corpus import TEST_TREES, iter_statements, texts_with
 
 import kiro_crew.dashboard.server as server
 
@@ -66,12 +68,8 @@ def test_nothing_but_the_facade_imports_an_owner() -> None:
     runs copies of owner functions before the server is loaded, and imports the owners it
     borrows and no other."""
     importers = {}
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "server_runtime" not in text:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         targets = _import_targets(ast.parse(text), _package_of(path))
         if owners := imported_owners(targets, _OWNER_PACKAGE):
@@ -340,20 +338,11 @@ def _resolve_target(
     return None
 
 
-def _may_patch_the_facade(text: str) -> bool:
-    """Every spelling of a server patch names the server's dotted path or imports
-    ``server`` from the dashboard package, so a source with neither holds none."""
-    return "dashboard.server" in text or (
-        "kiro_crew.dashboard import" in text and re.search(r"\bserver\b", text) is not None
-    )
-
-
+@file_facts.per_text
 def _patched_names_in(text: str) -> tuple[set[str], set[str]]:
     """``(names, dynamic)``: first-level names one test source rebinds on the server,
     and the enclosing functions of each patch whose name the scan cannot resolve --
     which fails the reach test closed unless it is a resolved one."""
-    if not _may_patch_the_facade(text):
-        return set(), set()
     tree = ast.parse(text)
     aliases = _facade_aliases(tree)
     strings = _facade_strings(tree, aliases)
@@ -432,21 +421,13 @@ CENSUS_PARTS = 4
 
 @functools.lru_cache(maxsize=1)
 def _census_parts() -> tuple[tuple[Path, ...], ...]:
-    """The test files the census parses -- under ``test/`` and each ``src/**/tests``,
-    this file excepted, whose text could spell a server patch -- dealt into
-    ``CENSUS_PARTS`` parts of about equal source size: each file, largest first, joins
-    the lightest part so far. Only the paths are kept; the text is read again by the
-    part that parses it."""
-    root = repo_root()
+    """The test files the census parses -- those that can hold the server itself, this
+    file excepted -- dealt into ``CENSUS_PARTS`` parts of about equal source size: each
+    file, largest first, joins the lightest part so far. Only the paths are kept; the
+    text is read again by the part that parses it."""
     here = Path(__file__).resolve()
-    sizes: list[tuple[int, Path]] = []
-    for path in repo_files_named(".py"):
-        parts = path.relative_to(root).parts
-        in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-        if in_tests and path.resolve() != here:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if _may_patch_the_facade(text):
-                sizes.append((len(text), path))
+    naming = texts_with(*words_naming(_FACADE), under=TEST_TREES)
+    sizes = [(len(text), path) for path, text in naming if path != here]
     dealt: list[list[Path]] = [[] for _ in range(CENSUS_PARTS)]
     loads = [0] * CENSUS_PARTS
     for size, path in sorted(sizes, key=lambda item: (-item[0], item[1])):

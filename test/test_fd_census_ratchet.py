@@ -23,6 +23,7 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 pytestmark = pytest.mark.xdist_group("tree_scan_fd_census_ratchet")
 
@@ -34,6 +35,8 @@ _CENSUS = re.compile(
     r"\blen\(\s*os\.listdir\(\s*['\"]/(?:proc/self|dev)/fd['\"]\s*\)\s*\)"
     r"|(?:=|\breturn)\s*(?:platform_compat|pc)\.count_open_fds\(\)"
 )
+#: One of these is in every census, and a plain word is found ten times as fast.
+_COUNTED = ("count_open_fds()", "/proc/self/fd", "/dev/fd")
 
 # The probe's own tests exercise count_open_fds itself. The macOS lane-routing
 # test quotes these shapes as string data for its own needle, not as a census.
@@ -47,12 +50,10 @@ _BASELINE_SITES: dict[str, int] = {}
 
 def _sites() -> list[str]:
     found: list[str] = []
-    for path in sorted(_TEST_ROOT.rglob("*.py")):
+    for path, text in source_corpus.texts_with(_COUNTED, _CENSUS, under="test"):
         if path.name.startswith(_EXCLUDED_PREFIXES) or path == Path(__file__).resolve():
             continue
-        for number, line in enumerate(
-            path.read_text(encoding="utf-8", errors="replace").splitlines(), 1
-        ):
+        for number, line in enumerate(text.splitlines(), 1):
             if _CENSUS.search(line):
                 found.append(f"{path.relative_to(_TEST_ROOT).as_posix()}:{number}: {line.strip()}")
     return found

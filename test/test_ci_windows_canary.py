@@ -14,6 +14,7 @@ from unittest.mock import Mock
 
 import pytest
 import yaml
+from ci_shards_helpers import full_run_shards
 from test_ci_additional_fleet_routes import _evaluate as _expression
 
 from conftest import _find_posix_test_shell
@@ -221,9 +222,9 @@ def test_shard_selection_and_checks_stay_intact(jobs):
     assert job["strategy"] == {
         "max-parallel": "${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 8 || 4 }}",
         "fail-fast": False,
-        "matrix": {"group": list(range(1, 9))},
+        "matrix": {"group": job["strategy"]["matrix"]["group"]},
     }
-    assert job["env"]["SHARD_COUNT"] == 8
+    assert full_run_shards(job) == list(range(1, 9))
     # 60 on CodeBuild; 70 on the 4-core fork runner, whose shards take up to an hour.
     assert job["timeout-minutes"] == (
         "${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}"
@@ -236,7 +237,7 @@ def test_shard_selection_and_checks_stay_intact(jobs):
     )
     assert "continue-on-error" not in job
     step = next(s for s in job["steps"] if s.get("name", "").startswith("Run tests (Windows shard"))
-    # The full-suite arm, the last invocation (the leaf and reduced arms are held
+    # The full-suite arm, the last invocation (the other arms are held
     # by test_ci_file_shards.py).
     command = re.sub(
         r"\s+", " ", step["run"].rsplit("python -m pytest", 1)[1].replace("\\\n", " ")

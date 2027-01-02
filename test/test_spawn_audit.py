@@ -71,12 +71,13 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
+import file_facts
 import pytest
 from source_corpus import (
     candidate_sources,
     iter_candidate_sources,
+    iter_source_texts,
     iter_statements,
-    parsed_candidates,
 )
 from spawn_audit_app_spawns import BENIGN_APP_SPAWNS
 from spawn_audit_desktop_spawns import BENIGN_DESKTOP_SPAWNS
@@ -89,6 +90,12 @@ _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 # `--dist loadgroup` an unmarked module is spread across workers and each worker re-pays
 # the scan of every part it touches. Grouping keeps each part's cache single-copy per run.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_spawn_audit")
+
+
+@functools.lru_cache(maxsize=None)
+def _parts(path: Path) -> tuple[str, ...]:
+    """The parts of *path* below the package, kept because several tests ask for every file."""
+    return path.relative_to(_SRC_ROOT).parts
 
 
 def _is_bundled_skill_asset(path: Path) -> bool:
@@ -109,7 +116,7 @@ def _is_bundled_skill_asset(path: Path) -> bool:
     governs an agent running them, exactly as it governs the agent's own
     browser commands (see ``browser_cli`` in the module docstring).
     """
-    parts = path.relative_to(_SRC_ROOT).parts
+    parts = _parts(path)
     if "builtin_skills" in parts:
         return True
     if parts[:2] == ("dashboard_templates", "builtin") and parts[3:4] == ("helpers",):
@@ -132,8 +139,7 @@ def _is_container_image_asset(path: Path) -> bool:
     gateway's OWN spawning, so it has nothing to say about them -- the same reasoning as
     ``_is_bundled_skill_asset`` above, applied to a different shape.
     """
-    parts = path.relative_to(_SRC_ROOT).parts
-    return parts[:2] == ("crew_image", "runtime")
+    return _parts(path)[:2] == ("crew_image", "runtime")
 
 
 # Attribute names that actually spawn a child process.
@@ -560,7 +566,14 @@ def _spawn_census_parts() -> tuple[tuple[Path, ...], ...]:
 
 
 def _spawn_functions_in_file(path: Path, source: str) -> dict[str, str]:
-    """Map ``<relpath>::<func>`` -> the enclosing function's source, for every function
+    """:func:`_spawn_functions_in_text`, each name as ``<relpath>::<func>``."""
+    rel = path.relative_to(_SRC_ROOT).as_posix()
+    return {f"{rel}::{name}": text for name, text in _spawn_functions_in_text(source).items()}
+
+
+@file_facts.per_text
+def _spawn_functions_in_text(source: str) -> dict[str, str]:
+    """Map ``<func>`` -> the enclosing function's source, for every function
     in one file that contains a subprocess spawn. ``<module>`` marks a module-level
     spawn (no enclosing function), with an empty source.
 
@@ -572,10 +585,9 @@ def _spawn_functions_in_file(path: Path, source: str) -> dict[str, str]:
     entered: they are most of a module's nodes, and this walk runs over every candidate
     file in the tree.
     """
-    tree = ast.parse(source, str(path))
+    tree = ast.parse(source)
     spawn_bases = _spawn_module_bindings(tree)
     lines = source.splitlines()
-    rel = path.relative_to(_SRC_ROOT).as_posix()
     out: dict[str, str] = {}
     pending: deque[tuple[ast.AST, ast.FunctionDef | ast.AsyncFunctionDef | None]] = deque(
         [(tree, None)]
@@ -584,10 +596,10 @@ def _spawn_functions_in_file(path: Path, source: str) -> dict[str, str]:
         node, enclosing = pending.popleft()
         if isinstance(node, ast.Call) and _is_spawn_site(node, spawn_bases):
             if enclosing is None:
-                out[f"{rel}::<module>"] = ""
+                out["<module>"] = ""
             else:
                 start, end = enclosing.lineno - 1, enclosing.end_lineno or enclosing.lineno
-                out[f"{rel}::{enclosing.name}"] = "\n".join(lines[start:end])
+                out[enclosing.name] = "\n".join(lines[start:end])
         inner = node if isinstance(node, _FUNCTIONS) else enclosing
         for field in node._fields:
             child = getattr(node, field, None)
@@ -810,7 +822,7 @@ def test_the_limited_spawn_only_redeems_a_chokepoint_plan():
         )
 
     issuers: dict[str, str] = {}
-    for path, source in candidate_sources(require_all=("issue_sandboxed_plan(",)):
+    for path, source in candidate_sources(require_all=("issue_sandboxed_plan",)):
         tree = ast.parse(source, str(path))
         for func in ast.walk(tree):
             if isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)) and any(
@@ -945,21 +957,26 @@ def test_the_census_reads_enough_of_the_tree() -> None:
 def _import_sites() -> tuple[tuple[Path, str, tuple[tuple[int, str], ...]], ...]:
     """``(path, relpath, ((line, module), ...))`` per file in the package, listing every
     absolute import: each name of an ``import a.b`` and the module of a ``from a.b
-    import x``; a relative import names nothing this audit lists. One parse of the
-    tree, read from statements only (an import is a statement), shared by the two
-    asset-import tests below so the tree is parsed once per run rather than once per
-    test; a file that does not parse is a hole in both tests' coverage and raises
-    rather than being skipped."""
-    files: list[tuple[Path, str, tuple[tuple[int, str], ...]]] = []
-    for path, _source, tree in parsed_candidates(skip_syntax_errors=False):
-        sites: list[tuple[int, str]] = []
-        for node in iter_statements(tree):
-            if isinstance(node, ast.Import):
-                sites.extend((node.lineno, alias.name) for alias in node.names)
-            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
-                sites.append((node.lineno, node.module))
-        files.append((path, path.relative_to(_SRC_ROOT).as_posix(), tuple(sites)))
-    return tuple(files)
+    import x``; a relative import names nothing this audit lists. One read of the
+    tree, shared by the two asset-import tests below."""
+    return tuple(
+        (path, "/".join(_parts(path)), _absolute_imports(source))
+        for path, source in iter_source_texts()
+    )
+
+
+@file_facts.per_text
+def _absolute_imports(source: str) -> tuple[tuple[int, str], ...]:
+    """``(line, module)`` of each absolute import of one file, read from statements only
+    (an import is a statement). A file that does not parse is a hole in the coverage of
+    both asset-import tests and raises rather than being skipped."""
+    sites: list[tuple[int, str]] = []
+    for node in iter_statements(ast.parse(source)):
+        if isinstance(node, ast.Import):
+            sites.extend((node.lineno, alias.name) for alias in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+            sites.append((node.lineno, node.module))
+    return tuple(sites)
 
 
 def _asset_imports(assets: list[Path], exempt: Callable[[Path], bool]) -> list[str]:

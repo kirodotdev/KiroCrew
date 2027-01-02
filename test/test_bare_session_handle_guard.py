@@ -14,6 +14,8 @@ from __future__ import annotations
 import ast
 from pathlib import Path
 
+import source_corpus
+
 _TEST_ROOT = Path(__file__).resolve().parent
 _CLASS = "AcpSessionHandle"
 
@@ -47,12 +49,9 @@ def _bare_builds(tree: ast.AST) -> list[int]:
 
 def _offenders(root: Path) -> list[str]:
     found = []
-    for path in sorted(root.rglob("*.py")):
+    for path, source in source_corpus.texts_with(_CLASS, "__new__", under=root):
         rel = path.relative_to(root).as_posix()
         if rel in _EXEMPT:
-            continue
-        source = path.read_text(encoding="utf-8")
-        if _CLASS not in source or "__new__" not in source:
             continue
         found.extend(f"{rel}:{line}" for line in _bare_builds(ast.parse(source)))
     return found

@@ -71,11 +71,11 @@ def _test_helpers_reached(modules: Iterable[ModuleType]) -> dict[str, ModuleType
 #: next group pay for it again.
 #:
 #: ``source_corpus._repo_files_under`` is the checkout's file list behind
-#: ``source_corpus.repo_files``: about 28k paths and 36 MiB, which every group that reads
-#: the tree holds while it runs anyway. The ``git ls-files`` behind it takes 1.2-1.5 s on
-#: a fast host and a facade patch scan 2.5-4 s after it, so emptying it at each group's
-#: end would add a third to every such scan. It is keyed on the checkout root, so a test
-#: that points ``repo_root`` at a temporary checkout is never handed this list.
+#: ``source_corpus.repo_files``: about 37k paths and 20 MiB, which every group that reads
+#: the tree holds while it runs anyway. Making it takes 0.6 s of CPU on a fast host, which
+#: emptying it at each group's end would add to every such group. It is keyed on the
+#: checkout root, so a test that points ``repo_root`` at a temporary checkout is never
+#: handed this list.
 KEPT_ACROSS_GROUPS = frozenset({("source_corpus", "_repo_files_under")})
 
 

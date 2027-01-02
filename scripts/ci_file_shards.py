@@ -52,17 +52,30 @@ before collecting, and so does one given a value that is not a digest (an empty
 one: the run named none). The digest is over the sorted root-relative paths, one
 per line, which is ``LC_ALL=C sort -u <list> | sha256sum``. ``ci.yml`` computes
 it once per run, in the ``changes`` job, and passes it to every shard.
+
+``--file-shard-skips`` names a JSON file for a run that wants only some tests of
+some targets: ``{path: {"share": S, "skip": [test, ...]}}``. A test is its node id
+after ``path::``, with the ``[case]`` of a parametrized one: each case is listed by
+itself. The listed tests are deselected once the file is collected. The others take
+S of the file's time, and the file's weight is as much smaller. It lists what to
+leave out, not what to run, so a test the list's author did not know of runs. The
+shares place the files, so the digest covers this file too.
+
+A target that discovery does not reach, for its conftest ignores it or it is not a
+test file, runs nowhere; the terminal summary names it.
 """
 
 from __future__ import annotations
 
 import hashlib
 import heapq
+import json
 import math
 import re
 import statistics
 import sys
 from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -177,20 +190,68 @@ def read_weights(path: Path) -> dict[str, int]:
     return weights
 
 
-def targets_digest(names: Iterable[str]) -> str:
-    """Return the SHA-256 of a set of root-relative POSIX paths, whatever their order."""
-    text = "".join(f"{name}\n" for name in sorted(set(names)))
-    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).hexdigest()
+@dataclass(frozen=True)
+class Part:
+    """What a run wants of one file: every test but *skip*. They take *share* of its time."""
+
+    share: float
+    skip: frozenset[str]
 
 
-def balance(names: Iterable[str], weights: Mapping[str, int], count: int) -> dict[str, int]:
+def parse_skips(text: str) -> dict[str, Part]:
+    """Parse a skips file. Raise ValueError for any other shape: a guess could drop a test."""
+    parts = {}
+    for name, entry in json.loads(text).items():
+        share, skip = entry["share"], entry["skip"]
+        if not isinstance(skip, list) or not all(isinstance(test, str) for test in skip):
+            raise ValueError(f"{name}: 'skip' is not a list of tests")
+        if not isinstance(share, (int, float)) or not 0 <= share <= 1:
+            raise ValueError(f"{name}: 'share' is not a number from 0 to 1")
+        parts[name] = Part(share, frozenset(skip))
+    return parts
+
+
+def read_skips(path: Path, targets: Iterable[str]) -> dict[str, Part]:
+    """Read ``--file-shard-skips``; refuse one that is unreadable or names a file no target is."""
+    try:
+        parts = parse_skips(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
+        raise pytest.UsageError(f"cannot read --file-shard-skips {path}: {exc!r}") from exc
+    extra = sorted(set(parts) - set(targets))
+    if extra:
+        raise pytest.UsageError(f"--file-shard-skips {path} names {extra[0]}, which is no target")
+    return parts
+
+
+def targets_digest(names: Iterable[str], parts: Mapping[str, Part] | None = None) -> str:
+    """Return the SHA-256 of a set of root-relative POSIX paths, whatever their order.
+
+    With *parts*, each file's line is followed by its share and the tests it leaves out.
+    """
+    lines = []
+    for name in sorted(set(names)):
+        lines.append(f"{name}\n")
+        part = (parts or {}).get(name)
+        if part is not None:
+            lines.append(f"  {part.share} {json.dumps(sorted(part.skip))}\n")
+    return hashlib.sha256("".join(lines).encode("utf-8", errors="surrogatepass")).hexdigest()
+
+
+def balance(
+    names: Iterable[str],
+    weights: Mapping[str, int],
+    count: int,
+    parts: Mapping[str, Part] | None = None,
+) -> dict[str, int]:
     """Place each name on a one-based shard, heaviest first onto the lightest.
 
-    A name ``weights`` does not list weighs the median of ``weights``. The
-    result depends on the SET of names alone, never on their order.
+    A name ``weights`` does not list weighs the median of ``weights``, and one that
+    runs in part its share. The result depends on the SET of names alone, never on
+    their order.
     """
     default = statistics.median_low(weights.values()) if weights else 0
     weight = {name: weights.get(name, default) for name in names}
+    weight |= {name: round(weight[name] * part.share) for name, part in (parts or {}).items()}
     heap = [(0, 0, shard) for shard in range(1, count + 1)]
     owners = {}
     for name in sorted(weight, key=lambda name: (-weight[name], name)):
@@ -222,6 +283,12 @@ def pytest_addoption(parser: pytest.Parser) -> None:
         "places every file it lists the same way, in place of a pin file",
     )
     group.addoption(
+        "--file-shard-skips",
+        default=None,
+        help="JSON file naming, for a --file-shard-targets file only some tests are wanted of, "
+        "the tests to leave out and the share of its time the others take",
+    )
+    group.addoption(
         "--file-shard-targets-sha256",
         default=None,
         help="Refuse to run unless the --file-shard-targets set has this digest, so every "
@@ -235,12 +302,15 @@ def pytest_configure(config: pytest.Config) -> None:
     pins_path = config.getoption("file_shard_pins")
     targets_path = config.getoption("file_shard_targets")
     weights_path = config.getoption("file_shard_weights")
+    skips_path = config.getoption("file_shard_skips")
     expected = config.getoption("file_shard_targets_sha256")
     if count is None and index is None:
-        if any(value is not None for value in (pins_path, targets_path, weights_path, expected)):
+        others = (pins_path, targets_path, weights_path, skips_path, expected)
+        if any(value is not None for value in others):
             raise pytest.UsageError(
-                "--file-shard-pins, --file-shard-targets, --file-shard-weights and "
-                "--file-shard-targets-sha256 require --file-shards and --file-shard"
+                "--file-shard-pins, --file-shard-targets, --file-shard-weights, "
+                "--file-shard-skips and --file-shard-targets-sha256 require --file-shards "
+                "and --file-shard"
             )
         return
     if count is None or index is None or not 1 <= index <= count:
@@ -250,11 +320,17 @@ def pytest_configure(config: pytest.Config) -> None:
     pins = read_pins(Path(pins_path), count) if pins_path is not None else {}
     targets = None
     weights = None
+    parts = None
+    if skips_path is not None and targets_path is None:
+        raise pytest.UsageError("--file-shard-skips requires --file-shard-targets")
     if targets_path is not None:
         targets = read_targets(Path(targets_path), config.rootpath)
         weights = read_weights(
             Path(weights_path) if weights_path is not None else default_weights_path()
         )
+        if skips_path is not None:
+            names = [target.relative_to(config.rootpath).as_posix() for target in targets]
+            parts = read_skips(Path(skips_path), names)
     elif expected is not None:
         raise pytest.UsageError("--file-shard-targets-sha256 requires --file-shard-targets")
     elif weights_path is not None:
@@ -271,7 +347,7 @@ def pytest_configure(config: pytest.Config) -> None:
             f"characters): the run named no digest for --file-shard-targets {targets_path}, "
             "so this shard cannot be shown to hold the same list as the rest of the run"
         )
-    plugin = FileShards(config.rootpath, count, index, pins, targets, weights)
+    plugin = FileShards(config.rootpath, count, index, pins, targets, weights, parts)
     if expected is not None and plugin.digest != expected.strip().lower():
         raise pytest.UsageError(
             f"--file-shard-targets {targets_path} holds {len(plugin.balanced or {})} file(s) "
@@ -302,11 +378,14 @@ class FileShards:
         pins: Mapping[str, int] | None = None,
         targets: Iterable[Path] | None = None,
         weights: Mapping[str, int] | None = None,
+        parts: Mapping[str, Part] | None = None,
     ) -> None:
         self.root = root
         self.count = count
         self.index = index
         self.pins = dict(pins or {})
+        self.parts = dict(parts or {})
+        self.collected: set[Path] = set()
         # Each target and every directory above it; discovery skips everything else.
         self.keep: set[Path] | None = None
         # Keyed by path, like ``keep``, so a target is found however the OS compares paths.
@@ -319,10 +398,10 @@ class FileShards:
                 raise pytest.UsageError(
                     "file-sharded targets must be inside pytest's rootdir"
                 ) from exc
-            owners = balance(names.values(), weights or {}, count)
+            owners = balance(names.values(), weights or {}, count, self.parts)
             self.keep = {p for t in names for p in (t, *t.parents)}
             self.balanced = {target: owners[name] for target, name in names.items()}
-            self.digest = targets_digest(names.values())
+            self.digest = targets_digest(names.values(), self.parts)
 
     def pytest_ignore_collect(self, collection_path: Path) -> bool | None:
         # Never False: firstresult would let it override pytest's own ignores.
@@ -336,12 +415,32 @@ class FileShards:
     ) -> pytest.CollectReport | None:
         if not isinstance(collector, pytest.File):
             return None
+        self.collected.add(collector.path)
         if self.owner(collector.path) == self.index:
             return None
         # Empty collection, not a skipped test: this file is run by its owner.
         # Keep pytest's ordinary exit 5 if the selected shard collects no tests;
         # an empty or broken selection must never silently fall back to all tests.
         return pytest.CollectReport(collector.nodeid, "passed", None, [])
+
+    def pytest_collection_modifyitems(
+        self, config: pytest.Config, items: list[pytest.Item]
+    ) -> None:
+        if not self.parts:
+            return
+        kept, dropped = [], []
+        for item in items:
+            name, _, test = item.nodeid.partition("::")
+            part = self.parts.get(name)
+            (dropped if part is not None and test in part.skip else kept).append(item)
+        if dropped:
+            config.hook.pytest_deselected(items=dropped)
+            items[:] = kept
+
+    def selected_seconds(self, name: str, seconds: float) -> float:
+        """What the tests wanted of this file take, when all of them take *seconds*."""
+        part = self.parts.get(name)
+        return seconds if part is None else seconds * part.share
 
     def owner(self, path: Path) -> int:
         """Return the one-based shard that runs ``path``: its placement, else pin or hash."""
@@ -358,8 +457,9 @@ class FileShards:
         if self.balanced is None:
             return None
         owned = sum(owner == self.index for owner in self.balanced.values())
+        partly = f", {len(self.parts)} of them in part" if self.parts else ""
         return (
-            f"file-shard targets: {len(self.balanced)} file(s), sha256 {self.digest}; "
+            f"file-shard targets: {len(self.balanced)} file(s){partly}, sha256 {self.digest}; "
             f"shard {self.index}/{self.count} owns {owned}"
         )
 
@@ -368,8 +468,14 @@ class FileShards:
     ) -> None:
         line = self.targets_line()
         # Once per run: an xdist worker has no terminal of its own to report on.
-        if line is not None and not hasattr(config, "workerinput"):
-            terminalreporter.write_line(line)
+        if line is None or hasattr(config, "workerinput"):
+            return
+        terminalreporter.write_line(line)
+        missing = sorted(self.balanced.keys() - self.collected) if self.balanced else []
+        # With xdist the workers collect, and this process does not know what they found.
+        if missing and not getattr(config.option, "numprocesses", None):
+            names = ", ".join(path.relative_to(self.root).as_posix() for path in missing)
+            terminalreporter.write_line(f"file-shard targets not collected here: {names}")
 
     def pytest_report_header(self) -> str:
         if self.balanced is not None:

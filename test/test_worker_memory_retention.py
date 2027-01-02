@@ -13,6 +13,7 @@ import array
 import gc
 import linecache
 import pathlib
+import sys
 import types
 import warnings
 import weakref
@@ -115,7 +116,7 @@ class TestTheCollectedItemTreeIsFrozen:
     over 3,798 executions full passes went 1 -> 3, reclaimed 61,604 -> 423,380.
     """
 
-    def test_collection_froze_the_static_object_population(self, root_conftest) -> None:
+    def test_collection_froze_the_static_object_population(self, root_conftest, request) -> None:
         """Asserted on the DELTA the hook recorded, not on ``gc.get_freeze_count()``.
 
         The interpreter arrives with a few hundred objects already frozen (375 measured
@@ -126,9 +127,11 @@ class TestTheCollectedItemTreeIsFrozen:
         frozen = root_conftest._FROZEN_AT_COLLECTION
 
         assert frozen is not None, "pytest_collection_finish did not run"
-        assert frozen > 1000, (
-            f"only {frozen} objects were frozen; the collected item tree should be "
-            "far larger, and without it every gen-2 pass rescans a static population"
+        # Each item is an object. A process of `scripts/ci_fork_runner.py` has those of one file.
+        items = len(request.session.items)
+        assert frozen > items, (
+            f"only {frozen} objects were frozen for {items} collected items; without the "
+            "item tree among them every gen-2 pass rescans a static population"
         )
 
     def test_a_cycle_a_test_allocates_is_still_collected(self) -> None:
@@ -376,9 +379,14 @@ class TestCollectionCostPerItem:
     makes every item heavier does. Measured on the full Linux suite (283,605 items) at
     ~11 KiB per item once fixture bookkeeping is shared, and ~19 KiB before. The fixed
     part covers importing ``kiro_crew`` and the conftests, which a file shard pays too.
+
+    It is read where xdist runs the suite: the Windows shards of every full run and the
+    Linux shards of a release. In the other Linux shards a process collects one file
+    (``scripts/ci_fork_runner.py``). Windows shards of 57,095 and 63,138 items took ~11 KiB
+    per item and 380 MiB, here with what the process held before it collected.
     """
 
-    FIXED_MIB = 600
+    FIXED_MIB = 600 if sys.platform == "linux" else 450
     PER_ITEM_KIB = 16
     MIN_ITEMS = 5_000
 
@@ -386,12 +394,12 @@ class TestCollectionCostPerItem:
         start = root_conftest._RSS_AT_CONFIGURE_KIB
         peak = root_conftest._HWM_AT_COLLECTION_KIB
         items = root_conftest._ITEMS_AT_COLLECTION
-        if start is None or peak is None:
-            pytest.skip("needs /proc/self/status")
+        if peak is None:
+            pytest.skip("no memory reading on this system")
         if items < self.MIN_ITEMS:
             pytest.skip(f"only {items} items collected; the budget is about large runs")
 
-        spent_kib = peak - start
+        spent_kib = peak - (start or 0)
         budget_kib = self.FIXED_MIB * 1024 + self.PER_ITEM_KIB * items
         assert spent_kib <= budget_kib, (
             f"collecting {items} items took {spent_kib / 1024:.0f} MiB, over the "
@@ -418,13 +426,18 @@ class TestCollectionCostPerItem:
         assert root_conftest._ITEMS_AT_COLLECTION == 3
 
     def test_the_hooks_recorded_what_the_budget_reads(self, root_conftest, request) -> None:
-        if root_conftest._RSS_AT_CONFIGURE_KIB is None:
-            pytest.skip("needs /proc/self/status")
-        assert root_conftest._HWM_AT_COLLECTION_KIB >= root_conftest._RSS_AT_CONFIGURE_KIB
+        if root_conftest._peak_rss_kib() is None:
+            pytest.skip("no memory reading on this system")
+        # Without this reading the budget above skips, so its loss would go unseen.
+        peak = root_conftest._HWM_AT_COLLECTION_KIB
+        assert peak is not None, "pytest_collection_finish recorded no peak"
+        assert peak >= (root_conftest._RSS_AT_CONFIGURE_KIB or 1)
         # Counted before ``-k``/``-m`` deselection: every collected item is either still
         # selected or was deselected. A count overwritten from ``session.items`` after
-        # deselection fails here under any ``-k``.
-        selected = len(request.session.items)
+        # deselection fails here under any ``-k``. A forked child that runs a slice of its
+        # file holds the slice alone, and is told how many tests the file has.
+        worker = getattr(request.config, "workerinput", {})
+        selected = worker.get("tests_in_file", len(request.session.items))
         assert selected > 0
         assert root_conftest._ITEMS_AT_COLLECTION == (
             selected + root_conftest._DESELECTED_AT_COLLECTION

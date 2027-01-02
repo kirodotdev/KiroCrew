@@ -30,9 +30,8 @@ from __future__ import annotations
 
 import ast
 import unittest
-from pathlib import Path
 
-import kiro_crew
+import source_corpus
 
 #: Directories under ``src/kiro_crew`` that hold tests or test helpers, not
 #: production slot creators.
@@ -200,14 +199,11 @@ class _CreatorVisitor(ast.NodeVisitor):
 
 def _slot_creators() -> dict[tuple[str, str], list[dict[str, str]]]:
     """(module, innermost function) -> the keyword source text of each creator call."""
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.repo_root() / "src" / "kiro_crew"
     found: dict[tuple[str, str], list[dict[str, str]]] = {}
-    for path in sorted(root.rglob("*.py")):
+    for path, text in source_corpus.texts_with(sorted(_CREATORS)):
         rel = path.relative_to(root)
-        if _SKIP_DIRS.intersection(rel.parts[:-1]):
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "get_or_create_slot" in text or "_ChatSlot" in text:
+        if not _SKIP_DIRS.intersection(rel.parts[:-1]):
             _CreatorVisitor(rel.as_posix(), found).visit(ast.parse(text))
     return found
 

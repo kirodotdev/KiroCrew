@@ -25,9 +25,12 @@ from pathlib import Path
 from unittest import mock
 
 import pytest
+import source_corpus
+from facade_mirror_scan import MOCK_PATCH, words_naming, words_reaching
 from stale_package_attribute import package_attribute_replaced
 
 from kiro_crew.pod import runtime as rt
+from scripts.ci_test_deps_words import question
 
 _FACADE = rt.__name__
 _DYNAMIC = "<dynamic>"
@@ -87,10 +90,7 @@ def _facade_paths() -> frozenset[str]:
     binds it at module level -- another spelling of the same object."""
     paths = {_FACADE}
     package, _, leaf = _FACADE.rpartition(".")
-    for path in sorted(_SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if package not in text:
-            continue
+    for path, text in source_corpus.texts_with(*words_naming(_FACADE)):
         module = _module_name(path)
         for node in _module_level(ast.parse(text).body):
             if isinstance(node, ast.Import):
@@ -344,22 +344,19 @@ def _create_patches(tree: ast.Module) -> list[tuple[int, str, str]]:
     return found
 
 
-def _package_leaves() -> frozenset[str]:
-    """The last segment of each package that holds a binding of the runtime: a file
-    that reaches the runtime by any importable spelling names one of them."""
-    leaves = {_FACADE.rpartition(".")[0].rpartition(".")[2]}
-    for path in _FACADE_PATHS - {_FACADE}:
-        binding_module = path.rpartition(".")[0]
-        leaves.add(binding_module.rpartition(".")[0].rpartition(".")[2])
-    return frozenset(leaves)
-
-
-_LEAVES = _package_leaves()
+#: Each package that holds the runtime or a binding of it: a file that reaches the
+#: runtime by any importable spelling names one of them.
+_PACKAGES = {
+    _FACADE.rpartition(".")[0],
+    *(path.rsplit(".", 2)[0] for path in _FACADE_PATHS - {_FACADE}),
+}
+#: What a test file that could hold a patch of the runtime names.
+_WORDS = (*words_reaching(*_PACKAGES), [MOCK_PATCH])
 
 
 def _worth_parsing(text: str) -> bool:
-    """Whether a test file could hold a patch of the runtime at all."""
-    return "patch" in text and any(leaf in text for leaf in _LEAVES)
+    """Whether the scan reads a test file."""
+    return question(source_corpus.TEST_TREES, [".py"], _WORDS).holds(text)
 
 
 _IMPORT_RT = "from kiro_crew.pod import runtime as rt\n"
@@ -601,26 +598,16 @@ def test_every_must_flag_case_passes_the_prefilter() -> None:
     also survive the prefilter; and a file that names no such package is skipped."""
     flagged = [source for source, expected in _CASES if expected]
     assert flagged and [source for source in flagged if not _worth_parsing(source)] == []
-    assert _LEAVES == {"pod"}
+    assert _PACKAGES == {"kiro_crew.pod"}
     assert not _worth_parsing("from unittest import mock\nmock.patch.object(json, 'x')\n")
     assert not _worth_parsing("from kiro_crew.pod import runtime as rt\n")
 
 
 def test_no_test_patches_a_forwarded_name_that_it_may_create() -> None:
-    roots = [_REPO / "test", *sorted(_SRC.rglob("tests"))]
-    scanned = parsed = 0
     hits: dict[tuple[str, str], list[str]] = {}
-    for root in roots:
-        for path in sorted(root.rglob("*.py")):
-            text = path.read_text(encoding="utf-8")
-            scanned += 1
-            if not _worth_parsing(text):
-                continue
-            parsed += 1
-            relative = path.relative_to(_REPO).as_posix()
-            for line, function, name in _create_patches(ast.parse(text)):
-                hits.setdefault((relative, function), []).append(f"line {line}: {name}")
-    assert scanned > 100, f"the scan read only {scanned} test files, so it measured nothing"
-    assert parsed > 50, f"the scan parsed only {parsed} files, so its prefilter is too tight"
+    for path, text in source_corpus.texts_with(*_WORDS, under=source_corpus.TEST_TREES):
+        relative = path.relative_to(_REPO).as_posix()
+        for line, function, name in _create_patches(ast.parse(text)):
+            hits.setdefault((relative, function), []).append(f"line {line}: {name}")
     assert set(hits) == _ALLOWED, hits
     assert [len(hits[key]) for key in sorted(_ALLOWED)] == [1] * len(_ALLOWED), hits

@@ -8,8 +8,8 @@ Pinned:
   process, temporary path, environment or platform in its own body.
 * MARK -- the collection hook marks every parameter of a listed test, with or without an
   xdist group tag, and nothing else; the mark is registered.
-* WINDOWS -- only the Windows full-suite shard run deselects the mark; the reduced and
-  leaf runs keep it, and no other job names it.
+* WINDOWS -- only the Windows shards' full and selected runs deselect the mark; the
+  reduced and leaf runs keep it, and no other job names it.
 """
 
 from __future__ import annotations
@@ -246,20 +246,22 @@ def _job(text: str, name: str) -> str:
     return text[start.start() : start.end() + (end.start() if end else len(text))]
 
 
-def test_only_the_windows_full_suite_run_deselects_the_mark() -> None:
+def test_only_the_windows_full_and_selected_runs_deselect_the_mark() -> None:
     text = CI.read_text(encoding="utf-8")
     windows = _job(text, "backend-test-windows")
     expressions = re.findall(r'-m "([^"]*)"', windows)
-    full = [e for e in expressions if "static_scan" in e]
-    assert full == ["not real_venv and not static_scan"], expressions
-    # The full-suite run is the one with pins: the reduced and leaf runs name targets.
-    line = next(
-        m
+    deselecting = [e for e in expressions if "static_scan" in e]
+    assert deselecting == ["not real_venv and not static_scan"] * 2, expressions
+    # A selected run takes the tests the full run would, and the same commit's Linux
+    # shards run the marked ones. The reduced and leaf runs name whole files.
+    selected, full = (
+        m.group()
         for m in re.finditer(r"python -m pytest(?:[^\n]*\\\n)*[^\n]*", windows)
         if "static_scan" in m.group()
     )
-    assert "--file-shard-pins scripts/ci_file_shard_pins_windows.txt" in line.group()
-    assert "--file-shard-targets" not in line.group()
+    assert "--file-shard-pins scripts/ci_file_shard_pins_windows.txt" in full
+    assert "--file-shard-targets" not in full
+    assert '--file-shard-targets-sha256="$SELECTED_SHA256"' in selected
     assert text.count("static_scan") == windows.count(
         "static_scan"
     ), "only the Windows job names the mark"

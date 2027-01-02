@@ -13,11 +13,13 @@ from __future__ import annotations
 import asyncio
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import threading
 
 import pytest
+import source_corpus
 
 from kiro_crew.loop_lock import LoopBoundLock
 
@@ -286,19 +288,39 @@ def test_guard_self_test_passes(tmp_path) -> None:
     assert proc.returncode == 0, proc.stdout + proc.stderr
 
 
-def test_guard_tree_is_clean(tmp_path) -> None:
-    """The real run over src/kiro_crew finds nothing — the declaration-form
-    conversion is total."""
-    proc = subprocess.run(
-        [sys.executable, GUARD],
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        timeout=120,
-        cwd=str(tmp_path),
+def test_guard_tree_is_clean() -> None:
+    """The guard finds nothing in src/kiro_crew: the declaration-form conversion is total."""
+    guard = _load_guard()
+    primitive = source_corpus.attribute(*guard.PRIMITIVES)
+    gap = source_corpus.TOKEN_GAP
+    # By the full name. A line that begins with ``self.`` runs in a method.
+    in_full = re.compile(
+        rf"^(?![ \t]*self\.).*asyncio{gap}(?:\.{gap}\w+{gap})?{primitive.pattern}", re.M
     )
-    assert proc.returncode == 0, proc.stdout + proc.stderr
+    # Through an alias of the module or of a submodule.
+    alias = re.compile(r"(?<![\w.])asyncio(?:[\s\\.]+\w+)*?[\s\\]+as\b")
+    # By the name alone.
+    imported = re.compile(r"from[\s\\]+asyncio\b[\w\s\\.]*?\bimport\b")
+    words = ("asyncio", [in_full, alias, imported], [primitive, imported])
+    found = [
+        f"{os.path.relpath(path, REPO_ROOT)}:{line}: {message}"
+        for path, _text in source_corpus.texts_with(*words)
+        for line, message in guard.scan_file(str(path))
+    ]
+    assert found == [], guard.REMEDY
+
+
+def test_guard_run_names_an_offender_below_the_package(tmp_path, monkeypatch, capsys) -> None:
+    """The run CI makes: every file below ``src/kiro_crew``, and exit status 1 for one."""
+    guard = _load_guard()
+    monkeypatch.setattr(guard, "REPO_ROOT", str(tmp_path))
+    package = tmp_path / "src" / "kiro_crew" / "deep"
+    package.mkdir(parents=True)
+    (package / "fine.py").write_text("import asyncio\n", encoding="utf-8")
+    assert guard.main([]) == 0
+    (package / "planted.py").write_text("import asyncio\n_L = asyncio.Lock()\n", encoding="utf-8")
+    assert guard.main([]) == 1
+    assert "planted.py:2: module-global asyncio.Lock()" in capsys.readouterr().err
 
 
 def test_guard_reddens_on_a_planted_bare_declaration(tmp_path) -> None:

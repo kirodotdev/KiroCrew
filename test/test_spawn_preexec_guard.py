@@ -30,9 +30,10 @@ from __future__ import annotations
 import ast
 import functools
 from collections import Counter
-from pathlib import Path
 
-_SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
+import source_corpus
+
+_SRC_ROOT = source_corpus.repo_root() / "src" / "kiro_crew"
 
 # The one legitimate ``preexec_fn`` on an async spawn: the wrapper's own fallback
 # for a host with no usable shim (non-POSIX, or a truncated install), where
@@ -51,18 +52,11 @@ _ALLOWED = frozenset(
 def _async_spawns_with_preexec() -> dict[str, int]:
     """Map ``<relpath>::<func>`` -> line for async spawns passing ``preexec_fn``.
 
-    Cached: this AST-parses all ~630 files under ``src/kiro_crew`` and both tests in
-    this file call it, so an unmemoized second pass re-parsed the whole tree for the
-    same answer. The source tree cannot change mid-run. Callers must not mutate the
-    returned dict -- both only read it.
+    Cached: two tests in this file call it, and the source tree cannot change mid-run.
+    Callers must not mutate the returned dict -- both only read it.
     """
     found: dict[str, int] = {}
-    for path in sorted(_SRC_ROOT.rglob("*.py")):
-        # Cheap substring pre-filter: parsing is the expensive step, and a file with
-        # no `preexec_fn` text cannot contain a match.
-        source = path.read_text(encoding="utf-8")
-        if "preexec_fn" not in source:
-            continue
+    for path, source in source_corpus.texts_with("preexec_fn"):
         tree = ast.parse(source, str(path))
         funcs = [
             n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
@@ -164,10 +158,7 @@ def _sync_spawns_with_preexec() -> dict[str, tuple[tuple[int, str], ...]]:
     the source tree cannot change mid-run. Callers must not mutate the result.
     """
     found: dict[str, list[tuple[int, str]]] = {}
-    for path in sorted(_SRC_ROOT.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if "preexec_fn" not in source:
-            continue
+    for path, source in source_corpus.texts_with("preexec_fn"):
         tree = ast.parse(source, str(path))
         mods, direct = _subprocess_names(tree)
         funcs = [

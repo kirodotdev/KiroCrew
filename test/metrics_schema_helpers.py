@@ -44,6 +44,8 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any, Dict, FrozenSet, Iterable, List, Optional, Tuple
 
+from source_corpus import texts_with
+
 # is_additive is re-exported: the tests call schema.is_additive.
 from kiro_crew.metrics.schema_manifest import (  # noqa: F401
     FIXED_FIELDS,
@@ -643,29 +645,33 @@ def _scan_emit_sites(names: Iterable[str]) -> Dict[str, List[EmitSite]]:
         (module, const): name for name, (module, const) in declared.items() if name in wanted
     }
     sites: Dict[str, List[EmitSite]] = {name: [] for name in wanted}
-    files: List[Tuple[Path, str, Dict[str, str]]] = []
+    files: Dict[Path, Dict[str, str]] = {}
     getters: Dict[str, str] = {}
-    texts = {path: path.read_text(encoding="utf-8") for path in sorted(PACKAGE.rglob("*.py"))}
-    for path, text in texts.items():
-        module_name = _module_name(path)
+    # A file knows a constant because it declares it or because it imports it.
+    modules = sorted({module for module, _ in by_constant})
+    leaves = sorted({module.rpartition(".")[2] for module in modules})
+    importers = texts_with(leaves, sorted({const for _, const in by_constant}))
+    declaring = [SRC / (module.replace(".", "/") + ".py") for module in modules]
+    for path in sorted({*declaring, *(path for path, _ in importers)}):
         constants: Dict[str, str] = {}
-        if any(const in text for (_, const) in by_constant):
-            tree = _parse(str(path))[1]
-            imported = _imported_names(tree)
-            for (decl_module, const), name in by_constant.items():
-                if decl_module == module_name:
-                    constants[const] = name
-                for local, origin in imported.items():
-                    if origin == (decl_module, const):
-                        constants[local] = name
-            # ``getter=lambda: CONSTANT`` hands the name to a module that never
-            # imports it (``session_cleanup`` reads its idle-expiry metric name
-            # through a dependency bundle); the call site is matched by getter.
-            getters.update(_indirect_getters(tree, constants))
-        files.append((path, module_name, constants))
-    for path, module_name, constants in files:
-        if not constants and not any(g in texts[path] for g in getters):
-            continue
+        tree = _parse(str(path))[1]
+        imported = _imported_names(tree)
+        for (decl_module, const), name in by_constant.items():
+            if decl_module == _module_name(path):
+                constants[const] = name
+            for local, origin in imported.items():
+                if origin == (decl_module, const):
+                    constants[local] = name
+        files[path] = constants
+        # ``getter=lambda: CONSTANT`` hands the name to a module that never
+        # imports it (``session_cleanup`` reads its idle-expiry metric name
+        # through a dependency bundle); the call site is matched by getter.
+        getters.update(_indirect_getters(tree, constants))
+    if getters:
+        for path, _ in texts_with(sorted(getters)):
+            files.setdefault(path, {})
+    for path, constants in sorted(files.items()):
+        module_name = _module_name(path)
         tree = _parse(str(path))[1]
         owners = _enclosing_functions(tree)
         namespace: Optional[Dict[str, Any]] = None

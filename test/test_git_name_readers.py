@@ -314,32 +314,23 @@ def test_take_away_check_prints_a_name_on_one_line(
 
 
 def test_ci_reasons_and_reports_print_a_name_on_one_line() -> None:
-    from scripts import ci_test_map as ctm
-
     docs_only = _load(".github/scripts/docs_only.py", "docs_only_forged")
     brand = _load("scripts/check_brand_name.py", "check_brand_name_forged")
     _docs, why = docs_only.classify([FORGED])
-    selection = ctm.select([("M", [FORGED])], {"tests": {}, "files": {}}, ["test/test_x.py"])
     violation = brand.Violation(path=FORGED, line_no=1, token="x", text="x")
-    for text in (why, *selection.reasons, violation.render()):
+    for text in (why, violation.render()):
         assert _command_lines(text) == [], text
 
 
-def test_patch_readers_keep_a_name_holding_a_unicode_line_separator(tmp_path: Path) -> None:
+def test_take_away_check_keeps_a_name_holding_a_unicode_line_separator(tmp_path: Path) -> None:
     """``str.splitlines`` also cuts at U+2028, which git prints raw under quotePath=false."""
-    from scripts import ci_test_map as ctm
-    from scripts import ci_test_selection as cts
-
     take_away = _load(".github/scripts/take_away_check.py", "take_away_check_u2028")
     name = "src/kiro_crew/line\u2028sep_migration.py"
     repo = _repo(tmp_path, {name: "x = 1\n"})
     _commit(repo, {name: "x = 2\n"}, "edit")
     diff = _git(repo, "-c", "core.quotePath=false", "diff", "HEAD~1", "HEAD")
-    listing = _git(repo, "-c", "core.quotePath=false", "diff", "--name-status", "HEAD~1", "HEAD")
 
     assert [fd.path for fd in take_away.parse_diff(diff)] == [name]
-    assert set(cts.windows.added_lines(diff)) == {name}
-    assert ctm.parse_name_status(listing) == [("M", [name])]
 
 
 def test_take_away_check_names_a_deleted_file_by_its_old_path(tmp_path: Path) -> None:
@@ -367,49 +358,6 @@ _OUTPUT_CONFIG = [
 ]
 
 
-@pytest.mark.parametrize("config", _OUTPUT_CONFIG)
-@pytest.mark.parametrize("mode", [None, "GIT_LITERAL_PATHSPECS", "GIT_NOGLOB_PATHSPECS"])
-def test_windows_selection_reads_every_added_name(
-    odd_repo: tuple[Path, str, str],
-    monkeypatch: pytest.MonkeyPatch,
-    mode: str | None,
-    config: tuple[str, str] | None,
-) -> None:
-    from scripts import ci_test_selection as cts
-
-    repo, base, head = odd_repo
-    if config:
-        (repo / ".gitattributes").write_text("*.py diff=tc\n", encoding="utf-8")
-        _git(repo, "config", *config)
-    if mode:
-        monkeypatch.setenv(mode, "1")
-    assert set(cts.windows.git_added_lines(base, head, repo)) == {*ODD, GLOB}
-
-
-def test_windows_selection_keeps_a_cr_inside_an_added_line(tmp_path: Path) -> None:
-    from scripts import ci_test_selection as cts
-
-    repo = _repo(tmp_path, {"a.py": "a = 0\n"})
-    head = _commit(repo, {"a.py": CR_FORGED + "\nimport later\n"}, "edit")
-    added = cts.windows.git_added_lines("HEAD~1", head, repo)
-    assert added == {"a.py": CR_FORGED + "\nimport later\n"}
-
-
-def test_windows_selection_never_reads_a_hunk_line_as_a_file_header() -> None:
-    from scripts import ci_test_selection as cts
-
-    diff = "diff --git a/a.py b/a.py\n--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,2 @@\n+++ b/b.py\n+after\n"
-    assert cts.windows.added_lines(diff) == {"a.py": "++ b/b.py\nafter\n"}
-
-
-def test_test_map_name_status_reads_every_name(odd_repo: tuple[Path, str, str]) -> None:
-    from scripts import ci_test_map as ctm
-
-    repo, base, head = odd_repo
-    rows = ctm.parse_name_status(ctm.git_name_status(base, head, repo))
-    assert {paths[-1] for _status, paths in rows} == {*ODD, GLOB}
-
-
 #: A caller's export of one of these, which git refuses beside ``--literal-pathspecs``.
 _PATHSPEC_MODES = [
     None,
@@ -420,55 +368,24 @@ _PATHSPEC_MODES = [
 ]
 
 
-@pytest.mark.parametrize("config", _OUTPUT_CONFIG)
 @pytest.mark.parametrize("mode", _PATHSPEC_MODES)
-def test_test_map_reads_the_hunks_of_one_file_only(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    mode: str | None,
-    config: tuple[str, str] | None,
+def test_test_selection_reads_every_name(
+    odd_repo: tuple[Path, str, str], monkeypatch: pytest.MonkeyPatch, mode: str | None
 ) -> None:
-    from scripts import ci_test_map as ctm
+    from scripts import ci_test_deps_select as engine
 
-    two = "def kept():\n    return 1\n\n\ndef other():\n    return 2\n"
-    repo = _repo(tmp_path, {GLOB: two, DECOY: "x = 1\n"})
-    base = _git(repo, "rev-parse", "HEAD").strip()
-    # DECOY's hunk adds its lines 2 and 3; read as GLOB's, they would land in `kept`
-    # and on the blank line after it.
-    _commit(
-        repo, {GLOB: two.replace("return 2", "return 3"), DECOY: "x = 1\ny = 2\nz = 3\n"}, "edit"
-    )
-
-    if config:
-        (repo / ".gitattributes").write_text("*.py diff=tc\n", encoding="utf-8")
-        _git(repo, "config", *config)
+    repo, base, head = odd_repo
     if mode:
         monkeypatch.setenv(mode, "1")
-    touched = ctm.changed_functions(base, "HEAD", [("M", [GLOB])], {"functions": {GLOB: {}}}, repo)
-    assert touched == {GLOB: {"other"}}
-
-
-def test_test_map_keeps_hunks_apart_under_inter_hunk_context(tmp_path: Path) -> None:
-    """``diff.interHunkContext`` fuses nearby ``-U0`` hunks, so the lines between two
-    edits would read as changed and the fused range would cross both functions."""
-    from scripts import ci_test_map as ctm
-
-    two = "def kept():\n    return 1\n\n\ndef other():\n    return 2\n"
-    repo = _repo(tmp_path, {GLOB: two})
-    base = _git(repo, "rev-parse", "HEAD").strip()
-    _commit(repo, {GLOB: two.replace("return 1", "return 3").replace("return 2", "return 4")}, "e")
-    _git(repo, "config", "diff.interHunkContext", "5")
-    touched = ctm.changed_functions(base, "HEAD", [("M", [GLOB])], {"functions": {GLOB: {}}}, repo)
-    assert touched == {GLOB: {"kept", "other"}}
-
-
-def test_test_selection_lists_every_test_file(tmp_path: Path) -> None:
-    from scripts import ci_test_selection as cts
-
-    stems = ("plain", "sp ace", 'say"hi"', "caf\u00e9", "carriage\rreturn")
-    tests = [f"test/test_{stem}.py" for stem in stems]
-    repo = _repo(tmp_path, {name: "x = 1\n" for name in tests})
-    assert sorted(cts.git_test_files(repo)) == sorted(tests)
+    clone = engine.Repository(repo)
+    assert {(c.old, c.new) for c in clone.changes(base, head)} == {(n, n) for n in (*ODD, GLOB)}
+    # git reads one name a line here, so a name holding a newline cannot be asked for, and a
+    # diff with one runs everything.
+    asked = [name for name in (*ODD, GLOB) if "\n" not in name]
+    assert clone.texts(head, [*asked, "none.py"]) == dict.fromkeys(asked, "x = 2\n")
+    with pytest.raises(engine.Everything, match="line break"):
+        clone.texts(head, ODD)
+    assert set(clone.naming(head, ["x"], ":(glob)**/*.py")) == {*ODD, GLOB, DECOY}
 
 
 def test_main_red_skip_reads_every_changed_name(

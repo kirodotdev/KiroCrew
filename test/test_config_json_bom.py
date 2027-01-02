@@ -18,6 +18,7 @@ import json
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 from kiro_crew.config import loader
 from kiro_crew.config.loader import (
@@ -223,18 +224,13 @@ def _config_reads_outside_the_helper(src: Path) -> tuple[list[str], int]:
 
     offenders: list[str] = []
     helper_calls = 0
-    for path in sorted(src.rglob("*.py")):
+    helper = "config_text"
+    config = ["config_path", "config_local_path", "config.json", "config.local.json", helper]
+    read = ["read_text", "read_bytes", source_corpus.called("open"), helper]
+    for path, text in source_corpus.texts_with(config, read, under=src):
         rel = path.relative_to(src).as_posix()
         # App packages own their own data-dir config.json, not the crew one.
         if rel.startswith("apps/builtins/"):
-            continue
-        text = path.read_text(encoding="utf-8")
-        # Only a module that names a config source can read one; parsing the
-        # rest is what made this scan slow. The helper calls are the count.
-        if not any(
-            needle in text
-            for needle in ("config_path", "config_local_path", "config.json", "config_text")
-        ):
             continue
         tree = ast.parse(text)
         # An aliased import (``from kiro_crew.config import config_path as

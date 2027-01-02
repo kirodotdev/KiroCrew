@@ -97,19 +97,15 @@ def test_an_owner_imports_no_project_module_at_run_time_and_never_the_facade() -
 def test_no_source_module_outside_the_family_imports_an_owner() -> None:
     """Callers keep ``kiro_crew.platform.interfaces``: an owner is an implementation detail
     of where the stubs are written down, never a second import path."""
-    root = source_corpus.repo_root()
-    family = {Path(interfaces.__file__).resolve(), *(_owner_path(o) for o in OWNERS)}
-    offenders = []
-    scanned = 0
-    for path in source_corpus.repo_files_named(".py"):
-        if path.resolve() in family or not path.relative_to(root).as_posix().startswith("src/"):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        scanned += "kiro_crew.platform.interfaces" in text
-        if any(leaf in text for leaf in _OWNER_LEAVES) and _imports_an_owner(text):
-            offenders.append(path.relative_to(root).as_posix())
-    assert scanned, "no file names the facade -- the scan went blind"
-    assert offenders == [], offenders
+    facade = Path(interfaces.__file__).resolve()
+    importers = {
+        path
+        for path, text in source_corpus.texts_with(sorted(_OWNER_LEAVES), under="src")
+        if _imports_an_owner(text)
+    }
+    assert facade in importers, "the facade imports its owners -- the scan went blind"
+    offenders = importers - {facade, *(_owner_path(owner) for owner in OWNERS)}
+    assert not offenders, sorted(map(str, offenders))
 
 
 #: The owners' leaf names, for the ``from kiro_crew.platform import <owner>`` spelling.

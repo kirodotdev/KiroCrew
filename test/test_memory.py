@@ -10,6 +10,7 @@ from collections.abc import Iterable, Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
+import file_facts
 import pytest
 import source_corpus
 from source_corpus import iter_source_texts
@@ -893,10 +894,13 @@ class TestUnreadableActivityTolerance:
 #: The boundary every history decay description opens with. A copy is found where it
 #: stands once whitespace runs fold to one space, so a copy's value holds each word whole.
 _DECAY_OPENING = "14 full days"
+_DECAY_WORDS = _DECAY_OPENING.split()
 
 
 def _decay_copies(text: str, length: int) -> list[str]:
     """The *length* characters from each decay opening in *text*, whitespace runs folded."""
+    if not all(word in text for word in _DECAY_WORDS):
+        return []  # folding moves no word, so each one would stand in *text*
     normalized = re.sub(r"\s+", " ", text)
     copies = []
     start = 0
@@ -906,20 +910,28 @@ def _decay_copies(text: str, length: int) -> list[str]:
     return copies
 
 
+@file_facts.per_text
+def _decay_copies_in_constants(source: str, length: int) -> list[str]:
+    return [
+        copy
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.Constant) and isinstance(node.value, str)
+        for copy in _decay_copies(node.value, length)
+    ]
+
+
 def _source_decay_copies(
     sources: Iterable[tuple[Path, str]], length: int
 ) -> Iterator[tuple[Path, str]]:
     """``(path, copy)`` for each decay copy in a ``str`` constant of the *sources* modules.
 
-    *sources* are ``(path, text)`` pairs, and every module is parsed. A copy is a ``str``
+    *sources* are ``(path, text)`` pairs, and every module is asked. A copy is a ``str``
     value, which an escape, a backslash-newline or adjacent literals can spell without
     the module's text holding its words, so no text filter can narrow this scan.
     """
     for path, text in sources:
-        for node in ast.walk(ast.parse(text, filename=str(path))):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                for copy in _decay_copies(node.value, length):
-                    yield path, copy
+        for copy in _decay_copies_in_constants(text, length):
+            yield path, copy
 
 
 class TestHistoryDecayWording:
@@ -927,9 +939,9 @@ class TestHistoryDecayWording:
     #: A drifted copy, planted below as adjacent literals and as escaped digits.
     DRIFTED = "14 full days, then summaries to day 90"
 
-    # No text can narrow a scan of ``str`` values (see ``_source_decay_copies``), so this
-    # parses every module: 15 s of CPU on a fast host. Its tree_scan group gives it 300 s
-    # (test/conftest.py).
+    # No text can narrow a scan of ``str`` values (see ``_source_decay_copies``), so without
+    # kept answers (test/file_facts.py) this parses every module: 15 s of CPU on a fast
+    # host. Its tree_scan group gives it 300 s (test/conftest.py).
     @pytest.mark.xdist_group(name="tree_scan_test_memory")
     def test_every_history_decay_description_matches_the_tiers(self):
         """Every source and documentation copy states the exact decay boundary."""

@@ -47,7 +47,8 @@ def _findings():
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import test_error_code_contract as gate
 
-    return [f for f in gate.scan() if f.path == _TARGET]
+    text = Path(chat_fork.__file__).read_text(encoding="utf-8")
+    return [gate._Finding(_TARGET, *row) for row in gate._findings_in(text)]
 
 
 # ── the per-file ratchet ──

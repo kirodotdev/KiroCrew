@@ -18,6 +18,7 @@ from __future__ import annotations
 import ast
 import builtins
 import dis
+import functools
 import hashlib
 import importlib
 import importlib.util
@@ -32,8 +33,10 @@ import types
 from pathlib import Path
 from types import SimpleNamespace
 
+import file_facts
 import pytest
-from source_corpus import repo_root
+from facade_mirror_scan import from_import, words_naming, words_reaching
+from source_corpus import TEST_TREES, repo_root, texts_with
 
 from kiro_crew._facade_compose import compose as facade_compose
 from kiro_crew.slack import handler, handler_runtime
@@ -449,11 +452,8 @@ def test_the_shared_trackers_are_still_the_shared_objects() -> None:
 def _facade_importers() -> dict[str, set[str]]:
     """``{module path: names}`` every source file imports from the facade by name."""
     found: dict[str, set[str]] = {}
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        if path.resolve() == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if _FACADE not in text:
+    for path, text in texts_with(from_import(_FACADE), under=_SRC / "kiro_crew"):
+        if path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.ImportFrom) and node.module == _FACADE:
@@ -756,10 +756,11 @@ def test_an_owner_imports_project_modules_only_for_type_checking() -> None:
     assert offenders == {}
     for source in _owner_sources().values():
         tree = ast.parse(source)
+        type_checking = _type_checking_nodes(tree)
         guarded = [
             node
             for node in ast.walk(tree)
-            if id(node) in _type_checking_nodes(tree) and isinstance(node, ast.ImportFrom)
+            if id(node) in type_checking and isinstance(node, ast.ImportFrom)
         ]
         assert {node.module for node in guarded} <= {_FACADE}
 
@@ -767,12 +768,8 @@ def test_an_owner_imports_project_modules_only_for_type_checking() -> None:
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface."""
     importers = []
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "handler_runtime" not in text:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         for node in ast.walk(ast.parse(text)):
             module = ""
@@ -846,6 +843,7 @@ def _dotted_target(expr: ast.AST) -> str | None:
     return rest.split(".", 1)[0] or None
 
 
+@file_facts.per_text
 def _facade_writes(source: str) -> set[str]:
     """Every facade attribute *source* patches, rebinds, deletes or asserts identity on:
     ``monkeypatch.setattr``/``delattr``/``setitem`` in the object and dotted-string
@@ -926,20 +924,11 @@ def test_the_patch_target_reader_sees_every_spelling(source: str, expected: set[
     assert _facade_writes(source) == expected
 
 
-def _test_sources() -> list[tuple[str, str]]:
-    paths = sorted((_ROOT / "test").rglob("*.py"))
-    out = []
-    for path in paths:
-        if path.resolve() == Path(__file__).resolve():
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if _FACADE in text or "kiro_crew.slack import handler" in text:
-            out.append((path.relative_to(_ROOT).as_posix(), text))
-    return out
-
-
-def _patched_facade_names() -> set[str]:
-    return {name for _, text in _test_sources() for name in _facade_writes(text)}
+@functools.lru_cache(maxsize=1)
+def _patched_facade_names() -> frozenset[str]:
+    here = Path(__file__).resolve()
+    naming = texts_with(*words_naming(_FACADE), under=TEST_TREES)
+    return frozenset(name for path, text in naming if path != here for name in _facade_writes(text))
 
 
 def test_the_corpus_sweep_finds_the_seams_the_suite_is_known_to_patch() -> None:

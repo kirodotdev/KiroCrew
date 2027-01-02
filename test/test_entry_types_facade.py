@@ -432,25 +432,12 @@ def test_the_patch_scan_reads_the_facade_and_the_forwarding_package() -> None:
     }
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> tuple[frozenset[str], int]:
     """Every name the test trees patch through the facade, and how many files were read."""
     found: set[str] = set()
     read = 0
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "crew_log" not in text:
-            continue
+    for _, text in source_corpus.texts_with("crew_log", under=source_corpus.TEST_TREES):
         read += 1
         found |= _names_patched_through_the_facade(text)
     return frozenset(found), read

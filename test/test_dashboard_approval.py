@@ -83,7 +83,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     this_file = Path(__file__).resolve().relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 # ── Helpers ──

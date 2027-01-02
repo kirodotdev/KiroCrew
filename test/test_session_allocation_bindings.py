@@ -23,6 +23,7 @@ same class they always did. This file pins that contract:
 from __future__ import annotations
 
 import ast
+import dataclasses
 import hashlib
 import importlib
 import inspect
@@ -32,6 +33,9 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+from facade_mirror_helpers import patch_reach_failures, unreached_readers, unrouted_patches
+from facade_mirror_scan import names_bound_to, names_patched_in_tests
+from source_corpus import repo_root, texts_with
 
 from kiro_crew import session_allocation as facade
 from kiro_crew.session_allocation import SessionAllocationService
@@ -494,29 +498,27 @@ _KNOWN_PATCHES = {
 
 
 def _patched_through_the_facade() -> set[str]:
-    import test_facade_mirror_guards as guards
-
-    return guards.facade_patched_names(facade.__name__)
+    """Read with the facade's own name and every src module's binding of it."""
+    spellings = set()
+    for path, text in texts_with("session_allocation"):
+        module = ".".join(path.relative_to(repo_root() / "src").with_suffix("").parts)
+        for name in names_bound_to(text, facade.__name__):
+            spellings.add(f"{module.removesuffix('.__init__')}.{name}")
+    return names_patched_in_tests(facade.__name__, spellings)
 
 
 def test_every_name_patched_through_the_facade_reaches_every_owner_reading_it() -> None:
-    import test_facade_mirror_guards as guards
-
     patched = _patched_through_the_facade()
     # The patches the test trees make at the split, so the scan is seen to measure.
     for name, where in _KNOWN_PATCHES.items():
         assert name in (_TEST_TREE / where).read_text(encoding="utf-8"), (name, where)
     assert set(_KNOWN_PATCHES) <= patched
     index = facade._MIRROR
-    assert guards.unrouted_patches(index, patched) == []
-    assert guards.patch_reach_failures(facade, sorted(patched)) == []
+    assert unrouted_patches(index, patched) == []
+    assert patch_reach_failures(facade, sorted(patched)) == []
 
 
 def test_the_reach_check_can_fail() -> None:
-    import dataclasses
-
-    import test_facade_mirror_guards as guards
-
     index = facade._MIRROR
     owner = "kiro_crew.session_allocation_parts.get_or_create"
     holders = dict(index.holders)
@@ -529,5 +531,5 @@ def test_the_reach_check_can_fail() -> None:
         for name in (index.facade, *index.owners)
     }
     assert f"{owner} reads record_session_started without binding it" in (
-        guards.unreached_readers(blind, sources)
+        unreached_readers(blind, sources)
     )

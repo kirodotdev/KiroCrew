@@ -31,6 +31,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+import file_facts
 import pytest
 
 from kiro_crew.agent_sdk import backends
@@ -277,6 +278,7 @@ def _facade_aliases(tree: ast.Module) -> set[str]:
     return aliases
 
 
+@file_facts.per_text
 def _names_patched_on_the_facade(source: str) -> set[str]:
     """Attribute names a test module rebinds on the facade module object."""
     tree = ast.parse(source)
@@ -361,7 +363,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(ROOT / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     this = Path(__file__).resolve().relative_to(ROOT).as_posix()
-    assert this in leaf_test_scope.corpus_gates(ROOT)
+    assert leaf_test_scope.is_corpus_gate(this, ROOT)
 
 
 # ── 5. enum and record classes keep the facade as their module ─────────────

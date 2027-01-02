@@ -18,8 +18,9 @@ import threading
 from pathlib import Path
 from typing import Any
 
+import file_facts
 import pytest
-from source_corpus import untraced
+from source_corpus import texts_with, untraced
 from test_crew_api_chat_list_events import _UNLISTED, OWNER_ID, SECRET, _chat, _State, _World
 from test_crew_api_chats import _row
 from test_crew_api_responses import AS_OWNER, CALLERS
@@ -878,23 +879,29 @@ def test_a_stored_line_that_names_a_conversation_is_not_believed(log) -> None:
 # -- every way in, from the code ---------------------------------------------------
 
 
+@file_facts.per_text
+def _callers_in(source: str, name: str) -> set[str]:
+    """Every function of *source* with a call of *name* in it."""
+    found: set[str] = set()
+    for outer in ast.walk(ast.parse(source)):
+        if not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            continue
+        for node in ast.walk(outer):
+            if isinstance(node, ast.Call):
+                func = node.func
+                called = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                if called == name:
+                    found.add(outer.name)
+    return found
+
+
 def _calls(name: str) -> set[tuple[str, str]]:
     """(file, enclosing function) of every call of *name* under ``dashboard/``."""
-    found: set[tuple[str, str]] = set()
-    for path in sorted((SRC / "dashboard").rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
-        for outer in ast.walk(tree):
-            if not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for node in ast.walk(outer):
-                if isinstance(node, ast.Call):
-                    func = node.func
-                    called = (
-                        func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                    )
-                    if called == name:
-                        found.add((path.relative_to(SRC).as_posix(), outer.name))
-    return found
+    return {
+        (path.relative_to(SRC).as_posix(), caller)
+        for path, text in texts_with(name, under="src/kiro_crew/dashboard")
+        for caller in _callers_in(text, name)
+    }
 
 
 #: Every function that starts a turn with ``_run_chat``, and what the chat's stream
@@ -963,38 +970,46 @@ NOT_COVERED: dict[tuple[str, str], str] = {
 }
 
 
+@file_facts.per_text
+def _frames_in(source: str, frames: frozenset[str]) -> tuple[set[tuple[str, str]], bool]:
+    """``(frame, how)`` of each call that sends one of *frames*, and whether *source* builds
+    a message dict of one."""
+    sent: set[tuple[str, str]] = set()
+    built = False
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Call) and node.args:
+            first = node.args[0]
+            if isinstance(first, ast.Constant) and first.value in frames:
+                func = node.func
+                how = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+                sent.add((first.value, how))
+        elif isinstance(node, ast.Dict):
+            built = built or any(
+                isinstance(key, ast.Constant)
+                and key.value == "type"
+                and isinstance(value, ast.Constant)
+                and value.value in frames
+                for key, value in zip(node.keys, node.values)
+            )
+    return sent, built
+
+
 @pytest.mark.xdist_group(name="tree_scan_test_crew_api_chat_events")
 def test_every_sender_of_a_read_frame_goes_through_broadcast_ws() -> None:
     senders: set[tuple[str, str, str]] = set()
     # A frame sent to one tab is built as a message dict; none of these is. A tab
     # that reconnects reads the chat's rows, not these frames again.
     single: set[str] = set()
-    # Each file is parsed and walked once for both checks, with the coverage tracer
-    # off: the scan calls no kiro_crew code, so no measured line is lost.
+    # With the coverage tracer off: the scan calls no kiro_crew code, so no measured
+    # line is lost.
+    frames = [f"{quote}{frame}{quote}" for frame in sorted(chat_events.FRAMES) for quote in "\"'"]
     with untraced():
-        for path in sorted(SRC.rglob("*.py")):
+        for path, text in texts_with(frames):
             rel = path.relative_to(SRC).as_posix()
-            tree = ast.parse(path.read_text(encoding="utf-8"))
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Call) and node.args:
-                    first = node.args[0]
-                    if isinstance(first, ast.Constant) and first.value in chat_events.FRAMES:
-                        func = node.func
-                        how = (
-                            func.attr
-                            if isinstance(func, ast.Attribute)
-                            else getattr(func, "id", "")
-                        )
-                        senders.add((rel, first.value, how))
-                elif isinstance(node, ast.Dict):
-                    for key, value in zip(node.keys, node.values):
-                        if (
-                            isinstance(key, ast.Constant)
-                            and key.value == "type"
-                            and isinstance(value, ast.Constant)
-                            and value.value in chat_events.FRAMES
-                        ):
-                            single.add(rel)
+            sent, built = _frames_in(text, chat_events.FRAMES)
+            senders.update((rel, frame, how) for frame, how in sent)
+            if built:
+                single.add(rel)
     assert senders, "no sender found: the walk is broken"
     bypassing = {
         (file, frame)

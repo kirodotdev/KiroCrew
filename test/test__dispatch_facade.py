@@ -70,35 +70,8 @@ def _owner_sources() -> dict[str, str]:
     }
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    found = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/"):
-            found.append(path)
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
-        ):
-            found.append(path)
-    return found
-
-
 def _corpus_patched_names() -> set[str]:
-    spellings = {FACADE: FACADE}
-    names: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not facade_mirror_scan._mentions(text, spellings):
-            continue
-        names |= facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
-        if facade_mirror_scan.needs_syntax_tree(text, spellings):
-            try:
-                events = facade_mirror_scan.patch_events(text, spellings)
-            except SyntaxError:
-                continue
-            names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
-    return names
+    return facade_mirror_scan.names_patched_in_tests(FACADE)
 
 
 def test_a_facade_patch_of_every_scanned_name_reaches_every_module_holding_it() -> None:

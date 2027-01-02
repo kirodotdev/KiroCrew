@@ -15,11 +15,10 @@ Two checks:
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
+import file_facts
 import pytest
-
-SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
+import source_corpus
 
 _CREDENTIAL_PASSES = frozenset({"redact_credentials", "redact_credentials_with_records"})
 _URL_PASSES = frozenset({"redact_exfiltration_urls", "redact_exfiltration_urls_with_records"})
@@ -93,7 +92,8 @@ def _rebinds(stmt: ast.stmt, name: str) -> bool:
     return any(ast.unparse(t) == name for t in targets)
 
 
-def _credential_first_sites(tree: ast.AST) -> list[int]:
+@file_facts.per_text
+def _credential_first_sites(source: str) -> list[int]:
     """Lines where the credential pass's output is the URL pass's input.
 
     Two shapes: a URL-pass call whose first argument contains a credential-pass
@@ -102,7 +102,7 @@ def _credential_first_sites(tree: ast.AST) -> list[int]:
     the same block.
     """
     lines: list[int] = []
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Call) and _callee(node) in _URL_PASSES and node.args:
             if any(_callee(c) in _CREDENTIAL_PASSES for c in _calls(node.args[0])):
                 lines.append(node.lineno)
@@ -132,12 +132,9 @@ def _credential_first_sites(tree: ast.AST) -> list[int]:
 
 def test_no_source_site_runs_credentials_before_urls() -> None:
     offenders = []
-    for path in sorted(SRC.rglob("*.py")):
-        source = path.read_text(encoding="utf-8")
-        if "redact_credentials" not in source:
-            continue
-        tree = ast.parse(source, filename=str(path))
-        offenders.extend(f"{path.relative_to(SRC)}:{ln}" for ln in _credential_first_sites(tree))
+    for path, source in source_corpus.texts_with(sorted(_CREDENTIAL_PASSES), sorted(_URL_PASSES)):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
+        offenders.extend(f"{rel}:{ln}" for ln in _credential_first_sites(source))
     assert (
         offenders == []
     ), "run the URL pass before the credential pass (or call security.redact): " + ", ".join(
@@ -156,7 +153,7 @@ def test_no_source_site_runs_credentials_before_urls() -> None:
     ],
 )
 def test_scan_flags_credential_first_shapes(source: str) -> None:
-    assert _credential_first_sites(ast.parse(source))
+    assert _credential_first_sites(source)
 
 
 @pytest.mark.parametrize(
@@ -169,4 +166,4 @@ def test_scan_flags_credential_first_shapes(source: str) -> None:
     ],
 )
 def test_scan_passes_url_first_and_independent_shapes(source: str) -> None:
-    assert _credential_first_sites(ast.parse(source)) == []
+    assert _credential_first_sites(source) == []

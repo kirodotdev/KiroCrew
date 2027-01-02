@@ -29,9 +29,11 @@ from types import ModuleType, SimpleNamespace
 from typing import Any, Callable
 from unittest import mock
 
+import file_facts
 import pytest
 import source_corpus
 import test_acp_refactor_create_guard as create_guard
+from facade_mirror_scan import MOCK_PATCH
 
 import kiro_crew.acp as acp_package
 from kiro_crew import platform_compat, sandbox, subagent
@@ -1524,6 +1526,7 @@ def test_the_owners_depend_on_each_other_one_way() -> None:
 # Every moved name a test patches through a facade is one the facade forwards.
 
 _SETTERS = frozenset({"setattr", "delattr"})
+_FACADE_NAMES = frozenset(_FACADES)
 _DYNAMIC = create_guard._DYNAMIC
 _COMPREHENSIONS = (ast.ListComp, ast.SetComp, ast.GeneratorExp, ast.DictComp)
 
@@ -1625,7 +1628,7 @@ def _patches_at(call: ast.Call, binding: _Binding) -> set[tuple[str, str]]:
             text = scope.text(target) if target is not None else None
             if text is not None and not _reads(target, unknown):
                 facade, _, attribute = text.rpartition(".")
-                return {(facade, attribute)} if facade in _FACADES else set()
+                return {(facade, attribute)} if facade in _FACADE_NAMES else set()
             return {(_DYNAMIC, _DYNAMIC)} if _reads(target, unknown) else set()
         name_node: ast.expr | None = call.args[1]
     else:
@@ -1642,10 +1645,10 @@ def _patches_at(call: ast.Call, binding: _Binding) -> set[tuple[str, str]]:
         return {
             (facade, _DYNAMIC if _reads(name_node, unknown) else patched)
             for facade, patched in create_guard._patched_names(call, form, scope)
-            if facade in _FACADES
+            if facade in _FACADE_NAMES
         }
     module = scope.module(target) if target is not None else None
-    if module in _FACADES and name_node is not None:
+    if module in _FACADE_NAMES and name_node is not None:
         return {(module, _DYNAMIC if name is None or _reads(name_node, unknown) else name)}
     return set()
 
@@ -1711,24 +1714,23 @@ def _monkeypatch_targets(tree: ast.Module) -> list[tuple[int, str, str, str]]:
     return found
 
 
+@file_facts.per_text
+def _patches_in(text: str) -> list[tuple[int, str, str, str]]:
+    """:func:`_monkeypatch_targets` of one test file."""
+    return _monkeypatch_targets(ast.parse(text))
+
+
 @functools.lru_cache(maxsize=1)
 def _facade_patches() -> tuple[tuple[str, int, str, str, str], ...]:
-    """``(file, line, enclosing function, facade, name)`` for every facade patch under
-    ``test/`` and each ``src/**/tests``, read once for all the census tests."""
-    repo = _SRC.parents[2]
-    roots = [repo / "test", *sorted((repo / "src" / "kiro_crew").rglob("tests"))]
+    """``(file, line, enclosing function, facade, name)`` for every facade patch in the
+    test trees, read once for all the census tests."""
+    repo = source_corpus.repo_root()
+    words = (*create_guard._NAMES_A_FACADE, [*_SETTERS, MOCK_PATCH])
     patches: list[tuple[str, int, str, str, str]] = []
     with source_corpus.untraced():
-        for root in roots:
-            for path in sorted(root.rglob("*.py")):
-                text = path.read_text(encoding="utf-8")
-                if not create_guard._worth_parsing(text):
-                    continue
-                relative = path.relative_to(repo).as_posix()
-                patches.extend(
-                    (relative, line, where, facade, name)
-                    for line, where, facade, name in _monkeypatch_targets(ast.parse(text))
-                )
+        for path, text in source_corpus.texts_with(*words, under=source_corpus.TEST_TREES):
+            relative = path.relative_to(repo).as_posix()
+            patches.extend((relative, *row) for row in _patches_in(text))
     return tuple(patches)
 
 
@@ -1741,13 +1743,13 @@ def test_every_moved_name_a_test_patches_through_a_facade_is_forwarded() -> None
         for names in owners.values()
         for name in names
     }
-    patches = _facade_patches()
+    patches = [row for row in _facade_patches() if row[3:] in moved]
     missed = [
         f"{path}:{line} {facade}.{name}"
         for path, line, _where, facade, name in patches
-        if (facade, name) in moved and name not in _FACADES[facade]._EXPORTS
+        if name not in _FACADES[facade]._EXPORTS
     ]
-    assert len(patches) > 100, f"the scan saw only {len(patches)} facade patches"
+    assert (acp_client.__name__, "_is_our_child") in {row[3:] for row in patches}
     assert missed == []
 
 
@@ -1766,7 +1768,6 @@ _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
     ("test/conftest_floor_home.py", "_hide_the_operators_kiro_cli"): 1,
     ("test/conftest_floor_home.py", "_isolate_shared_kiro_paths"): 1,
     ("test/test_acp_pod_home_remap.py", "_remap_calls"): 1,
-    ("test/test_facade_mirror_guards.py", "patch_reach_failures"): 2,
     ("test/test_harness_parity.py", "test_is_kiro_cli_is_positive"): 2,
     **{
         ("test/test_acp_dynamic_config.py", f"TestUpdateReasoningEffortValues.{test}"): 1
@@ -1796,7 +1797,6 @@ _UNRESOLVED_FACADE_PATCHES: dict[tuple[str, str], int] = {
     ): 1,
     # Its rows patch dashboard, router and store modules, never an ACP facade.
     ("test/test_crew_api_owner_bot_health.py", "_patch"): 1,
-    ("test/test_session_core_audit.py", "test_resolve_agent_model_serves_cache_within_ttl"): 1,
     ("test/test_subagent_shared_scratch.py", "TestSpawnersMountTheTreeWindow._install_capture"): 5,
 }
 

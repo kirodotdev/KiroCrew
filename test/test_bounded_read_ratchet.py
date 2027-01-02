@@ -32,10 +32,12 @@ detector proven on fixtures first) and scanned through ``source_corpus`` like
 from __future__ import annotations
 
 import ast
+import unicodedata
 from collections import Counter
 
+import file_facts
 import pytest
-from source_corpus import parsed_candidates, src_root, untraced
+from source_corpus import iter_candidate_sources, src_root, untraced
 
 #: One worker owns the whole-tree scan.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_bounded_read_ratchet")
@@ -91,13 +93,19 @@ def _is_one_past(node: ast.expr) -> bool:
     )
 
 
-def _sites(tree: ast.AST) -> list[int]:
-    """Line numbers of the capped reads in *tree* that bypass the helper."""
+@file_facts.per_text
+def _lines(source: str) -> list[int]:
+    """Line numbers of the capped reads in *source* that bypass the helper."""
+    # Every site spells the attribute name, the operator and the digit of an integer
+    # literal equal to one. CPython reads names NFKC-normalised, so look in that form.
+    named = unicodedata.normalize("NFKC", source)
+    if not all(part in named for part in ("read", "+", "1")):
+        return []
     awaited: set[int] = set()
     reads: list[ast.Call] = []
     # One walk: an ``Await`` is visited before the call it wraps, but the filter
     # runs after the walk so it does not depend on that order.
-    for node in ast.walk(tree):
+    for node in ast.walk(ast.parse(source)):
         if isinstance(node, ast.Await):
             awaited.add(id(node.value))
         elif (
@@ -115,10 +123,6 @@ def _sites(tree: ast.AST) -> list[int]:
             for argument in (*call.args, *(keyword.value for keyword in call.keywords))
         )
     ]
-
-
-def _lines(source: str) -> list[int]:
-    return _sites(ast.parse(source))
 
 
 def test_the_detector_sees_every_spelling_of_a_capped_read() -> None:
@@ -152,15 +156,11 @@ def test_the_detector_leaves_other_reads_alone() -> None:
 def _tree_sites() -> Counter[str]:
     root = src_root()
     counts: Counter[str] = Counter()
-    # Every site spells the attribute name, the operator and the digit of an
-    # integer literal equal to one, so a file without all three holds none.
-    for path, _text, tree in parsed_candidates(
-        require_all=("read", "+", "1"), skip_syntax_errors=False
-    ):
+    for path, text in iter_candidate_sources(require_all=("read", "+", "1")):
         rel = path.relative_to(root).as_posix()
         if any(part in rel for part in _UNSCANNED):
             continue
-        found = len(_sites(tree))
+        found = len(_lines(text))
         if found:
             counts[rel] = found
     return counts
@@ -200,7 +200,7 @@ def test_the_scan_reaches_the_helper_s_own_callers() -> None:
     root = src_root()
     seen = {
         path.relative_to(root).as_posix()
-        for path, _text, _tree in parsed_candidates(require_all=("bounded_read(",))
+        for path, _text in iter_candidate_sources(require_all=("bounded_read(",))
     }
     assert "hook_runtime/safe_reads.py" in seen
     assert "jsonl_util.py" in seen

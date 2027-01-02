@@ -1,30 +1,27 @@
-"""Contract tests for scripts/ci_test_selection_step.py and its two steps in ci.yml.
+"""Contract tests for scripts/ci_test_selection_step.py and its steps in ci.yml.
 
 Pinned:
 
-* TRUST -- a bundle is taken only from a run GitHub reports as a successful
-  nightly `test-map.yml` run on this repository's main, and only when the file
-  names that run's commit, holds every table and is fresh.
+* TRUST -- a record is taken only from a run GitHub reports as a successful
+  `test-map.yml` run on this repository's main, and only when the file names
+  that run's commit, can be read and is fresh.
 * FAIL CLOSED -- every other answer is verdict `full` with the reason, in at
   most three requests, none repeated, and the token goes to the API alone.
-* SHADOW -- the steps run on pull requests only, come after every step that
-  sets an output but the test-selection one, set no output, cannot fail the
-  job, and write a verdict the miss ledger reads. Only that step reads the
-  upload's outcome, and only Backend Tests reads the verdict, both while the
-  TEST_SELECTION variable is `enforce` (test/test_ci_test_selection_enforce.py).
+* NO SIDE EFFECT -- the steps run on pull requests only, come after every step
+  that sets an output but the test-selection one, set no output, cannot fail the
+  job, and write a verdict the miss ledger reads.
 """
 
 from __future__ import annotations
 
 import copy
-import gzip
 import io
 import json
 import re
 import socketserver
-import subprocess
 import threading
 import zipfile
+from collections.abc import Iterator
 from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
@@ -32,19 +29,19 @@ from typing import Any
 
 import pytest
 import yaml
+from ci_test_deps_project import SIZES, Small, edit
+from test_ci_additional_fleet_routes import _evaluate
 
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
-from scripts import ci_test_map as ctm
 from scripts import ci_test_selection as cts
 from scripts import ci_test_selection_ledger as ledger
 from scripts import ci_test_selection_step as step
-from scripts import ci_test_selection_windows as windows
 
 ROOT = Path(__file__).resolve().parents[1]
 REPO = "octo/crew"
 TOKEN = "token-for-the-api"
 BLOB_URL = "https://blobs.example.invalid/archive?sig=1"
-RUN_SHA = "a" * 40
+FACTS = b"what the guards know"
 # A run as the API lists it, with the fields the trust rule reads.
 RUN = {
     "id": 7,
@@ -53,7 +50,7 @@ RUN = {
     "status": "completed",
     "conclusion": "success",
     "event": step.EVENTS[0],
-    "head_sha": RUN_SHA,
+    "head_sha": "",
     "repository": {"full_name": REPO},
     "head_repository": {"full_name": REPO},
 }
@@ -70,59 +67,28 @@ UNTRUSTED = {
 }
 
 
-def _git(repo: Path, *argv: str) -> str:
-    return subprocess.run(
-        ["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid"]
-        + ["-c", "commit.gpgsign=false", *argv],
-        cwd=repo,
-        check=True,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=FALLBACK_TIMEOUT_SECS,
-    ).stdout.strip()
+class Published(Small):
+    """A record of the small repository, whose checkout is one commit ahead of it."""
+
+    def __init__(self, folder: Path) -> None:
+        super().__init__(folder)
+        self.root = self.project.root
+        self.head = self.project.commit(edit(SIZES, "size / 2", "size / 3"), on=self.base)
+        self.built_at = step.commit_time("HEAD", self.root)
+
+    def archive(self, age: timedelta = timedelta(hours=5), **changed: Any) -> bytes:
+        """The run's artifact; its record was built *age* before the head commit."""
+        meta = {"built_at": (self.built_at - age).isoformat(), **changed}
+        with zipfile.ZipFile(self.record.path) as record:
+            members = {name: record.read(name) for name in record.namelist()}
+        told = {**json.loads(members["meta.json"]), **meta}
+        members["meta.json"] = json.dumps({k: v for k, v in told.items() if v is not None}).encode()
+        return _zip({step.MEMBER: _zip(members), step.FACTS: FACTS})
 
 
-@pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Two commits; the second edits one mapped `src/` file."""
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", str(tmp_path / "no-gitconfig"))
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
-    root = tmp_path / "repo"
-    files = {
-        "src/kiro_crew/testing/wait.py": "",
-        "test/metrics/test_schema.py": "",
-        "test/test_gate.py": "",
-        "test/test_other.py": "",
-    }
-    for rel, text in files.items():
-        (root / rel).parent.mkdir(parents=True, exist_ok=True)
-        (root / rel).write_text(text, encoding="utf-8")
-    _git(root, "init", "-q")
-    _git(root, "add", "-A")
-    _git(root, "commit", "-qm", "one")
-    (root / "src/kiro_crew/testing/wait.py").write_text("# two\n", encoding="utf-8")
-    _git(root, "commit", "-qam", "two")
-    return root
-
-
-def _bundle(repo: Path, age: timedelta = timedelta(hours=5), **changed: Any) -> dict[str, Any]:
-    """A whole bundle of the trusted run's commit, built `age` before the checkout's head."""
-    doc: dict[str, Any] = {
-        "schema": 1,
-        "commit": RUN_SHA,
-        "built_at": (windows.commit_time("HEAD", repo) - age).isoformat(),
-        "tests": {"test/metrics/test_schema.py": 3, "test/test_other.py": 1},
-        "files": {"src/kiro_crew/testing/wait.py": [0]},
-        "cochange": {"src/kiro_crew/testing/wait.py": ["test/metrics/test_schema.py"]},
-        "guard": ["test/test_gate.py"],
-        "os_sensitive": {"src/kiro_crew/lock.py": "W2"},
-        "windows_targeting": ["test/test_windows_x.py"],
-    }
-    assert set(ctm.BUNDLE_TABLES) <= set(doc)
-    doc.update(changed)
-    return {k: v for k, v in doc.items() if v is not None}
+@pytest.fixture(scope="module")
+def published(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Published]:
+    yield Published(tmp_path_factory.mktemp("step"))
 
 
 def _zip(members: dict[str, bytes]) -> bytes:
@@ -133,15 +99,12 @@ def _zip(members: dict[str, bytes]) -> bytes:
     return data.getvalue()
 
 
-def _archive(doc: dict[str, Any]) -> bytes:
-    return _zip({step.MEMBER: gzip.compress(json.dumps(doc).encode("utf-8"))})
-
-
 class Api:
     """The three answers of the API, each replaceable, and every request it was sent."""
 
-    def __init__(self, archive: bytes) -> None:
-        self.runs: Any = (200, {}, {"workflow_runs": [copy.deepcopy(RUN)]})
+    def __init__(self, commit: str, archive: bytes) -> None:
+        run = {**copy.deepcopy(RUN), "head_sha": commit}
+        self.runs: Any = (200, {}, {"workflow_runs": [run]})
         artifact = {"id": 9, "name": step.ARTIFACT, "expired": False, "workflow_run": {"id": 7}}
         self.artifacts: Any = (200, {}, {"artifacts": [artifact]})
         self.zip: Any = (302, {"location": BLOB_URL}, b"")
@@ -162,15 +125,16 @@ class Api:
         return status, headers, body if isinstance(body, bytes) else json.dumps(body).encode()
 
 
-def _score(repo: Path, tmp_path: Path, api: Api, **kwargs: Any) -> dict[str, Any]:
-    out = tmp_path / "out" / step.VERDICT_NAME
-    out.parent.mkdir(exist_ok=True)
+def _score(root: Path, tmp_path: Path, api: Api, **kwargs: Any) -> tuple[dict[str, Any], Path]:
+    """The verdict, and where the file facts are."""
+    facts = tmp_path / step.FACTS_DIR / step.FACTS
+    facts.parent.mkdir(exist_ok=True)
     env = {"GITHUB_REPOSITORY": REPO, "GH_TOKEN": TOKEN}
-    verdict, _age = step.score(repo, out, kwargs.pop("env", env), get=api, **kwargs)
-    return verdict
+    verdict, _parts, _age = step.score(root, tmp_path, kwargs.pop("env", env), get=api, **kwargs)
+    return verdict, facts
 
 
-def test_only_a_run_github_reports_as_the_nightly_on_main_is_trusted() -> None:
+def test_only_a_run_github_reports_as_the_recording_of_main_is_trusted() -> None:
     for event in step.EVENTS:
         assert step.trusted_run({**RUN, "event": event}, REPO)
     assert set(UNTRUSTED) == set(RUN) - {"head_sha"}
@@ -183,19 +147,23 @@ def test_only_a_run_github_reports_as_the_nightly_on_main_is_trusted() -> None:
     assert not step.trusted_run(None, REPO) and not step.trusted_run([RUN], REPO)
 
 
-def test_a_trusted_bundle_is_scored_in_three_requests(repo: Path, tmp_path: Path) -> None:
-    api = Api(_archive(_bundle(repo)))
+def test_a_trusted_record_is_scored_in_three_requests(published: Published, tmp_path: Path) -> None:
+    api = Api(published.base, published.archive())
     # A newer run that is not trusted is passed over, not followed.
     api.runs[2]["workflow_runs"].insert(0, {**RUN, "id": 8, "event": "pull_request"})
-    verdict = _score(repo, tmp_path, api)
+    verdict, facts = _score(published.root, tmp_path, api)
     assert verdict["verdict"] == "select" and verdict["reason"] is None
-    assert verdict["bundle_commit"] == RUN_SHA
-    assert [verdict["base"], verdict["head"]] == [
-        _git(repo, "rev-parse", "HEAD^1"),
-        _git(repo, "rev-parse", "HEAD"),
+    assert verdict["bundle_commit"] == published.base
+    assert [verdict["base"], verdict["head"]] == [published.base, published.head]
+    assert "test/test_shapes.py" in verdict["partly"]
+    assert verdict["would_skip"] == [
+        "test/test_clock.py",
+        "test/test_files.py",
+        "test/test_guards.py",
+        "test/test_looks.py",
+        "test/test_pack.py",
     ]
-    assert verdict["tiers"]["B"] == ["test/metrics/test_schema.py"]
-    assert verdict["would_skip"] == ["test/test_other.py"]
+    assert facts.read_bytes() == FACTS
     urls = [url for url, _token in api.sent]
     assert len(urls) == len(set(urls)) == 3 + 1  # three API reads and the redirect's target
     assert "/actions/runs/7/artifacts" in urls[1] and "/actions/artifacts/9/zip" in urls[2]
@@ -205,9 +173,8 @@ def test_a_trusted_bundle_is_scored_in_three_requests(repo: Path, tmp_path: Path
     assert api.sent[-1] == (BLOB_URL, "")
 
 
-def _cases(repo: Path) -> dict[str, tuple[Any, str, int]]:
+def _cases(published: Published) -> dict[str, tuple[Any, str, int]]:
     """Name -> (change to the API's answers, a part of the reason, API reads made)."""
-    whole = _bundle(repo)
     limited = (403, {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1"}, b"")
 
     def runs(answer: Any) -> Any:
@@ -219,12 +186,10 @@ def _cases(repo: Path) -> dict[str, tuple[Any, str, int]]:
     def blob(body: bytes) -> Any:
         return lambda api: setattr(api, "blob", (200, {}, body))
 
-    def bundle(**changed: Any) -> Any:
-        return blob(_archive({**whole, **changed}))
+    def record(**changed: Any) -> Any:
+        return blob(published.archive(**changed))
 
-    def without(key: str) -> Any:
-        return blob(_archive({k: v for k, v in whole.items() if k != key}))
-
+    days = timedelta(days=step.MAX_BUNDLE_AGE_DAYS, minutes=1)
     one = {"id": 9, "name": step.ARTIFACT, "expired": False, "workflow_run": {"id": 7}}
     cases: dict[str, tuple[Any, str, int]] = {
         "no run": (runs((200, {}, {"workflow_runs": []})), "no trusted", 1),
@@ -253,46 +218,38 @@ def _cases(repo: Path) -> dict[str, tuple[Any, str, int]]:
         "archive refused": (lambda api: setattr(api, "zip", (404, {}, b"")), "HTTP 404", 3),
         "blob refused": (lambda api: setattr(api, "blob", (403, {}, b"")), "HTTP 403", 3),
         "not a zip": (blob(b"not a zip"), "unreadable archive", 3),
-        "two members": (
-            blob(_zip({step.MEMBER: b"", "other.json": b""})),
-            "does not hold exactly",
+        "no record": (blob(_zip({step.FACTS: b""})), "does not hold exactly", 3),
+        "no file facts": (blob(_zip({step.MEMBER: b""})), "does not hold exactly", 3),
+        "over the size cap": (blob(b"0" * (step.MAX_ARCHIVE_BYTES + 1)), "is over", 3),
+        "damaged record": (
+            blob(_zip({step.MEMBER: b"PK0", step.FACTS: b""})),
+            "BadZipFile",
             3,
         ),
-        "another member": (blob(_zip({"evil/../x.gz": b""})), "does not hold exactly", 3),
-        "over the size cap": (blob(b"0" * (step.MAX_ARCHIVE_BYTES + 1)), "is over", 3),
-        "damaged bundle": (blob(_zip({step.MEMBER: b"\x1f\x8b0"})), "damaged gzip", 3),
-        "another schema": (bundle(schema=2), "not a schema-1", 3),
-        "another commit": (bundle(commit="b" * 40), "is not of run 7's commit", 3),
-        "no build time": (without("built_at"), "does not say when", 3),
-        "a build time that is not one": (bundle(built_at="yesterday"), "does not say when", 3),
+        "another schema": (record(schema=-1), "not a schema-", 3),
+        "another commit": (record(commit="b" * 40), "is not of run 7's commit", 3),
+        "no build time": (record(built_at=None), "does not say when", 3),
+        "a build time that is not one": (record(built_at="yesterday"), "does not say when", 3),
         "a build time with no offset": (
-            bundle(built_at="2026-01-01T00:00:00"),
+            record(built_at="2026-01-01T00:00:00"),
             "does not say when",
             3,
         ),
-        "stale": (
-            bundle(
-                built_at=_bundle(repo, timedelta(days=step.MAX_BUNDLE_AGE_DAYS, minutes=1))[
-                    "built_at"
-                ]
-            ),
-            "bundle_stale",
-            3,
-        ),
+        "stale": (record(age=days), "bundle_stale", 3),
     }
-    for table in ctm.BUNDLE_TABLES:
-        cases[f"no {table}"] = (without(table), f"no {table} table", 3)
-        cases[f"empty {table}"] = (bundle(**{table: type(whole[table])()}), f"no {table} table", 3)
     return cases
 
 
 def test_every_other_answer_is_a_full_verdict_and_is_not_asked_again(
-    repo: Path, tmp_path: Path
+    published: Published, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name, (change, reason, reads) in _cases(repo).items():
-        api = Api(_archive(_bundle(repo)))
+    good = published.archive()
+    monkeypatch.setattr(step, "MAX_ARCHIVE_BYTES", 2 * len(good))
+    monkeypatch.setattr(step.download, "__defaults__", (2 * len(good),))
+    for name, (change, reason, reads) in _cases(published).items():
+        api = Api(published.base, good)
         change(api)
-        verdict = _score(repo, tmp_path, api)
+        verdict, _ = _score(published.root, tmp_path, api)
         assert verdict["verdict"] == "full", name
         assert verdict["reason"].startswith("no_bundle: ") and reason in verdict["reason"], (
             name,
@@ -303,24 +260,26 @@ def test_every_other_answer_is_a_full_verdict_and_is_not_asked_again(
         assert verdict["bundle_commit"] is None, name
         urls = [url for url in dict(api.sent) if url.startswith(step.API_URL)]
         assert len(urls) == reads and len(api.sent) == len(set(api.sent)), name
-        assert ledger.parse_verdict(json.dumps(verdict)) is not None, name
-    # A bundle a day inside the limit is still read.
-    fresh = _bundle(repo, timedelta(days=step.MAX_BUNDLE_AGE_DAYS - 1))
-    assert _score(repo, tmp_path, Api(_archive(fresh)))["verdict"] == "select"
+        assert ledger.verdicts.parse_verdict(json.dumps(verdict)) is not None, name
+    # A record a day inside the limit is still read.
+    fresh = published.archive(timedelta(days=step.MAX_BUNDLE_AGE_DAYS - 1))
+    verdict, _ = _score(published.root, tmp_path, Api(published.base, fresh))
+    assert verdict["verdict"] == "select"
 
 
 def test_no_request_is_made_without_a_repository_and_no_scoring_without_time(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    published: Published, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    api = Api(_archive(_bundle(repo)))
+    root, api = published.root, Api(published.base, published.archive())
     for bad in ("", "octo", "octo/crew/x", "octo/crew?x=1"):
-        verdict = _score(repo, tmp_path, api, env={"GITHUB_REPOSITORY": bad, "GH_TOKEN": TOKEN})
+        env = {"GITHUB_REPOSITORY": bad, "GH_TOKEN": TOKEN}
+        verdict, _ = _score(root, tmp_path, api, env=env)
         assert verdict["verdict"] == "full" and "GITHUB_REPOSITORY" in verdict["reason"]
     assert api.sent == []
     # The fetch used the step's time: what is left is below the scorer's least.
     late = step.BUDGET_SECS - step.MIN_SCORE_SECS + 1
     ticks = iter([0.0, late, late])
-    verdict = _score(repo, tmp_path, api, clock=lambda: next(ticks))
+    verdict, _ = _score(root, tmp_path, api, clock=lambda: next(ticks))
     assert verdict["verdict"] == "full" and "were left to score in" in verdict["reason"]
     # What the fetch took is in the verdict, and nothing else is: the diff was not scored.
     assert verdict["timings"] == {"fetch": late}
@@ -329,12 +288,13 @@ def test_no_request_is_made_without_a_repository_and_no_scoring_without_time(
     ticks = iter([0.0, 20.0, 20.0])
     real = cts.run
 
-    def run(args: Any) -> dict[str, Any]:
-        seen.append(args.timeout)
-        return real(args)
+    def run(record: Path, root: Path, base: str, head: str, timeout: float, env: Any) -> Any:
+        seen.append(timeout)
+        return real(record, root, base, head, environment=env)
 
     monkeypatch.setattr(step.selection, "run", run)
-    verdict = _score(repo, tmp_path, Api(_archive(_bundle(repo))), clock=lambda: next(ticks))
+    api = Api(published.base, published.archive())
+    verdict, _ = _score(root, tmp_path, api, clock=lambda: next(ticks))
     assert seen == [step.BUDGET_SECS - 20.0]
     # The step's fetch time leads the scorer's own timings, which are kept as the scorer wrote them.
     assert set(verdict["timings"]) == {*step.TIMED, "modified_py"}
@@ -342,27 +302,35 @@ def test_no_request_is_made_without_a_repository_and_no_scoring_without_time(
 
 
 def test_main_writes_what_the_ledger_reads_and_never_fails(
-    repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+    published: Published, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    api = Api(_archive(_bundle(repo)))
+    repo, api = published.root, Api(published.base, published.archive())
     summary = tmp_path / "summary.md"
     env = {
         "GITHUB_REPOSITORY": REPO,
         "GH_TOKEN": TOKEN,
         "RUNNER_TEMP": str(tmp_path / "runner"),
         "GITHUB_STEP_SUMMARY": str(summary),
+        "WINDOWS_PATHS": "false",
     }
     assert step.main(env, repo, api) == 0
     written = tmp_path / "runner" / step.VERDICT_DIR / step.VERDICT_NAME
     # One JSON file in the directory's listing of them, as the ledger takes an artifact.
     assert sorted(written.parent.rglob("*.json")) == [written]
     assert written.stat().st_size <= ledger.MAX_VERDICT_BYTES
-    row = ledger.parse_verdict(written.read_text(encoding="utf-8"))
+    row = ledger.verdicts.parse_verdict(written.read_text(encoding="utf-8"))
     assert row is not None and row["verdict"] == "select"
+    assert (tmp_path / "runner" / step.FACTS_DIR / step.FACTS).read_bytes() == FACTS
+    beside = tmp_path / "runner" / step.PARTS_DIR / step.PARTS_NAME
+    parts = json.loads(beside.read_text(encoding="utf-8"))
+    in_part = ["test/test_shapes.py", "test/test_state.py"]
+    assert sorted(parts["linux"]) == in_part
+    # One test of this file takes another way on Windows.
+    assert sorted(parts["windows"]) == ["test/test_pack.py", *in_part]
     line = summary.read_text(encoding="utf-8")
     assert line == capsys.readouterr().out
     verdict = json.loads(written.read_text(encoding="utf-8"))
-    for part in ("verdict `select`", "reason: None", "bundle 5.0 h old"):
+    for part in ("verdict `select`", "reason: None", "record 5.0 h old"):
         assert part in line
     # The line ends with the verdict's own timings, in the order the step names them, and the count.
     timings = verdict["timings"]
@@ -370,12 +338,13 @@ def test_main_writes_what_the_ledger_reads_and_never_fails(
     took = ", ".join(f"{name} {timings[name]:.1f} s" for name in step.TIMED)
     assert line.rstrip().endswith(f"Took: {took}; {timings['modified_py']} modified .py files.")
     assert timings["modified_py"] == 1
-    assert f"{verdict['would_run_share']:.1%}" in line
-    # With no bundle the line says so, and the verdict is still the ledger's to read.
+    for share in (verdict["would_run_share"], verdict["windows"]["would_run_share"]):
+        assert f"{share:.1%}" in line
+    # With no record the line says so, and the verdict is still the ledger's to read.
     api.runs = (500, {}, b"")
     assert step.main(env, repo, api) == 0
     assert "verdict `full`" in summary.read_text(encoding="utf-8").splitlines()[-1]
-    assert "no bundle" in summary.read_text(encoding="utf-8").splitlines()[-1]
+    assert "no record" in summary.read_text(encoding="utf-8").splitlines()[-1]
     # A diff that was not scored names the fetch alone.
     last = summary.read_text(encoding="utf-8").splitlines()[-1]
     assert re.search(r"Took: fetch \d+\.\d s\.$", last), last
@@ -385,7 +354,7 @@ def test_main_writes_what_the_ledger_reads_and_never_fails(
     # Nowhere to write, or a tree that is not a repository: exit 0, a notice, nothing raised.
     for broken, root in (({}, repo), ({**env, "RUNNER_TEMP": str(summary)}, repo)):
         assert step.main(broken, root, api) == 0
-        assert "::notice::Test selection (shadow): no verdict written" in capsys.readouterr().out
+        assert "::notice::Test selection: no verdict written" in capsys.readouterr().out
     assert step.main({**env, "RUNNER_TEMP": str(tmp_path / "elsewhere")}, tmp_path, api) == 0
     elsewhere = tmp_path / "elsewhere" / step.VERDICT_DIR / step.VERDICT_NAME
     assert json.loads(elsewhere.read_text(encoding="utf-8"))["verdict"] == "full"
@@ -419,7 +388,7 @@ def _serve(answer: Any) -> tuple[HTTPServer, threading.Thread, list[dict[str, st
 
 
 def test_the_archive_redirect_is_followed_without_the_token() -> None:
-    archive = _zip({step.MEMBER: b"bundle"})
+    archive = _zip({step.MEMBER: b"record"})
 
     def blob(handler: BaseHTTPRequestHandler) -> None:
         handler.send_response(200)
@@ -444,7 +413,7 @@ def test_the_archive_redirect_is_followed_without_the_token() -> None:
         assert status == 302 and store_seen == []
         assert front_seen[0]["authorization"] == f"Bearer {TOKEN}"
         status, _headers, body = step.http_get(headers["location"], "", schemes=("http",))
-        assert status == 200 and step.member(body) == b"bundle"
+        assert status == 200 and step.member(body) == b"record"
         assert "authorization" not in store_seen[0]
     finally:
         for server, thread in ((front, front_thread), (store, store_thread)):
@@ -455,7 +424,7 @@ def test_the_archive_redirect_is_followed_without_the_token() -> None:
 
 
 def test_an_archive_damaged_anywhere_is_its_member_or_no_bundle() -> None:
-    body = b"bundle " * 200
+    body = b"record " * 200
     held = io.BytesIO()
     with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(step.MEMBER, body)
@@ -481,91 +450,111 @@ def _ci() -> dict[str, Any]:
     return yaml.safe_load((ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))
 
 
-def _shadow_steps() -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Any]]:
-    steps = _ci()["jobs"]["changes"]["steps"]
-    score = [s for s in steps if "ci_test_selection_step.py" in str(s.get("run", ""))]
-    upload = [s for s in steps if s.get("with", {}).get("name") == step.VERDICT_DIR]
-    assert len(score) == len(upload) == 1
-    return steps, score[0], upload[0]
+FIND = "Find the tests this change can affect"
+DECIDE = "Decide test selection"
+UPLOADS = {
+    "Upload the test-selection verdict": f"{step.VERDICT_DIR}/{step.VERDICT_NAME}",
+    "Upload the parts of the test selection": f"{step.PARTS_DIR}/{step.PARTS_NAME}",
+    "Upload the file facts": f"{step.FACTS_DIR}/{step.FACTS}",
+}
 
 
-def test_the_shadow_steps_cannot_change_the_job_or_any_other() -> None:
-    ci = _ci()
-    changes = ci["jobs"]["changes"]
-    steps, score, upload = _shadow_steps()
-    # After every step that can set an output, in order, on pull requests only,
-    # and unable to fail the job. A job's outputs are published when it ends, so
-    # the time these steps take is added to every job that waits on this one:
-    # the bounds below are that cost.
-    (enforce,) = [s for s in steps if s.get("id") == "selection"]
-    last_with_an_id = max(
-        i for i, s in enumerate(steps) if "id" in s and s not in (upload, enforce)
-    )
-    assert last_with_an_id < steps.index(score) < steps.index(upload) < steps.index(enforce)
-    for shadow in (score, upload):
-        assert shadow["if"] == "github.event_name == 'pull_request'"
-        assert shadow["continue-on-error"] is True
-        assert "secrets." not in json.dumps(shadow)
-    # The scorer has no id: no output expression, here or in another job, can
-    # name it. The upload's id is read by the test-selection step alone.
-    assert "id" not in score
-    assert [s for s in steps if "steps.verdict-upload" in json.dumps(s)] == [enforce]
-    assert "verdict-upload" not in json.dumps(changes["outputs"])
-    ids = {s["id"] for s in steps if "id" in s}
-    for name, value in changes["outputs"].items():
-        assert value.split(".")[1] in ids, name
-    readers = {"Download the test-selection verdict", "Select test scope"}
-    for name, job in ci["jobs"].items():
-        if name == "backend-test":
-            named = {s.get("name") for s in job["steps"] if "test-selection" in json.dumps(s)}
-            assert named == readers
-            outside = {key: value for key, value in job.items() if key != "steps"}
-            assert "test-selection" not in json.dumps(outside)
-        elif name != "changes":
-            assert "test-selection" not in json.dumps(job), name
-    # The script bounds itself well inside the step's timeout, which is seconds of the job's.
-    assert step.BUDGET_SECS + step.REQUEST_TIMEOUT <= score["timeout-minutes"] * 60
-    assert score["timeout-minutes"] * 60 <= changes["timeout-minutes"] * 60 // 5
-    assert 4 * step.REQUEST_TIMEOUT + step.MIN_SCORE_SECS <= step.BUDGET_SECS
-    assert step.BUDGET_SECS <= cts.TIMEOUT_SECS
-
-
-def test_the_shadow_steps_hold_a_read_token_and_upload_the_ledgers_artifact() -> None:
+def test_the_steps_come_last_and_cannot_fail_the_job() -> None:
     changes = _ci()["jobs"]["changes"]
-    _steps, score, upload = _shadow_steps()
+    steps = {s.get("name"): s for s in changes["steps"]}
+    verdict, parts, facts = UPLOADS
+    # Every other job waits for this one, so they run after all that sets its outputs.
+    assert list(steps)[-5:] == [FIND, verdict, parts, DECIDE, facts]
+    assert all(steps[name]["continue-on-error"] is True for name in list(steps)[-5:])
+    for name in (FIND, verdict, parts):
+        assert steps[name]["if"] == "github.event_name == 'pull_request'"
+    # Nothing reads the verdict but the decision, which needs both uploads.
+    assert "id" not in steps[FIND]
+    uploaded = steps[DECIDE]["env"]["VERDICT_UPLOAD"]
+    for first, second, expected in (
+        ("success", "success", "success"),
+        ("failure", "success", False),
+        ("success", "failure", "failure"),
+    ):
+        known = {"steps.verdict_upload.outcome": first, "steps.parts_upload.outcome": second}
+        assert _evaluate(uploaded, known) == expected
+    # The script bounds itself well inside the step's timeout, which is seconds of the job's.
+    minutes = steps[FIND]["timeout-minutes"]
+    assert step.BUDGET_SECS + step.REQUEST_TIMEOUT <= minutes * 60
+    assert minutes <= changes["timeout-minutes"] // 5
+    assert 4 * step.REQUEST_TIMEOUT + step.MIN_SCORE_SECS <= step.BUDGET_SECS
+    assert step.BUDGET_SECS <= cts.TIMEOUT_SECONDS
+
+
+def test_the_step_gets_a_read_token_and_what_it_writes_is_uploaded() -> None:
+    changes = _ci()["jobs"]["changes"]
+    steps = {s.get("name"): s for s in changes["steps"]}
     # Read scopes only; `actions` is the one the artifact of another run needs.
     assert set(changes["permissions"].values()) == {"read"}
     assert "actions" in changes["permissions"]
-    assert score["env"] == {"GH_TOKEN": "${{ github.token }}"}
-    assert score["run"].strip() == "python3 scripts/ci_test_selection_step.py"
-    assert upload["with"]["path"] == (
-        "${{ runner.temp }}/" + f"{step.VERDICT_DIR}/{step.VERDICT_NAME}"
-    )
-    assert upload["with"]["if-no-files-found"] == "ignore"
-    assert upload["with"]["overwrite"] is True
-    # The name the ledger asks a run for by default.
-    assert f'default="{step.VERDICT_DIR}"' in Path(ledger.__file__).read_text(encoding="utf-8")
-    # A pinned action, at a commit another upload in the workflow is pinned to.
-    others = {
-        s["uses"]
-        for job in _ci()["jobs"].values()
-        for s in job.get("steps", [])
-        if str(s.get("uses", "")).startswith("actions/upload-artifact@") and s != upload
+    assert steps[FIND]["env"] == {
+        "GH_TOKEN": "${{ github.token }}",
+        "WINDOWS_PATHS": "${{ steps.filter.outputs.windows }}",
     }
-    assert re.fullmatch(r"actions/upload-artifact@[0-9a-f]{40}", upload["uses"])
-    assert upload["uses"] in others
+    assert steps[FIND]["run"].strip() == "python3 scripts/ci_test_selection_step.py"
+    for name, path in UPLOADS.items():
+        assert steps[name]["with"]["path"] == "${{ runner.temp }}/" + path
+        # A shard downloads all three by this prefix, and the ledger two by their names.
+        assert steps[name]["with"]["name"] == path.partition("/")[0]
+        assert path.startswith("test-selection-")
+        assert steps[name]["with"]["overwrite"] is True
 
 
-def test_the_nightly_workflow_publishes_the_bundle_the_step_asks_for() -> None:
+def _recording() -> dict[str, Any]:
     path = ROOT / ".github" / "workflows" / step.WORKFLOW
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return yaml.safe_load(path.read_text(encoding="utf-8"))
+
+
+def test_the_recording_can_write_nothing_and_no_merge_cuts_it_short() -> None:
+    doc = _recording()
+    assert doc["permissions"] == {"contents": "read"}
+    assert doc["concurrency"]["cancel-in-progress"] is False
+    for job in doc["jobs"].values():
+        assert "permissions" not in job
+        checkouts = [s["with"] for s in job["steps"] if "actions/checkout@" in str(s.get("uses"))]
+        assert [given["persist-credentials"] for given in checkouts] == [False]
+
+
+def test_only_the_recording_loads_the_recorder_and_it_keeps_no_answers() -> None:
+    """The recorder slows every test, and a kept answer hides from it the code that gives one."""
+    loads = []
+    for path in (ROOT / ".github" / "workflows").glob("*.yml"):
+        if "ci_test_deps_record" in path.read_text(encoding="utf-8"):
+            loads.append(path.name)
+    assert loads == [step.WORKFLOW]
+    for name in ("setup.cfg", "pyproject.toml"):
+        assert "ci_test_deps_record" not in (ROOT / name).read_text(encoding="utf-8")
+    shard = json.dumps(_recording()["jobs"]["shard"])
+    assert "-p scripts.ci_test_deps_record" in shard and "KIROCREW_FILE_FACTS" not in shard
+
+
+def test_the_recording_workflow_publishes_what_the_step_asks_for() -> None:
+    doc = _recording()
     # The events the step trusts are the only ones that start the publisher.
     assert set(doc.get("on") or doc[True]) == set(step.EVENTS)
-    uploads = [
-        s["with"]
-        for job in doc["jobs"].values()
-        for s in job["steps"]
-        if "actions/upload-artifact@" in str(s.get("uses", ""))
+    jobs = doc["jobs"]
+    last = jobs["record"]["steps"][-1]["with"]
+    assert (last["name"], last["path"]) == (step.ARTIFACT, "${{ runner.temp }}/out/*.zip")
+    # Into that folder go the two files the step reads, and nothing else.
+    build = next(s for s in jobs["record"]["steps"] if "ci_test_map.py" in s.get("run", ""))
+    assert set(re.findall(r"RUNNER_TEMP/out/([\w.-]+)", build["run"])) == {step.MEMBER}
+    (facts,) = [
+        s["with"] for s in jobs["facts"]["steps"] if "upload-artifact@" in str(s.get("uses"))
     ]
-    # One artifact carries the step's name, and it holds the one file the step reads.
-    assert [u["path"] for u in uploads if u["name"] == step.ARTIFACT] == [step.MEMBER]
+    assert facts["path"] == "${{ runner.temp }}/" + step.FACTS
+    fetched = [
+        s["with"] for s in jobs["record"]["steps"] if "download-artifact@" in str(s.get("uses"))
+    ]
+    assert {"name": facts["name"], "path": "${{ runner.temp }}/out"} in fetched
+    # A lost shard, a failed guard run or a record that does not pass its check leaves
+    # readers the record of the run before. Without pipefail, `| tee` would hide the last.
+    assert set(jobs["record"]["needs"]) == {"shard", "facts"} and "if" not in jobs["record"]
+    assert re.findall(r"ci_test_map\.py (\w+)", build["run"]) == ["build", "check"]
+    assert build["shell"] == "bash"
+    assert not any({"if", "continue-on-error"} & set(s) for s in jobs["record"]["steps"])
+    assert last["retention-days"] > step.MAX_BUNDLE_AGE_DAYS

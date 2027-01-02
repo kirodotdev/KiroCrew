@@ -37,6 +37,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import owner_import_scan
 import pytest
 import source_corpus
@@ -137,26 +138,18 @@ def _family() -> list[ModuleType]:
     return [facade, *(sys.modules[name] for name in _index().owners)]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
+@file_facts.per_text
+def _patched_in(text: str) -> set[str]:
+    """The names one test file patches through the facade."""
+    return facade_mirror_scan.patched_names(text, {FACADE: FACADE}).get(FACADE, set())
 
 
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "cron_script" not in text:
-            continue
-        names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
-        found |= names.get(FACADE, set())
+    for _, text in source_corpus.texts_with("cron_script", under=source_corpus.TEST_TREES):
+        found |= _patched_in(text)
     return frozenset(found)
 
 
@@ -381,12 +374,6 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
     assert out.returncode == 0, out.stdout + out.stderr
 
 
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_cron_cancel.py" in walked
-
-
 def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -394,4 +381,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     root = source_corpus.repo_root()
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert _THIS_FILE.relative_to(root).as_posix() in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(_THIS_FILE.relative_to(root).as_posix(), root)

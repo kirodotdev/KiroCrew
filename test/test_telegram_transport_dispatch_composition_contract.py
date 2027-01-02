@@ -36,6 +36,8 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from facade_mirror_scan import words_naming
+from source_corpus import TEST_TREES, texts_with
 from test_telegram import _dispatcher, _dm, _press
 
 import kiro_crew.telegram.transport_dispatch as td
@@ -49,7 +51,6 @@ SHARED_FACADE_CHECKS = ("the_class_body_scan_can_fail",)
 FACADE = "kiro_crew.telegram.transport_dispatch"
 FACADE_PATH = Path(td.__file__).resolve()
 DISPATCH_DIR = FACADE_PATH.with_name("dispatch")
-REPO = FACADE_PATH.parents[3]
 
 #: The owners the dispatcher is composed from. Spelled out rather than globbed, so a
 #: module added or removed is a deliberate change to the composition.
@@ -774,13 +775,8 @@ def _patched_names_in(source: str) -> set[str]:
 def _facade_patched_names() -> set[str]:
     """Every name any test rebinds on ``kiro_crew.telegram.transport_dispatch``."""
     found: set[str] = set()
-    src = REPO / "src" / "kiro_crew"
-    roots = [REPO / "test", src / "apps" / "builtins", src / "crew_image"]
-    for root in roots:
-        for path in root.rglob("test_*.py"):
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if "transport_dispatch" not in text:
-                continue
+    for path, text in texts_with(*words_naming(FACADE), under=TEST_TREES):
+        if path.name.startswith("test_"):
             found |= _patched_names_in(text)
     return found
 

@@ -554,10 +554,10 @@ def test_each_owner_imports_only_owners_listed_before_it() -> None:
 def _test_tree_texts() -> list[str]:
     """The text of every file pytest collects tests or fixtures from (the root conftest,
     ``test/``, and the builtin apps' test modules) that names the gateway package."""
-    root = source_corpus.repo_root()
+    below_root = len(f"{source_corpus.repo_root().as_posix()}/")
     texts = []
     for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
+        rel = path.as_posix()[below_root:]
         if not (
             rel == "conftest.py"
             or rel.startswith("test/")

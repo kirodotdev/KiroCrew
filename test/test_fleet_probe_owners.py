@@ -29,6 +29,7 @@ import sys
 from pathlib import Path
 from types import ModuleType
 
+import file_facts
 import pytest
 import source_corpus
 from pipeline_conductor_fleet_probe_helpers import LOAD_NAME, SCRIPT
@@ -211,6 +212,7 @@ _PATCH_CALLS = frozenset({"setattr", "delattr", "object"})
 _IMPORTED_MODULE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import|import[ \t]+(\w+))", re.M)
 
 
+@file_facts.per_text
 def patched_names_in(source: str) -> set[str]:
     """Names *source* replaces on a module held in a plain variable.
 
@@ -255,15 +257,13 @@ def patched_names_in(source: str) -> set[str]:
     return found
 
 
-def _test_tree_files() -> list[Path]:
-    tree_root = source_corpus.repo_root() / "test"
-    return [
-        path for path in source_corpus.repo_files_named(".py") if path.is_relative_to(tree_root)
-    ]
-
-
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
+
+
+@file_facts.per_text
+def _imports_one_of(text: str, modules: frozenset[str]) -> bool:
+    return any((a or b) in modules for a, b in _IMPORTED_MODULE.findall(text))
 
 
 @functools.lru_cache(maxsize=1)
@@ -278,15 +278,11 @@ def _corpus() -> tuple[frozenset[Path], dict[str, frozenset[Path]]]:
     included, since the owners import their own -- and the same spelling on an
     unrelated module is the safe over-inclusion, never a miss.
     """
-    files = _test_tree_files()
-    naming = {path for path in files if "fleet_probe" in _read(path)}
-    stems = {path.stem for path in naming}
-    scanned = set(naming)
-    for path in files:
-        if path not in naming:
-            imported = {a or b for a, b in _IMPORTED_MODULE.findall(_read(path))}
-            if imported & stems:
-                scanned.add(path)
+    scanned = {path for path, _ in source_corpus.texts_with("fleet_probe", under="test")}
+    stems = frozenset(path.stem for path in scanned)
+    for path, text in source_corpus.texts_with(sorted(stems), under="test"):
+        if _imports_one_of(text, stems):
+            scanned.add(path)
     probe = load_skill_script(LOAD_NAME, SCRIPT)
     patches: dict[str, set[Path]] = collections.defaultdict(set)
     for path in scanned:
@@ -357,7 +353,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(monkeypatch):
     this_file = (root / "test" / Path(__file__).name).relative_to(root).as_posix()
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 def test_a_replaced_incarnation_reader_reaches_the_age(facade, monkeypatch, tmp_path):

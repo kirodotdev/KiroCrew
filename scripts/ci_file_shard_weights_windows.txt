@@ -2373,7 +2373,6 @@
 16.534 test/test_ci_fleet_routing_expression_parity.py
 4.135 test/test_ci_fleet_test_imports.py
 1.356 test/test_ci_frontend_blob_attempts.py
-1.121 test/test_ci_guard_tier_membership.py
 35.722 test/test_ci_ipv6_routing.py
 6.790 test/test_ci_kernel_owner_routing.py
 0.981 test/test_ci_linux_packaging_filter.py
@@ -2404,12 +2403,7 @@
 43.327 test/test_ci_shard_retry.py
 2.560 test/test_ci_shard_retry_ledger.py
 94.531 test/test_ci_surface_tests.py
-2.635 test/test_ci_test_data_readers.py
-55.534 test/test_ci_test_map.py
-0.783 test/test_ci_test_map_drift.py
-2.983 test/test_ci_test_os_tables.py
 4.706 test/test_ci_test_selection.py
-0.693 test/test_ci_test_selection_added_tests.py
 1.591 test/test_ci_test_selection_enforce.py
 6.936 test/test_ci_test_selection_ledger.py
 2.645 test/test_ci_test_selection_ledger_causes.py
@@ -2418,8 +2412,6 @@
 0.431 test/test_ci_test_selection_ledger_poisoned.py
 1.066 test/test_ci_test_selection_ledger_unread.py
 5.968 test/test_ci_test_selection_step.py
-2.176 test/test_ci_test_selection_unknown_tests.py
-4.419 test/test_ci_test_selection_windows.py
 19.789 test/test_ci_windows_canary.py
 4.028 test/test_ci_windows_shard_retry.py
 1.842 test/test_claude_1m_alias_wire_spelling.py

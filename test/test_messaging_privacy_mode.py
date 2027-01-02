@@ -22,6 +22,7 @@ import json
 from unittest.mock import MagicMock
 
 import pytest
+import source_corpus
 from messaging_privacy_mode_helpers import _isolate_trackers  # noqa: F401
 from messaging_privacy_mode_helpers import audits_fixture  # noqa: F401
 from messaging_privacy_mode_helpers import session_map_fixture  # noqa: F401
@@ -1529,22 +1530,19 @@ class TestPublishOnlyThroughTheCommitPrimitive:
         of a privacy flag outside this module. The Slack handler's ``_mark_*``
         names are aliases for tests, never called in production code."""
         import re
-        from pathlib import Path
 
-        import kiro_crew
-
-        root = Path(kiro_crew.__file__).resolve().parent
+        root = source_corpus.repo_root() / "src" / "kiro_crew"
         publish = re.compile(
             r"(privacy_mode\.mark\(|\bmark_temporary\(|\bmark_incognito\(|_mark_temporary\(|_mark_incognito\()"
         )
         flag_write = re.compile(
             r"set_flag\([^)]*(MODE_TEMPORARY|MODE_INCOGNITO|\"temporary\"|\"incognito\")[^)]*,\s*True\)"
         )
+        calls = ["privacy_mode.mark(", "mark_temporary(", "mark_incognito(", flag_write]
         offenders: list[str] = []
-        for path in root.rglob("*.py"):
+        for path, text in source_corpus.texts_with(calls):
             if path.name == "privacy_mode.py" and path.parent.name == "messaging":
                 continue
-            text = path.read_text(encoding="utf-8")
             for lineno, line in enumerate(text.splitlines(), 1):
                 if publish.search(line) or flag_write.search(line):
                     offenders.append(f"{path.relative_to(root)}:{lineno}: {line.strip()}")

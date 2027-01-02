@@ -460,42 +460,37 @@ def test_the_summary_names_the_processes_that_ran_not_the_ones_asked_for(
     assert " left to pytest, 1 processes, " in capsys.readouterr().out
 
 
-def test_workflow_prewarms_only_the_full_suite_right_before_the_tests():
+def test_workflow_prewarms_only_the_windows_full_suite_right_before_the_tests():
+    """Linux needs none: its runner imports the shared modules once, in the parent."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
-    for name, pins in (
-        ("backend-test", "scripts/ci_file_shard_pins.txt"),
-        ("backend-test-windows", "scripts/ci_file_shard_pins_windows.txt"),
-    ):
-        steps = workflow["jobs"][name]["steps"]
-        names = [step.get("name", "") for step in steps]
-        prewarm = [i for i, n in enumerate(names) if n.startswith("Prewarm assertion rewrites")]
-        tests = [i for i, n in enumerate(names) if n.startswith("Run tests")]
-        assert len(prewarm) == 1 and len(tests) == 1, names
-        assert prewarm[0] + 1 == tests[0]
-        step, run_tests = steps[prewarm[0]], steps[tests[0]]
-        # The scope step writes reduced=false for the full suite and for nothing else.
-        assert step["if"] == "${{ steps.scope.outputs.reduced == 'false' }}"
-        # Same user, same working directory, same shard as the test step.
-        assert step.get("shell") == run_tests.get("shell")
-        assert "working-directory" not in step and "working-directory" not in run_tests
-        command = " ".join(step["run"].replace("\\\n", " ").split())
-        # The product modules are compiled on Windows only: there it shortens a
-        # worker's collection, on Linux the coverage tracer hides the compile time.
-        product = " --compile-product" if name == "backend-test-windows" else ""
-        assert command == (
-            "python -m scripts.ci_rewrite_prewarm "
-            '--file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} '
-            f"--file-shard-pins {pins}{product}"
-        )
-        assert f"--file-shard-pins {pins}" in run_tests["run"]
-        # A cache-root override in either step would send the two to different trees.
-        for variable in ("XDG_CACHE_HOME", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE"):
-            assert variable not in step.get("env", {})
-            assert variable not in run_tests.get("env", {})
-        assert step["continue-on-error"] is True
-        assert step["timeout-minutes"] <= 5
-        # Bytecode is produced on the runner each run, never restored from a cache.
-        assert not [s for s in steps if "actions/cache" in s.get("uses", "")]
+    pins = "scripts/ci_file_shard_pins_windows.txt"
+    steps = workflow["jobs"]["backend-test-windows"]["steps"]
+    names = [step.get("name", "") for step in steps]
+    prewarm = [i for i, n in enumerate(names) if n.startswith("Prewarm assertion rewrites")]
+    tests = [i for i, n in enumerate(names) if n.startswith("Run tests")]
+    assert len(prewarm) == 1 and len(tests) == 1, names
+    assert prewarm[0] + 1 == tests[0]
+    step, run_tests = steps[prewarm[0]], steps[tests[0]]
+    # The scope step writes reduced=false for the full suite and for nothing else.
+    assert step["if"] == "${{ steps.scope.outputs.reduced == 'false' }}"
+    # Same user, same working directory, same shard as the test step.
+    assert step.get("shell") == run_tests.get("shell")
+    assert "working-directory" not in step and "working-directory" not in run_tests
+    command = " ".join(step["run"].replace("\\\n", " ").split())
+    assert command == (
+        "python -m scripts.ci_rewrite_prewarm "
+        '--file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} '
+        f"--file-shard-pins {pins} --compile-product"
+    )
+    assert f"--file-shard-pins {pins}" in run_tests["run"]
+    # A cache-root override in either step would send the two to different trees.
+    for variable in ("XDG_CACHE_HOME", "PYTHONPYCACHEPREFIX", "PYTHONDONTWRITEBYTECODE"):
+        assert variable not in step.get("env", {})
+        assert variable not in run_tests.get("env", {})
+    assert step["continue-on-error"] is True
+    assert step["timeout-minutes"] <= 5
+    # Bytecode is produced on the runner each run, never restored from a cache.
+    assert not [s for s in steps if "actions/cache" in s.get("uses", "")]
     for name, job in workflow["jobs"].items():
-        if name not in ("backend-test", "backend-test-windows"):
+        if name != "backend-test-windows":
             assert "ci_rewrite_prewarm" not in str(job)

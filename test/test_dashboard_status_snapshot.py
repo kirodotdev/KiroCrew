@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import ast
 import pathlib
 import time
 from unittest.mock import MagicMock
 
+import file_facts
 import pytest
 
 from kiro_crew.dashboard.state import DashboardState
@@ -198,6 +200,32 @@ class TestStatusSnapshot:
         assert state.status_snapshot(update_available=False)["update_available"] is False
 
 
+@file_facts.per_text
+def _status_snapshot_calls(source: str) -> list[tuple[str, int, str]]:
+    """``(enclosing function, line, code)`` of each ``status_snapshot(...)`` call."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:  # pragma: no cover - not our syntax to fix
+        return []
+    enclosing: dict[int, str] = {}
+    for fn in ast.walk(tree):
+        if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            for inner in ast.walk(fn):
+                if isinstance(inner, ast.Call):
+                    # Innermost function wins: nested defs are walked
+                    # after their parent and overwrite its entry.
+                    enclosing[id(inner)] = fn.name
+    calls: list[tuple[str, int, str]] = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
+        if name == "status_snapshot":
+            calls.append((enclosing.get(id(node), "<module>"), node.lineno, ast.unparse(node)))
+    return calls
+
+
 class TestAllStatusSnapshotCallersPassTheUpdateFields:
     """The status funnel joins the update fields to the snapshot for every emitter.
 
@@ -381,9 +409,6 @@ class TestAllStatusSnapshotCallersPassTheUpdateFields:
         else bypasses the off-loop count cache (a blocking call on the loop) or the
         shared update-fields join, so the ratchet counts calls, not filenames.
         """
-        import ast
-        import pathlib
-
         # Scoped to the dashboard package on purpose: `DashboardState.status_snapshot`
         # and its sole permitted caller (`status_counts.cached_status_snapshot`) both
         # live here, while `tunnel/manager.py` and `platform/interfaces_runtime.py` define and
@@ -393,32 +418,12 @@ class TestAllStatusSnapshotCallersPassTheUpdateFields:
         funnel = ("status_counts.py", "cached_status_snapshot")
         # Every status_snapshot(...) call in the package, with the function that
         # encloses it, so the assertion below can count them and place them.
-        calls: list[tuple[str, str, int, str]] = []
-        for path in dashboard.rglob("*.py"):
-            if "_vendor" in path.parts:
-                continue
-            try:
-                tree = ast.parse(path.read_text(encoding="utf-8"))
-            except SyntaxError:  # pragma: no cover - not our syntax to fix
-                continue
-            enclosing: dict[int, str] = {}
-            for fn in ast.walk(tree):
-                if isinstance(fn, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    for inner in ast.walk(fn):
-                        if isinstance(inner, ast.Call):
-                            # Innermost function wins: nested defs are walked
-                            # after their parent and overwrite its entry.
-                            enclosing[id(inner)] = fn.name
-            for node in ast.walk(tree):
-                if not isinstance(node, ast.Call):
-                    continue
-                func = node.func
-                name = func.attr if isinstance(func, ast.Attribute) else getattr(func, "id", "")
-                if name != "status_snapshot":
-                    continue
-                calls.append(
-                    (path.name, enclosing.get(id(node), "<module>"), node.lineno, ast.unparse(node))
-                )
+        calls = [
+            (path.name, *call)
+            for path in dashboard.rglob("*.py")
+            if "_vendor" not in path.parts
+            for call in _status_snapshot_calls(path.read_text(encoding="utf-8"))
+        ]
 
         described = "\n  ".join(f"{f}:{ln} in {fn}: {src[:90]}" for f, fn, ln, src in calls)
         assert len(calls) == 1, (

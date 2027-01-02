@@ -168,17 +168,6 @@ def test_the_pipeline_and_its_helpers_stay_defined_in_the_facade() -> None:
 # Patch reach
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    test_tree = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(test_tree) or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker.
@@ -187,11 +176,8 @@ def _corpus_patched_names() -> frozenset[str]:
     the known-seam check below pass on its own patches.
     """
     found: set[str] = set()
-    for path in _test_tree_files():
+    for path, text in source_corpus.texts_with("ingestion", under=source_corpus.TEST_TREES):
         if path.resolve() == _THIS_FILE:
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "ingestion" not in text:
             continue
         names = facade_mirror_scan.patched_names(text, {_FACADE: _FACADE})
         found |= names.get(_FACADE, set())
@@ -440,9 +426,3 @@ def test_the_owner_import_scan_finds_an_outside_importer(tmp_path: Path) -> None
 
 
 # Corpus-gate selection
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_knowledge_rebuild_bulk_pacing.py" in walked

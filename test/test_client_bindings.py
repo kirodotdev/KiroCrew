@@ -35,6 +35,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew.acp import client as acp_client
 from kiro_crew.acp.client import (
@@ -1439,9 +1440,8 @@ def test_only_the_facade_class_and_late_claude_seam_import_session_start() -> No
     src = Path(acp_client.__file__ or "").resolve().parents[1]
     importers = sorted(
         path.relative_to(src).as_posix()
-        for path in src.rglob("*.py")
-        if "client_start" in path.read_text(encoding="utf-8")
-        and _imports_the_session_start(ast.parse(path.read_text(encoding="utf-8")))
+        for path, text in source_corpus.texts_with("client_start", under=src)
+        if _imports_the_session_start(ast.parse(text))
     )
     assert importers == [
         "acp/client.py",

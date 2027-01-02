@@ -11,9 +11,9 @@ import ast
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
-import unicodedata
 from collections import Counter
 from pathlib import Path
 
@@ -296,16 +296,15 @@ def _whole_unit_read(call: ast.Call) -> bool:
 
 def _whole_unit_callers() -> "Counter[str]":
     found: "Counter[str]" = Counter()
+    page = source_corpus.attribute("page", "thread_page")
+    # The one positional argument of ``get`` ends in ``seq``: a bracket or a comma is next.
+    ends = re.compile(rf"seq{source_corpus.TOKEN_GAP}[,)]")
     with source_corpus.untraced():
-        for path in sorted(SRC.rglob("*.py")):
+        for path, source in source_corpus.texts_with(
+            [page, "iter_from", source_corpus.attribute("get")], [page, "iter_from", ends]
+        ):
             rel = path.relative_to(SRC).as_posix()
             if rel == "crew_log/store_handle.py" or "/_vendor/" in f"/{rel}":
-                continue
-            source = path.read_text(encoding="utf-8")
-            # The ``.get(`` shape also needs an argument whose name ends in ``seq``.
-            # Python NFKC-folds identifiers, so the text is folded the same way.
-            text = unicodedata.normalize("NFKC", source)
-            if not ("page(" in text or "iter_from" in text or (".get(" in text and "seq" in text)):
                 continue
             for node in ast.walk(ast.parse(source)):
                 if isinstance(node, ast.Call) and _whole_unit_read(node):

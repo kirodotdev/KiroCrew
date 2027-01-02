@@ -46,7 +46,10 @@ import traceback
 import types
 from pathlib import Path
 
+import file_facts
 import pytest
+from facade_mirror_scan import words_naming, words_reaching
+from source_corpus import TEST_TREES, texts_with
 
 import kiro_crew.subagent as subagent
 from kiro_crew import subagent_parts
@@ -63,7 +66,6 @@ _SRC = Path(subagent.__file__).resolve().parents[1]
 _PARTS_DIR = Path(subagent_parts.__file__).resolve().parent
 _REPO = _SRC.parent
 _GLOBAL_OPS = frozenset({"LOAD_GLOBAL", "STORE_GLOBAL", "DELETE_GLOBAL"})
-_TEST_TREES = (_REPO / "test", _SRC / "kiro_crew" / "apps" / "builtins")
 
 
 def _owners() -> list[types.ModuleType]:
@@ -1122,42 +1124,39 @@ def _facade_aliases(tree: ast.Module) -> set[str]:
     return aliases
 
 
-def _patched_facade_names(sources) -> set[str]:
-    """Every name a test patches on ``kiro_crew.subagent``, from ``(label, text)`` pairs."""
+@file_facts.per_text
+def _patched_names_in(text: str) -> set[str]:
+    """Every name one test file patches on ``kiro_crew.subagent``."""
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return set()
     prefix = f"{_FACADE}."
     names: set[str] = set()
-    for _label, text in sources:
-        if _FACADE not in text and "import subagent" not in text:
-            continue
-        try:
-            tree = ast.parse(text)
-        except SyntaxError:
-            continue
-        aliases = _facade_aliases(tree)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Constant) and isinstance(node.value, str):
-                if node.value.startswith(prefix):
-                    names.add(node.value[len(prefix) :].split(".", 1)[0])
-            elif isinstance(node, ast.Call) and len(node.args) >= 2:
-                target, name = node.args[0], node.args[1]
-                if (
-                    ast.unparse(node.func).endswith(("setattr", "patch.object", "delattr"))
-                    and isinstance(target, ast.Name)
-                    and target.id in aliases
-                    and isinstance(name, ast.Constant)
-                    and isinstance(name.value, str)
-                ):
-                    names.add(name.value)
+    aliases = _facade_aliases(tree)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            if node.value.startswith(prefix):
+                names.add(node.value[len(prefix) :].split(".", 1)[0])
+        elif isinstance(node, ast.Call) and len(node.args) >= 2:
+            target, name = node.args[0], node.args[1]
+            if (
+                ast.unparse(node.func).endswith(("setattr", "patch.object", "delattr"))
+                and isinstance(target, ast.Name)
+                and target.id in aliases
+                and isinstance(name, ast.Constant)
+                and isinstance(name.value, str)
+            ):
+                names.add(name.value)
     return names
 
 
-def _test_sources():
-    for root in _TEST_TREES:
-        for path in sorted(root.rglob("*.py")):
-            if root.name == "builtins" and "tests" not in path.parts:
-                continue
-            yield str(path), path.read_text(encoding="utf-8", errors="replace")
-    yield "conftest.py", (_REPO / "conftest.py").read_text(encoding="utf-8")
+def _patched_facade_names(sources) -> set[str]:
+    """Every name a test patches on ``kiro_crew.subagent``, from ``(label, text)`` pairs."""
+    names: set[str] = set()
+    for _label, text in sources:
+        names |= _patched_names_in(text)
+    return names
 
 
 def test_the_patch_target_scan_sees_every_spelling() -> None:
@@ -1190,7 +1189,7 @@ def test_the_patch_target_scan_sees_every_spelling() -> None:
 @pytest.mark.xdist_group(name="tree_scan_test_subagent_parts_composition_contract")
 def test_every_name_the_tests_patch_on_the_facade_reaches_every_owner_reader() -> None:
     """A patch of the facade reaches owner code only where that code runs on its globals."""
-    patched = _patched_facade_names(_test_sources())
+    patched = _patched_facade_names(texts_with(*words_naming(_FACADE), under=TEST_TREES))
     assert {"sel", "Stats", "check_memory_available", "_RESET_TIMEOUT"} <= patched
     missed: list[str] = []
     readers = [*_owner_functions(), *_field_factories()]
@@ -1440,11 +1439,10 @@ def test_the_importer_check_sees_every_spelling(source: str, flagged: bool) -> N
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     importers = sorted(
         path.relative_to(_SRC).as_posix()
-        for path in sorted((_SRC / "kiro_crew").rglob("*.py"))
-        if path.parent != _PARTS_DIR
-        and path.name != "subagent.py"
-        and "subagent_parts" in (text := path.read_text(encoding="utf-8"))
-        and _imports_an_owner(text)
+        for path, text in texts_with(
+            *words_reaching(subagent_parts.__name__), under=_SRC / "kiro_crew"
+        )
+        if path.parent != _PARTS_DIR and path.name != "subagent.py" and _imports_an_owner(text)
     )
     assert importers == [_STANDALONE]
     imported = {

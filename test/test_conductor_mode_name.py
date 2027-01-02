@@ -12,25 +12,21 @@ from __future__ import annotations
 
 import re
 
-from source_corpus import repo_files, repo_root
+from source_corpus import repo_root, texts_with
 
 # Built from pieces so this file does not match its own pattern.
 _RETIRED = re.compile("ul" + r"tra[ _-]?mode", re.IGNORECASE)
 
-_LIVE_ROOTS = ("src/", "test/", "website/src/")
+_LIVE_ROOTS = ("src", "test", "website/src")
 _SUFFIXES = (".py", ".ts", ".tsx", ".js", ".json", ".md", ".css", ".html", ".toml", ".yaml", ".yml")
 
 
 def test_no_live_file_uses_the_retired_conductor_mode_name():
     root = repo_root()
     offenders = []
-    for path in repo_files():
+    for path, text in texts_with(_RETIRED, under=_LIVE_ROOTS, suffix=_SUFFIXES):
         rel = path.relative_to(root).as_posix()
-        if not rel.startswith(_LIVE_ROOTS) or not rel.endswith(_SUFFIXES) or "/_vendor/" in rel:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+        if "/_vendor/" in rel:
             continue
         for lineno, line in enumerate(text.splitlines(), 1):
             if _RETIRED.search(line):

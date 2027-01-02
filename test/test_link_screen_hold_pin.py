@@ -73,9 +73,16 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+import file_facts
 import pytest
 from link_screen_sites import DECLARED_SITES
-from source_corpus import candidate_sources, parsed_candidates, src_root, untraced
+from source_corpus import (
+    candidate_sources,
+    iter_candidate_sources,
+    iter_source_texts,
+    src_root,
+    untraced,
+)
 
 #: Every test here reads the whole package, so they share one worker rather than
 #: paying that scan once per worker under ``--dist loadgroup``.
@@ -285,33 +292,42 @@ def _policed(path: Path) -> bool:
     return not any(fragment in f"/{rel}" for fragment in UNPOLICED)
 
 
+@file_facts.per_text
+def _callers(source: str, verbs: frozenset[str]) -> set[str]:
+    """The functions of one module that call one of *verbs* by name."""
+    callers: set[str] = set()
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return callers
+    # One walk per tree: each node carries the names of the functions around it, so a
+    # nested function's calls reach every enclosing one without that function being
+    # walked again.
+    pending: list[tuple[ast.AST, tuple[str, ...]]] = [(tree, ())]
+    while pending:
+        node, enclosing = pending.pop()
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            enclosing = (*enclosing, node.name)
+        elif isinstance(node, ast.Call) and _verb(node) in verbs and not _anchored(node):
+            callers.update(enclosing)
+        pending.extend((child, enclosing) for child in ast.iter_child_nodes(node))
+    return callers
+
+
 @functools.cache
 def _resolver_names() -> frozenset[str]:
     """Names that resolve a path by name, within :data:`RESOLVER_DEPTH` hops."""
-    callees: dict[str, set[str]] = {}
-    for path, _text, tree in parsed_candidates():
-        if not _policed(path):
-            continue
-        # One walk per tree: each node carries the call sets of the functions around
-        # it, so a nested function's calls reach every enclosing one without that
-        # function being walked again.
-        pending: list[tuple[ast.AST, tuple[set[str], ...]]] = [(tree, ())]
-        while pending:
-            node, enclosing = pending.pop()
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                enclosing = (*enclosing, callees.setdefault(node.name, set()))
-            elif enclosing and isinstance(node, ast.Call) and not _anchored(node):
-                verb = _verb(node)
-                for seen in enclosing:
-                    seen.add(verb)
-            pending.extend((child, enclosing) for child in ast.iter_child_nodes(node))
-    resolvers = set(PRIMITIVES)
+    resolvers = PRIMITIVES
     for _ in range(RESOLVER_DEPTH):
-        grown = {n for n, calls in callees.items() if (calls & resolvers) and n not in NEVER}
+        grown: set[str] = set()
+        for path, text in iter_source_texts():
+            if _policed(path):
+                grown |= _callers(text, resolvers)
+        grown -= NEVER
         if grown <= resolvers:
             break
         resolvers |= grown
-    return frozenset(resolvers)
+    return resolvers
 
 
 class _Sites(ast.NodeVisitor):
@@ -417,17 +433,24 @@ def _sites_in(tree: ast.Module, resolvers: frozenset[str]) -> Iterator[tuple[str
             yield qualified, first
 
 
+@file_facts.per_text
+def _site_functions(source: str, resolvers: frozenset[str]) -> list[str]:
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    return [func for func, _line in _sites_in(tree, resolvers)]
+
+
 @functools.cache
 def discovered_sites() -> frozenset[tuple[str, str]]:
     """Every ``(module, function)`` in the package that satisfies the condition."""
     found: set[tuple[str, str]] = set()
     with untraced():
         resolvers = _resolver_names()
-        for path, _text, tree in parsed_candidates(require_any=tuple(SCREENS)):
-            if not _policed(path):
-                continue
-            for func, _line in _sites_in(tree, resolvers):
-                found.add((_rel(path), func))
+        for path, text in iter_candidate_sources(require_any=tuple(SCREENS)):
+            if _policed(path):
+                found.update((_rel(path), func) for func in _site_functions(text, resolvers))
     return frozenset(found)
 
 

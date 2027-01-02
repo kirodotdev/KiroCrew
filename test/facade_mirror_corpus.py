@@ -39,6 +39,11 @@ class CorpusTables:
     owners: Mapping[str, str]
 
     @functools.cached_property
+    def names(self) -> tuple[str, ...]:
+        """Every family member: each spelling of a facade, and each owner."""
+        return (*self.spellings, *self.owners)
+
+    @functools.cached_property
     def scan(self) -> tuple[tuple[str, str], ...]:
         """One spelling table for every corpus scan -- each facade's spellings and each
         owner's own name -- so each test file is parsed once for all of them."""
@@ -99,19 +104,31 @@ def read_corpus_file(path: str, text: str, tables: CorpusTables) -> CorpusFile:
     )
 
 
+def corpus_record(path: str, text: str, tables: CorpusTables) -> CorpusFile | None:
+    """:func:`read_corpus_file` of a file that spells a family member, ``None`` of another.
+    ``facade_mirror_scan``'s per-text caches are dropped after it, so no text outlives its
+    own reading."""
+    spells = bool(tables.names) and _mentions(text, tables.names)
+    record = read_corpus_file(path, text, tables) if spells else None
+    facade_mirror_scan.clear_text_caches()
+    return record
+
+
 def corpus_records(
-    paths: Iterable[Path], root: Path, tables: CorpusTables
+    paths: Iterable[Path],
+    root: Path,
+    tables: CorpusTables,
+    record_of: Callable[[str, str, CorpusTables], CorpusFile | None] = corpus_record,
 ) -> tuple[CorpusFile, ...]:
-    """:func:`read_corpus_file` of each of *paths* that spells a family member, one text
-    at a time: ``facade_mirror_scan``'s per-text caches are dropped after each file, so
-    no text outlives its own reading."""
-    names = [*tables.spellings, *tables.owners]
+    """The record of each of *paths* that spells a family member, one text at a time. The
+    guards pass a *record_of* that keeps its answers between runs."""
+    below_root = len(f"{root.as_posix()}/")
     found = []
-    for path in paths if names else ():
+    for path in paths:
         text = path.read_text(encoding="utf-8", errors="replace")
-        if _mentions(text, names):
-            found.append(read_corpus_file(path.relative_to(root).as_posix(), text, tables))
-        facade_mirror_scan.clear_text_caches()
+        record = record_of(path.as_posix()[below_root:], text, tables)
+        if record is not None:
+            found.append(record)
     return tuple(found)
 
 
@@ -151,15 +168,19 @@ def routed_patched_names(
 
 
 def read_later(
-    records: Iterable[CorpusFile], root: Path, tables: CorpusTables
+    records: Iterable[CorpusFile],
+    root: Path,
+    tables: CorpusTables,
+    events_of: Callable[[str, CorpusTables], tuple[PatchSite, ...]] = tree_events,
 ) -> dict[str, tuple[PatchSite, ...]]:
     """Path -> :func:`tree_events` of each routed file in *records* whose tree
-    :func:`read_corpus_file` did not read, its text read again from under *root*."""
+    :func:`read_corpus_file` did not read, its text read again from under *root*. The
+    guards pass an *events_of* that keeps its answers between runs."""
     found: dict[str, tuple[PatchSite, ...]] = {}
     for record in records:
         if record.routed and not record.create_candidate:
             text = (root / record.path).read_text(encoding="utf-8", errors="replace")
-            found[record.path] = tree_events(text, tables)
+            found[record.path] = events_of(text, tables)
     return found
 
 

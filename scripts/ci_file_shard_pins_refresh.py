@@ -11,11 +11,11 @@ Input
     requests in which every one of the platform's backend shards ran the full
     suite on a fleet runner. The shard count is the one the platform's
     checked-in pin file names in its ``# shards: N`` header, so each platform
-    keeps its own. Only the full suite reads the pin file, and its
-    ``Prewarm assertion rewrites`` step runs in no other scope, so that step is
-    the test: a frontend-only or leaf-scope run measures a few hundred files,
-    and one such run among five moved a plan (5,450 worker-seconds against
-    about 41,000). Pull-request runs are the runs a person waits for. On Linux
+    keeps its own. Only the full suite reads the pin file, and each platform has
+    a step that runs in no other scope (``STEPS``), so that step is the test: a
+    frontend-only or leaf-scope run measures a few hundred files, and one such
+    run among five moved a plan (5,450 worker-seconds against about 41,000).
+    Pull-request runs are the runs a person waits for. On Linux
     they measure under the sysmon coverage core unless the repository variable
     ``CI_COVERAGE_SYSMON`` is ``off``, and a file's weight depends on the core,
     so the report names it; the Windows shards run without coverage.
@@ -86,7 +86,7 @@ HELD_OUT = 5
 BAR = 1.04
 # The step names a platform's shard job runs: the tests, and the full-suite-only step.
 STEPS = {
-    "linux": ("Run tests (shard ", "Prewarm assertion rewrites (shard "),
+    "linux": ("Run tests (shard ", "Upload shard coverage"),
     "windows": ("Run tests (Windows shard ", "Prewarm assertion rewrites (Windows shard "),
 }
 # Pinning every file would send each Windows leaf diff of five or more files to

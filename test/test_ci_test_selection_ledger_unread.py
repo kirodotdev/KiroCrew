@@ -14,7 +14,7 @@ calls it. Pinned:
   stopped the read, never one that was passed over;
 * GIVEN UP -- a run that answered a server error on passes of two nights
   stops keeping a pass from being settled, is tried once a night, is listed in
-  the summary by id and status, is fitted as usual the night it reads, and
+  the summary by id and status, counts as usual the night it reads, and
   leaves the file when no pass lists it any more; any other error gives up on
   nothing;
 * FILES -- the unread file passes over a line that is not one of its own, and
@@ -39,8 +39,8 @@ from scripts import ci_test_selection_ledger as ledger
 from scripts import ci_test_selection_ledger_causes as causes
 from scripts import ci_test_selection_ledger_night as night
 
-# The script's own binding of the shadow module: the one its calls go through.
-shadow = ledger.shadow
+# The script's own binding of the module: the one its calls go through.
+gh_runs = ledger.gh_runs
 
 NOW = datetime(2026, 11, 19, 5, tzinfo=timezone.utc)
 NIGHT = timedelta(days=1)
@@ -58,8 +58,9 @@ def gh(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> FakeGh:
 
 def _pass(tmp_path: Path, *extra: str, now: datetime = NOW) -> int:
     """One Linux pass that keeps its notes and its unread runs beside the ledger, at `now`."""
-    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--rates-out", str(tmp_path / "rates.json")]
-    argv += [
+    argv = [
+        "--ledger",
+        str(tmp_path / "ledger.jsonl"),
         "--summary-out",
         str(tmp_path / "summary.md"),
         "--notes",
@@ -82,9 +83,9 @@ def _asked(gh: FakeGh, run_id: int, start: int = 0) -> list[str]:
     """The tries at `run_id`'s job listings a pass made, from call `start` on.
 
     A try starts with the first page at the full page size; the smaller-page
-    re-read that follows a 502 (`ci_test_map_shadow.attempt_jobs`) is part of it.
+    re-read that follows a 502 (`ci_gh_runs.attempt_jobs`) is part of it.
     """
-    first = f"/jobs?per_page={shadow.ATTEMPT_PAGE}&page=1"
+    first = f"/jobs?per_page={gh_runs.ATTEMPT_PAGE}&page=1"
     return [
         call for call in gh.calls[start:] if f"/runs/{run_id}/attempts/" in call and first in call
     ]
@@ -92,7 +93,7 @@ def _asked(gh: FakeGh, run_id: int, start: int = 0) -> list[str]:
 
 def _reread(gh: FakeGh, run_id: int) -> list[str]:
     """The smaller-page re-reads of `run_id`'s job listings."""
-    again = f"/jobs?per_page={shadow.ATTEMPT_RETRY_PAGE}&page=1"
+    again = f"/jobs?per_page={gh_runs.ATTEMPT_RETRY_PAGE}&page=1"
     return [call for call in gh.calls if f"/runs/{run_id}/attempts/" in call and again in call]
 
 
@@ -166,7 +167,7 @@ def test_a_verdict_download_that_fails_is_the_status_of_its_run(
     gh.add(306, 12, [[job(3061, 1)]], verdict=None, date=RUN_DAY)
     gh.artifacts[306] = [json.dumps(VERDICT)]
     gh.undownloadable[306] = "gh: Service Unavailable (HTTP 503)"
-    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--rates-out", str(tmp_path / "rates.json")]
+    argv = ["--ledger", str(tmp_path / "ledger.jsonl")]
     argv += ["--notes", str(tmp_path / "notes.jsonl"), "--no-windows"]
 
     assert ledger.main(argv, now=NOW) == 0
@@ -231,12 +232,13 @@ def test_every_handler_of_a_failed_gh_call_records_what_gh_said_or_is_named_with
     handlers = _gh_failure_handlers(ledger) + _gh_failure_handlers(causes)
     recording = {(module, function) for module, function, records in handlers if records}
     silent = {(module, function) for module, function, records in handlers if not records}
-    # The annotation list and the job log, and the verdict.
+    # The annotation list and the job log, the verdict, and its parts.
     assert recording == {
         ("ci_test_selection_ledger", "job_failing"),
         ("ci_test_selection_ledger", "examine"),
+        ("ci_test_selection_ledger", "run_parts"),
     }
-    assert sum(records for _module, _function, records in handlers) == 3
+    assert sum(records for _module, _function, records in handlers) == 4
     assert silent == set(NOT_A_STOP), "a failed gh call is handled without keeping what gh said"
     assert all(reason for reason in NOT_A_STOP.values())
 
@@ -310,14 +312,14 @@ def test_the_status_of_an_unread_run_is_the_error_that_stopped_the_read(
 ) -> None:
     """A 502 that was passed over is not why the run is unread: the spent limit below it is."""
     _red_then_rerun(gh, 405, "success")
-    answer = shadow._gh_json
+    answer = gh_runs._gh_json
 
     def annotations_hit_the_limit(args: list[str], root: Path) -> Any:
         if "/check-runs/4052/annotations" in args[1]:
             raise subprocess.CalledProcessError(1, args, stderr=RATE_LIMIT)
         return answer(args, root)
 
-    monkeypatch.setattr(shadow, "_gh_json", annotations_hit_the_limit)
+    monkeypatch.setattr(gh_runs, "_gh_json", annotations_hit_the_limit)
 
     for night_number in range(2):
         assert _pass(tmp_path, now=NOW + night_number * NIGHT) == 0
@@ -404,7 +406,7 @@ def test_a_listing_that_is_no_attempts_reader_reads_every_attempt() -> None:
 # -- GIVEN UP -----------------------------------------------------------------
 
 
-def test_a_server_error_on_two_nights_gives_a_run_up_and_it_is_fitted_when_it_reads(
+def test_a_server_error_on_two_nights_gives_a_run_up_and_it_counts_when_it_reads(
     gh: FakeGh, tmp_path: Path
 ) -> None:
     gh.add(501, 7, [[job(5011, 1), job(5012, 2, "failure")]], date=RUN_DAY)
@@ -439,7 +441,7 @@ def test_a_server_error_on_two_nights_gives_a_run_up_and_it_is_fitted_when_it_re
     assert "run 501 (attempt 1, HTTP 502, 3 nights)" in summary(tmp_path)
     assert rows(tmp_path) == []
 
-    # The night it lists, it is fitted as any run and leaves the file.
+    # The night it lists, it counts as any run does and leaves the file.
     del gh.unlisted[(501, 1)]
     assert _pass(tmp_path, now=NOW + 3 * NIGHT) == 0
     assert [row["run"] for row in rows(tmp_path, "run")] == [501]
@@ -526,8 +528,8 @@ def test_a_pass_that_keeps_no_notes_keeps_no_unread_runs_and_gives_up_on_none(
 ) -> None:
     gh.add(504, 7, [[job(5041, 1)]], date=RUN_DAY)
     gh.unlisted[(504, 1)] = SERVER_ERROR
-    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--rates-out", str(tmp_path / "rates.json")]
-    argv += ["--verdict-dir", str(tmp_path / "verdicts"), "--no-windows"]
+    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--no-windows"]
+    argv += ["--verdict-dir", str(tmp_path / "verdicts")]
 
     for night_number in range(3):
         assert ledger.main(argv, now=NOW + night_number * NIGHT) == 0

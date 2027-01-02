@@ -28,7 +28,9 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import TypeVar
 
+import file_facts
 import pytest
+import source_corpus
 from named_cases_helpers import named_cases
 
 from kiro_crew import platform_compat, security
@@ -132,17 +134,29 @@ def _own_host_seed_connects_nothing(monkeypatch) -> Iterator[list[tuple[int, obj
     yield recorded
 
 
-class _ProductTree:
-    """The product modules under ``src/kiro_crew``, parsed on demand.
+@file_facts.per_text
+def _from_imports(source: str) -> list[tuple[str | None, str, str]]:
+    """The ``from <module> import <name> [as <bound>]`` lines; none if *source* does not parse."""
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return []
+    return [
+        (node.module, alias.name, alias.asname or alias.name)
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+    ]
 
-    The tree is ~60 MB of source: parsing all of it is eleven seconds and a
-    gigabyte of AST, and the two derivations below each did so on their own.
+
+class _ProductTree:
+    """The product modules under ``src/kiro_crew`` that the derivations below ask for.
+
     Neither needs every module.  Each only ever reads a module that MENTIONS
     something -- a file-name literal, or the dotted name of the module it imports
     from -- and a string literal or a dotted name that is in the AST is in the
-    source text verbatim, so the bytes are the filter and only the candidates are
-    parsed.  The filter is a superset (a mention in a comment is a candidate too);
-    the AST walk that follows is unchanged, so what it derives is unchanged.
+    source text verbatim, so the text is the filter and only the candidates are
+    parsed.  The filter is a superset (a mention in a comment is a candidate too).
 
     Two spellings the text filter cannot see, neither of which this tree uses: an
     implicitly concatenated literal (``"token_signing" ".key"``), which the parser
@@ -150,15 +164,17 @@ class _ProductTree:
     dots (``from a . b import c``), which black never emits.
 
     No AST outlives the caller that asked for it: holding every candidate's tree to
-    the end of the module kept a few hundred MiB live on each worker. What the
-    import-graph walk reads again and again -- each module's ``from X import y``
-    lines -- is kept instead, as plain tuples.
+    the end of the module kept a few hundred MiB live on each worker.
     """
 
-    def __init__(self, src: Path) -> None:
+    def __init__(self) -> None:
+        #: Where the modules found so far are.
         self.paths: dict[str, Path] = {}
-        for path in sorted((src / "kiro_crew").rglob("*.py")):
-            rel = path.relative_to(src).with_suffix("")
+
+    def _modules_with(self, *words) -> Iterator[tuple[str, str]]:
+        """The name and the source of each module that holds *words*."""
+        for path, text in source_corpus.texts_with(*words):
+            rel = path.relative_to(REPO_ROOT / "src").with_suffix("")
             # Vendored code and the tree's own tests (``tests/``, ``container_tests/``,
             # ``test_*.py``) are not producers: a fixture that writes a fake ``.secret``
             # sidecar names the file without reading the credential.
@@ -168,7 +184,7 @@ class _ProductTree:
                 continue
             name = ".".join(rel.parts[:-1] if rel.name == "__init__" else rel.parts)
             self.paths[name] = path
-        self._imports: dict[str, list[tuple[str | None, str, str]] | None] = {}
+            yield name, text
 
     def tree(self, name: str) -> ast.Module | None:
         """*name*'s AST, parsed for this caller; None for a module that does not parse."""
@@ -177,54 +193,36 @@ class _ProductTree:
         except SyntaxError:
             return None
 
-    def _imports_of(self, name: str) -> list[tuple[str | None, str, str]] | None:
-        """*name*'s ``from <module> import <name> [as <bound>]`` lines, read once."""
-        if name not in self._imports:
+    def trees_mentioning(self, *literals: str) -> Iterator[tuple[str, ast.Module]]:
+        """Every parseable module that has one of the string *literals*, or an f-string with
+        one between its fields, with its AST."""
+        words = "|".join(map(re.escape, sorted(literals)))
+        for name, _ in self._modules_with(re.compile(rf"[\"'}}](?:{words})[\"'{{]")):
             tree = self.tree(name)
-            self._imports[name] = (
-                None
-                if tree is None
-                else [
-                    (node.module, alias.name, alias.asname or alias.name)
-                    for node in ast.walk(tree)
-                    if isinstance(node, ast.ImportFrom)
-                    for alias in node.names
-                ]
-            )
-        return self._imports[name]
+            if tree is not None:
+                yield name, tree
 
-    def trees_mentioning(self, *words: str) -> Iterator[tuple[str, ast.Module]]:
-        """Every parseable module whose source contains any of *words*, with its AST."""
-        needles = tuple(word.encode("utf-8") for word in words)
-        for name, path in self.paths.items():
-            data = path.read_bytes()
-            if any(needle in data for needle in needles):
-                tree = self.tree(name)
-                if tree is not None:
-                    yield name, tree
-
-    def import_from(self, target: str) -> list[tuple[str, str, str]]:
-        """Every ``from <target> import <name> [as <bound>]`` in the tree.
-
-        As ``(importing module, name, bound name)``.  A module that spells
-        ``from a.b.c import`` contains ``a.b.c`` in its text, so the candidates
-        are the modules mentioning the target's dotted name.
+    def importers_of(self, names: dict[str, set[str]]) -> list[tuple[str, str]]:
+        """Every ``from <module> import <name> [as <bound>]`` of *names*, by module: the
+        re-export relation.  As ``(importing module, bound name)``; an empty set is every name.
         """
-        needle = target.encode("utf-8")
-        out: list[tuple[str, str, str]] = []
-        for mod, path in self.paths.items():
-            if needle not in path.read_bytes():
-                continue
-            for module, name, bound in self._imports_of(mod) or ():
-                if module == target:
-                    out.append((mod, name, bound))
-        return out
+        dot = rf"{source_corpus.TOKEN_GAP}\.{source_corpus.TOKEN_GAP}"
+        modules = "|".join(name.replace(".", dot) for name in sorted(names))
+        words = [re.compile(rf"from[\s\\]+(?:{modules})(?![\w.])")]
+        if all(names.values()):
+            words.append(sorted(set().union(*names.values())))
+        return [
+            (mod, bound)
+            for mod, text in self._modules_with(*words)
+            for module, name, bound in _from_imports(text)
+            if module in names and (not names[module] or name in names[module])
+        ]
 
 
 @pytest.fixture(scope="module")
 def product_tree() -> _ProductTree:
     """One on-demand view of the product tree, shared by the derivations in this module."""
-    return _ProductTree(REPO_ROOT / "src")
+    return _ProductTree()
 
 
 def _rule_of(cmd: str) -> str | None:
@@ -814,16 +812,6 @@ class TestInlinePayloadNamesTheMintSurface:
                     break
         assert seeds == {"kiro_crew.dashboard.token_secret"}, seeds
 
-        def importers_of(targets: set[str], names: set[str] | None = None) -> list[tuple[str, str]]:
-            # Every ``from X import y [as z]`` in the tree for each target X: the re-export
-            # relation the fixed point below walks.
-            return [
-                (mod, bound)
-                for target in sorted(targets)
-                for mod, name, bound in product_tree.import_from(target)
-                if names is None or name in names
-            ]
-
         def producers_in(mod: str, seed_names: set[str]) -> set[str]:
             """Functions of *mod* that reach a seed name, closed over the module's own calls."""
             tree = product_tree.tree(mod)
@@ -842,7 +830,7 @@ class TestInlinePayloadNamesTheMintSurface:
         # Hop 1: the modules that import the key reader, and which of THEIR functions
         # reach it (in ``token_auth_tokens``: ``_sign`` and every ``generate_*`` built on it --
         # not ``validate_token`` or ``is_csrf_exempt``, which never touch the key).
-        hop1 = importers_of(seeds)
+        hop1 = product_tree.importers_of({seed: set() for seed in seeds})
         hop1_producers: dict[str, set[str]] = {}
         for mod, name in hop1:
             hop1_producers.setdefault(mod, set()).add(name)
@@ -852,9 +840,7 @@ class TestInlinePayloadNamesTheMintSurface:
             "kiro_crew.dashboard.token_auth_tokens", set()
         ), hop1_producers
         # Hop 2: every module that imports one of those producers.
-        hop2 = [
-            pair for mod, names in hop1_producers.items() for pair in importers_of({mod}, names)
-        ]
+        hop2 = product_tree.importers_of(hop1_producers)
         # Hops 3..n: the re-export fixed point.  A module that imported a producer name is
         # an import source for that name; follow ``from <that module> import <name>`` until
         # no new (module, name) pair appears.
@@ -864,12 +850,7 @@ class TestInlinePayloadNamesTheMintSurface:
             by_mod: dict[str, set[str]] = {}
             for mod, name in frontier:
                 by_mod.setdefault(mod, set()).add(name)
-            frontier = {
-                pair
-                for mod, names in by_mod.items()
-                for pair in importers_of({mod}, names)
-                if pair not in reach_set
-            }
+            frontier = set(product_tree.importers_of(by_mod)) - reach_set
             reach_set |= frontier
         reaches = sorted(reach_set)
         assert any(name == "generate_token" for _, name in hop2), hop2

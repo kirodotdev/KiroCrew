@@ -39,9 +39,11 @@ from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
+import file_facts
 import pytest
 from aiohttp import web
-from source_corpus import iter_statements, repo_files_named, repo_root
+from facade_mirror_scan import from_import, words_naming, words_reaching
+from source_corpus import TEST_TREES, iter_statements, repo_root, texts_with
 
 import kiro_crew.dashboard.handlers as handlers_pkg
 import kiro_crew.dashboard.handlers.messaging as msg
@@ -435,11 +437,10 @@ def test_the_seams_other_modules_import_keep_their_identity() -> None:
     assert weixin_qr.is_direct_local_request is msg.is_direct_local_request
     assert whatsapp_setup.is_direct_local_request is msg.is_direct_local_request
     lazy: set[str] = set()
-    for path in [_SRC / "kiro_crew/slack/gateway.py", *(_SRC / "kiro_crew/slack").rglob("*.py")]:
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    for _, text in texts_with(from_import(_FACADE), under=_SRC / "kiro_crew/slack"):
         lazy |= {
             alias.name
-            for node in ast.walk(tree)
+            for node in ast.walk(ast.parse(text))
             if isinstance(node, ast.ImportFrom) and node.module == _FACADE
             for alias in node.names
         }
@@ -816,17 +817,12 @@ def test_the_owner_edge_check_sees_every_spelling(source: str, flagged: bool) ->
 def test_nothing_but_the_facade_imports_an_owner() -> None:
     """The facade is the one import path and the one patch surface."""
     importers = []
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
-        text = path.read_text(encoding="utf-8")
-        if "messaging_api" not in text:
-            continue
-        tree = ast.parse(text)
         importers.extend(
             f"{path.relative_to(_SRC)}:{node.lineno}"
-            for node, target in _import_targets(tree, _package_of(path))
+            for node, target in _import_targets(ast.parse(text), _package_of(path))
             if _within(target, _OWNER_PACKAGE)
         )
     assert importers == []
@@ -1019,18 +1015,11 @@ def _resolve_target(node: ast.AST, params: dict[str, set[str]]) -> set[str] | No
     return set()
 
 
-def _may_patch_the_facade(text: str) -> bool:
-    """Every spelling of a facade patch names ``messaging``, so a source without the
-    word holds none."""
-    return "messaging" in text
-
-
+@file_facts.per_text
 def _patched_names_in(text: str) -> tuple[set[str], set[str]]:
     """``(names, dynamic)``: first-level names one test source rebinds on the
     facade, and the enclosing functions of each patch whose name the scan cannot
     resolve -- which fails the reach test closed unless it is a resolved one."""
-    if not _may_patch_the_facade(text):
-        return set(), set()
     tree = ast.parse(text)
     aliases = _facade_aliases(tree)
     found: set[str] = set()
@@ -1108,21 +1097,13 @@ CENSUS_PARTS = 4
 
 @functools.lru_cache(maxsize=1)
 def _census_parts() -> tuple[tuple[Path, ...], ...]:
-    """The test files the census parses -- under ``test/`` and each ``src/**/tests``,
-    this file excepted, whose text could spell a facade patch -- dealt into
-    ``CENSUS_PARTS`` parts of about equal source size: each file, largest first, joins
-    the lightest part so far. Only the paths are kept; the text is read again by the
-    part that parses it."""
-    root = repo_root()
+    """The test files the census parses -- those that can hold the facade itself, this
+    file excepted -- dealt into ``CENSUS_PARTS`` parts of about equal source size: each
+    file, largest first, joins the lightest part so far. Only the paths are kept; the
+    text is read again by the part that parses it."""
     here = Path(__file__).resolve()
-    sizes: list[tuple[int, Path]] = []
-    for path in repo_files_named(".py"):
-        parts = path.relative_to(root).parts
-        in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-        if in_tests and path.resolve() != here:
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if _may_patch_the_facade(text):
-                sizes.append((len(text), path))
+    naming = texts_with(*words_naming(_FACADE), under=TEST_TREES)
+    sizes = [(len(text), path) for path, text in naming if path != here]
     dealt: list[list[Path]] = [[] for _ in range(CENSUS_PARTS)]
     loads = [0] * CENSUS_PARTS
     for size, path in sorted(sizes, key=lambda item: (-item[0], item[1])):

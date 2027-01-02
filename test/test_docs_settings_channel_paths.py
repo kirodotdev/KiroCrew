@@ -14,13 +14,12 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).parent.parent
+from source_corpus import texts_with
+
+ROOT = Path(__file__).resolve().parent.parent
 CHANNELS_PANEL = ROOT / "website" / "src" / "pages" / "settings" / "ChannelsPanel.tsx"
-SCANNED = (
-    (ROOT / "src" / "kiro_crew" / "docs", "*.md"),
-    (ROOT / "docs", "*.md"),
-    (ROOT / "src" / "kiro_crew", "*.py"),
-)
+#: The folders to read, and what their files end with.
+SCANNED = ((("src/kiro_crew/docs", "docs"), ".md"), ("src/kiro_crew", ".py"))
 
 # `{ key: 'discord', name: 'Discord', ...` -> "Discord"
 _CHANNEL_NAME_RE = re.compile(r"\{\s*key:\s*'[a-z]+',\s*name:\s*'([^']+)'")
@@ -38,9 +37,8 @@ def _skipped_tab_hits() -> list[str]:
     # wrap, and bold markers around either part are ignored.
     pattern = re.compile(rf"\bSettings\**\s*(?:→|->|>)\s*\**\s*(?:{names})\b")
     hits = []
-    for root, glob in SCANNED:
-        for path in sorted(root.rglob(glob)):
-            text = path.read_text(encoding="utf-8")
+    for folders, suffix in SCANNED:
+        for path, text in texts_with("Settings", pattern, under=folders, suffix=suffix):
             for match in pattern.finditer(text):
                 line = text.count("\n", 0, match.start()) + 1
                 hits.append(f"{path.relative_to(ROOT)}:{line}: {match.group(0)!r}")

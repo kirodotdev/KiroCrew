@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+import source_corpus
 from agent_home_isolation_helpers import _durable_checkout  # noqa: F401
 from agent_home_isolation_helpers import _isolate_default_home_fixture  # noqa: F401
 from agent_home_isolation_helpers import _pin_default_home_and_breadcrumb  # noqa: F401
@@ -778,11 +779,11 @@ def test_no_hardcoded_transcripts_dir():
     """
     offenders: list[str] = []
     pat = re.compile(r'"\.kiro"\s*/\s*"sessions"')
-    for py in SRC.rglob("*.py"):
+    for py, text in source_corpus.texts_with(pat):
         rel = py.relative_to(SRC).as_posix()
         if rel in _ALLOWED:
             continue
-        for i, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
+        for i, line in enumerate(text.splitlines(), 1):
             if line.strip().startswith("#") or not pat.search(line):
                 continue
             offenders.append(f"{rel}:{i}: {line.strip()}")
@@ -818,11 +819,11 @@ def test_no_new_hardcoded_global_agents_dir():
     still looks at the machine-wide directory (or vice versa).
     """
     offenders: list[str] = []
-    for py in SRC.rglob("*.py"):
+    for py, text in source_corpus.texts_with(".kiro", _LITERAL_RE):
         rel = py.relative_to(SRC).as_posix()
         if rel in _ALLOWED:
             continue
-        for i, line in enumerate(py.read_text(encoding="utf-8").splitlines(), 1):
+        for i, line in enumerate(text.splitlines(), 1):
             stripped = line.strip()
             if stripped.startswith("#") or not _LITERAL_RE.search(line):
                 continue

@@ -38,8 +38,10 @@ import types
 from pathlib import Path
 from typing import Any
 
+import file_facts
 import pytest
-from source_corpus import repo_files_named, repo_root, untraced
+from facade_mirror_scan import words_naming, words_reaching
+from source_corpus import TEST_TREES, texts_with, untraced
 
 import kiro_crew.dashboard.chat_runner as cr
 from kiro_crew.dashboard import chat_turn
@@ -730,6 +732,7 @@ def _type_checking_nodes(tree: ast.Module) -> set[int]:
     }
 
 
+@file_facts.per_text
 def _owner_importers(source: str, package: str) -> list[int]:
     """Lines where a module imports an owner, in any spelling and under
     ``TYPE_CHECKING`` too (a type-only import still makes an owner part of another
@@ -815,12 +818,8 @@ def test_nothing_but_the_runner_imports_an_owner() -> None:
     object, but the runner is the one import path and the one patch surface, so no
     production module reaches past it."""
     importers = []
-    for path in sorted((_SRC / "kiro_crew").rglob("*.py")):
-        resolved = path.resolve()
-        if _OWNER_DIR in resolved.parents or resolved == _FACADE_PATH or "_vendor" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if "chat_turn" not in text:
+    for path, text in texts_with(*words_reaching(_OWNER_PACKAGE), under=_SRC / "kiro_crew"):
+        if _OWNER_DIR in path.parents or path == _FACADE_PATH or "_vendor" in path.parts:
             continue
         importers.extend(
             f"{path.relative_to(_SRC)}:{line}" for line in _owner_importers(text, _package_of(path))
@@ -889,9 +888,6 @@ def test_a_second_runner_import_recomposes_the_owners_onto_it(tmp_path: Path) ->
 
 
 # ── the patch reach ───────────────────────────────────────────────────────────
-
-#: Pre-filter: a test source that names the runner at all.
-_MENTIONS_THE_RUNNER = re.compile(r"chat_runner")
 
 #: The patch helpers whose ``(target, "name", ...)`` call rebinds a facade name.
 _PATCH_CALLS = ("setattr", "patch.object", "delattr")
@@ -981,6 +977,7 @@ def _resolve_target(node: ast.AST, params: dict[str, set[str]]) -> set[str] | No
     return set()
 
 
+@file_facts.per_text
 def _patched_names_in(text: str) -> set[str]:
     """Names one test source rebinds on the runner itself.
 
@@ -988,8 +985,6 @@ def _patched_names_in(text: str) -> set[str]:
     sees. A parametrized name resolves to its values; anything else is ``<dynamic>``,
     which fails the patch-reach test closed.
     """
-    if not _MENTIONS_THE_RUNNER.search(text):
-        return set()
     tree = ast.parse(text)
     aliases = _facade_aliases(tree)
     found: set[str] = set()
@@ -1034,17 +1029,13 @@ def _patched_names_in(text: str) -> set[str]:
 
 def _facade_patched_names() -> set[str]:
     """Names any test rebinds on the runner."""
-    root = repo_root()
     here = Path(__file__).resolve()
     found: set[str] = set()
     # The scan only parses test source, so it runs with the coverage tracer paused.
     with untraced():
-        for path in repo_files_named(".py"):
-            parts = path.relative_to(root).parts
-            in_tests = parts[0] == "test" or (parts[0] == "src" and "tests" in parts)
-            if not in_tests or path.resolve() == here:
-                continue
-            found |= _patched_names_in(path.read_text(encoding="utf-8", errors="replace"))
+        for path, text in texts_with(*words_naming(_FACADE), under=TEST_TREES):
+            if path != here:
+                found |= _patched_names_in(text)
     return found
 
 

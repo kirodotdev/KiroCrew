@@ -2370,7 +2370,6 @@
 4 test/test_ci_fleet_test_imports.py
 1 test/test_ci_fork_windows_scope_posix.py
 8 test/test_ci_frontend_blob_attempts.py
-3 test/test_ci_guard_tier_membership.py
 7 test/test_ci_ipv6_routing.py
 8 test/test_ci_kernel_owner_routing.py
 3 test/test_ci_linux_packaging_filter.py
@@ -2401,12 +2400,7 @@
 8 test/test_ci_shard_retry.py
 5 test/test_ci_shard_retry_ledger.py
 3 test/test_ci_surface_tests.py
-1 test/test_ci_test_data_readers.py
-4 test/test_ci_test_map.py
-6 test/test_ci_test_map_drift.py
-8 test/test_ci_test_os_tables.py
 2 test/test_ci_test_selection.py
-1 test/test_ci_test_selection_added_tests.py
 2 test/test_ci_test_selection_enforce.py
 5 test/test_ci_test_selection_ledger.py
 8 test/test_ci_test_selection_ledger_causes.py
@@ -2415,8 +2409,6 @@
 1 test/test_ci_test_selection_ledger_poisoned.py
 3 test/test_ci_test_selection_ledger_unread.py
 5 test/test_ci_test_selection_step.py
-6 test/test_ci_test_selection_unknown_tests.py
-5 test/test_ci_test_selection_windows.py
 1 test/test_ci_windows_canary.py
 1 test/test_ci_windows_shard_retry.py
 4 test/test_claude_1m_alias_wire_spelling.py

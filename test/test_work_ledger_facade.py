@@ -25,6 +25,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -70,20 +71,6 @@ def _owner_source(owner: str) -> str:
     return Path(sys.modules[owner].__file__ or "").read_text(encoding="utf-8")
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    found = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/"):
-            found.append(path)
-        elif rel.startswith(("src/kiro_crew/apps/builtins/", "src/kiro_crew/crew_image/")) and (
-            "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py"
-        ):
-            found.append(path)
-    return found
-
-
 def _spellings() -> dict[str, str]:
     """The facade's own name and every src module's module-level binding of it."""
     spellings = {FACADE: FACADE}
@@ -98,20 +85,27 @@ def _spellings() -> dict[str, str]:
     return spellings
 
 
+@file_facts.per_text
+def _patched_in(text: str, table: tuple[tuple[str, str], ...]) -> set[str]:
+    """The names one test file patches through the facade; *table* is :func:`_spellings`."""
+    spellings = dict(table)
+    if not facade_mirror_scan._mentions(text, spellings):
+        return set()
+    names = facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
+    if facade_mirror_scan.needs_syntax_tree(text, spellings):
+        try:
+            events = facade_mirror_scan.patch_events(text, spellings)
+        except SyntaxError:
+            return names
+        names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
+    return names
+
+
 def _corpus_patched_names() -> set[str]:
-    spellings = _spellings()
+    table = tuple(sorted(_spellings().items()))
     names: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not facade_mirror_scan._mentions(text, spellings):
-            continue
-        names |= facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
-        if facade_mirror_scan.needs_syntax_tree(text, spellings):
-            try:
-                events = facade_mirror_scan.patch_events(text, spellings)
-            except SyntaxError:
-                continue
-            names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
+    for _, text in facade_mirror_scan.tests_naming(spelling for spelling, _ in table):
+        names |= _patched_in(text, table)
     return names
 
 
@@ -328,13 +322,10 @@ def test_no_module_outside_the_family_imports_an_owner() -> None:
         Path(sys.modules[owner].__file__ or "").resolve() for owner in owners
     }
     leaves = tuple(owner.rpartition(".")[2] for owner in owners)
-    offenders = sorted(
-        path.relative_to(SRC_DIR).as_posix()
-        for path, _text, tree in source_corpus.parsed_candidates(require_any=leaves)
-        if path.resolve() not in family and _owner_imports(tree, owners, _package_of(path))
-    )
-    assert any(
-        path.resolve() in family
-        for path, _t, _tree in source_corpus.parsed_candidates(require_any=leaves)
-    ), "the corpus reader went blind"
-    assert offenders == []
+    offenders, seen = [], set()
+    for path, _text, tree in source_corpus.parsed_candidates(require_any=leaves):
+        seen.add(path.resolve())
+        if path.resolve() not in family and _owner_imports(tree, owners, _package_of(path)):
+            offenders.append(path.relative_to(SRC_DIR).as_posix())
+    assert seen & family, "the corpus reader went blind"
+    assert sorted(offenders) == []

@@ -33,7 +33,7 @@ import re
 import subprocess
 import sys
 import textwrap
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass, field
 
 import pytest
@@ -546,8 +546,13 @@ def _is_test_module(rel: str) -> bool:
     return in_tree and ("/tests/" in rel or "_tests/" in rel)
 
 
-def scan(texts: dict[str, str]) -> Scan:
-    """The scan of *texts* (``{repo-relative path: source}``), parsing only what can matter.
+#: ``(words, names) -> {repo-relative path: source}``: the test modules that hold one of *words*,
+#: or that are called one of *names*.
+Find = Callable[[Sequence[str | re.Pattern[str]], Sequence[str]], dict[str, str]]
+
+
+def scan(find: Find) -> Scan:
+    """The scan of the modules *find* knows, parsing only what can matter.
 
     A module joins when it defines a memo, or names the module of one, which every way of
     reaching a memo from another module (``from m import f``, ``import m``,
@@ -557,16 +562,13 @@ def scan(texts: dict[str, str]) -> Scan:
     """
     parsed: dict[str, Module] = {}
 
-    def parse(rel: str) -> bool:
-        if rel not in parsed and (module := collect(rel, texts[rel])) is not None:
-            parsed[rel] = module
-        return rel in parsed
+    def parse(texts: dict[str, str]) -> set[str]:
+        for rel, text in texts.items():
+            if rel not in parsed and (module := collect(rel, text)) is not None:
+                parsed[rel] = module
+        return texts.keys() & parsed.keys()
 
-    members = {
-        rel
-        for rel, text in texts.items()
-        if any(pattern.search(text) for pattern in _DEFINES) and parse(rel)
-    }
+    members = parse(find(_DEFINES, ()))
     seen: set[str] = set()
     while True:
         Scan(parsed[rel] for rel in members)
@@ -575,36 +577,37 @@ def scan(texts: dict[str, str]) -> Scan:
             break
         seen |= stems
         word = re.compile(r"\b(?:%s)\b" % "|".join(map(re.escape, sorted(stems))))
-        for rel, text in texts.items():
-            if rel not in members and any(stem in text for stem in stems):
-                if word.search(text) and parse(rel):
-                    members.add(rel)
-    by_stem: dict[str, list[str]] = {}
-    for rel in texts:
-        by_stem.setdefault(rel.rsplit("/", 1)[-1].removesuffix(".py"), []).append(rel)
-    suppliers = {
-        supplier
-        for rel in members
-        for stem, _name in parsed[rel].imported.values()
-        for supplier in by_stem.get(stem, ())
-    }
-    suppliers |= {rel for rel in texts if rel.endswith("conftest.py")}
-    fixture_modules = [parsed[rel] for rel in suppliers - members if parse(rel)]
-    return Scan((parsed[rel] for rel in members), fixture_modules)
+        naming = find(sorted(stems), ())
+        members |= parse({rel: text for rel, text in naming.items() if word.search(text)})
+    imported = {stem for rel in members for stem, _name in parsed[rel].imported.values()}
+    suppliers = parse(find((), sorted(imported | {"conftest"}))) - members
+    return Scan((parsed[rel] for rel in members), (parsed[rel] for rel in suppliers))
 
 
-def tree_texts() -> dict[str, str]:
-    """Every test module of both testpaths, as ``{repo-relative path: source}``."""
+def in_the_checkout(words: Sequence[str | re.Pattern[str]], names: Sequence[str]) -> dict[str, str]:
+    """:data:`Find` for the test modules of both testpaths."""
     root = source_corpus.repo_root()
-    texts: dict[str, str] = {}
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if _is_test_module(rel):
-            try:
-                texts[rel] = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-    return texts
+    found = source_corpus.texts_with(
+        *([words] if words else []),
+        under=[f"**/{name}.py" for name in names] or source_corpus.TEST_TREES,
+    )
+    texts = {path.relative_to(root).as_posix(): text for path, text in found}
+    return {rel: text for rel, text in texts.items() if _is_test_module(rel)}
+
+
+def among(texts: dict[str, str]) -> Find:
+    """:data:`Find` for planted modules."""
+
+    def find(words: Sequence[str | re.Pattern[str]], names: Sequence[str]) -> dict[str, str]:
+        patterns = [re.compile(re.escape(w)) if isinstance(w, str) else w for w in words]
+        return {
+            rel: text
+            for rel, text in texts.items()
+            if any(pattern.search(text) for pattern in patterns)
+            or rel.rsplit("/", 1)[-1].removesuffix(".py") in names
+        }
+
+    return find
 
 
 # the rule, on planted modules: every way in, and the shapes that are not one
@@ -719,7 +722,7 @@ _PLANTED = [
 
 def _offenders_in(body: str) -> list[str]:
     head = "import helpers\nfrom helpers import copy, scan, scan_root, stamp\n\n"
-    return scan({"test/helpers.py": _HELPERS, "test/test_case.py": head + body}).offenders()
+    return scan(among({"test/helpers.py": _HELPERS, "test/test_case.py": head + body})).offenders()
 
 
 @pytest.mark.parametrize(
@@ -790,7 +793,7 @@ _SPELLINGS = [
 def test_a_memo_in_each_pinned_spelling_reaches_the_scan(memo: str) -> None:
     """The text filter in front of the parse lets each of these memo spellings through."""
     case = memo + "\n\ndef test_a(tmp_path):\n    kept(tmp_path / 'tree')\n"
-    assert len(scan({"test/test_alone.py": case}).offenders()) == 1
+    assert len(scan(among({"test/test_alone.py": case})).offenders()) == 1
 
 
 _TMP_PATH_REPO = (
@@ -814,7 +817,7 @@ def test_a_fixture_from_either_of_two_modules_of_one_name_is_read(holder: str) -
         "from helpers import scan_root\nfrom repo_fixtures import repo\n\n"
         "def test_a(repo):\n    scan_root(repo)\n"
     )
-    assert len(scan(texts).offenders()) == 1
+    assert len(scan(among(texts)).offenders()) == 1
 
 
 # the tree
@@ -848,6 +851,6 @@ def test_the_scan_reads_the_memos_of_the_tree(tree_scan: dict[str, list[str]]) -
 
 if __name__ == "__main__":
     gc.disable()  # it would walk the growing trees again and again: half of the time
-    found = scan(tree_texts())
+    found = scan(in_the_checkout)
     memos = sorted(f"{m.stem}.{name}" for m in found.modules.values() for name in m.memos)
     print(json.dumps({"offenders": found.offenders(), "memos": memos}))

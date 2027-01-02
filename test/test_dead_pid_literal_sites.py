@@ -22,6 +22,7 @@ import re
 import sys
 import textwrap
 import unicodedata
+from collections.abc import Iterator
 from functools import lru_cache
 from pathlib import Path
 
@@ -72,29 +73,22 @@ def sites_in(source: str, rel: str) -> list[tuple[str, int, int]]:
     return found
 
 
-def _is_test_module(rel: str) -> bool:
-    if rel.startswith("test/"):
-        return True
-    return rel.startswith("src/kiro_crew/apps/builtins/") and "/tests/" in rel
+def _sweep_tests() -> Iterator[tuple[str, str]]:
+    """The path and the source of each test file that names the sweep."""
+    for path, source in source_corpus.texts_with(SWEEP_NAME, under=source_corpus.TEST_TREES):
+        # This module's planted sources are violations on purpose.
+        if path.name != THIS_FILE:
+            yield path.relative_to(source_corpus.repo_root()).as_posix(), source
 
 
 @lru_cache(maxsize=1)
 def tree_sites() -> tuple[tuple[str, int, int], ...]:
-    root = source_corpus.repo_root()
     found: list[tuple[str, int, int]] = []
     with source_corpus.untraced():
-        for path in source_corpus.repo_files_named(".py"):
-            rel = path.relative_to(root).as_posix()
-            # This module's planted sources are violations on purpose.
-            if not _is_test_module(rel) or path.name == THIS_FILE:
-                continue
-            try:
-                source = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
+        for rel, source in _sweep_tests():
             try:
                 found.extend(sites_in(source, rel))
-            except SyntaxError:
+            except (SyntaxError, UnicodeError):
                 continue
     return tuple(found)
 
@@ -111,14 +105,7 @@ def test_no_sweep_test_names_an_artifact_after_a_pid_a_live_process_can_own() ->
 
 def test_the_scan_reads_the_sweep_tests_of_the_tree() -> None:
     """A scan that matched no file would pass while reading nothing."""
-    root = source_corpus.repo_root()
-    readers = [
-        p
-        for p in source_corpus.repo_files_named(".py")
-        if _is_test_module(p.relative_to(root).as_posix())
-        and SWEEP_NAME in p.read_text(encoding="utf-8")
-    ]
-    assert len(readers) >= 3
+    assert len(list(_sweep_tests())) >= 3
 
 
 _PLANTED = textwrap.dedent("""\

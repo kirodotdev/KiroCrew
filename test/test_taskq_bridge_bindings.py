@@ -44,6 +44,7 @@ from types import ModuleType
 from typing import Any
 
 import pytest
+import source_corpus
 from facade_mirror_scan import global_reads, patched_names
 
 import kiro_crew.subagent as subagent_mod
@@ -55,7 +56,6 @@ pytestmark = pytest.mark.xdist_group(name="tree_scan_taskq_bridge_bindings")
 SHARED_BINDINGS_CHECKS = (
     "the_member_set_is_the_frozen_inventory",
     "the_class_only_scan_sees_each_shape",
-    "the_test_tree_walk_reaches_every_collected_tree",
     "leaf_test_scope_derives_this_file_as_a_corpus_gate",
 )
 
@@ -459,10 +459,7 @@ def test_no_owner_imports_the_facade_or_another_owner_at_run_time(stem: str) -> 
 def _owner_importers(src: Path, owners: frozenset[str]) -> list[str]:
     """Files under *src* that import one of *owners*, the owners and the facade aside."""
     found = []
-    for path in sorted(src.rglob("*.py")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "taskq_bridge_" not in text:
-            continue
+    for path, text in source_corpus.texts_with("taskq_bridge_", under=src):
         module = ".".join(path.relative_to(src).with_suffix("").parts)
         if module.endswith(".__init__"):
             module = module[: -len(".__init__")]
@@ -802,28 +799,12 @@ def test_the_facade_binds_a_moved_name_only_by_importing_it_from_its_owner() -> 
 # No name a test patches through the facade is read by an owner.
 
 
-def _test_tree_files() -> list[Path]:
-    """The root conftest, ``test/``, and the test modules and conftests of the builtin apps
-    and the crew image."""
-    files = [_REPO_ROOT / "conftest.py", *sorted(_TEST_ROOT.rglob("*.py"))]
-    for tree in (("apps", "builtins"), ("crew_image",)):
-        tree_root = _REPO_ROOT.joinpath("src", "kiro_crew", *tree)
-        for path in sorted(tree_root.rglob("*.py")):
-            rel = path.relative_to(tree_root).as_posix()
-            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-                files.append(path)
-    return files
-
-
-def _patched_through_the_facade(files: list[Path]) -> tuple[set[str], int]:
-    """Every name *files* patch through the facade, and how many files name it at all."""
+def _patched_through_the_facade(tree: Path | tuple[str, ...]) -> tuple[set[str], int]:
+    """Every name the files of *tree* patch through the facade, and how many name it at all."""
     names: set[str] = set()
     naming = 0
-    for path in files:
-        text = path.read_text(encoding="utf-8", errors="replace")
-        # Every spelling of the facade, and every alias a test binds to it, names it.
-        if re.search(r"\btaskq_bridge\b", text) is None:
-            continue
+    # Every spelling of the facade, and every alias a test binds to it, names it.
+    for _, text in source_corpus.texts_with(re.compile(r"taskq_bridge\b"), under=tree):
         naming += 1
         try:
             found = patched_names(text, {_FACADE: _FACADE})
@@ -835,7 +816,7 @@ def _patched_through_the_facade(files: list[Path]) -> tuple[set[str], int]:
 
 @functools.lru_cache(maxsize=1)
 def _corpus_patches() -> tuple[frozenset[str], int]:
-    names, naming = _patched_through_the_facade(_test_tree_files())
+    names, naming = _patched_through_the_facade(source_corpus.TEST_TREES)
     return frozenset(names), naming
 
 
@@ -877,7 +858,7 @@ def test_the_reach_scan_can_fail(tmp_path: Path) -> None:
         "        pass\n",
         encoding="utf-8",
     )
-    patched, naming = _patched_through_the_facade([probe])
+    patched, naming = _patched_through_the_facade(tmp_path)
     assert (patched, naming) == ({"QUEUED_LISTING_CAP", "_STATE_READ_ATTEMPTS"}, 1)
     assert _reach_gaps(patched, _owner_reads()) == [
         f"{_PACKAGE}.taskq_bridge_cancel._STATE_READ_ATTEMPTS",

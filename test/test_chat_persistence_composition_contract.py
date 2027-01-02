@@ -21,6 +21,7 @@ change:
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import importlib.util
 import inspect
@@ -34,6 +35,7 @@ import types
 from pathlib import Path
 
 import composition_contract_checks
+import file_facts
 import pytest
 from chat_test_helpers import _make_state
 from redaction_structured_cases import github_classic
@@ -704,6 +706,7 @@ def _facade_aliases(tree: ast.AST) -> set[str]:
     return aliases
 
 
+@file_facts.per_text
 def _patched_names_in(text: str) -> set[str]:
     """Names one test source rebinds on the facade itself.
 
@@ -735,17 +738,20 @@ def _patched_names_in(text: str) -> set[str]:
     return found
 
 
-def _facade_patched_names() -> set[str]:
+@functools.lru_cache(maxsize=1)
+def _facade_patched_names() -> frozenset[str]:
     """Names any test rebinds on the facade."""
-    tests = repo_root() / "test"
+    start = len(repo_root().as_posix()) + 1
     here = Path(__file__).resolve()
     found: set[str] = set()
     for path in repo_files_named(".py"):
-        in_tests = path.is_relative_to(tests) or "/tests/" in path.as_posix()
-        if not in_tests or path.resolve() == here:
+        rel = path.as_posix()[start:]  # ``relative_to`` takes a second over the tree
+        if not (rel.startswith("test/") or "/tests/" in rel) or path == here:
             continue
-        found |= _patched_names_in(path.read_text(encoding="utf-8", errors="replace"))
-    return found
+        text = path.read_text(encoding="utf-8", errors="replace")
+        if "chat_persistence" in text:
+            found |= _patched_names_in(text)
+    return frozenset(found)
 
 
 def _bare_loads(source: str, names: set[str]) -> list[str]:

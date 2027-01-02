@@ -18,22 +18,24 @@ in the PR.
 from __future__ import annotations
 
 import io
+import re
 import tokenize
 from collections import Counter
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 pytestmark = pytest.mark.xdist_group("tree_scan_http_server_bind_ratchet")
 
 _ROOT = Path(__file__).resolve().parent.parent
-_SCANNED = (_ROOT / "src" / "kiro_crew", _ROOT / "test")
 
 # A direct construction of the stdlib class, the shape whose server_bind resolves
 # the host: the class NAME followed by ``((``. Matched on code tokens, so the
 # shape written in a comment or a string (a detector's own fixture) is not a
 # site. A subclass (`class S(ThreadingHTTPServer)`) is not a construction.
 _CLASSES = frozenset({"HTTPServer", "ThreadingHTTPServer"})
+_CONSTRUCTION = re.compile(rf"HTTPServer{source_corpus.TOKEN_GAP}\({source_corpus.TOKEN_GAP}\(")
 _SKIP = frozenset(
     {tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.INDENT, tokenize.DEDENT}
 )
@@ -65,18 +67,14 @@ def _lines_with_construction(text: str) -> list[int]:
 
 def _sites() -> list[str]:
     found: list[str] = []
-    for base in _SCANNED:
-        for path in sorted(base.rglob("*.py")):
-            if path == Path(__file__).resolve():
-                continue
-            text = path.read_text(encoding="utf-8", errors="replace")
-            if "HTTPServer" not in text:
-                continue
-            lines = text.splitlines()
-            for number in _lines_with_construction(text):
-                found.append(
-                    f"{path.relative_to(_ROOT).as_posix()}:{number}: {lines[number - 1].strip()}"
-                )
+    for path, text in source_corpus.texts_with(_CONSTRUCTION, under=("src/kiro_crew", "test")):
+        if path == Path(__file__).resolve():
+            continue
+        lines = text.splitlines()
+        for number in _lines_with_construction(text):
+            found.append(
+                f"{path.relative_to(_ROOT).as_posix()}:{number}: {lines[number - 1].strip()}"
+            )
     return found
 
 

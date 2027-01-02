@@ -34,15 +34,15 @@ from __future__ import annotations
 
 import ast
 import functools
-import unicodedata
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 _SRC_ROOT = Path(__file__).resolve().parent.parent / "src" / "kiro_crew"
 
 # One xdist worker for the whole module: every test here derives from ONE module-cached
-# scan of src/ (rglob + a text filter, ast.parse on the ~70 files that can match). Under
+# scan of src/ (a text filter, ast.parse on the ~30 files that can match). Under
 # `--dist loadgroup` an unmarked module is spread across workers and each worker re-pays
 # that scan. Grouping keeps the cache single-copy per run.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_test_windows_kill_probe_audit")
@@ -101,36 +101,15 @@ def _find_raw_probes() -> dict[str, tuple[int, ...]]:
     Cached: the scan is the same answer for every one of this module's tests, and
     the source tree cannot change mid-run. Values are tuples so a cached entry
     cannot be mutated in place.
-
-    Streams the tree -- read one file, decide, parse it only if it can match, drop
-    it -- rather than going through ``test/source_corpus.py``. That helper
-    memoizes the raw AND NFKC-normalised text of every module under ``src/``
-    (~1,700 files, most stored two bytes per character because they are not pure
-    ASCII), which measured at +280 MiB RSS on this test alone. The sharing it buys
-    is across gates in one module, and this module has exactly one consumer of the
-    tree, so here the cache was all cost: with the stream the high-water mark is
-    one file's parse.
-
-    Narrowing is the same as the corpus's: only a file whose text contains
-    ``.kill(`` is parsed, checked against the NFKC-normalised text because CPython
-    folds identifiers to NFKC at parse time -- so ``os.kill`` written with a
-    compatibility homoglyph of ``kill`` IS ``os.kill`` in the AST, and a raw-byte
-    filter would skip that file and let the probe through green. An
-    ``os.kill(pid, 0)`` call always spells ``.kill(`` verbatim after folding, so
-    narrowing cannot drop a real probe. A file that cannot be read is a file this
-    audit cannot see, so the ``OSError`` is not swallowed.
     """
     found: dict[str, list[int]] = {}
-    for path in sorted(_SRC_ROOT.rglob("*.py")):
+    for path, source in source_corpus.texts_with("os", source_corpus.attribute("kill")):
         rel = path.relative_to(_SRC_ROOT).as_posix()
         if rel.startswith("_vendor/"):
             continue  # vendored third-party code is excluded from all linters
-        source = path.read_text(encoding="utf-8")
-        if ".kill(" not in unicodedata.normalize("NFKC", source):
-            continue
         try:
             tree = ast.parse(source)
-        except (SyntaxError, UnicodeDecodeError):
+        except SyntaxError:
             continue
         funcs = _enclosing_functions(tree)
         for name, fnode in funcs:

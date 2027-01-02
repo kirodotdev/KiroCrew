@@ -8,11 +8,10 @@ check, audit), so the route table and the call sites are pinned here.
 from __future__ import annotations
 
 import re
-from pathlib import Path
 
+import source_corpus
 from aiohttp import web
 
-import kiro_crew
 from kiro_crew.shared_crew import routes_invites
 
 #: Every call of a ``create_invites`` function or method in the package.
@@ -40,14 +39,10 @@ def test_one_route_creates_invites() -> None:
 
 
 def test_create_invites_has_one_caller_per_layer() -> None:
-    root = Path(kiro_crew.__file__).parent
+    root = source_corpus.repo_root() / "src" / "kiro_crew"
     callers: dict[str, int] = {}
-    for path in root.rglob("*.py"):
-        count = sum(
-            1
-            for line in path.read_text(encoding="utf-8").splitlines()
-            if _CALL.search(line) and not _DEF.match(line)
-        )
+    for path, text in source_corpus.texts_with(_CALL):
+        count = sum(1 for line in text.splitlines() if _CALL.search(line) and not _DEF.match(line))
         if count:
             callers[path.relative_to(root).as_posix()] = count
     # The route calls the service, and the service calls the Tailscale client.

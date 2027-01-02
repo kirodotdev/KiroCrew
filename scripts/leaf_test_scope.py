@@ -51,7 +51,7 @@ What a modify-only leaf diff can still break, and how each is closed
   it runs only for a diff that touches a file it names.
 * A CORPUS GATE reads the `test/` tree as DATA and asserts on its CONTENTS, so
   editing a test file can flip a gate that names none of them
-  (`test_jsondecodeerror_redundancy_ratchet` carries `test/` in `SCAN_ROOTS`).
+  (`test_jsondecodeerror_redundancy_ratchet` asks for the files of `test/` too).
   Closed by always appending every test that scans a directory and reaches the
   test tree in ANY form -- the `/ "test"` join or a `__file__`-relative parent.
   Derived, not hardcoded, and an empty derivation forfeits the reduction, because
@@ -120,6 +120,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 from git_names import shown  # noqa: E402  (path set immediately above)
 from run_scoped_tests import (  # noqa: E402  (path set immediately above)
     SelectionUntrustworthy,
+    _reference_matcher,
     has_broad_impact,
     pytest_parallel_args,
     pytest_worker_env,
@@ -136,19 +137,22 @@ DEFAULT_REPEAT = 3
 # `\Z`, not `$`: `$` also matches before a final newline.
 _LEAF_NAME = re.compile(r"^test_[A-Za-z0-9_]+\.py\Z")
 
-# `from <stem> import ...` / `import <stem>`, at any indentation: several of this
-# repo's cross-test imports sit inside a function body (`test_chat_fork_error_codes`
+# `from <stem> import ...` / `import <stem>` of a leaf, at any indentation: several of
+# this repo's cross-test imports sit inside a function body (`test_chat_fork_error_codes`
 # does `import test_error_code_contract as gate` inside the test), so anchoring to
 # column zero would call a non-leaf a leaf. This names the importer for the
 # escalation message; `mentions_of` is what makes the check SAFE.
 _IMPORT = re.compile(
-    r"^[ \t]*(?:from[ \t]+([A-Za-z_][\w.]*)[ \t]+import|import[ \t]+([A-Za-z_][\w.]*))",
+    r"^[ \t]*(?:from[ \t]+(test_[\w.]*)[ \t]+import|import[ \t]+(test_[\w.]*))",
     re.M,
 )
+# What `_IMPORT` needs in a text: its blanks may be tabs, or more than one.
+_IMPORT_HINTS = ("import test_", "from test_", "  test_", "\t")
 
 # Any call that enumerates a directory. Paired with `_REACHES_TEST_TREE` below --
 # a test that globs `src/` is not a corpus gate for a test-file edit.
-_SCANS_A_DIR = re.compile(r"\.(?:glob|rglob|iterdir|scandir|listdir)\(|os\.walk\(")
+_SCANS_A_DIR = re.compile(r"\.(?:glob|rglob|iterdir|scandir|listdir)\(|os\.walk\(|\btexts_with\(")
+_SCAN_HINTS = ("glob(", "iterdir(", "scandir(", "listdir(", "os.walk(", "texts_with(")
 
 # Two ways a test under `test/` names the test tree. The `/ "test"` join is the
 # obvious one; `__file__` is the one the first version missed, because for a file
@@ -164,13 +168,20 @@ _REACHES_TEST_TREE = re.compile(r"""/[ \t]*['"]test['"]|__file__""")
 # one alone was demonstrably incomplete.
 _JOINS_TEST_DIR = re.compile(r"""/[ \t]*['"]test['"]""")
 
+# A test that asks `source_corpus.texts_with` for the test files holding its words names the
+# tree in `under=` instead of joining a path.
+_ASKS_TEST_TREE = re.compile(r"""\bTEST_TREES\b|\bunder=[(\[]?[^()\[\]\n]*['"](?:test|\.)['"]""")
+
 # A test can also read ONE test file by name, with no scan and no join:
 # `test_history_locking_remediation` parses
 # `Path(__file__).resolve().parent / "test_member_memory_runtime.py"`. The
 # quoted-word index misses that spelling, because `.py` sits between the stem and
-# the closing quote. This takes a quoted file name, bare or `test/`-relative, that
-# ends at the quote or at a node id's `::` (`"test/test_x.py::test_y"`).
-_NAMES_A_FILE = re.compile(r"""['"](?:test/)?([A-Za-z0-9_-]+\.[A-Za-z0-9]+)(?=['"]|::)""")
+# the closing quote. This takes the quoted name of a test module or of a `.txt` list,
+# bare or `test/`-relative, that ends at the quote or at a node id's `::`
+# (`"test/test_x.py::test_y"`).
+_NAMES_A_FILE = re.compile(
+    r"""['"](?:test/)?(test_[A-Za-z0-9_-]*\.py|[A-Za-z0-9_-]+\.txt)(?=['"]|::)"""
+)
 
 # How one of the `.txt` lists under `test/` names a test module:
 # `test/test_x.py::test_y` in `windows-expected-failures.txt`, `test/test_x.py` in
@@ -219,29 +230,33 @@ def _read(path: Path) -> str:
         ) from None
 
 
-# A word-shaped token enclosed in one kind of quote. It CONSUMES the opening quote
-# and the token but only looks ahead at the closing quote, so that closing quote
-# is still available as the next match's opening quote: in `"abc"def"` the plain
-# substring check `'"def"' in text` is true, and a pattern that consumed the
-# closing quote would resume past it and miss `def`. With the lookahead, the set
-# of tokens this yields for a file is EXACTLY {s : f'"{s}"' in text or
-# f"'{s}'" in text} for every word-shaped `s` -- the token is the maximal word run
-# after the quote (the run is bounded by a non-word character on both sides, and
-# the quote is one), so a shorter or longer stem cannot be confused with it.
-_QUOTED_WORD = re.compile(r"""(["'])([A-Za-z0-9_]+)(?=\1)""")
-_WORD = re.compile(r"[A-Za-z0-9_]+\Z")
+# A leaf stem enclosed in one kind of quote. The token is the maximal word run after the
+# quote, so a shorter or longer stem cannot be confused with it: the names this yields
+# for a file are EXACTLY the stems `s` with `f'"{s}"'` or `f"'{s}'"` in the text.
+_QUOTED_LEAF = re.compile(r"""(["'])(test_[A-Za-z0-9_]+)(?=\1)""")
+_LEAF_STEM = re.compile(r"test_[A-Za-z0-9_]+\Z")
+
+
+def _holds(text: str, hints: tuple[str, ...]) -> bool:
+    """Whether *text* holds one of *hints*, asked before a pattern that needs one of them.
+
+    A search for an alternation takes some 10 ns a character, and these patterns are
+    asked of 400 million. A plain ``in`` takes a twentieth of that.
+    """
+    return any(hint in text for hint in hints)
 
 
 class _TreeIndex(NamedTuple):
     """What `importers_of` / `mentions_of` / `readers_of` need from the tree, and nothing else.
 
-    `importers`: top-level module name -> the first file (in scan order) that
-    imports it by statement. `mentioners`: quoted word token -> the first file whose
-    text holds it in quotes. "First" skips the file whose own stem IS the name --
-    a module importing itself or quoting its own name is not a dependency -- so
-    each entry is the answer the original per-file loop gave, and only that.
-    `readers`: quoted file name -> EVERY top-level test module that names it, since
-    each of them is a test to run rather than a reason to escalate.
+    Only leaf stems (`test_x`) are looked up, so only they are kept.
+    `importers`: stem -> the first file (in scan order) that imports it by statement.
+    `mentioners`: stem -> the first file whose text holds it in quotes. "First" skips
+    the file whose own stem IS the name -- a module importing itself or quoting its
+    own name is not a dependency -- so each entry is the answer the original per-file
+    loop gave, and only that. `readers`: quoted file name -> EVERY top-level test
+    module that names it, since each of them is a test to run rather than a reason to
+    escalate.
     """
 
     importers: dict[str, str]
@@ -263,7 +278,7 @@ def _index_tree(root: Path) -> _TreeIndex:
     What is cached is the INDEX, not the text. Holding every scanned file's source
     (~140 MB across `src/`, `test/` and `scripts/`, and most of it stored two
     bytes per character because the files are not pure ASCII) measured at
-    ~+280 MiB RSS; the index is a few MiB. That matters wherever this module lives
+    ~+280 MiB RSS; the index is a few hundred KiB. That matters wherever this module lives
     longer than one CLI run -- a pytest worker importing it keeps the cache for
     the rest of the module -- and the CLI run itself is faster too, because each
     file's regexes run once instead of once per question.
@@ -274,20 +289,19 @@ def _index_tree(root: Path) -> _TreeIndex:
     test_dir = root / "test"
     for path in _iter_python(root):
         text = _read(path)
-        rel = _rel_posix(path, root)
         own = path.stem
-        for match in _IMPORT.finditer(text):
-            name = (match.group(1) or match.group(2) or "").split(".")[0]
-            if name != own:
-                importers.setdefault(name, rel)
-        for match in _QUOTED_WORD.finditer(text):
-            token = match.group(2)
-            if token != own:
-                mentioners.setdefault(token, rel)
+        if _holds(text, _IMPORT_HINTS):
+            for name in {(a or b).split(".")[0] for a, b in _IMPORT.findall(text)} - {own}:
+                importers.setdefault(name, _rel_posix(path, root))
+        quotes_a_leaf = _holds(text, ('"test_', "'test_"))
+        if quotes_a_leaf:
+            for name in {name for _, name in _QUOTED_LEAF.findall(text)} - {own}:
+                mentioners.setdefault(name, _rel_posix(path, root))
         # Only a module a leaf run can execute is worth recording as a reader.
         if path.parent == test_dir and _LEAF_NAME.match(path.name):
-            for file_name in set(_NAMES_A_FILE.findall(text)):
-                readers.setdefault(file_name, []).append(rel)
+            if quotes_a_leaf or _holds(text, ("test/test_", ".txt")):
+                for file_name in set(_NAMES_A_FILE.findall(text)):
+                    readers.setdefault(file_name, []).append(_rel_posix(path, root))
         del text
     return _TreeIndex(importers, mentioners, readers)
 
@@ -309,6 +323,18 @@ def _tree_index(root: Path) -> _TreeIndex:
 @functools.lru_cache(maxsize=None)
 def _checkout_index() -> _TreeIndex:
     return _index_tree(REPO_ROOT)
+
+
+def _index_for(stems: set[str], root: Path) -> _TreeIndex:
+    """The index, for a question about *stems*.
+
+    It answers for leaf stems, and a wrong "nothing names it" would be a missed
+    dependency, so any other name refuses the reduction rather than guess.
+    """
+    odd = sorted(stem for stem in stems if not _LEAF_STEM.match(stem))
+    if odd:
+        raise SelectionUntrustworthy(f"{odd[0]!r} is not the stem of a leaf test module")
+    return _tree_index(root)
 
 
 def _run_git(argv: list[str]) -> str:
@@ -362,7 +388,7 @@ def importers_of(stems: set[str], root: Path) -> dict[str, str]:
     """
     if not stems:
         return {}
-    index = _tree_index(root)
+    index = _index_for(stems, root)
     found: dict[str, str] = {}
     for stem in stems:
         if stem in index.importers:
@@ -385,14 +411,7 @@ def mentions_of(stems: set[str], root: Path) -> dict[str, str]:
     """
     if not stems:
         return {}
-    # The index answers for word-shaped names, which every module stem is
-    # (`_LEAF_NAME` admits nothing else). Anything wider cannot be looked up, and
-    # a wrong "not mentioned" here would be a missed dependency -- so refuse the
-    # reduction rather than guess.
-    odd = sorted(stem for stem in stems if not _WORD.match(stem))
-    if odd:
-        raise SelectionUntrustworthy(f"{odd[0]!r} is not a module stem; cannot check mentions")
-    index = _tree_index(root)
+    index = _index_for(stems, root)
     found: dict[str, str] = {}
     for stem in stems:
         if stem in index.mentioners:
@@ -426,7 +445,7 @@ def readers_of(stems: set[str], root: Path) -> list[str]:
     for path in sorted(test_dir.glob("*.txt")):
         if stems.intersection(_LISTED_MODULE.findall(_read(path))):
             names.add(path.name)
-    index = _tree_index(root)
+    index = _index_for(stems, root)
     return sorted({reader for name in names for reader in index.readers.get(name, ())})
 
 
@@ -438,23 +457,54 @@ def corpus_gates(root: Path) -> list[str]:
     Over-inclusion is the safe direction and is what this buys: ~158 files against
     1,886, at roughly 3 minutes for one pass. A missed gate silently skips a check
     the diff really can break, which is the one outcome this reduction must avoid.
+
+    Kept for the checkout and found anew for any other root, as in :func:`_tree_index`.
     """
+    return list(_checkout_gates()) if root == REPO_ROOT else _find_gates(root)
+
+
+@functools.lru_cache(maxsize=None)
+def _checkout_gates() -> tuple[str, ...]:
+    return tuple(_find_gates(REPO_ROOT))
+
+
+@functools.lru_cache(maxsize=None)
+def _checkout_helpers() -> frozenset[str]:
+    return frozenset(_tree_reading_helpers(REPO_ROOT / "test"))
+
+
+def _find_gates(root: Path, pattern: str = "test_*.py") -> list[str]:
     gates: list[str] = []
     test_dir = root / "test"
     if not test_dir.is_dir():
         return gates
-    helpers = _tree_reading_helpers(test_dir)
-    names_a_helper = (
-        re.compile(r"\b(?:%s)\b" % "|".join(sorted(map(re.escape, helpers)))) if helpers else None
-    )
-    for path in sorted(test_dir.glob("test_*.py")):
+    helpers = _checkout_helpers() if root == REPO_ROOT else _tree_reading_helpers(test_dir)
+    names_a_helper = _reference_matcher(set(helpers))
+    for path in sorted(test_dir.glob(pattern)):
         # Read, match, drop: the regexes need the text once and nothing keeps it.
         text = _read(path)
-        scans_tree = _SCANS_A_DIR.search(text) and _REACHES_TEST_TREE.search(text)
-        via_helper = names_a_helper is not None and names_a_helper.search(text)
-        if scans_tree or via_helper or _JOINS_TEST_DIR.search(text):
+        if (
+            _JOINS_TEST_DIR.search(text)
+            or _ASKS_TEST_TREE.search(text)
+            # The other half of `_REACHES_TEST_TREE`, the join being ruled out above.
+            or ("__file__" in text and _scans_a_dir(text))
+            or (names_a_helper is not None and names_a_helper.search(text))
+        ):
             gates.append(_rel_posix(path, root))
     return gates
+
+
+def is_corpus_gate(rel: str, root: Path) -> bool:
+    """Whether :func:`corpus_gates` lists the test module *rel*.
+
+    For a gate that asks about itself: this reads that module and the shared modules,
+    not the 12,000 other tests.
+    """
+    return rel in _find_gates(root, Path(rel).name)
+
+
+def _scans_a_dir(text: str) -> bool:
+    return _holds(text, _SCAN_HINTS) and _SCANS_A_DIR.search(text) is not None
 
 
 def _tree_reading_helpers(test_dir: Path) -> set[str]:
@@ -481,8 +531,8 @@ def _tree_reading_helpers(test_dir: Path) -> set[str]:
         path.stem
         for path in sorted(test_dir.glob("*.py"))
         if not _LEAF_NAME.match(path.name)
-        and _SCANS_A_DIR.search(text := _read(path))
-        and _REACHES_TEST_TREE.search(text)
+        and _scans_a_dir(text := _read(path))
+        and (_REACHES_TEST_TREE.search(text) or _ASKS_TEST_TREE.search(text))
     }
 
 

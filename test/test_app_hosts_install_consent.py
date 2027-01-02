@@ -15,15 +15,17 @@ from __future__ import annotations
 import ast
 import functools
 import json
+import re
 from pathlib import Path
 from typing import Any
 
 import pytest
+import source_corpus
 
 from kiro_crew.apps import hosts_grant, manager_records
 
 _APP = "host-app"
-_SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
+_SRC = source_corpus.repo_root() / "src" / "kiro_crew"
 
 
 @pytest.fixture
@@ -155,22 +157,16 @@ def test_a_first_set_from_the_manifest_alone_holds_hosts() -> None:
 
 
 #: The names the scans look for; a file that names none of them holds no call to read.
-_WATCHED = (
-    "hosts_consent",
-    "approved_on_install",
-    "install_app",
-    "register_external_app",
-    "_consented_grant_entries",
+_WATCHED = re.compile(
+    r"\b(?:hosts_consent|approved_on_install|install_app|register_external_app"
+    r"|_consented_grant_entries)\b"
 )
 
 
 @functools.lru_cache(maxsize=1)
 def _all_calls() -> tuple[tuple[str, ast.Call], ...]:
     found = []
-    for path in sorted(_SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if not any(name in text for name in _WATCHED):
-            continue
+    for path, text in source_corpus.texts_with(_WATCHED):
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Call):
                 found.append((path.relative_to(_SRC).as_posix(), node))

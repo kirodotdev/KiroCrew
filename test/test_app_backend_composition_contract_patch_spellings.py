@@ -2,9 +2,9 @@
 
 ``mock.patch`` undoes a name ``kiro_crew.apps.backend`` forwards by deleting it, so
 under ``create=True`` the name is gone from every backend module for the rest of the
-run. The guard reads every test module's AST and flags any patch of a forwarded name
-whose ``create`` is not literally ``False``, in any spelling. The rest of the contract
-is in ``test_app_backend_composition_contract.py``.
+run. The guard reads the AST of every test module that can hold the backend and flags
+any patch of a forwarded name whose ``create`` is not literally ``False``, in any
+spelling. The rest of the contract is in ``test_app_backend_composition_contract.py``.
 """
 
 from __future__ import annotations
@@ -13,25 +13,28 @@ import ast
 import functools
 import importlib
 import importlib.util
-from collections.abc import Iterator
+import re
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import NamedTuple
 
+import file_facts
 import pytest
 import source_corpus
+from facade_mirror_scan import MOCK_PATCH, words_naming
 
 from kiro_crew.apps import backend
 
-# One group per file: the patch-spelling guard parses every test module, and the
-# production re-export scan parses part of the package, once per worker otherwise.
+# One group per file: the patch-spelling guard and the production re-export scan parse
+# every module that can hold the backend, once per worker otherwise.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_app_backend_composition_patch_spellings")
 
-#: The forwarded-name patch scan below takes 42 s of CPU alone on a fast host.
-#: Eight times that is over the ``tree_scan`` group default (``TREE_SCAN_TIMEOUT_SECS``
-#: in ``conftest.py``), so it carries its own budget.
-PATCH_SCAN_TIMEOUT_SECS = 420
-
 _REPO_ROOT = Path(__file__).resolve().parents[1]
+
+#: The facade's dotted name and the names it forwards, in plain data: the kept answers
+#: about a file depend on them.
+_FACADE = backend.__name__
+_FORWARDED = frozenset(backend._EXPORTS)
 
 #: An exported name several owners import: defined in ``probe``.
 _MULTI_HOLDER = "_health_probe"
@@ -163,7 +166,7 @@ class _Resolver:
 
     def is_facade(self, value: _Value) -> bool:
         kind, text = value
-        return kind == "path" and (text == backend.__name__ or text in self._reexports)
+        return kind == "path" and (text == _FACADE or text in self._reexports)
 
     def values(self, expr: ast.AST | None, scope: ast.AST) -> set[_Value]:
         if expr is None:
@@ -178,7 +181,7 @@ class _Resolver:
                 if value[0] == "path":
                     found.add(("path", f"{value[1]}.{expr.attr}"))
                     if expr.attr == "__name__" and self.is_facade(value):
-                        found.add(("str", backend.__name__))
+                        found.add(("str", _FACADE))
             return found
         if isinstance(expr, ast.Call) and len(expr.args) == 1:
             if ("path", "importlib.import_module") in self.values(expr.func, scope):
@@ -271,7 +274,7 @@ class _Resolver:
             return []
         target = keywords.get("target", call.args[0] if call.args else None)
         targets = self.values(target, scope)
-        prefix = backend.__name__ + "."
+        prefix = _FACADE + "."
         found: set[str] = set()
         if kind == "patch":
             for value_kind, text in targets:
@@ -288,13 +291,11 @@ class _Resolver:
                     if value_kind == "str"
                 }
                 found = names if names else {_DYNAMIC}
-        elif (
-            any(self.is_facade(value) for value in targets) or ("str", backend.__name__) in targets
-        ):
+        elif any(self.is_facade(value) for value in targets) or ("str", _FACADE) in targets:
             found = {name for name in keywords if name not in _MULTIPLE_OPTIONS}
             if any(keyword.arg is None for keyword in call.keywords):
                 found.add(_DYNAMIC)
-        return sorted(name for name in found if name == _DYNAMIC or name in backend._EXPORTS)
+        return sorted(name for name in found if name == _DYNAMIC or name in _FORWARDED)
 
 
 def _module_name(path: Path) -> str | None:
@@ -316,19 +317,18 @@ def _in_a_test_directory(path: Path) -> bool:
     return any(part.endswith("tests") for part in path.relative_to(_REPO_ROOT).parts[:-1])
 
 
-def _python_files() -> Iterator[tuple[Path, str]]:
-    """``(path, text)`` for every ``.py`` file the checkout holds that names the backend.
-
-    Enumerated the way git sees the checkout (``source_corpus.repo_files``), so a
-    nested worktree or scratch copy never stands in for the file it copies.
-    """
-    for path in source_corpus.repo_files_named(".py"):
-        relative = path.relative_to(_REPO_ROOT).as_posix()
-        if not relative.startswith(("test/", "src/")):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "backend" in text:
-            yield path, text
+def _files_naming(
+    names: Iterable[str], *words: re.Pattern[str], under: str | tuple[str, ...]
+) -> dict[Path, str]:
+    """``{path: text}`` for every ``.py`` file under *under* that can hold a module one of
+    *names* spells, through an alias of its package too, and holds *words*."""
+    return {
+        path: text
+        for name in names
+        for path, text in source_corpus.texts_with(
+            *words_naming(name, package_aliases=True), *words, under=under
+        )
+    }
 
 
 @functools.lru_cache(maxsize=1)
@@ -339,23 +339,31 @@ def _facade_reexports() -> frozenset[str]:
     module re-exporting another's alias is covered, and a new re-export needs no edit
     here.
     """
-    candidates: list[tuple[str, bool, ast.Module]] = []
-    for path, text in _python_files():
-        if _module_name(path) is None or _in_a_test_directory(path):
-            continue
-        if "kiro_crew.apps" in text or "apps" in path.relative_to(_REPO_ROOT).parts:
-            candidates.append((_module_name(path) or "", _is_package(path), ast.parse(text)))
     found: frozenset[str] = frozenset()
     while True:
-        grown = set(found)
-        for module, is_package, tree in candidates:
-            resolver = _Resolver(tree, module, found, is_package=is_package)
-            for name in resolver.module_names():
-                if any(resolver.is_facade(v) for v in resolver.values(ast.Name(id=name), tree)):
-                    grown.add(f"{module}.{name}")
+        grown = found | {
+            f"{_module_name(path)}.{name}"
+            for path, text in _files_naming({_FACADE, *found}, under="src").items()
+            if not _in_a_test_directory(path)
+            for name in _facade_names_in(text, _module_name(path) or "", found, _is_package(path))
+        }
         if grown == found:
             return found
-        found = frozenset(grown)
+        found = grown
+
+
+@file_facts.per_text
+def _facade_names_in(
+    text: str, module: str, reexports: frozenset[str], is_package: bool
+) -> list[str]:
+    """The module-level names of the production module *text* that denote the facade."""
+    tree = ast.parse(text)
+    resolver = _Resolver(tree, module, reexports, is_package=is_package)
+    return [
+        name
+        for name in resolver.module_names()
+        if any(resolver.is_facade(v) for v in resolver.values(ast.Name(id=name), tree))
+    ]
 
 
 def _may_pass_create(call: ast.Call) -> bool:
@@ -373,11 +381,7 @@ def _may_pass_create(call: ast.Call) -> bool:
 
 
 def _create_true_patches_of_forwarded_names(
-    source: str,
-    module: str | None = None,
-    reexports: frozenset[str] | None = None,
-    *,
-    is_package: bool = False,
+    source: str, module: str | None, reexports: frozenset[str], *, is_package: bool = False
 ) -> list[_Hit]:
     """Every ``mock.patch`` of a forwarded name whose ``create`` is not literally ``False``.
 
@@ -386,38 +390,26 @@ def _create_true_patches_of_forwarded_names(
     facade's name. An unresolvable attribute is a ``<dynamic>`` hit, never a pass; a name
     the facade binds itself is safe.
     """
+    return [_Hit(*hit) for hit in _hits_in(source, module, reexports, is_package)]
+
+
+@file_facts.per_text
+def _hits_in(
+    source: str, module: str | None, reexports: frozenset[str], is_package: bool
+) -> list[tuple[str, str, int]]:
+    """:func:`_create_true_patches_of_forwarded_names`, each hit as a plain tuple."""
     tree = ast.parse(source)
     calls = [
         node for node in ast.walk(tree) if isinstance(node, ast.Call) and _may_pass_create(node)
     ]
     if not calls:
         return []
-    resolver = _Resolver(
-        tree,
-        module,
-        _facade_reexports() if reexports is None else reexports,
-        is_package=is_package,
-    )
+    resolver = _Resolver(tree, module, reexports, is_package=is_package)
     return [
-        _Hit(resolver.function_of(call), name, call.lineno)
+        (resolver.function_of(call), name, call.lineno)
         for call in calls
         for name in resolver.hits(call)
     ]
-
-
-def _patch_sources() -> Iterator[tuple[Path, str]]:
-    """``(path, text)`` for every test module of the repository that may patch the facade.
-
-    ``test/`` and every directory under ``src/`` whose name ends in ``tests``, handed
-    to the AST reader when the text names ``backend`` and a patch helper. The word
-    ``create`` is not required: it can arrive positionally or through a ``**`` splat.
-    """
-    for path, text in _python_files():
-        relative = path.relative_to(_REPO_ROOT).as_posix()
-        if not (relative.startswith("test/") or _in_a_test_directory(path)):
-            continue
-        if "patch" in text or "mock" in text:
-            yield path, text
 
 
 #: Imports most reader cases share.
@@ -837,7 +829,7 @@ class TestPatchSpellings:
             "mock.patch.object(backend, '@EXP@', create=True)\n"
         )
         hits = _create_true_patches_of_forwarded_names(
-            source, "kiro_crew.apps.builtins.tests", is_package=is_package
+            source, "kiro_crew.apps.builtins.tests", frozenset(), is_package=is_package
         )
         assert [hit.name for hit in hits] == expected
 
@@ -851,7 +843,7 @@ class TestPatchSpellings:
     ) -> None:
         # A reader that missed a spelling would pass a suite using it; one that flagged
         # a safe spelling would stop a patch that undoes cleanly.
-        hits = _create_true_patches_of_forwarded_names(_case(source), module)
+        hits = _create_true_patches_of_forwarded_names(_case(source), module, frozenset())
         assert [hit.name for hit in hits] == [_case(name) for name in expected]
 
     @pytest.mark.parametrize(
@@ -862,12 +854,9 @@ class TestPatchSpellings:
     def test_the_reader_follows_a_production_re_export(
         self, source: str, expected: list[str]
     ) -> None:
-        hits = _create_true_patches_of_forwarded_names(
-            _case(source), None, reexports=_SYNTHETIC_REEXPORTS
-        )
+        hits = _create_true_patches_of_forwarded_names(_case(source), None, _SYNTHETIC_REEXPORTS)
         assert [hit.name for hit in hits] == [_case(name) for name in expected]
 
-    @pytest.mark.timeout(PATCH_SCAN_TIMEOUT_SECS)
     def test_no_test_patches_a_forwarded_name_with_create_true(self) -> None:
         # ``mock.patch`` undoes a name the facade forwards by deleting it, and under
         # ``create=True`` the delete is the whole undo: the name is gone from every
@@ -875,11 +864,14 @@ class TestPatchSpellings:
         # here. The scan must find exactly the allowlisted premise case, so the
         # allowlist can neither hide a second site nor outlive the one it names.
         with source_corpus.untraced():
+            reexports = _facade_reexports()
             hits = [
                 (path.relative_to(_REPO_ROOT).as_posix(), hit)
-                for path, text in _patch_sources()
+                for path, text in _files_naming(
+                    {_FACADE, *reexports}, MOCK_PATCH, under=source_corpus.TEST_TREES
+                ).items()
                 for hit in _create_true_patches_of_forwarded_names(
-                    text, _module_name(path), is_package=_is_package(path)
+                    text, _module_name(path), reexports, is_package=_is_package(path)
                 )
             ]
         found = {(path, hit.function) for path, hit in hits}
@@ -911,4 +903,4 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     # text in this file that corpus_gates() reads as reaching the test tree, so spelling
     # this path any other way drops the file from the gates and fails this test.
     this_file = (root / "test" / Path(__file__).name).relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)

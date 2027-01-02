@@ -66,6 +66,13 @@ def _routes() -> dict[str, Any]:
     }
 
 
+@pytest.fixture(scope="module", autouse=True)
+def routes() -> None:
+    """Registering them builds the platform context, which loads the configuration: do it
+    before a test has its own, or the first test to read would also take its file over."""
+    _routes()
+
+
 @pytest.fixture(autouse=True)
 def audit(_floor_monkeypatch) -> None:
     import kiro_crew.sel as sel_mod

@@ -24,6 +24,8 @@ import pathlib
 import re
 import sys
 
+import file_facts
+
 # --- Dist name -> importable root package mapping ---
 # pip distribution names and Python importable names often differ.
 _DIST_TO_IMPORT: dict[str, str] = {
@@ -375,16 +377,16 @@ def test_python_requires_agrees_between_pyproject_and_setup_cfg():
     )
 
 
-def _collect_unguarded_imports(filepath: pathlib.Path) -> list[tuple[str, str]]:
+@file_facts.per_text
+def _collect_unguarded_imports(source: str) -> list[str]:
     """Unguarded module-level third-party imports in a single file."""
-    source = filepath.read_text(encoding="utf-8", errors="replace")
     try:
-        tree = ast.parse(source, filename=str(filepath))
+        tree = ast.parse(source)
     except SyntaxError:
         return []
 
     stdlib = sys.stdlib_module_names if hasattr(sys, "stdlib_module_names") else set()
-    results: list[tuple[str, str]] = []
+    results: list[str] = []
 
     for node in ast.iter_child_nodes(tree):
         imports_to_check: list[tuple[str, ast.stmt]] = []
@@ -433,7 +435,7 @@ def _collect_unguarded_imports(filepath: pathlib.Path) -> list[tuple[str, str]]:
                 continue
             if root in _EXEMPT:
                 continue
-            results.append((root, str(filepath)))
+            results.append(root)
 
     return results
 
@@ -454,7 +456,8 @@ def test_all_unguarded_third_party_imports_are_declared():
         if any(rel_str.startswith(excl) for excl in _EXCLUDED_SUBTREES):
             continue
 
-        for root_module, filepath in _collect_unguarded_imports(py_file):
+        source = py_file.read_text(encoding="utf-8", errors="replace")
+        for root_module in _collect_unguarded_imports(source):
             if root_module not in declared:
                 undeclared.append(f"  {root_module} (in {rel_str})")
 

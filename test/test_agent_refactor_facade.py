@@ -30,8 +30,11 @@ from types import ModuleType
 from typing import Any, Callable, Iterator
 from unittest import mock
 
+import file_facts
 import pytest
+import source_corpus
 import test_agent_refactor_create_guard as create_guard
+from facade_mirror_scan import MOCK_PATCH
 
 from kiro_crew import agent, agent_materialization
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
@@ -43,8 +46,6 @@ _SRC = _AGENT_FILE.parent
 # A gate here parses a whole tree, so the module has its own ``tree_scan`` group
 # and takes that group's per-test timeout (``TREE_SCAN_TIMEOUT_SECS`` in conftest.py).
 pytestmark = pytest.mark.xdist_group(name="tree_scan_agent_refactor_facade")
-
-_REPO = _SRC.parents[1]
 
 
 class _Reached(BaseException):
@@ -482,8 +483,10 @@ def test_an_owner_binds_no_name_another_module_owns() -> None:
     assert offenders == []
 
 
-def _facade_writes(tree: ast.Module) -> set[str]:
+@file_facts.per_text
+def _facade_writes(source: str) -> set[str]:
     """Every name a file patches or monkeypatches on the facade, when it can be read."""
+    tree = ast.parse(source)
     scope = create_guard._Scope(tree)
     names: set[str] = set()
     for node in ast.walk(tree):
@@ -512,11 +515,10 @@ def _facade_writes(tree: ast.Module) -> set[str]:
 
 
 def _names_patched_on_the_facade() -> set[str]:
+    words = (create_guard._NAMES_THE_FACADE, ["setattr", "delattr", MOCK_PATCH])
     patched: set[str] = set()
-    for path in sorted((_REPO / "test").rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if create_guard._worth_parsing(text):
-            patched |= _facade_writes(ast.parse(text))
+    for _path, text in source_corpus.texts_with(*words, under=source_corpus.TEST_TREES):
+        patched |= _facade_writes(text)
     return patched
 
 
@@ -549,7 +551,7 @@ def test_the_write_scan_can_fail() -> None:
         '    mock.patch("kiro_crew.agent.e_name")\n'
         '    monkeypatch.setattr(other, "f_name", 1)\n'
     )
-    assert _facade_writes(ast.parse(source)) == {"a_name", "b_name", "c_name", "d_name", "e_name"}
+    assert _facade_writes(source) == {"a_name", "b_name", "c_name", "d_name", "e_name"}
 
 
 def test_owners_read_the_core_only_for_names_the_core_defines() -> None:
@@ -637,13 +639,11 @@ def test_the_seams_that_need_a_call_time_import_still_import_at_call_time() -> N
 def test_no_other_src_module_imports_an_owner() -> None:
     """Callers reach the materialization through ``kiro_crew.agent``; the owners are
     its implementation, so moving a name between them stays invisible to src."""
-    offenders: list[str] = []
-    for path in sorted(_SRC.rglob("*.py")):
-        if path == _AGENT_FILE or _OWNER_DIR in path.parents:
-            continue
-        text = path.read_text(encoding="utf-8")
-        if agent_materialization.__name__ in text:
-            offenders.append(path.relative_to(_SRC).as_posix())
+    offenders = [
+        path.relative_to(_SRC).as_posix()
+        for path, _text in source_corpus.texts_with(agent_materialization.__name__, under=_SRC)
+        if path != _AGENT_FILE and _OWNER_DIR not in path.parents
+    ]
     assert offenders == []
 
 

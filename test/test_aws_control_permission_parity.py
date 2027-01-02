@@ -17,8 +17,6 @@ Owning spec: docs/system-specs/modules/app-kit-platform.md, "Permission parity o
 the wheel copies".
 """
 
-# guard-tier: not a member -- it reads the pin table alone, not a shipped manifest or the page
-
 from __future__ import annotations
 
 import asyncio

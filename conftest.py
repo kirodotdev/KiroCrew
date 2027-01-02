@@ -331,7 +331,6 @@ from conftest_floor_git import (  # noqa: E402,F401 -- bound for pytest and for 
     _git_maintenance_off,
     _git_maintenance_off_entries,
     _git_vars_to_strip,
-    _load_git_maintenance_helpers,
     _no_gateway_checkout_from_the_source_tree,
 )
 
@@ -385,6 +384,8 @@ from conftest_floor_reporting import (  # noqa: E402,F401 -- bound for pytest an
     _base_nodeid,
     _failure_reason,
     _gha_escape,
+    _peak_rss_kib,
+    _proc_status_kib,
     _refuse_oversized_nodeids,
     _report_location,
     _root_can_create_real_symlink,
@@ -510,6 +511,7 @@ if _READ_BUDGET_RAISE:
 from conftest_floor_facades import (  # noqa: E402,F401 -- bound for pytest
     _preimport_mirrored_facades,
     _restore_owner_gate_bindings,
+    pytest_fork_parent_ready,
 )
 from conftest_floor_monkeypatch import _setattr_without_leaving_a_shadow  # noqa: E402,F401
 
@@ -606,28 +608,16 @@ _TESTS_SINCE_LINECACHE_CLEAR = 0
 #: the few hundred objects the interpreter had already frozen on its own.
 _FROZEN_AT_COLLECTION: int | None = None
 
-#: This process's RSS when pytest finished configuring, its VmHWM when collection
-#: finished, and how many items it collected before deselection, in KiB and items;
-#: ``None`` where ``/proc/self`` cannot be read. ``test_worker_memory_retention.py`` budgets the
-#: difference per collected item, so a change that makes every item heavier fails
-#: there instead of surfacing as a worker that no longer fits.
+#: This process's RSS when pytest finished configuring, its peak RSS when collection
+#: finished, and how many items it collected before deselection, in KiB and items.
+#: ``None`` where they are not read: the first off Linux, both on macOS.
+#: ``test_worker_memory_retention.py`` budgets the difference per collected item, so a
+#: change that makes every item heavier fails there, not as a worker that no longer fits.
 _RSS_AT_CONFIGURE_KIB: int | None = None
 _HWM_AT_COLLECTION_KIB: int | None = None
 _ITEMS_AT_COLLECTION = 0
-#: Items ``-k``/``-m`` (or any plugin, through ``pytest_deselected``) dropped after that.
+#: Items ``-k``/``-m`` or a plugin dropped after that; not those a fork runner's child reports.
 _DESELECTED_AT_COLLECTION = 0
-
-
-def _proc_status_kib(field: str) -> int | None:
-    """One ``kB`` field of ``/proc/self/status``, or ``None`` off Linux."""
-    try:
-        with open("/proc/self/status", encoding="ascii") as fh:
-            for line in fh:
-                if line.startswith(field + ":"):
-                    return int(line.split()[1])
-    except (OSError, ValueError):
-        return None
-    return None
 
 
 #: Module nodeids whose COLLECTION built the process-global metrics recorder.
@@ -769,7 +759,7 @@ def pytest_collection_finish(session: pytest.Session) -> None:
     deleted.
     """
     global _FROZEN_AT_COLLECTION, _HWM_AT_COLLECTION_KIB
-    _HWM_AT_COLLECTION_KIB = _proc_status_kib("VmHWM")
+    _HWM_AT_COLLECTION_KIB = _peak_rss_kib()
     gc.collect()
     before = gc.get_freeze_count()
     gc.freeze()
@@ -866,7 +856,7 @@ def pytest_itemcollected(item: pytest.Item) -> None:
 
 def pytest_deselected(items) -> None:
     global _DESELECTED_AT_COLLECTION
-    _DESELECTED_AT_COLLECTION += len(items)
+    _DESELECTED_AT_COLLECTION += sum(isinstance(item, pytest.Item) for item in items)
 
 
 def pytest_runtest_logfinish(nodeid: str, location) -> None:
@@ -1523,8 +1513,8 @@ def _determinism_floors_end(item) -> AssertionError | None:
 #: restored to the platform temp root -- a mirror shared with every concurrent run.
 _RUN_TEMP_ROOTS: list[str] = []
 
-#: Set only in the process that CREATED the short root, so a worker never removes it.
-_SHORT_TMP_ROOT_OWNED: str | None = None
+#: The short root and the process that CREATED it: no worker and no forked child removes it.
+_SHORT_TMP_ROOT_OWNED: tuple[str, int] | None = None
 
 
 def _install_short_tmp_root() -> None:
@@ -1561,18 +1551,17 @@ def _install_short_tmp_root() -> None:
         root = tempfile.mkdtemp(prefix=f"{_tmp_root_prefix_for_run()}short-", dir=parent)
     except OSError:
         return  # no short root available; short_tmp_base() falls back to its old behaviour
-    # No chmod: ``mkdtemp`` already creates the directory 0o700, which is what this root
-    # needs in a world-writable temp dir. Setting it again only invites a permissions
-    # linter to argue about a mode the stdlib picked.
+    # No chmod: ``mkdtemp`` already creates the directory 0o700, which is what this root needs
+    # in a world-writable temp dir. Setting it again only invites a permissions linter to argue.
     os.environ[_SHORT_TMP_ROOT_ENV] = root
-    _SHORT_TMP_ROOT_OWNED = root
+    _SHORT_TMP_ROOT_OWNED = (root, os.getpid())
 
 
 def _remove_short_tmp_root() -> None:
     """Remove the short root, but only in the process that created it."""
     global _SHORT_TMP_ROOT_OWNED
-    root, _SHORT_TMP_ROOT_OWNED = _SHORT_TMP_ROOT_OWNED, None
-    if root:
+    (root, creator), _SHORT_TMP_ROOT_OWNED = _SHORT_TMP_ROOT_OWNED or ("", 0), None
+    if creator == os.getpid():
         shutil.rmtree(root, ignore_errors=True)
         if os.environ.get(_SHORT_TMP_ROOT_ENV) == root:
             del os.environ[_SHORT_TMP_ROOT_ENV]

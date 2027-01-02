@@ -1,6 +1,6 @@
 """Collection-time marks and failure reports: the real-symlink capability
-skip, the node id length guard, the tracked gap lists, the hook that stops the item
-timeout before teardown reporting, and the CI annotation text.
+skip, the node id length guard, the tracked gap lists, what this process holds in memory,
+the hook that stops the item timeout before teardown reporting, and the CI annotation text.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
 path and binds the names it needs, so pytest registers every fixture and hook here as
@@ -60,6 +60,29 @@ def pytest_runtest_makereport(item, call):
     """
     if call.when == "teardown" and hasattr(item.ihook, "pytest_timeout_cancel_timer"):
         item.ihook.pytest_timeout_cancel_timer(item=item)
+
+
+# ── what this process holds in memory ─────────────────────────────────
+
+
+def _proc_status_kib(field: str) -> int | None:
+    """One ``kB`` field of ``/proc/self/status``, or ``None`` off Linux."""
+    try:
+        with open("/proc/self/status", encoding="ascii") as fh:
+            for line in fh:
+                if line.startswith(field + ":"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        return None
+    return None
+
+
+def _peak_rss_kib() -> int | None:
+    """The most memory this process has held, or ``None`` on macOS."""
+    platform_compat = platform_compat_or_none() if os.name == "nt" else None
+    if platform_compat is None:
+        return _proc_status_kib("VmHWM")
+    return platform_compat.proc_peak_rss_bytes() // 1024 or None
 
 
 # ── tracked Windows gaps apply to every testpath ──────────────────────

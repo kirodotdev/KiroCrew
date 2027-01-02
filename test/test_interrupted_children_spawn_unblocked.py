@@ -21,15 +21,23 @@ import ast
 from pathlib import Path
 from typing import Iterator
 
+import file_facts
 import pytest
-from source_corpus import repo_files_named, repo_root
+from facade_mirror_scan import words_naming
+from source_corpus import repo_root, texts_with
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_interrupted_children_spawn_unblocked")
 
 #: The signals an inherited ignore can swallow; SIGKILL and signal 0 are never caught.
 _CATCHABLE = frozenset({"SIGINT", "SIGTERM", "SIGHUP", "SIGQUIT"})
 _SPAWNS = frozenset({"Popen", "create_subprocess_exec", "create_subprocess_shell"})
-_SIGNAL_CALLS = ("send_signal", "kill", "terminate(")
+#: One of these is in every module that sends a signal; ``kill`` may be imported under a name.
+_SIGNAL_CALLS = (
+    "send_signal",
+    "terminate",
+    *words_naming("os.kill")[-1],
+    *words_naming("os.killpg")[-1],
+)
 #: POSIX numbers a test writes as a bare literal (``os.killpg(pid, 9)``); fixed by
 #: POSIX, so read without the host's ``signal`` module.
 _NUMBERED = {1: "SIGHUP", 2: "SIGINT", 3: "SIGQUIT", 9: "SIGKILL", 15: "SIGTERM"}
@@ -145,8 +153,10 @@ def _unguarded_spawns(tree: ast.AST) -> Iterator[tuple[str, int]]:
         stack.extend((child, func, guarded) for child in ast.iter_child_nodes(node))
 
 
-def _module_offenders(tree: ast.AST) -> dict[str, int]:
+@file_facts.per_text
+def _module_offenders(source: str) -> dict[str, int]:
     """``function -> first unguarded spawn line`` for a module that sends a catchable signal."""
+    tree = ast.parse(source)
     os_names = _os_kill_names(tree)
     calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)]
     if not any(_sends_catchable(call, os_names) for call in calls):
@@ -159,22 +169,16 @@ def _module_offenders(tree: ast.AST) -> dict[str, int]:
 
 def _offenders() -> dict[str, int]:
     """Each ``<path>::<function>`` holding an unguarded spawn, with its first line."""
-    root = repo_root()
+    root = f"{repo_root().as_posix()}/"
     found: dict[str, int] = {}
-    for path in repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
+    for path, text in texts_with(sorted(_SPAWNS), _SIGNAL_CALLS, under=("test", "**/tests")):
+        rel = path.as_posix().removeprefix(root)
         in_scope = rel.startswith("test/") or (
             "/tests/" in rel and rel.startswith("src/kiro_crew/apps/")
         )
         if not in_scope or rel == "test/test_interrupted_children_spawn_unblocked.py":
             continue
-        text = path.read_text(encoding="utf-8")
-        # Parse only a module that names both a spawn and a signal call.
-        if not any(word in text for word in _SPAWNS) or not any(
-            word in text for word in _SIGNAL_CALLS
-        ):
-            continue
-        for func, line in _module_offenders(ast.parse(text, filename=rel)).items():
+        for func, line in _module_offenders(text).items():
             found[f"{rel}::{func}"] = line
     return found
 
@@ -253,7 +257,7 @@ _INTERRUPT = "def t():\n    p = subprocess.Popen(a)\n    {send}\n"
     ],
 )
 def test_the_scan_reads_each_shape(source: str, expected: set[str]) -> None:
-    assert set(_module_offenders(ast.parse(source))) == expected
+    assert set(_module_offenders(source)) == expected
 
 
 def test_the_scan_sees_this_repository() -> None:

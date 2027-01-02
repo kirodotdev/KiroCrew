@@ -12,8 +12,6 @@ adoption but for an entry only the owner approves, which the adoption carries he
 (``test_builtin_host_data_owner_only.py``), and counted by the pin tool.
 """
 
-# guard-tier: not a member -- the shipped permissions it reads are the pin row's frozen copy
-
 from __future__ import annotations
 
 import contextlib

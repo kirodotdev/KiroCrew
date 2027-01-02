@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 
 import kiro_crew
 from kiro_crew import jsonl_util, platform_compat
@@ -773,6 +774,17 @@ _ALLOWED_UNBOUNDED_FILES = (
 )
 
 
+#: A loop over a handle, by the handle-name vocabulary this codebase uses, not by a fixed
+#: window after the `with`: sel_reader.py binds its handle several lines earlier
+#: (`handle = self._reader_handle(...)`, then `with handle:`), which a distance-based
+#: match misses.
+_HANDLE_LOOP = re.compile(
+    r"^\s*for\s+\w+\s+in\s+"
+    r"(fh|fh2|f|f2|fp|fobj|handle|infile|log_f|logf|src_f|dst_f|stream)\s*:\s*$",
+    re.MULTILINE,
+)
+
+
 class TestNoUnboundedHandleIteration:
     """Make the reader audit executable rather than a claim in a PR body.
 
@@ -785,25 +797,14 @@ class TestNoUnboundedHandleIteration:
     """
 
     def test_every_handle_iteration_is_bounded_or_excused(self):
-        src = Path(kiro_crew.__file__).parent
-        # Detect by the handle-name vocabulary this codebase uses, not by a
-        # fixed window after the `with`: sel_reader.py binds its handle several lines
-        # earlier (`handle = self._reader_handle(...)`, then `with handle:`),
-        # which a distance-based match misses. A file is only considered if it
-        # opens something at all, so a loop over a list that happens to be
-        # called `f` in a file with no I/O is not flagged.
-        handle_names = r"(?:fh|fh2|f|f2|fp|fobj|handle|infile|log_f|logf|src_f|dst_f|stream)"
+        # A file is only considered if it opens something at all, so a loop over a
+        # list that happens to be called `f` in a file with no I/O is not flagged.
+        opens = re.compile(r"\b(?:open|fdopen|_reader_handle|_no_follow)\(")
         offenders: list[str] = []
-        for py in sorted(src.rglob("*.py")):
-            rel = py.relative_to(src).as_posix()
-            try:
-                text = py.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):  # pragma: no cover
-                continue
-            if not re.search(r"\b(?:open|fdopen|_reader_handle|_no_follow)\(", text):
-                continue
+        for py, text in source_corpus.texts_with(_HANDLE_LOOP, opens):
+            rel = py.relative_to(source_corpus.src_root()).as_posix()
             for num, line in enumerate(text.splitlines(), 1):
-                loop = re.match(rf"\s*for\s+\w+\s+in\s+({handle_names})\s*:\s*$", line)
+                loop = _HANDLE_LOOP.match(line)
                 if loop:
                     offenders.append(f"{rel}:{num}: for ... in {loop.group(1)}")
         unexcused = [o for o in offenders if o.split(":")[0] not in _ALLOWED_UNBOUNDED_FILES]
@@ -820,13 +821,10 @@ class TestNoUnboundedHandleIteration:
         The excused sites are real instances of the shape, so finding them
         proves the detector still works even when nothing is unexcused.
         """
-        src = Path(kiro_crew.__file__).parent
-        handle_names = r"(?:fh|fh2|f|f2|fp|fobj|handle|infile|log_f|logf|src_f|dst_f|stream)"
         found = {
-            py.relative_to(src).as_posix()
-            for py in src.rglob("*.py")
-            for line in py.read_text(encoding="utf-8", errors="replace").splitlines()
-            if re.match(rf"\s*for\s+\w+\s+in\s+{handle_names}\s*:\s*$", line)
+            py.relative_to(source_corpus.src_root()).as_posix()
+            for py, text in source_corpus.texts_with(_HANDLE_LOOP)
+            if _HANDLE_LOOP.search(text)
         }
         missed = _ALLOWED_UNBOUNDED_FILES - found
         assert not missed, f"scanner no longer detects the shape in: {sorted(missed)}"

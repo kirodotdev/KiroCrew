@@ -38,12 +38,12 @@ detecting it (``config/paths.py``, ``security.py``,
 
 from __future__ import annotations
 
-import functools
 import json
 import re
+from collections.abc import Iterable, Iterator
 from pathlib import Path
 
-from source_corpus import repo_files_named
+import source_corpus
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,48 +73,17 @@ LEGACY_READER_SCRIPTS = frozenset(
 SKIP_DIR_PARTS = frozenset({"node_modules", "_vendor", ".venv", "build", "dist", ".git"})
 
 
-def _in_scope(path: Path) -> bool:
-    """False for a path inside a vendored, generated or dependency tree."""
-    return not SKIP_DIR_PARTS.intersection(path.relative_to(REPO_ROOT).parts)
-
-
-@functools.lru_cache(maxsize=1)
-def _repo_python_files() -> tuple[Path, ...]:
-    """Every repo ``*.py`` outside :data:`SKIP_DIR_PARTS`.
-
-    Enumerated through ``source_corpus.repo_files_named``, which asks git, and not
-    by walking: a filesystem walk also descends GITIGNORED directories, so a
-    developer's local data home (``.kirocrew-dev/``, which legitimately contains
-    installed skill scripts naming the legacy path) or a nested worktree under
-    ``.claude/worktrees/`` puts a second copy of every file in front of this gate,
-    which then reports a path the author cannot edit. Nothing ignored can ship, so
-    nothing ignored is in scope -- a brand-new file that is not yet ``git add``ed
-    still is. Cheaper as well as correct: git answers with ~10k paths where the
-    walk enumerated ~31k to keep the same ~4k.
-    """
-    return tuple(p for p in repo_files_named(".py") if _in_scope(p))
-
-
-def _shell_scripts() -> list[Path]:
-    """Every shell script the checkout ships, vendored/generated trees excluded."""
-    return [p for p in repo_files_named(".sh") if _in_scope(p)]
-
-
-def _shipped_python() -> list[Path]:
-    """Python that ships to users: the package plus the standalone client packages.
-
-    ``test/`` is excluded on purpose -- test fixtures legitimately construct the
-    legacy path to assert migration and sensitive-path behavior. Filtered by prefix
-    out of :func:`_repo_python_files` rather than enumerated per root, so the
-    ``_vendor`` exclusion is inherited from one place: the vendored tree IS tracked,
-    and git names it exactly as a walk of ``src/kiro_crew`` would.
-    """
-    shipped = (("src", "kiro_crew"), ("packages",))
-    return [
-        p
-        for p in _repo_python_files()
-        if any(p.relative_to(REPO_ROOT).parts[: len(prefix)] == prefix for prefix in shipped)
-    ]
+def _lines(
+    pattern: re.Pattern[str], suffix: str, under: str | Iterable[str] = "."
+) -> Iterator[tuple[str, int, str]]:
+    """``(file, number, line)`` of each line in scope that *pattern* matches."""
+    for path, text in source_corpus.texts_with(pattern, under=under, suffix=suffix):
+        rel = path.relative_to(REPO_ROOT)
+        if SKIP_DIR_PARTS.intersection(rel.parts):
+            continue
+        for number, line in enumerate(text.splitlines(), start=1):
+            if pattern.search(line):
+                yield rel.as_posix(), number, line
 
 
 def test_default_audit_hook_writes_to_the_current_data_home() -> None:
@@ -135,16 +104,15 @@ def test_default_audit_hook_writes_to_the_current_data_home() -> None:
 
 def test_no_shell_home_default_points_at_the_legacy_home() -> None:
     """Every ``${KIROCREW_HOME:-...}`` fallback must name the current home."""
-    scripts = _shell_scripts()
-    assert len(scripts) > 5, f"guard scanned too few scripts: {len(scripts)}"
+    pattern = re.compile(r"\$\{KIROCREW_HOME:-([^}\n]*)\}")
+    fallbacks = list(_lines(pattern, ".sh"))
+    assert "install.sh" in {rel for rel, _, _ in fallbacks}, "the scan misses the installer"
 
-    pattern = re.compile(r"\$\{KIROCREW_HOME:-([^}]*)\}")
-    offenders: list[str] = []
-    for path in scripts:
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            for default in pattern.findall(line):
-                if LEGACY_HOME.search(default):
-                    offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {line.strip()}")
+    offenders = [
+        f"{rel}:{number}: {line.strip()}"
+        for rel, number, line in fallbacks
+        if any(LEGACY_HOME.search(default) for default in pattern.findall(line))
+    ]
 
     assert not offenders, (
         "A shell KIROCREW_HOME fallback still names the pre-move home. Unset is "
@@ -160,18 +128,11 @@ def test_no_shell_script_uses_a_bare_legacy_home_path() -> None:
     wording is guarded by ``test_skill_home_paths.py``. Deliberate legacy
     *readers* are allow-listed above with their reason.
     """
-    offenders: list[str] = []
-    for path in _shell_scripts():
-        # ``as_posix()`` (not ``str()``): on Windows ``relative_to`` renders
-        # backslashes, which would miss the forward-slash allowlist entries and
-        # redden only the Windows CI shard.
-        if path.relative_to(REPO_ROOT).as_posix() in LEGACY_READER_SCRIPTS:
-            continue
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            if line.lstrip().startswith("#"):
-                continue
-            if LEGACY_HOME.search(line):
-                offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {line.strip()}")
+    offenders = [
+        f"{rel}:{number}: {line.strip()}"
+        for rel, number, line in _lines(LEGACY_HOME, ".sh")
+        if rel not in LEGACY_READER_SCRIPTS and not line.lstrip().startswith("#")
+    ]
 
     assert not offenders, (
         "A shell script names the pre-move legacy home on an executable line, so "
@@ -189,16 +150,15 @@ def test_no_shipped_python_defaults_to_the_legacy_home() -> None:
     unauthenticated -- rather than failing loudly.
     """
     # Only the DEFAULT is inspected, and only in real call sites -- docstring
-    # prose mentioning the legacy home cannot match this shape.
+    # prose mentioning the legacy home cannot match this shape. ``test/`` is not
+    # shipped: fixtures legitimately construct the legacy path.
     pattern = re.compile(
-        r"""(?:os\.environ\.get|os\.getenv)\(\s*["']KIROCREW_HOME["']\s*,(?P<default>.*)$"""
+        r"""(?:os\.environ\.get|os\.getenv)\(\s*["']KIROCREW_HOME["']\s*,.*""" + LEGACY_HOME.pattern
     )
-    offenders: list[str] = []
-    for path in _shipped_python():
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            match = pattern.search(line)
-            if match and LEGACY_HOME.search(match.group("default")):
-                offenders.append(f"{path.relative_to(REPO_ROOT)}:{lineno}: {line.strip()}")
+    offenders = [
+        f"{rel}:{number}: {line.strip()}"
+        for rel, number, line in _lines(pattern, ".py", under=("src/kiro_crew", "packages"))
+    ]
 
     assert not offenders, (
         "Shipped Python defaults KIROCREW_HOME to the pre-move home. Unset is the "
@@ -217,15 +177,12 @@ def test_no_python_expands_a_hardcoded_legacy_home() -> None:
     Scanned repo-wide, excluding ``test/`` where fixtures legitimately construct
     the legacy path to exercise migration behavior.
     """
-    pattern = re.compile(r"expanduser\(\s*[^)]*\.kirocrew(?![-.])")
-    offenders: list[str] = []
-    for path in _repo_python_files():
-        rel = path.relative_to(REPO_ROOT)
-        if rel.parts[0] == "test":
-            continue
-        for lineno, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
-            if pattern.search(line):
-                offenders.append(f"{rel}:{lineno}: {line.strip()}")
+    pattern = re.compile(r"expanduser\([^)\n]*" + LEGACY_HOME.pattern)
+    offenders = [
+        f"{rel}:{number}: {line.strip()}"
+        for rel, number, line in _lines(pattern, ".py")
+        if not rel.startswith("test/")
+    ]
 
     assert (
         not offenders

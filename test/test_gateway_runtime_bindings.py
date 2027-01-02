@@ -31,6 +31,7 @@ import re
 import types
 from pathlib import Path
 
+import file_facts
 import pytest
 import source_corpus
 from test_campaign_facades_base_public_names import _BASE_PUBLIC_NAMES
@@ -196,6 +197,7 @@ def _facade_aliases(tree: ast.AST) -> set[str]:
     return aliases
 
 
+@file_facts.per_text
 def _patched_names(text: str) -> set[str]:
     """Facade attribute names *text* patches: the dotted string form, and the object
     forms ``setattr``/``patch.object``/``delattr``/``patch.multiple`` on any binding of
@@ -232,11 +234,10 @@ def _patched_names(text: str) -> set[str]:
 @source_corpus.untraced()
 def _test_patched_names() -> dict[str, set[str]]:
     found: dict[str, set[str]] = {}
+    here = Path(__file__).resolve()
     for path in sorted(_TEST_DIR.rglob("*.py")):
-        if path.resolve() == Path(__file__).resolve():
-            continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if "kiro_crew.slack" not in text:
+        if "kiro_crew.slack" not in text or path.resolve() == here:
             continue
         for name in _patched_names(text):
             found.setdefault(name, set()).add(path.relative_to(_TEST_DIR).as_posix())

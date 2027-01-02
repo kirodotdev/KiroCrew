@@ -37,12 +37,12 @@ import inspect
 import pkgutil
 import re
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import CodeType, ModuleType
 from typing import Any
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -444,19 +444,6 @@ def test_no_owner_imports_the_facade_but_through_its_seams(owner: str) -> None:
 # --------------------------------------------------------------------------- #
 
 
-def _test_tree_files() -> Iterator[Path]:
-    """The files pytest collects tests or fixtures from: the root conftest, ``test/``, and
-    the test modules and conftests under ``src/kiro_crew/apps/builtins`` and
-    ``src/kiro_crew/crew_image``."""
-    yield _REPO / "conftest.py"
-    yield from sorted((_REPO / "test").rglob("*.py"))
-    for tree in (("apps", "builtins"), ("crew_image",)):
-        for path in sorted(_REPO.joinpath("src", "kiro_crew", *tree).rglob("*.py")):
-            rel = path.relative_to(_REPO).as_posix()
-            if "/tests/" in rel or path.name.startswith("test_") or path.name == "conftest.py":
-                yield path
-
-
 def _loop_names(tree: ast.Module, line: int) -> list[str] | None:
     """The names a ``for name in ("a", "b"): setattr(facade, name, ...)`` loop patches,
     for the ``setattr`` call on *line*; None when that is not the shape."""
@@ -480,6 +467,7 @@ def _loop_names(tree: ast.Module, line: int) -> list[str] | None:
     return None
 
 
+@file_facts.per_text
 def patched_on_the_facade(source: str) -> tuple[set[str], list[int]]:
     """``(names, unresolved lines)``: every name *source* patches as an attribute of
     ``kiro_crew.cron`` (:func:`facade_mirror_scan.patch_events`), a name a loop over a
@@ -529,10 +517,7 @@ def _corpus() -> tuple[set[str], list[str]]:
     use (never at import, so collecting this file costs nothing)."""
     names: set[str] = set()
     unresolved: list[str] = []
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "cron" not in text or "kiro_crew" not in text:
-            continue
+    for path, text in source_corpus.texts_with("cron", "kiro_crew", under=source_corpus.TEST_TREES):
         found, lines = patched_on_the_facade(text)
         names |= found
         unresolved += [f"{path.relative_to(_REPO).as_posix()}:{line}" for line in lines]

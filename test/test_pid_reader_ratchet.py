@@ -67,6 +67,7 @@ from collections import Counter
 from pathlib import Path
 from typing import NamedTuple
 
+import file_facts
 import pytest
 
 #: One worker owns the whole-tree scan, so the cached walk is paid once per run
@@ -353,6 +354,7 @@ def _comments_blanked(source: str) -> str:
     return _blanked_pair(source)[1]
 
 
+@file_facts.per_text
 def _reflective_spans(source: str) -> list[tuple[int, int]]:
     """(first line, last line) of every reflective reader call in ``source``.
 
@@ -362,6 +364,9 @@ def _reflective_spans(source: str) -> list[tuple[int, int]]:
     receiver and a formatter-wrapped call visible, and it also means a docstring
     quoting the pattern is not a site.
     """
+    folded = _nfkc(source)
+    if not any(func in folded for func in _REFLECTIVE_FUNCS):
+        return []
     try:
         tree = ast.parse(source)
     except (SyntaxError, ValueError):
@@ -404,10 +409,11 @@ def _scan_tree(root: Path) -> Scan:
     witnesses: dict[str, list[str]] = {name: [] for name in (*_NEEDLES, _REFLECTIVE)}
     owner_marked = 0
     retired: list[str] = []
+    base = f"{root.as_posix()}/"
     for path in sorted(root.rglob("*.py")):
         if not _in_scope(path):
             continue
-        relative = path.relative_to(root).as_posix()
+        relative = path.as_posix().removeprefix(base)
         source = path.read_text(encoding="utf-8", errors="replace")
         raw_lines: list[str] | None = None
 
@@ -437,12 +443,11 @@ def _scan_tree(root: Path) -> Scan:
                     retired.append(f"{relative}:{line_of(match.start())} ({name})")
             del code, strings_kept
 
-        if any(func in _nfkc(source) for func in _REFLECTIVE_FUNCS):
-            for first, last in _reflective_spans(source):
-                if raw_lines is None:
-                    raw_lines = source.split("\n")
-                span = raw_lines[first - 1 : last]
-                record(_REFLECTIVE, 1, any(_OWNER_MARKER in line for line in span))
+        for first, last in _reflective_spans(source):
+            if raw_lines is None:
+                raw_lines = source.split("\n")
+            span = raw_lines[first - 1 : last]
+            record(_REFLECTIVE, 1, any(_OWNER_MARKER in line for line in span))
     frozen = tuple((name, tuple(files)) for name, files in witnesses.items())
     return Scan(per_needle, per_file, frozen, owner_marked, tuple(retired), owner_per_file)
 

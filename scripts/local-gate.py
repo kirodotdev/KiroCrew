@@ -23,7 +23,11 @@ Contract
   (everything else) -- or, for ``temp-screenshots/**`` evidence, none. The
   buckets are pinned to ``ci.yml`` by ``test/test_local_gate.py``; they are
   reported, and they decide whether the cross-surface set joins the plan.
-- For EACH surface the plan is that surface's related set: test files in the
+- The backend runs the tests the diff can reach, found in CI's record of what each test
+  uses (``scripts/local_gate_record.py``): of a file only those tests, with the whole-tree
+  guards among them under ``--tree-scans``. The newest record is kept in the clone.
+  Without one, or with ``--no-record``, the backend runs its related set instead.
+- The related set of a surface is: test files in the
   diff, ``test_<module>*.py`` / ``<Stem>.*.test.ts`` beside changed modules,
   tests that textually reference a changed file, backend tests that use a name a
   facade re-offers from a changed module, and -- when the OTHER surface
@@ -80,6 +84,7 @@ Usage
     scripts/local-gate.py --full           # both surfaces' FULL suites (human-requested)
     scripts/local-gate.py --no-reuse       # run every command, even one that passed on this tree
     scripts/local-gate.py --tree-scans     # add the whole-tree guards (before a push)
+    scripts/local-gate.py --no-record      # backend: the related set, not CI's record
     scripts/local-gate.py --budget-minutes 60   # run more here before CI does
     scripts/local-gate.py --fail-fast      # stop at the first failing command
 
@@ -120,6 +125,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 # runs this driver. An installed kirocrew-prepare-pr profile from before it calls
 # `run_scoped_tests.py --surface X` instead, so that command stays.
 sys.path.insert(0, str(_REPO_ROOT / "scripts"))
+import local_gate_record  # noqa: E402  (path set immediately above)
 import run_scoped_tests  # noqa: E402  (path set immediately above)
 from run_scoped_tests_budget import (  # noqa: E402  (path set immediately above)
     BUDGET_ENV,
@@ -288,24 +294,54 @@ def _resolve_command(cmd: list[str]) -> list[str]:
 class Selection:
     """One surface's selected tests: the related set, the pre-push tier, and what fits."""
 
-    def __init__(self, surface: str, paths: list[str], tree_scans: bool) -> None:
-        self.surface, self.paths = surface, paths
-        self.related, self.verdict = related_targets(surface, paths)
+    def __init__(
+        self,
+        surface: str,
+        paths: list[str],
+        tree_scans: bool,
+        answer: local_gate_record.Answer | None = None,
+    ) -> None:
+        self.surface, self.paths, self.answer = surface, paths, answer
         self.tier: list[str] = []
         self.tier_note: str | None = None
+        if answer is not None:
+            self._reached(answer, tree_scans)
+            return
+        self.related, self.verdict = related_targets(surface, paths)
         if tree_scans:
             # A guard over a whole tree fails on a file it never names, so the related
             # set cannot reach it. Costlier than that set, so it is opt-in.
             tier_for = tree_scan_tier if surface == "backend" else frontend_tree_scan_tier
             self.tier, self.tier_note = tier_for(paths, self.related)
 
+    def _reached(self, answer: local_gate_record.Answer, tree_scans: bool) -> None:
+        """What CI's record says the diff can reach; the whole-tree guards among it are the tier."""
+        every_guard = set(run_scoped_tests.tree_scan_targets()).difference(self.paths)
+        guards = [rel for rel in answer.files if rel in every_guard]
+        self.related = [rel for rel in answer.files if rel not in every_guard]
+        self.verdict = (
+            f"reached: {len(self.related)} test file(s), by CI's record of what each test uses "
+            "(full suite deferred to CI)"
+        )
+        if tree_scans:
+            self.tier = guards
+            self.tier_note = f"tree scans: {len(guards)} whole-tree guard file(s) the diff reaches"
+        elif guards:
+            self.verdict += f"; --tree-scans adds the {len(guards)} whole-tree guards it reaches"
+
+    @property
+    def shares(self) -> dict[str, float]:
+        return self.answer.shares if self.answer else {}
+
     def seconds(self, workers: int) -> float:
         targets = [*self.related, *self.tier]
-        return sum(seconds_of(self.surface, targets, workers).values())
+        return sum(seconds_of(self.surface, targets, workers, self.shares).values())
 
     def fit(self, minutes: float, workers: int) -> None:
         """Keep what fits *minutes*, most likely to fail first."""
-        choice = fit(self.surface, self.paths, self.related, self.tier, minutes, workers=workers)
+        choice = fit(
+            self.surface, self.paths, self.related, self.tier, minutes, workers, self.shares
+        )
         related, tier = set(self.related), set(self.tier)
         self.related = [rel for rel in choice.run if rel in related]
         self.tier = [rel for rel in choice.run if rel in tier]
@@ -315,7 +351,7 @@ class Selection:
             self.notes.append(f"{self.surface}: {edited_note}")
 
 
-def _add_selection(plan: Plan, chosen: Selection, surface_changed: bool) -> None:
+def _add_selection(plan: Plan, chosen: Selection, surface_changed: bool, workers: int) -> None:
     """Append one surface's commands and notes, or a note that it has nothing to run.
 
     Raises ``SelectionUntrustworthy`` (via ``validated_targets``) when a selected target
@@ -332,7 +368,15 @@ def _add_selection(plan: Plan, chosen: Selection, surface_changed: bool) -> None
         if not targets:
             continue
         label = f"{surface} ({kind})"
-        if surface == "backend":
+        if chosen.answer is not None:
+            named = run_scoped_tests.validated_targets(targets, _REPO_ROOT)
+            lists = Path(_git("rev-parse", "--absolute-git-dir") or ".") / "local-gate-tests"
+            others = run_scoped_tests.pytest_parallel_args()
+            argv = local_gate_record.pytest_argv(
+                named, chosen.answer.parts, lists, workers, others
+            )
+            plan.add(label, argv, _REPO_ROOT)
+        elif surface == "backend":
             _add_batches(plan, label, argv_batches(backend_argv, targets), _REPO_ROOT)
         else:
             _add_frontend(plan, label, targets, note, surface_changed)
@@ -414,7 +458,9 @@ def _add_batches(plan: Plan, label: str, batches: list[list[str]], cwd: Path) ->
 def gate_env(base: str) -> dict[str, str]:
     """The environment every gate command runs under.
 
-    The worker cap from :func:`pytest_worker_env`, plus ``I18N_BASE_REF`` set to
+    The worker cap from :func:`pytest_worker_env`, ``KIROCREW_FILE_FACTS``, where the
+    whole-tree guards keep what they know of each file's text (``test/file_facts.py``),
+    and ``I18N_BASE_REF`` set to
     the merge-base with ``base`` when the caller did not set one. The website's
     ``[changed-values]`` style tests and the other diff-scoped i18n gates skip
     themselves green without that variable, so a local run passed a catalog
@@ -423,6 +469,9 @@ def gate_env(base: str) -> dict[str, str]:
     gate that needs it reports that it skipped.
     """
     env = pytest_worker_env()
+    folder = record_folder()
+    if folder is not None:
+        env.setdefault("KIROCREW_FILE_FACTS", str(folder / "file-facts"))
     if env.get("I18N_BASE_REF"):
         return env
     try:
@@ -586,6 +635,33 @@ def open_proofs(env: dict[str, str]) -> Proofs | None:
     return Proofs(Path(git_dir) / "local-gate-proofs", tree, env)
 
 
+def record_folder() -> Path | None:
+    """Where every worktree of this clone keeps CI's record of the suite; None without git."""
+    common = _git("rev-parse", "--git-common-dir")
+    return _REPO_ROOT / common / "test-selection" if common else None
+
+
+def from_record(plan: Plan, base: str, paths: list[str]) -> local_gate_record.Answer | None:
+    """The backend tests the working tree can reach, or None and a note in *plan* saying why."""
+    folder, tree = record_folder(), tree_id()
+    try:
+        if folder is None or tree is None:
+            raise local_gate_record.NoAnswer("git cannot name the working tree")
+        merge_base = _git("merge-base", "HEAD", run_scoped_tests.resolve_base(base))
+        if merge_base is None:
+            raise local_gate_record.NoAnswer(f"HEAD and {base} have no commit in common")
+        return local_gate_record.ask(
+            _REPO_ROOT,
+            folder,
+            merge_base,
+            tree,
+            named=lambda: related_targets("backend", paths)[0],
+        )
+    except (local_gate_record.NoAnswer, ValueError, OSError, subprocess.SubprocessError) as why:
+        plan.notes.append(f"backend: the related set, because {why}")
+        return None
+
+
 def build_plan(args: argparse.Namespace) -> Plan:
     """Decide what to run. Every path out of here is related-only or ``--full``."""
     if args.full:
@@ -622,7 +698,11 @@ def build_plan(args: argparse.Namespace) -> Plan:
     except ValueError as exc:
         raise GateCannotSee(f"{exc} -- running nothing (exit 2)") from exc
     try:
-        chosen = {s: Selection(s, paths, args.tree_scans) for s in ("backend", "frontend")}
+        answer = None if args.no_record else from_record(plan, args.base, paths)
+        chosen = {
+            "backend": Selection("backend", paths, args.tree_scans, answer),
+            "frontend": Selection("frontend", paths, args.tree_scans),
+        }
         # One reading of free memory for the whole plan: it moves between reads, and a split
         # sized on one worker count and cut on another can leave out tests it made room for.
         workers = gate_workers()
@@ -634,7 +714,7 @@ def build_plan(args: argparse.Namespace) -> Plan:
         )
         for surface, one in chosen.items():
             one.fit(shares[surface], workers)
-            _add_selection(plan, one, frontend if surface == "frontend" else backend)
+            _add_selection(plan, one, frontend if surface == "frontend" else backend, workers)
     except SelectionUntrustworthy as exc:
         raise GateCannotSee(f"cannot select related tests -- running nothing (exit 2): {exc}") from exc
     return plan
@@ -653,6 +733,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-reuse", action="store_true",
                         help="run every selected command even when it already passed on "
                              "this exact tree")
+    parser.add_argument("--no-record", action="store_true",
+                        help="select the backend's tests by name and reference, not by CI's "
+                             "record of what each test uses")
     parser.add_argument("--tree-scans", action="store_true",
                         help="also run every backend test that scans a whole tree when "
                              "the diff touches anything outside website/, plus CI's "

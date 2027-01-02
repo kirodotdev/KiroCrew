@@ -13,6 +13,7 @@ import ast
 import asyncio
 import inspect
 
+import file_facts
 import pytest
 from source_corpus import untraced
 
@@ -332,6 +333,20 @@ _B4_READERS = frozenset(
 _B4_NAMES = ("bridge_actions", "bridge_action_audit")
 
 
+@file_facts.per_text
+def _b4_imports(source: str) -> list[int]:
+    """The line of each import in *source* that names one of ``_B4_NAMES``."""
+    lines = []
+    for node in ast.walk(ast.parse(source)):
+        if not isinstance(node, (ast.Import, ast.ImportFrom)):
+            continue
+        module = getattr(node, "module", None) or ""
+        names = [alias.name for alias in node.names]
+        if any(m in module or any(m in n for n in names) for m in _B4_NAMES):
+            lines.append(node.lineno)
+    return lines
+
+
 @pytest.mark.xdist_group(name="tree_scan_test_notification_bridge_actions")
 def test_only_the_approval_note_slack_and_telegram_reach_the_registry():
     """Nothing else imports B4, and nothing outside its readers binds a decision."""
@@ -352,13 +367,7 @@ def test_only_the_approval_note_slack_and_telegram_reach_the_registry():
             source = path.read_text(encoding="utf-8")
             if "bridge_actions.bind(" in source or ".link_message(" in source:
                 binders.append(rel)
-            for node in ast.walk(ast.parse(source)):
-                if not isinstance(node, (ast.Import, ast.ImportFrom)):
-                    continue
-                module = getattr(node, "module", None) or ""
-                names = [alias.name for alias in node.names]
-                if any(m in module or any(m in n for n in names) for m in _B4_NAMES):
-                    importers.append(rel)
+            importers.extend(rel for _line in _b4_imports(source))
     assert importers == []
     assert binders == []
     assert actions_mod.BridgeActionRegistry is BridgeActionRegistry

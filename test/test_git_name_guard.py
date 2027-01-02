@@ -33,15 +33,13 @@ from __future__ import annotations
 import ast
 import json
 import re
-import subprocess
 from pathlib import Path
 from typing import Iterator, NamedTuple
 
+import file_facts
 import pytest
 import source_corpus
 from skill_script_helpers import load_skill_script
-
-from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -56,6 +54,14 @@ PATHSPEC_COMMANDS = DIFFS | {
 }  # fmt: skip
 GLOBAL_WITH_VALUE = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--attr-source"}
 HEADER_PREFIXES = ("+++ ", "--- ", "diff --git ")
+#: Text that a file with one of the three shapes cannot do without: an option or a command
+#: that lists names, the ``--`` before a path, the start of a patch header.
+SHAPE_WORDS = [
+    "--porcelain",
+    *sorted(NAME_LISTS | NAME_FORMATS),
+    *(q + word + q for word in ("-s", "--short", "--") for q in "'\""),
+    *(q + prefix for prefix in HEADER_PREFIXES for q in "'\""),
+]
 #: Functions that read a patch header's path as ``git apply`` does.
 HEADER_READERS = {"header_path", "diff_git_path", "unquote", "_post_image_path", "_unquoted"}
 
@@ -117,7 +123,6 @@ SAFE_SITES: dict[str, str] = {
         "existence only; ls-tree takes its paths literally"
     ),
     # Read in line form, each name unquoted.
-    "scripts/ci_test_map.py::git_name_status::names:diff": "parse_name_status unquotes each name",
     "src/kiro_crew/dashboard/file_api/git_panel.py::api_project_git_status._run::names:status": (
         "core.quotePath=false plus _porcelain_unquote"
     ),
@@ -132,8 +137,8 @@ SAFE_SITES: dict[str, str] = {
     "scripts/check_decisions_history.py::_committable_children::pathspec:ls-files": (
         "its one caller passes the default, the constant DECISIONS_DIR"
     ),
-    "scripts/ci_test_selection.py::git_test_files::pathspec:ls-files": (
-        "the constant ci_test_map.TESTPATHS"
+    "scripts/ci_test_deps_select.py::Repository.naming::pathspec:grep": (
+        "its one caller passes constant :(glob) patterns"
     ),
     **{
         f"scripts/kas_pin_bump.py::open_pr::pathspec:{verb}": "the constant PIN_FILE"
@@ -213,17 +218,6 @@ class Site(NamedTuple):
     @property
     def key(self) -> str:
         return f"{self.path}::{self.function}::{self.shape}"
-
-
-def _tracked() -> list[str]:
-    out = subprocess.run(
-        ["git", "ls-files", "-z", "--", "*.py"],
-        cwd=ROOT,
-        check=True,
-        capture_output=True,
-        timeout=FALLBACK_TIMEOUT_SECS,
-    ).stdout.decode("utf-8", "surrogateescape")
-    return [path for path in out.split("\0") if path]
 
 
 def _adopted_copies() -> tuple[str, ...]:
@@ -388,16 +382,20 @@ def scan_source(rel: str, source: str) -> list[Site]:
     """Every site of *source*, the file *rel*, with one of the three shapes."""
     if "git" not in source and "+++" not in source:
         return []  # runs no git and reads no patch header
-    tree = ast.parse(source, filename=rel)
+    return [Site(rel, *found) for found in _sites(source)]
+
+
+@file_facts.per_text
+def _sites(source: str) -> list[tuple[int, str, str]]:
+    """The line, function and shape of each site of *source*."""
+    tree = ast.parse(source)
     constants = _constants(tree)
-    sites: list[Site] = []
+    sites: list[tuple[int, str, str]] = []
     seen: set[int] = set()
 
     def record(node: ast.AST, argv: list[ast.AST], owner: list[str], env_literal: bool) -> None:
         for shape in _shapes(argv, constants, env_literal):
-            sites.append(
-                Site(rel, getattr(node, "lineno", 0), ".".join(owner) or "<module>", shape)
-            )
+            sites.append((getattr(node, "lineno", 0), ".".join(owner) or "<module>", shape))
 
     def visit(node: ast.AST, owner: list[str], marks: dict[str, bool]) -> None:
         for child in ast.iter_child_nodes(node):
@@ -406,7 +404,7 @@ def scan_source(rel: str, source: str) -> list[Site]:
                 inner = {"reads": False, "unquotes": False}
                 visit(child, name, inner)
                 if not isinstance(child, ast.ClassDef) and inner["reads"] and not inner["unquotes"]:
-                    sites.append(Site(rel, child.lineno, ".".join(name), "patch-header"))
+                    sites.append((child.lineno, ".".join(name), "patch-header"))
                 continue
             if isinstance(child, ast.Call):
                 marks["reads"] = marks["reads"] or _tests_a_header(child)
@@ -429,16 +427,19 @@ def scan_source(rel: str, source: str) -> list[Site]:
 
 
 @source_corpus.untraced()
-def scan(paths: list[str]) -> list[Site]:
-    return [
-        site for rel in paths for site in scan_source(rel, (ROOT / rel).read_text(encoding="utf-8"))
-    ]
+def scan() -> list[Site]:
+    adopted = _adopted_copies()
+    sites: list[Site] = []
+    for path, source in source_corpus.texts_with(["git", "+++"], SHAPE_WORDS, under="."):
+        rel = path.relative_to(ROOT).as_posix()
+        if in_scope(rel, adopted):
+            sites += scan_source(rel, source)
+    return sites
 
 
 @pytest.mark.xdist_group(name="tree_scan_test_git_name_guard")
 def test_every_git_name_reader_reads_names_safely() -> None:
-    adopted = _adopted_copies()
-    sites = scan([path for path in _tracked() if in_scope(path, adopted)])
+    sites = scan()
     unsafe = [
         site for site in sites if site.key not in SAFE_SITES and site.key not in PENDING_SITES
     ]
@@ -488,9 +489,8 @@ CI_FACING = (
     ".github/scripts/docs_only.py",
     ".github/scripts/sibling_list_check.py",
     "scripts/ci_main_red_skip.py",
+    "scripts/ci_test_deps_select.py",
     "scripts/ci_test_selection.py",
-    "scripts/ci_test_selection_windows.py",
-    "scripts/ci_test_map.py",
     "scripts/check_brand_name.py",
     "scripts/check_harness_parity.py",
     "scripts/check_memory_store_seam.py",
@@ -514,15 +514,9 @@ SAFE_PRINTS: dict[str, str] = {
         )
         for function in ("check",)
     },
-    "scripts/ci_test_selection.py::load_bundle::path": "the bundle file the caller names",
-    "scripts/ci_test_selection_windows.py::calls_into::alias.name": "a dotted module name",
-    "scripts/ci_test_map.py::_check_map::path": "the map file the caller names",
-    "scripts/ci_test_map.py::read_json::path": "the map file the caller names",
-    "scripts/ci_test_map.py::_cmd_check::name": "a table name of the bundle schema",
-    "scripts/ci_test_map.py::read::path": "a `rev:path` argument to git show, not output",
-    "scripts/ci_test_map.py::changed_functions::path": "a `rev:path` argument to git show",
-    "scripts/ci_test_map.py::_cmd_core::path": "a line of the core list file, not output",
-    "scripts/ci_test_map.py::imported_modules::alias.name": "a dotted module name",
+    "scripts/ci_test_deps_select.py::commit::name": "a revision for git rev-parse, not output",
+    "scripts/ci_test_deps_select.py::texts::path": "a `rev:path` line for git cat-file",
+    "scripts/ci_test_deps_select.py::_imported_modules::alias.name": "a dotted module name",
     "scripts/check_harness_parity.py::_narrowed::name": "a feature-set name of the gate",
     "scripts/check_harness_parity.py::check_coverage::name": "a harness name of the gate",
 }
@@ -709,11 +703,11 @@ _C_UNQUOTE_SPELLINGS = re.compile(
 def test_scripts_hold_one_git_c_unquote(folder: str, decoder: str) -> None:
     """Each scripts folder holds one decoder of git's C-quoted names: a second copy
     drifts, as two did on malformed spellings."""
-    copies = sorted(
+    copies = [
         path.relative_to(ROOT).as_posix()
-        for path in (ROOT / folder).glob("*.py")
-        if _C_UNQUOTE_SPELLINGS.search(path.read_text(encoding="utf-8"))
-    )
+        for path, text in source_corpus.texts_with(_C_UNQUOTE_SPELLINGS, under=folder)
+        if _C_UNQUOTE_SPELLINGS.search(text)
+    ]
     assert copies == [decoder]
 
 

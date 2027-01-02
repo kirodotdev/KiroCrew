@@ -91,9 +91,9 @@ jobs:
     # with local git instead of the REST API and needs no pull-requests:read.
     # Job-level permissions REPLACE the top-level grant, so contents:read is
     # restated. issues:read is for the one read of the open main-red issue
-    # ("Read the open main-red issue" below). actions:read is for the shadow
-    # test-selection step's read of the nightly bundle, an artifact of another
-    # run ("Score the diff for test selection" below).
+    # ("Read the open main-red issue" below). actions:read is for the record of
+    # what each test uses, an artifact of another run ("Find the tests this
+    # change can affect" below).
     permissions:
       contents: read
       issues: read
@@ -134,13 +134,19 @@ jobs:
       # shards deselect, or empty for "run everything" (scripts/ci_main_red_skip.py).
       # An absent output (this job failed) also runs everything.
       main_red_skip: ${{ steps.main-red.outputs.main_red_skip }}
-      # Diff-based test selection, read only while the repository variable
-      # TEST_SELECTION is `enforce` ("Decide test selection" below):
-      # `select` when the Linux backend shards run only the files this run's
-      # verdict selects, whose digest is selected_sha256. Empty, or an absent
-      # output, keeps today's scope.
+      # Test selection, set only by "Decide test selection" below. `select`
+      # when the Linux backend shards run only the tests this change can affect,
+      # with the digest of that list and the shards it is worth. The `windows_`
+      # ones say the same of the Windows shards. Empty, or an absent output,
+      # keeps the scope the run has without it, on eight shards.
       test_selection: ${{ steps.selection.outputs.test_selection }}
       selected_sha256: ${{ steps.selection.outputs.selected_sha256 }}
+      shard_groups: ${{ steps.selection.outputs.shard_groups }}
+      shard_count: ${{ steps.selection.outputs.shard_count }}
+      windows_test_selection: ${{ steps.selection.outputs.windows_test_selection }}
+      windows_selected_sha256: ${{ steps.selection.outputs.windows_selected_sha256 }}
+      windows_shard_groups: ${{ steps.selection.outputs.windows_shard_groups }}
+      windows_shard_count: ${{ steps.selection.outputs.windows_shard_count }}
       selection_summary: ${{ steps.selection.outputs.selection_summary }}
       # 'false' only on a fork pull request that touches nothing Windows-shaped
       # (see "Decide the fork Windows scope"). Every other run reads 'true', and
@@ -746,26 +752,28 @@ jobs:
             echo "windows_runner=windows-latest" >> "$GITHUB_OUTPUT"
           fi
 
-      # The scorer says what diff-based selection would run for this pull
-      # request, and the miss ledger (scripts/ci_test_selection_ledger.py) joins
-      # that with what failed. Nothing reads the verdict to skip a test unless
-      # the repository variable TEST_SELECTION is `enforce` ("Decide test
-      # selection" below). The scorer sets no output, and `continue-on-error`
+      # Compares what this pull request changes with the newest record of what
+      # each test uses (test-map.yml on main) and writes which tests it can
+      # affect. Nothing follows that verdict unless "Decide test selection" below
+      # says so; the miss ledger (scripts/ci_test_selection_ledger.py) joins it
+      # with what failed either way. It sets no output, and `continue-on-error`
       # keeps a step that crashes or runs out of time from failing the job every
       # other job waits for. The script answers every failure it can see with
       # verdict `full` and exits 0 inside its own 60 s; the step's timeout only
-      # ends a hung interpreter. Which bundle it trusts, and the three API reads
+      # ends a hung interpreter. Which record it trusts, and the three API reads
       # it makes: scripts/ci_test_selection_step.py.
-      - name: Score the diff for test selection (shadow)
+      - name: Find the tests this change can affect
         if: github.event_name == 'pull_request'
         continue-on-error: true
         timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
+          # The `windows` path bucket: a hit keeps the whole Windows suite.
+          WINDOWS_PATHS: ${{ steps.filter.outputs.windows }}
         run: python3 scripts/ci_test_selection_step.py
 
-      - name: Upload the test-selection verdict (shadow)
-        id: verdict-upload
+      - name: Upload the test-selection verdict
+        id: verdict_upload
         if: github.event_name == 'pull_request'
         continue-on-error: true
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -776,18 +784,31 @@ jobs:
           retention-days: 7
           overwrite: true
 
-      # ENFORCED only while the repository variable TEST_SELECTION is `enforce`;
-      # with it unset or anything else this step does not run, its outputs are
-      # empty and every shard runs as it would without it. The script selects
-      # only on a pull request into main whose scope would otherwise be the
-      # whole Linux backend suite, with the verdict above uploaded and saying
-      # `select`; every other case, and a step that crashes, keeps today's
-      # scope. The cases and the list each shard derives from the same verdict:
+      # The tests to leave out of the files only some of whose tests are affected.
+      - name: Upload the parts of the test selection
+        id: parts_upload
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-selection-parts
+          path: ${{ runner.temp }}/test-selection-parts/parts.json
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+
+      # Runs only while the repository variable TEST_SELECTION is `enforce`, or
+      # on a pull request with the label `ci-affected-tests`; otherwise its
+      # outputs are empty and every shard runs as it would without it. The
+      # script selects only on a pull request into main whose scope would
+      # otherwise be the whole backend suite, with both files above uploaded;
+      # every other case, and a step that crashes, keeps today's scope. The
+      # cases, and the list each shard derives from the same two files:
       # scripts/ci_test_selection_enforce.py. Undo: set the variable to anything
       # but `enforce`, and the next push runs today's scope.
       - name: Decide test selection
         id: selection
-        if: vars.TEST_SELECTION == 'enforce'
+        if: vars.TEST_SELECTION == 'enforce' || contains(github.event.pull_request.labels.*.name, 'ci-affected-tests')
         continue-on-error: true
         timeout-minutes: 1
         env:
@@ -798,8 +819,26 @@ jobs:
           DOCS_ONLY: ${{ steps.docs-only.outputs.docs_only }}
           ONLY_FRONTEND: ${{ steps.decide.outputs.only_frontend }}
           LEAF_TESTS: ${{ steps.leaf.outputs.leaf_tests }}
-          VERDICT_UPLOAD: ${{ steps.verdict-upload.outcome }}
-        run: python3 scripts/ci_test_selection_enforce.py decide "$RUNNER_TEMP/test-selection-verdict/verdict.json"
+          VERDICT_UPLOAD: ${{ steps.verdict_upload.outcome == 'success' && steps.parts_upload.outcome }}
+        run: |
+          python3 scripts/ci_test_selection_enforce.py decide \
+            "$RUNNER_TEMP/test-selection-verdict/verdict.json" \
+            --parts "$RUNNER_TEMP/test-selection-parts/parts.json"
+
+      # What the whole-tree guard tests know of each file's text, from the same
+      # run as the record (test/file_facts.py). A shard without it reads those
+      # files itself, so a failed upload costs time and nothing else.
+      - name: Upload the file facts
+        if: steps.selection.outputs.test_selection == 'select'
+        continue-on-error: true
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-selection-facts
+          path: ${{ runner.temp }}/test-selection-facts/file-facts.zip
+          if-no-files-found: ignore
+          retention-days: 7
+          overwrite: true
+          compression-level: 0
 
   # Build the Linux desktop packages and install them for real, but ONLY when the
   # diff could change what a package installs. The check is expensive (a PBS
@@ -1285,11 +1324,12 @@ jobs:
         # merged onto. The event's base sha can be older, and a diff against it
         # would count main's own commits as this change. The pytest options are the
         # shards' own: no IPv6 on the fleet, no real venv, and nothing already red on
-        # main (scripts/ci_main_red_skip.py).
+        # main (scripts/ci_main_red_skip.py). This job has no token to fetch the record of
+        # the suite with, so it takes the related set.
         run: |
           echo "::remove-matcher owner=python::"
           I18N_BASE_REF="$(git rev-parse HEAD^1)" \
-            python scripts/local-gate.py --base HEAD^1 --tree-scans --budget-minutes 40 \
+            python scripts/local-gate.py --base HEAD^1 --tree-scans --budget-minutes 40 --no-record \
             --pytest-args '-p scripts.ci_main_red_skip -m "not ipv6_required and not real_venv"'
 
   backend-lint:
@@ -1520,8 +1560,8 @@ jobs:
 
       # flake8 and mypy read the same checkout and neither reads the other's
       # output, so they run side by side: in series they are the two longest
-      # steps on the path to `lint-gate` (~2.5 min each), and every heavy job
-      # waits for that gate. Both stay blocking. Each exit status is collected
+      # steps on the path to `lint-gate`, and every heavy job waits for that
+      # gate. Both stay blocking. Each exit status is collected
       # from its own PID, so one tool failing neither hides the other's verdict
       # nor stops it early, and a tool that was killed (128+signal, e.g. 137
       # for SIGKILL from the kernel's OOM killer) fails the step by name like
@@ -1733,19 +1773,6 @@ jobs:
       # shrink-only -- a paid-off entry fails the gate until it is deleted.
       - name: Check lockdown-before-publish (secret writers)
         run: python3 scripts/check_lockdown_before_publish.py
-
-      # The guard tier (`scripts/ci_test_map.py guard-tier`) is the floor under
-      # diff-based test selection, and a test file is in it because of its own
-      # text, so an edit can take one out unseen. This compares the tier of the
-      # merge commit with the tier of its first parent, the base: a file that
-      # joins is listed in the job summary, and a file that leaves while it
-      # still exists fails unless it carries a `# guard-tier: not a member`
-      # line. Both sides come from this pull request and its own base, so no
-      # other change can alter the verdict. Pull requests only: a push or a
-      # merge group has no single change to explain.
-      - name: Check guard-tier membership (gate)
-        if: github.event_name == 'pull_request'
-        run: python3 scripts/ci_guard_tier_membership.py --summary "$GITHUB_STEP_SUMMARY"
 
   # The optional native credential pre-filter (native/kc_native) is used by
   # default wherever it is installed, and a wrong False from it would let a
@@ -2024,11 +2051,12 @@ jobs:
       matrix:
         python-version: ["3.12"]
         # Eight runners reduce per-shard work at the cost of more runner slots.
-        # Whole files are assigned before import; -n auto parallelizes within
-        # each shard. To change the count, update this list and SHARD_COUNT.
-        group: [1, 2, 3, 4, 5, 6, 7, 8]
+        # Whole files are assigned before import. To change the count, update
+        # this list and SHARD_COUNT. A selected run starts as many as its tests
+        # are worth.
+        group: ${{ fromJSON(needs.changes.outputs.shard_groups || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
-      SHARD_COUNT: 8
+      SHARD_COUNT: ${{ needs.changes.outputs.shard_count || 8 }}
       # A temp entry a test leaves behind fails the job instead of warning
       # (test/conftest_floor_tmp.py `_TMP_RESIDUE_STRICT_ENV`). Each `Backend Tests*` job below sets it too.
       KIROCREW_TMP_RESIDUE_STRICT: "1"
@@ -2070,13 +2098,15 @@ jobs:
       - uses: ./.github/actions/run-as-runner
 
       # A selected run only (the `changes` job's "Decide test selection"): the
-      # verdict every shard derives the same list from.
-      - name: Download the test-selection verdict
+      # verdict and the parts every shard derives the same list from, and the
+      # file facts, side by side.
+      - name: Download the test selection
         if: needs.changes.outputs.test_selection == 'select'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: test-selection-verdict
-          path: ${{ runner.temp }}/test-selection-verdict
+          pattern: test-selection-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/test-selection
 
       - name: Select test scope
         id: scope
@@ -2087,7 +2117,7 @@ jobs:
           TARGETS_FILE: ${{ runner.temp }}/backend-targets.txt
           # Not empty when the run has a reduced list (the `changes` job).
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_sha256 }}
-          # `select` and one summary line only while TEST_SELECTION is `enforce`.
+          # Both empty unless "Decide test selection" ran.
           TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
           SELECTION_SUMMARY: ${{ needs.changes.outputs.selection_summary }}
         # A frontend-only diff cannot affect a backend test that never touches
@@ -2116,19 +2146,20 @@ jobs:
             fi
             echo "::warning::leaf targets arrived empty -- running the FULL backend suite."
           fi
-          # Diff-based test selection: the files this run's verdict selects, run
-          # as a reduced list is (sharded by measured time, coverage off), with
-          # the digest the `changes` job published. A shard that cannot read the
-          # list fails: the other shards run their share of it and leave this
-          # shard its own.
+          # Test selection: the tests this change can affect, run as a reduced
+          # list is (sharded by measured time, coverage off), with the digest the
+          # `changes` job published. A shard that cannot read the list fails: the
+          # other shards run their share of it and leave this shard its own.
           if [ "$TEST_SELECTION" = "select" ]; then
             rc=0
-            python3 scripts/ci_test_selection_enforce.py list "$RUNNER_TEMP/test-selection-verdict/verdict.json" > "$TARGETS_FILE" || rc=$?
+            python3 scripts/ci_test_selection_enforce.py list "$RUNNER_TEMP/test-selection/verdict.json" \
+              --system linux --skips "$RUNNER_TEMP/backend-skips.json" > "$TARGETS_FILE" || rc=$?
             if [ "$rc" != "0" ] || [ ! -s "$TARGETS_FILE" ]; then
               echo "::error::the run selected its tests, but this shard cannot list them (rc=$rc) -- refusing to run the full suite's share here, which would skip this shard's share of the selected list."
               exit 1
             fi
             echo "reduced=true" >> "$GITHUB_OUTPUT"
+            echo "selected=true" >> "$GITHUB_OUTPUT"
             echo "Selected scope: $(wc -l < "$TARGETS_FILE") backend test file(s)."
             exit 0
           fi
@@ -2175,24 +2206,12 @@ jobs:
             echo "::warning::could not list the changed files; the shard retry is off for this shard."
           fi
 
-      # Experiment (#39368): each xdist worker collects the whole shard and
-      # rewrites the asserts of every test file, because a fresh runner has no
-      # cached pyc. This writes those pycs once, one process per core, without
-      # importing a test module, conftest or kiro_crew, into the cache root the
-      # rootdir conftest points pytest at. Full suite only: it is the arm that
-      # takes --file-shard-pins. Same shell as the test step, so the same user
-      # and home, which is what the cache root is derived from. Best effort:
-      # the script exits 0 whatever happens, and a file it did not cache is
-      # rewritten by pytest. It prints its own elapsed seconds.
-      - name: Prewarm assertion rewrites (shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})
-        if: ${{ steps.scope.outputs.reduced == 'false' }}
+      # `scripts/ci_test_selection_ledger.py` reads from this step that the shard
+      # ran the full suite. It stands before the tests, so a red shard shows it too.
+      - name: Full suite, not a part of it
+        if: steps.scope.outputs.reduced != 'true'
         shell: /usr/local/bin/ci-shell {0}
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          python -m scripts.ci_rewrite_prewarm \
-            --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
-            --file-shard-pins scripts/ci_file_shard_pins.txt
+        run: echo "This shard runs every test of its files."
 
       - name: Run tests (shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})
         shell: /usr/local/bin/ci-shell {0}
@@ -2200,7 +2219,17 @@ jobs:
         # imports it. Discovery and platform ignores remain pytest's own; files
         # are never promoted to explicit arguments just to partition the suite.
         # Hash assignment is stable, not duration-balanced. Every file's tests
-        # and parameters stay together; xdist still uses loadgroup within a job.
+        # and parameters stay together.
+        #
+        # scripts.ci_fork_runner takes the place of the pytest-xdist workers: one
+        # parent imports what the test files share, once, and forks a child per
+        # file, one at a time on each vCPU. An xdist worker imported every file
+        # of its shard before its first test and kept it all until the end. On
+        # the same eight hosts and tests a shard takes 959 s on average with it
+        # against 1,433 s, and 5.5 to 6.6 GB of memory at its peak against 8.9
+        # to 10.8. The repository variable LINUX_TEST_RUNNER=xdist brings the
+        # xdist workers back: four, because five once used up a host's 15.7 GB.
+        #
         # The full-suite run (not the reduced or leaf ones) also reads
         # scripts/ci_file_shard_pins.txt, which gives every measured file a fixed
         # shard so the shards' test time comes out even; the slowest shard sets
@@ -2220,17 +2249,18 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           REDUCED: ${{ steps.scope.outputs.reduced }}
+          SELECTED: ${{ steps.scope.outputs.selected }}
           LEAF: ${{ steps.scope.outputs.leaf }}
           LEAF_REPEAT: "3"
           LEAF_GATES: ${{ needs.changes.outputs.leaf_gates }}
           TARGETS_FILE: ${{ runner.temp }}/backend-targets.txt
           # The digests every shard's lists must have (the `changes` job). A
-          # selected run's list takes the reduced arm with its own digest; a run
-          # has at most one of the two, since selection applies only where the
-          # scope is the full suite. Empty unless TEST_SELECTION is `enforce`.
+          # selected run's list has its own arm and digest, which covers the
+          # tests it leaves out of a file too.
           LEAF_GATES_SHA256: ${{ needs.changes.outputs.leaf_gates_sha256 }}
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_sha256 }}
           SELECTED_SHA256: ${{ needs.changes.outputs.selected_sha256 }}
+          LINUX_TEST_RUNNER: ${{ vars.LINUX_TEST_RUNNER }}
           # Node ids red on main, deselected by scripts.ci_main_red_skip (see the
           # `changes` job). Read by the plugin from the environment only.
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
@@ -2250,13 +2280,19 @@ jobs:
           CI_SHARD_RETRY_CHANGED_FILES: ${{ runner.temp }}/ci-shard-retry-changed.txt
         run: |
           # Reuse payload-free progress on full, reduced and repeated leaf runs.
-          # A worker crash stays red; do not replace it and lose its failure report.
           # When SIGALRM cannot end a test (its thread stuck in C or without the
           # GIL), faulthandler's C watchdog dumps every thread's stack 30 s after
           # that test's own timeout (scripts/ci_faulthandler_budget.py). Not a
           # fixed faulthandler_timeout: a dump of a thread still running Python
           # can segfault the worker, so it must never fire inside a test's budget.
-          PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" --max-worker-restart=0 -p scripts.ci_faulthandler_budget --faulthandler-grace=30)
+          PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir="$RUNNER_TEMP/pytest-progress" -p scripts.ci_faulthandler_budget --faulthandler-grace=30)
+          # A forked child per test file, as many at a time as there are vCPUs.
+          # A child that dies fails the test it ran, and stays red.
+          if [ "$LINUX_TEST_RUNNER" = "xdist" ]; then
+            PROGRESS+=(-n 4 --max-worker-restart=0)
+          else
+            PROGRESS+=(-p scripts.ci_fork_runner -n0 --fork-workers=auto)
+          fi
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
           # The shard retry is loaded by the corpus gates, the reduced run and
@@ -2265,21 +2301,6 @@ jobs:
           # the full suite the retry adds what it covers to the shard's data,
           # beside what the failed first try reached.
           RETRY=(-p scripts.ci_shard_retry)
-          # An explicit worker count, like the macOS lane's `-n 2`, instead of the
-          # xdist budget: that budget reserves 5 GiB a worker for a FULL-suite
-          # collection (at 3 GiB it granted a file shard 4 of the fleet runner's 8 cores).
-          # Sized from the shards' own measurement instead: at 5 workers the
-          # heaviest shard (3) peaked at 14,837-15,219 of 15,738 MiB on pull
-          # requests (~2.6 GiB a worker), and with that little left the host
-          # stalled, or a worker was killed. So one worker per 3 GiB after
-          # 2 GiB for the host, capped at the core count: 4 on the 15 GiB fleet
-          # runner and on a 4-core hosted runner.
-          # The step prints its peak memory after the run.
-          mem_mib=$(awk '/^MemTotal:/{print int($2/1024)}' /proc/meminfo)
-          by_mem=$(( (mem_mib - 2048) / 3072 ))
-          WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))
-          [ "$WORKERS" -ge 1 ] || WORKERS=1
-          echo "pytest workers: $WORKERS"
           # Host memory in use (MemTotal - MemAvailable), sampled every 5s; the
           # "Report peak memory" step prints the high-water mark.
           (
@@ -2306,7 +2327,7 @@ jobs:
           # action pin, and passing it only adds an "Unexpected input(s)" warning.
           echo "::remove-matcher owner=python::"
           # Reduced scope (frontend-only diff, or a selected run): run just the
-          # listed files, still sharded, with coverage off -- a subset's coverage
+          # listed tests, still sharded, with coverage off -- a subset's coverage
           # is not comparable to the repo floor, so Coverage Combine/Gate skip
           # the backend lane for this run (see coverage-gate). The reduced and
           # leaf-gate lists reach pytest as --file-shard-targets=PATH, never as
@@ -2352,7 +2373,7 @@ jobs:
             if [ "${#GATES[@]}" -gt 0 ]; then
               printf '%s\n' ${GATES[@]+"${GATES[@]}"} > "$RUNNER_TEMP/leaf-gates.txt"
               echo "::group::leaf corpus gates (${#GATES[@]} file(s), shard ${{ matrix.group }}/$SHARD_COUNT)"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 --no-cov -m "not ipv6_required and not real_venv" \
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q --timeout=120 --no-cov -m "not ipv6_required and not real_venv" \
                 --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
                 --file-shard-targets="$RUNNER_TEMP/leaf-gates.txt" \
                 --file-shard-targets-sha256="$LEAF_GATES_SHA256"
@@ -2363,17 +2384,38 @@ jobs:
             fi
             for pass in $(seq 1 "$LEAF_REPEAT"); do
               echo "::group::leaf changed files, pass $pass/$LEAF_REPEAT"
-              pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -q -n "$WORKERS" --timeout=120 --no-cov -m "not ipv6_required and not real_venv" ${CHANGED[@]+"${CHANGED[@]}"}
+              pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -q --timeout=120 --no-cov -m "not ipv6_required and not real_venv" ${CHANGED[@]+"${CHANGED[@]}"}
               echo "::endgroup::"
             done
             exit 0
           fi
-          if [ "$REDUCED" = "true" ]; then
-            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv" \
+          if [ "$SELECTED" = "true" ]; then
+            # Recorded on main with the same tests; without it the guard tests
+            # that read the whole tree read it again.
+            FACTS="$RUNNER_TEMP/test-selection/file-facts.zip"
+            if [ -f "$FACTS" ] && python -m zipfile -e "$FACTS" "$RUNNER_TEMP/file-facts"; then
+              export KIROCREW_FILE_FACTS="$RUNNER_TEMP/file-facts"
+            else
+              echo "::notice::no file facts on this shard; the whole-tree guards read every file."
+            fi
+            rc=0
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q --timeout=120 -m "not ipv6_required and not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --no-cov \
               --file-shard-targets="$TARGETS_FILE" \
-              --file-shard-targets-sha256="${SELECTED_SHA256:-$REDUCED_SHA256}"
+              --file-shard-skips="$RUNNER_TEMP/backend-skips.json" \
+              --file-shard-targets-sha256="$SELECTED_SHA256" || rc=$?
+            # 5 = pytest ran no test. The digest above proves the list, so every
+            # test of this shard's files is one a marker or a skip leaves out.
+            if [ "$rc" = 5 ]; then exit 0; fi
+            exit "$rc"
+          fi
+          if [ "$REDUCED" = "true" ]; then
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q --timeout=120 -m "not ipv6_required and not real_venv" \
+              --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
+              --no-cov \
+              --file-shard-targets="$TARGETS_FILE" \
+              --file-shard-targets-sha256="$REDUCED_SHA256"
             exit 0
           fi
           # The coverage core for this run's event (scripts/ci/coverage_core.py):
@@ -2396,7 +2438,7 @@ jobs:
           # prints nothing and the expression is the one the other arms use.
           AT_LIMIT="$(python scripts/ci/coverage_core.py lane-marker)"
           COVERAGE_LOG="$RUNNER_TEMP/pytest-coverage.log"
-          python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=120 -m "not ipv6_required and not real_venv${AT_LIMIT:+ and $AT_LIMIT}" \
+          python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q --timeout=120 -m "not ipv6_required and not real_venv${AT_LIMIT:+ and $AT_LIMIT}" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins.txt \
             --cov=kiro_crew \
@@ -2573,9 +2615,10 @@ jobs:
       # Full failure picture across shards, same as backend-test.
       fail-fast: false
       matrix:
-        group: [1, 2, 3, 4, 5, 6, 7, 8]
+        # As in backend-test: eight, or what a selected run's tests are worth.
+        group: ${{ fromJSON(needs.changes.outputs.windows_shard_groups || '[1, 2, 3, 4, 5, 6, 7, 8]') }}
     env:
-      SHARD_COUNT: 8
+      SHARD_COUNT: ${{ needs.changes.outputs.windows_shard_count || 8 }}
       KIROCREW_TMP_RESIDUE_STRICT: "1"
       # The C locale. On the CodeBuild Windows container every Git for Windows
       # start spends ~85 ms in setlocale(LC_CTYPE, "") and ~430 ms when seven
@@ -2616,9 +2659,19 @@ jobs:
         shell: bash
         run: python .github/actions/setup-windows-tests/probe.py
 
-      # Same scope rules as backend-test, plus one guard: the reduced and leaf
-      # scopes are taken only when the `changes` job's `windows` path bucket did
-      # NOT hit. The surface and leaf selectors prove a file single-surface or
+      # As in backend-test.
+      - name: Download the test selection
+        if: needs.changes.outputs.windows_test_selection == 'select'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: test-selection-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/test-selection
+
+      # Same scope rules as backend-test, plus one guard: the selected, reduced
+      # and leaf scopes are taken only when the `changes` job's `windows` path
+      # bucket did NOT hit (for a selected run `changes` has checked it). The
+      # surface and leaf selectors prove a file single-surface or
       # unaffected on any OS; that bucket names the files that shape Windows
       # behaviour in particular, so a hit keeps the whole Windows suite. A push
       # (main or release/**) always runs the full Windows suite, so main keeps
@@ -2667,7 +2720,22 @@ jobs:
           # Not empty when the run has a reduced Windows list (the `changes`
           # job): the selector failing here then fails this shard, as on Linux.
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_windows_sha256 }}
+          TEST_SELECTION: ${{ needs.changes.outputs.windows_test_selection }}
         run: |
+          # As in backend-test: a shard that cannot list the run's selection fails.
+          if [ "$TEST_SELECTION" = "select" ]; then
+            rc=0
+            python scripts/ci_test_selection_enforce.py list "$RUNNER_TEMP/test-selection/verdict.json" \
+              --system windows --skips "$RUNNER_TEMP/backend-skips.json" > "$TARGETS_FILE" || rc=$?
+            if [ "$rc" != "0" ] || [ ! -s "$TARGETS_FILE" ]; then
+              echo "::error::the run selected its Windows tests, but this shard cannot list them (rc=$rc) -- refusing to run the full suite's share here, which would skip this shard's share of the selected list."
+              exit 1
+            fi
+            echo "reduced=true" >> "$GITHUB_OUTPUT"
+            echo "selected=true" >> "$GITHUB_OUTPUT"
+            echo "Selected scope: $(wc -l < "$TARGETS_FILE") backend test file(s)."
+            exit 0
+          fi
           if [ "$WINDOWS_PATHS" != "false" ] || [ "$EVENT" = "push" ]; then
             echo "reduced=false" >> "$GITHUB_OUTPUT"
             echo "Full Windows suite: event '$EVENT', windows_paths='$WINDOWS_PATHS' (a push, or a Windows-shaped path)."
@@ -2794,6 +2862,7 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
           REDUCED: ${{ steps.scope.outputs.reduced }}
+          SELECTED: ${{ steps.scope.outputs.selected }}
           LEAF: ${{ steps.scope.outputs.leaf }}
           # 1, not backend-test's 3: the changed files run on every shard, and
           # Windows runs them several times slower (the budget in "Select test
@@ -2805,6 +2874,7 @@ jobs:
           # The digests every shard's lists must have (the `changes` job).
           LEAF_GATES_SHA256: ${{ needs.changes.outputs.leaf_gates_sha256 }}
           REDUCED_SHA256: ${{ needs.changes.outputs.reduced_windows_sha256 }}
+          SELECTED_SHA256: ${{ needs.changes.outputs.windows_selected_sha256 }}
           # Node ids red on main, deselected by scripts.ci_main_red_skip.
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
           # The shard retry (scripts/ci_shard_retry.py): 1 to 5 failed tests are
@@ -2915,6 +2985,21 @@ jobs:
             done
             exit 0
           fi
+          if [ "$SELECTED" = "true" ]; then
+            FACTS="$RUNNER_TEMP/test-selection/file-facts.zip"
+            if [ -f "$FACTS" ] && python -m zipfile -e "$FACTS" "$RUNNER_TEMP/file-facts"; then
+              export KIROCREW_FILE_FACTS="$RUNNER_TEMP/file-facts"
+            fi
+            rc=0
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv and not static_scan" \
+              --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
+              --file-shard-targets="$TARGETS_FILE" \
+              --file-shard-skips="$RUNNER_TEMP/backend-skips.json" \
+              --file-shard-targets-sha256="$SELECTED_SHA256" || rc=$?
+            # As in backend-test: pytest ran no test, and the digest proves the list.
+            if [ "$rc" = 5 ]; then exit 0; fi
+            exit "$rc"
+          fi
           if [ "$REDUCED" = "true" ]; then
             python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} ${RETRY[@]+"${RETRY[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
@@ -2928,8 +3013,8 @@ jobs:
             -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not real_venv and not static_scan" \
             --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt
-        # The full-suite run deselects `static_scan` (test/static-scan-tests.txt): a test
-        # that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
+        # The full-suite and selected runs deselect `static_scan` (test/static-scan-tests.txt): a
+        # test that reads the checkout as text gives Linux's verdict here too, and Linux runs it.
         # The reduced and leaf runs above keep it. They hold only a PR's own files, so a
         # shard of them could be left with nothing to run, and pytest's exit 5 would fail it.
         # These shards run the native IPv6 cases too (`ipv6_required`): every Windows runner
@@ -3025,15 +3110,19 @@ jobs:
         env:
           ONLY_FRONTEND: ${{ needs.changes.outputs.only_frontend }}
           LEAF_TESTS: ${{ needs.changes.outputs.leaf_tests }}
+          TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
           # The kill switch for the sysmon core: `off` makes this run measure as a push does
           # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
           CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
         run: |
           echo "::remove-matcher owner=python::"
           COVERAGE=(--no-cov)
-          if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
+          if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ] \
+            && [ "$TEST_SELECTION" != "select" ]; then
+            # `--cov-report=` (empty): as in backend-test, no table on the terminal.
             COVERAGE=(--cov=kiro_crew
-              --cov=src/kiro_crew/crew_packaging)
+              --cov=src/kiro_crew/crew_packaging
+              --cov-report=)
             # The same coverage core as the Linux shards, whose data this lane's
             # is combined with (see "Run tests" in backend-test).
             CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"
@@ -3068,12 +3157,18 @@ jobs:
           PY
           done
       - name: Stage IPv6 coverage data
-        if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
+        if: >-
+          needs.changes.outputs.only_frontend != 'true'
+          && needs.changes.outputs.leaf_tests != 'true'
+          && needs.changes.outputs.test_selection != 'select'
         run: |
           test -f .coverage || { echo "::error::IPv6 lane produced no coverage data"; exit 1; }
           mv .coverage .coverage.ipv6
       - name: Upload IPv6 coverage
-        if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
+        if: >-
+          needs.changes.outputs.only_frontend != 'true'
+          && needs.changes.outputs.leaf_tests != 'true'
+          && needs.changes.outputs.test_selection != 'select'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-ipv6
@@ -3123,6 +3218,7 @@ jobs:
           KIROCREW_LOCK_OWNER_STRICT: "1"
           ONLY_FRONTEND: ${{ needs.changes.outputs.only_frontend }}
           LEAF_TESTS: ${{ needs.changes.outputs.leaf_tests }}
+          TEST_SELECTION: ${{ needs.changes.outputs.test_selection }}
           # The kill switch for the sysmon core: `off` makes this run measure as a push does
           # (scripts/ci/coverage_core.py). Unset reaches the script as an empty string.
           CI_COVERAGE_SYSMON: ${{ vars.CI_COVERAGE_SYSMON }}
@@ -3131,9 +3227,12 @@ jobs:
           test -z "${KIROCREW_LOCK_TEST_ROOT:-}"
           test "$(stat -f -c %T /proc)" = proc
           COVERAGE=(--no-cov)
-          if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ]; then
+          if [ "$ONLY_FRONTEND" != "true" ] && [ "$LEAF_TESTS" != "true" ] \
+            && [ "$TEST_SELECTION" != "select" ]; then
+            # `--cov-report=` (empty): as in backend-test, no table on the terminal.
             COVERAGE=(--cov=kiro_crew
-              --cov=src/kiro_crew/crew_packaging)
+              --cov=src/kiro_crew/crew_packaging
+              --cov-report=)
             # The same coverage core as the Linux shards, whose data this lane's
             # is combined with (see "Run tests" in backend-test).
             CORE_EXPORTS="$(python scripts/ci/coverage_core.py exports)"
@@ -3171,12 +3270,18 @@ jobs:
           PY
           done
       - name: Stage kernel lock owner coverage data
-        if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
+        if: >-
+          needs.changes.outputs.only_frontend != 'true'
+          && needs.changes.outputs.leaf_tests != 'true'
+          && needs.changes.outputs.test_selection != 'select'
         run: |
           test -f .coverage || { echo "::error::kernel lock owner lane produced no coverage data"; exit 1; }
           mv .coverage .coverage.kernel-lock-owner
       - name: Upload kernel lock owner coverage
-        if: needs.changes.outputs.only_frontend != 'true' && needs.changes.outputs.leaf_tests != 'true'
+        if: >-
+          needs.changes.outputs.only_frontend != 'true'
+          && needs.changes.outputs.leaf_tests != 'true'
+          && needs.changes.outputs.test_selection != 'select'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: coverage-kernel-lock-owner

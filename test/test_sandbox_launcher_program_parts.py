@@ -40,6 +40,7 @@ import types
 from pathlib import Path
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 import yaml
@@ -390,27 +391,13 @@ def test_every_global_a_part_function_reads_is_bound_on_the_facade() -> None:
 # ── 4. a patch of the facade reaches every part reader ───────────────────────
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(test_root) or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
+@functools.lru_cache(maxsize=1)
 def _spellings() -> dict[str, str]:
     """The facade's dotted name, plus ``<test module>.<name>`` for each test module that
     binds the facade at module level -- another spelling a test can import and patch
     through (``sandbox_absent_ceiling_seal_helpers.program``)."""
     spellings = {FACADE: FACADE}
-    test_root = source_corpus.repo_root() / "test"
-    for path in sorted(test_root.glob("*.py")):
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "sandbox_launcher_program" not in text:
-            continue
+    for path, text in source_corpus.texts_with("sandbox_launcher_program", under="test"):
         for node in ast.parse(text).body:
             if isinstance(node, ast.ImportFrom) and node.module == "kiro_crew" and not node.level:
                 for alias in node.names:
@@ -427,23 +414,29 @@ def _spellings() -> dict[str, str]:
     return spellings
 
 
+@file_facts.per_text
+def _patched_in(text: str, facade_spellings: tuple[str, ...]) -> set[str]:
+    """The names one test file patches on the facade through any of *facade_spellings*."""
+    # A file patches through a spelling only if it names the spelling's module.
+    modules = {"sandbox_launcher_program"} | {
+        spelling.split(".")[0] for spelling in facade_spellings if spelling != FACADE
+    }
+    if not any(module in text for module in modules):
+        return set()
+    spellings = dict.fromkeys(facade_spellings, FACADE)
+    try:
+        return facade_mirror_scan.patched_names(text, spellings).get(FACADE, set())
+    except SyntaxError:
+        return set()
+
+
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch on the facade, scanned once per worker."""
-    spellings = _spellings()
-    # A file patches through a spelling only if it names the spelling's module.
-    needles = {"sandbox_launcher_program"} | {
-        spelling.split(".")[0] for spelling in spellings if spelling != FACADE
-    }
+    spellings = tuple(_spellings())
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not any(needle in text for needle in needles):
-            continue
-        try:
-            found |= facade_mirror_scan.patched_names(text, spellings).get(FACADE, set())
-        except SyntaxError:
-            continue
+    for _, text in facade_mirror_scan.tests_naming(spellings):
+        found |= _patched_in(text, spellings)
     return frozenset(found)
 
 
@@ -455,7 +448,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     this_file = Path(__file__).resolve().relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 def test_the_spellings_include_a_helper_binding_of_the_facade() -> None:
@@ -682,10 +675,9 @@ def test_nothing_but_the_facade_imports_a_part() -> None:
     """The renderer reads the parts as text and never imports one."""
     importers = sorted(
         str(path.relative_to(_SRC.parent))
-        for path in sorted(_SRC.rglob("*.py"))
+        for path, text in source_corpus.texts_with("sandbox_launcher_parts", under=_SRC)
         if path.parent != _PARTS_DIR
         and path.name != "sandbox_launcher_program.py"
-        and "sandbox_launcher_parts" in (text := path.read_text(encoding="utf-8"))
         and _imports_a_part(text)
     )
     assert importers == []

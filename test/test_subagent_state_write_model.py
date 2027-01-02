@@ -24,12 +24,15 @@ unrelated same-named method, rename it or record it.
 from __future__ import annotations
 
 import ast
+import contextlib
+import functools
 import sys
 from collections import Counter
 from pathlib import PurePath, PurePosixPath, PureWindowsPath
 
+import file_facts
 import pytest
-from source_corpus import parsed_candidates, src_root
+from source_corpus import iter_candidate_sources, src_root
 
 #: Names whose call performs, or delegates, a read / merge / whole-file rewrite.
 #: ``state_writer`` is retention promotion's injected seam, whose default IS the
@@ -234,18 +237,10 @@ class _SiteScan(ast.NodeVisitor):
         self.generic_visit(node)
 
 
-def find_write_sites(
-    source: str,
-    path: str = "<memory>",
-    tree: ast.Module | None = None,
-) -> list[tuple[str, str, str, bool, int]]:
-    """Return ``(path, function, label, in_coroutine_body, lineno)`` per write site.
-
-    *tree* lets a caller that already parsed *source* hand the tree over; it must
-    be the parse of *source*.
-    """
-    if tree is None:
-        tree = ast.parse(source)
+@file_facts.per_text
+def find_write_sites(source: str, path: str = "<memory>") -> list[tuple[str, str, str, bool, int]]:
+    """Return ``(path, function, label, in_coroutine_body, lineno)`` per write site."""
+    tree = ast.parse(source)
     scan = _SiteScan(path, _import_aliases(tree))
     scan.visit(tree)
     return scan.hits
@@ -272,12 +267,14 @@ def _module_key(path: PurePath, base: PurePath) -> str:
     return rel.as_posix()
 
 
+@functools.lru_cache(maxsize=1)
 def collect_repo_write_sites() -> list[tuple[str, str, str, bool, int]]:
     """Scan every ``kiro_crew/**/*.py`` for whole-file ``state.json`` write sites."""
     base = src_root().parent
     out: list[tuple[str, str, str, bool, int]] = []
-    for py, text, tree in parsed_candidates(require_any=_REQUIRE_ANY):
-        out.extend(find_write_sites(text, _module_key(py, base), tree=tree))
+    for py, text in iter_candidate_sources(require_any=_REQUIRE_ANY):
+        with contextlib.suppress(SyntaxError):
+            out.extend(find_write_sites(text, _module_key(py, base)))
     return out
 
 

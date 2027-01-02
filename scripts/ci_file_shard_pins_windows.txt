@@ -148,7 +148,6 @@
 7 test/test_ci_ipv6_routing.py
 2 test/test_ci_shard_retry.py
 6 test/test_ci_surface_tests.py
-5 test/test_ci_test_map.py
 6 test/test_ci_windows_canary.py
 2 test/test_claude_background_agent_cards.py
 8 test/test_claude_compaction_notice_once.py

@@ -19,8 +19,6 @@ e. the build's Kiro destination receives the points the machine recorded,
 f. 1,000 calls for one feature in one day queue one operation.
 """
 
-# guard-tier: not a member -- it never read the test tree: its one directory listing was a tmp home's metrics folder, now metric_shard_helpers.shard_paths, and its __file__ names a src module
-
 from __future__ import annotations
 
 import contextvars

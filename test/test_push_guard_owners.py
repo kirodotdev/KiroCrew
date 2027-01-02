@@ -37,6 +37,7 @@ import tokenize
 from pathlib import Path
 from types import FunctionType, ModuleType
 
+import file_facts
 import pytest
 import source_corpus
 from push_guard_helpers import PUSH_GUARD, PUSH_GUARD_DIR, REPO_ROOT
@@ -504,7 +505,6 @@ def test_every_name_an_owner_function_reads_is_bound_on_the_facade(stem, facade)
 # Patch reach: the corpus the suites replace on the facade
 
 _PATCH_CALLS = frozenset({"setattr", "delattr", "object"})
-_IMPORTED_MODULE = re.compile(r"^[ \t]*(?:from[ \t]+(\w+)[ \t]+import|import[ \t]+(\w+))", re.M)
 
 
 def patched_names_in(source: str) -> set[str]:
@@ -548,11 +548,10 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+@file_facts.per_text
 def names_the_script(source: str, filename: str) -> bool:
     """Whether *source* spells the script's file as a string of its own: ``"push_guard.py"``
     or a path ending in it, as a loader writes it -- never a mention inside prose."""
-    if filename not in source:
-        return False
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
     except (tokenize.TokenError, SyntaxError):
@@ -576,20 +575,18 @@ def _corpus() -> tuple[frozenset[Path], dict[str, frozenset[Path]]]:
     A file is read when it spells the script's file, or imports a module that does: the
     push_guard suites reach it through ``push_guard_helpers.py``.
     """
-    tree_root = source_corpus.repo_root() / "test"
-    files = [p for p in source_corpus.repo_files_named(".py") if p.is_relative_to(tree_root)]
-    naming = {path for path in files if names_the_script(_read(path), "push_guard.py")}
-    stems = {path.stem for path in naming}
-    scanned = set(naming)
-    for path in files:
-        if path not in naming:
-            imported = {a or b for a, b in _IMPORTED_MODULE.findall(_read(path))}
-            if imported & stems:
-                scanned.add(path)
+    naming = {
+        path: text
+        for path, text in source_corpus.texts_with("push_guard.py", under="test")
+        if names_the_script(text, "push_guard.py")
+    }
+    stems = sorted(path.stem for path in naming)
+    imports_one = re.compile(rf"^[ \t]*(?:from|import)[ \t]+(?:{'|'.join(stems)})\b", re.M)
+    scanned = naming | dict(source_corpus.texts_with(stems, imports_one, under="test"))
     facade = load_skill_script("push_guard_owners_corpus", SCRIPT)
     patches: dict[str, set[Path]] = collections.defaultdict(set)
-    for path in scanned:
-        for name in patched_names_in(_read(path)):
+    for path, text in scanned.items():
+        for name in patched_names_in(text):
             if hasattr(facade, name):
                 patches[name].add(path)
     return frozenset(scanned), {name: frozenset(paths) for name, paths in patches.items()}
@@ -641,7 +638,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(monkeypatch):
     this_file = (root / "test" / Path(__file__).name).relative_to(root).as_posix()
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 # Surface: the one file's names, each defined once; a collision refuses

@@ -20,12 +20,11 @@ import threading
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import source_corpus
 
-import kiro_crew
 import kiro_crew.executors as ex
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.hooks import TOOL_DENY, HookManager, HooksConfig
@@ -254,16 +253,11 @@ def test_no_coroutine_consults_the_gate_inline() -> None:
     ``async def`` runs the path tier's wait on the loop. Async code awaits
     ``run_in_tool_gate_pool(hooks.on_tool_call, ...)`` instead. An awaited ``...on_tool_call(`` is a
     renderer's unrelated handler, not the gate, and is not an offender."""
-    root = Path(kiro_crew.__file__).resolve().parent
     offenders: list[str] = []
-    for path in root.rglob("*.py"):
-        rel = path.relative_to(root).as_posix()
+    for path, _, tree in source_corpus.parsed_candidates(["on_tool_call"]):
+        rel = path.relative_to(source_corpus.src_root()).as_posix()
         if "/tests/" in f"/{rel}":
             continue
-        text = path.read_text(encoding="utf-8")
-        if ".on_tool_call(" not in text:
-            continue
-        tree = ast.parse(text)
         awaited = {id(node.value) for node in ast.walk(tree) if isinstance(node, ast.Await)}
 
         def visit(node: ast.AST, in_async: bool) -> None:

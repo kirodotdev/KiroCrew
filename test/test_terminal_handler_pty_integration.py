@@ -1245,22 +1245,24 @@ class TestTerminalWsIntegration:
             "shell never echoed the readiness probe — PTY input/echo " "path is not live"
         )
 
-        # A foreground job that outlives the SIGINT budget below, so a dropped
+        # A foreground job twice as long as the lost-run bound below, so a dropped
         # SIGINT cannot be rescued by `sleep` ending on its own. This drain only
         # proves the input arrived, so matching the line-discipline echo is right.
-        await ws.send_bytes(b"sleep 120\n")
+        job = f"sleep {2 * default_timeout():.0f}"
+        typed = job.replace(" ", "").encode()
+        await ws.send_bytes(job.encode() + b"\n")
         echoed = await _drain_ws_until(
             ws,
-            lambda b: b"sleep120" in _unwrapped(b),
+            lambda b: typed in _unwrapped(b),
             budget_secs=5,
         )
-        assert b"sleep120" in _unwrapped(echoed), (
-            "shell did not echo `sleep 120` within 5s — "
+        assert typed in _unwrapped(echoed), (
+            f"shell did not echo `{job}` within 5s — "
             f"input may not have reached an interactive shell: {echoed[-200:]!r}"
         )
 
         # The echo arrives BEFORE the shell has read the line. A ``\x03`` sent
-        # then is a VINTR that flushes the unread ``sleep 120`` and signals the
+        # then is a VINTR that flushes the unread ``sleep`` and signals the
         # shell at its prompt, so the marker runs with no ``sleep`` ever born: a
         # pass that proves nothing. Wait until the terminal's foreground group
         # leaves the shell's own; bash gives a job its own group, so that switch
@@ -1309,15 +1311,12 @@ class TestTerminalWsIntegration:
 
         # Rounds repeat until one succeeds. Only the lost-run bound ends a run
         # that never does, and its failure quotes the PTY and process state.
-        # That bound has to end inside `sleep 120`: a dropped SIGINT must not be
-        # rescued by the sleep running out on its own.
-        assert default_timeout() < 120, f"the {default_timeout()}s bound outlasts `sleep 120`"
         await async_wait_until(poke_and_probe, describe=lambda: _sigint_failure_evidence(sess))
 
         # Success: the shell executed a command after Ctrl+C (SIGINT
         # killed sleep, shell continued) OR the process exited (signal
         # was delivered, just tore the whole session down). A dropped
-        # SIGINT leaves `sleep 120` running for the whole wait (the lost-run
+        # SIGINT leaves `sleep` running for the whole wait (the lost-run
         # bound is shorter than the sleep), so neither branch can become true
         # and the test correctly fails.
         assert found or sess.proc.returncode is not None, _sigint_failure_evidence(sess)

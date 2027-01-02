@@ -17,8 +17,9 @@ those starts running xdist.
 
 from __future__ import annotations
 
+import itertools
 import re
-from pathlib import Path
+from collections.abc import Iterator
 
 import source_corpus
 
@@ -27,7 +28,6 @@ _XDIST_ON = re.compile(r"(?<![\w-])(?:-n|--numprocesses)[ =]?[\"']?(?:auto|logic
 _LOADGROUP = re.compile(r"--dist[ =]loadgroup\b")
 _RESTART = re.compile(r"--max-worker-restart[ =]2\b")
 _FENCE = re.compile(r"^\s*(```|~~~)")
-_SHELL_SUFFIXES = (".sh", ".bash")
 
 
 def _logical_lines(lines: list[str]) -> list[tuple[int, str]]:
@@ -85,26 +85,20 @@ def offenders(path: str, text: str) -> list[str]:
     return found
 
 
-def _scanned_files() -> list[tuple[str, Path]]:
-    root = source_corpus.repo_root()
-    picked = []
-    for path in source_corpus.repo_files():
-        rel = path.relative_to(root).as_posix()
-        workflow = rel.startswith(".github/workflows/") and rel.endswith((".yml", ".yaml"))
-        if workflow or rel.endswith(_SHELL_SUFFIXES + (".md",)) or path.name == "Makefile":
-            picked.append((rel, path))
-    return picked
+def _overriding_files() -> Iterator[tuple[str, str]]:
+    """The path and text of each scanned file that overrides ``addopts`` for pytest."""
+    words = ("pytest", "addopts=")
+    workflows = source_corpus.texts_with(
+        *words, under=".github/workflows", suffix=(".yml", ".yaml")
+    )
+    others = source_corpus.texts_with(*words, under=".", suffix=(".sh", ".bash", ".md", "Makefile"))
+    for path, text in itertools.chain(workflows, others):
+        yield path.relative_to(source_corpus.repo_root()).as_posix(), text
 
 
 def test_every_xdist_override_keeps_loadgroup() -> None:
     with source_corpus.untraced():
-        found = []
-        for rel, path in _scanned_files():
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue
-            found += offenders(rel, text)
+        found = [line for rel, text in _overriding_files() for line in offenders(rel, text)]
     assert found == [], (
         "An addopts override replaces setup.cfg's whole list; re-state "
         "`-n auto --dist loadgroup --max-worker-restart=2` (AGENTS.md Gate):\n" + "\n".join(found)

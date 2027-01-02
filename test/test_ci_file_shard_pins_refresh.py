@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ci_shards_helpers import full_run_shards
 
 from scripts import ci_file_shard_pins_refresh as refresh
 from scripts.ci_file_shard_pins import DEFAULT_OUT, pin_lines
@@ -58,13 +59,13 @@ class FakeApi:
             {"id": run_id, "run_attempt": attempt, "head_repository": {"full_name": repo}}
         )
         label = f"codebuild-kirocrew-gha-{platform}-1-1 instance-size:large"
-        prewarm = "success" if full else "skipped"
+        full_suite = "success" if full else "skipped"
         run_step, full_suite_step = refresh.STEPS[platform]
         jobs = [
             {
                 "labels": [label if fleet else "ubuntu-latest"],
                 "steps": [
-                    {"name": f"{full_suite_step}{shard}/{shards})", "conclusion": prewarm},
+                    {"name": full_suite_step, "conclusion": full_suite},
                     {"name": f"{run_step}{shard}/{shards})", "conclusion": "success"},
                 ],
             }
@@ -292,11 +293,14 @@ def test_the_steps_the_selection_reads_are_the_ones_ci_runs(platform, job_id):
     """The full-suite test is a step name in ci.yml; a rename there must fail here."""
     workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     job = workflow["jobs"][job_id]
-    assert job["env"]["SHARD_COUNT"] == refresh.pinned_shards(DEFAULT_OUT[platform])
+    assert len(full_run_shards(job)) == refresh.pinned_shards(DEFAULT_OUT[platform])
     run_step, full_suite_step = refresh.STEPS[platform]
     steps = {step.get("name", ""): step for step in job["steps"]}
-    prewarm = [step for name, step in steps.items() if name.startswith(full_suite_step)]
-    assert [step["if"] for step in prewarm] == ["${{ steps.scope.outputs.reduced == 'false' }}"]
+    (full_suite,) = [step for name, step in steps.items() if name.startswith(full_suite_step)]
+    assert full_suite["if"].strip("${} ") in (
+        "steps.scope.outputs.reduced == 'false'",
+        "steps.scope.outputs.reduced != 'true'",
+    )
     run = [step for name, step in steps.items() if name.startswith(run_step)]
     assert len(run) == 1
     pins = DEFAULT_OUT[platform].relative_to(ROOT).as_posix()

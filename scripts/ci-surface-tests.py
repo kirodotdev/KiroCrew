@@ -129,23 +129,26 @@ def _mentions_backend_foreign(text: str) -> bool:
 # website/AUTOSDE.yaml is the one frontend-owned exception, and per the
 # header above over-matching it only costs CI time.
 # ---------------------------------------------------------------------------
-_FRONTEND_FOREIGN = re.compile(
-    r"""
-      (?:\.\./){3,}                                  # ../../../ escape upward
-    | \.\.[\\/]\.\.[\\/]\.\.                          # ../../.. joined form
-    | (?:['"]\.\.['"]\s*,\s*){2,}                     # '..', '..', ... segments
-    | kiro_crew                                       # backend package by name
-    | \bpackaging\b
-    | \bskills\b
-    | test[\\/]fixtures                               # shared parity fixtures
-    | \bdocker\b
-    | \.py\b                                          # a Python file in an assertion
-    | \.toml\b                                        # backend-owned config extensions
-    | \.cfg\b
-    | \.ya?ml\b
-    """,
-    re.VERBOSE,
+# One alternative a row, and each starts with a literal: `re` looks for that directly,
+# so searching the rows one by one takes a tenth of the time of their alternation,
+# which is tried at every character. `(?<=\bword)` after a word is the `\b` before it.
+_FRONTEND_FOREIGN_PARTS = (
+    r"\.\./\.\./\.\./",  # ../../../ escape upward
+    r"\.\.[\\/]\.\.[\\/]\.\.",  # ../../.. joined form
+    r"""'\.\.['"]\s*,\s*['"]\.\.['"]\s*,""",  # '..', '..', ... segments
+    r""""\.\.['"]\s*,\s*['"]\.\.['"]\s*,""",
+    r"kiro_crew",  # backend package by name
+    r"packaging(?<=\bpackaging)\b",
+    r"skills(?<=\bskills)\b",
+    r"test[\\/]fixtures",  # shared parity fixtures
+    r"docker(?<=\bdocker)\b",
+    r"\.py\b",  # a Python file in an assertion
+    r"\.toml\b",  # backend-owned config extensions
+    r"\.cfg\b",
+    r"\.ya?ml\b",
 )
+_FRONTEND_FOREIGN = re.compile("|".join(_FRONTEND_FOREIGN_PARTS))
+_FRONTEND_FOREIGN_SEARCHES = tuple(map(re.compile, _FRONTEND_FOREIGN_PARTS))
 
 # Backend test roots. MUST cover every entry in setup.cfg `testpaths` --
 # test_ci_surface_tests.py asserts exactly that, because an unenumerated root is
@@ -185,9 +188,6 @@ def _iter_files(
     follows the host: each list then comes out the same on any host, a Windows
     shard and the Linux job that names its digest included.
     """
-    base = root / rel_dir
-    if not base.is_dir():
-        return []
     wanted = [pattern.lower() if ignore_case else pattern for pattern in globs]
 
     def matches(name: str) -> bool:
@@ -195,8 +195,11 @@ def _iter_files(
             name = name.lower()
         return any(fnmatch.fnmatchcase(name, pattern) for pattern in wanted)
 
-    found = [path for path in base.rglob("*") if matches(path.name)]
-    return [p for p in found if p.is_file() and "node_modules" not in p.parts]
+    found: list[Path] = []
+    for folder, folders, names in os.walk(root / rel_dir):
+        folders[:] = [name for name in folders if name != "node_modules"]
+        found += [Path(folder, name) for name in names if matches(name)]
+    return [path for path in found if path.is_file()]
 
 
 def _is_cross_surface(path: Path, pattern: re.Pattern[str]) -> bool:
@@ -211,6 +214,8 @@ def _is_cross_surface(path: Path, pattern: re.Pattern[str]) -> bool:
         return True
     if pattern is _BACKEND_FOREIGN:
         return _mentions_backend_foreign(text)
+    if pattern is _FRONTEND_FOREIGN:
+        return any(part.search(text) for part in _FRONTEND_FOREIGN_SEARCHES)
     return bool(pattern.search(text))
 
 

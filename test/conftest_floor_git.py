@@ -15,19 +15,19 @@ import os
 import pathlib
 import sys
 from importlib.util import module_from_spec, spec_from_file_location
+from types import ModuleType
 
 import pytest
 from conftest_floor_guards import floor_guard
 
 
-def _load_git_maintenance_helpers():
-    """``test/git_maintenance_helpers.py``, under the name ``test/`` imports it by.
+def load_helper(name: str) -> ModuleType:
+    """``test/<name>.py``, under the name ``test/`` imports it by.
 
     Loaded by path because ``test/`` is not on ``sys.path`` for the other
-    testpaths, and registered in ``sys.modules`` so ``from git_maintenance_helpers
-    import ...`` in a ``test/`` module binds this same module.
+    testpaths, and registered in ``sys.modules`` so ``from <name> import ...``
+    in a ``test/`` module binds this same module.
     """
-    name = "git_maintenance_helpers"
     if name in sys.modules:
         return sys.modules[name]
     path = pathlib.Path(__file__).resolve().parent / f"{name}.py"
@@ -39,7 +39,7 @@ def _load_git_maintenance_helpers():
     return module
 
 
-_GIT_MAINTENANCE = _load_git_maintenance_helpers()
+_GIT_MAINTENANCE = load_helper("git_maintenance_helpers")
 _git_maintenance_off_entries = _GIT_MAINTENANCE.git_maintenance_off_entries
 
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 import ast
 import functools
 
+import file_facts
 import pytest
 import source_corpus
 
@@ -79,10 +80,14 @@ def _reads_the_wrap(func: ast.AST) -> bool:
     return False
 
 
-def _walkers(tree: ast.AST) -> list[tuple[str, bool]]:
-    """``(qualified name, reads the wrap)`` for each image-destination walk in *tree*."""
+@file_facts.per_text
+def _walkers(source: str) -> list[tuple[str, bool]]:
+    """``(qualified name, reads the wrap)`` for each image-destination walk in *source*."""
     found = []
-    pending: list[tuple[ast.AST, str]] = [(tree, "")]
+    try:
+        pending: list[tuple[ast.AST, str]] = [(ast.parse(source), "")]
+    except SyntaxError:
+        return []
     while pending:
         node, prefix = pending.pop()
         for child in ast.iter_child_nodes(node):
@@ -106,11 +111,11 @@ def _scan() -> dict[str, bool]:
     root = source_corpus.src_root()
     found: dict[str, bool] = {}
     with source_corpus.untraced():
-        for path, _text, tree in source_corpus.parsed_candidates():
+        for path, text in source_corpus.iter_source_texts():
             relative = path.relative_to(root)
             if relative.parts[0] == "_vendor" or "tests" in relative.parts:
                 continue
-            for name, reads in _walkers(tree):
+            for name, reads in _walkers(text):
                 found[f"{relative.as_posix()}::{name}"] = reads
     return found
 
@@ -123,7 +128,7 @@ def test_every_image_destination_walk_reads_the_angle_wrap() -> None:
 
 
 def test_the_scan_finds_a_walk_by_its_opener_and_its_parentheses() -> None:
-    planted = ast.parse(
+    planted = (
         "def counts(text):\n"
         "    i = text.find('![image](')\n"
         "    depth = 1\n"

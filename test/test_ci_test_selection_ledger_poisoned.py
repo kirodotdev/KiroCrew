@@ -7,7 +7,7 @@
 * ONE EVENT -- a shard job whose 50 or more failing files are one setup error,
   numbers and addresses aside, beside a shard of its OS that passed, labels
   every row it holds: the rows stay, none is caused by the diff, and the
-  summary's miss tables count the job once, on either OS.
+  summary counts the job once, on either OS.
 * THE DIFF'S -- the same error in every shard, or in fewer than 50 files, stays
   caused by the diff, and so does a flooded file another branch or a rerun fails
   on its own.
@@ -78,7 +78,7 @@ def test_a_shard_one_setup_error_flooded_counts_as_one_event_and_keeps_its_rows(
     if lane == "Linux":
         assert "Misses caused by the diff: 0." in text and "Misses not caused by it: 1." in text
         assert "| #7 | aaaaaaaaaaaa | 1 | 300 files of job 12 |  | poisoned_shard |" in text
-        assert "| G | 300 | 0 | 300 |" in text
+        assert "Failing files of the counted runs: 0 caused by the diff, 1 not." in text
     else:
         assert "Windows misses caused by the diff: 0; on fork runs, not counted: 0." in text
         assert '"diff_caused_windows_misses": 0' in text

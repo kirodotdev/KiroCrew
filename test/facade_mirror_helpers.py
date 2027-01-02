@@ -1,4 +1,5 @@
-"""A synthetic mirrored family for ``test_facade_mirror*.py``: two owners and a facade.
+"""A synthetic mirrored family for ``test_facade_mirror*.py``, two owners and a facade,
+and the checks that a patch through a facade reaches its owners.
 
 The family is a package ``facade_mirror_case_<test>`` written to ``tmp_path`` -- a facade
 in the shape ``kiro_crew._facade_mirror`` documents over two owner modules, ``low`` and
@@ -15,10 +16,13 @@ import dataclasses
 import importlib.util
 import re
 import sys
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from types import ModuleType
+from unittest import mock
 
 import pytest
+from facade_mirror_scan import global_reads
 
 from kiro_crew import _facade_mirror
 
@@ -254,3 +258,76 @@ def second_facade(family: Family, surface: object = None) -> tuple[ModuleType, M
     path = family.package_dir / "second.py"
     path.write_text(source, encoding="utf-8")
     return _load(f"{package}.second", path, family.monkeypatch), legacy
+
+
+def unrouted_patches(index: _facade_mirror.MirrorIndex, names: Iterable[str]) -> list[str]:
+    """Patched names an owner binds that the mirror does not route to the owners.
+
+    An excluded name, or one outside the facade's surface: a patch of it through the
+    facade lands on the facade alone, so every owner reading it keeps the original.
+    """
+    owners = [importlib.import_module(owner) for owner in index.owners]
+    problems = []
+    for name in sorted(set(names)):
+        if name in index.holders or name in index.forwards or _facade_mirror._is_dunder(name):
+            continue
+        binding = [owner.__name__ for owner in owners if name in vars(owner)]
+        if binding:
+            why = "excluded" if name in index.excluded else "outside the index"
+            problems.append(f"{name}: {why}, so a patch through the facade misses {binding}")
+    return problems
+
+
+def patch_reach_failures(facade: ModuleType, names: Iterable[str]) -> list[str]:
+    """Each name patched through *facade* that does not reach every member binding it."""
+    index: _facade_mirror.MirrorIndex = vars(facade)[_facade_mirror.INDEX_ATTRIBUTE]
+    owners = [importlib.import_module(owner) for owner in index.owners]
+    failures: list[str] = []
+    for name in sorted(set(names)):
+        if name in index.excluded:
+            failures.append(f"{name}: excluded, so a patch through the facade cannot reach it")
+            continue
+        if name.startswith("__") and name.endswith("__"):
+            continue
+        if name in index.forwards:
+            forward_owner = importlib.import_module(index.forwards[name])
+            with pytest.MonkeyPatch.context() as mp:
+                mp.setattr(facade, name, mock.MagicMock(name=f"reach-{name}"))
+                if vars(forward_owner).get(name) is not getattr(facade, name):
+                    failures.append(f"{name}: the patch missed {forward_owner.__name__}")
+            continue
+        before = {module.__name__: name in vars(module) for module in (facade, *owners)}
+        nobody = not any(before.values())
+        sentinel = mock.MagicMock(name=f"reach-{name}")
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(facade, name, sentinel, raising=False)
+            missed = [
+                owner.__name__
+                for owner in owners
+                if (before[owner.__name__] or nobody) and vars(owner).get(name) is not sentinel
+            ]
+            if getattr(facade, name) is not sentinel:
+                missed.append(facade.__name__)
+            if missed:
+                failures.append(f"{name}: the patch missed {missed}")
+        after = {module.__name__: name in vars(module) for module in (facade, *owners)}
+        if after != before:
+            failures.append(f"{name}: the undo left {after}, not {before}")
+    return failures
+
+
+def unreached_readers(index: _facade_mirror.MirrorIndex, sources: Mapping[str, str]) -> list[str]:
+    """Owners whose code reads an indexed name as a global without binding it.
+
+    The structural half of patch reach: a write through the facade reaches exactly the
+    holders, so an owner that reads a name it does not hold -- falling through to a
+    builtin of the same name -- is the one place such a patch would miss. Read from the
+    owners' bytecode, so it covers every name at once, patched by a test or not.
+    """
+    problems = []
+    for owner in index.owners:
+        for name in sorted(global_reads(sources[owner], owner)):
+            holders = index.holders.get(name)
+            if holders is not None and owner not in holders:
+                problems.append(f"{owner} reads {name} without binding it")
+    return problems

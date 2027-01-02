@@ -35,6 +35,7 @@ import tokenize
 from pathlib import Path
 from types import ModuleType
 
+import file_facts
 import pytest
 import source_corpus
 import yaml
@@ -283,22 +284,14 @@ def patched_names_in(source: str) -> set[str]:
     return found
 
 
-def _test_tree_files() -> list[Path]:
-    tree_root = source_corpus.repo_root() / "test"
-    return [
-        path for path in source_corpus.repo_files_named(".py") if path.is_relative_to(tree_root)
-    ]
-
-
 def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+@file_facts.per_text
 def names_the_script(source: str, filename: str) -> bool:
     """Whether *source* spells the script's file as a string of its own: ``"pr_status.py"``
     or a path ending in it, as a loader writes it -- never a mention inside prose."""
-    if filename not in source:
-        return False
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))
     except (tokenize.TokenError, SyntaxError):
@@ -315,18 +308,22 @@ def names_the_script(source: str, filename: str) -> bool:
     return False
 
 
+@file_facts.per_text
+def _imports_one_of(source: str, stems: frozenset[str]) -> bool:
+    """Whether *source* imports a flat module of *stems*."""
+    return any((a or b) in stems for a, b in _IMPORTED_MODULE.findall(source))
+
+
 def loading_files(texts: dict[Path, str], filename: str) -> set[Path]:
     """The files that load the script: each that names its file, and each that imports
     a module that does -- most suites reach it only through a helper module."""
-    naming = {path for path, text in texts.items() if names_the_script(text, filename)}
-    stems = {path.stem for path in naming}
-    loading = set(naming)
-    for path, text in texts.items():
-        if path not in naming:
-            imported = {a or b for a, b in _IMPORTED_MODULE.findall(text)}
-            if imported & stems:
-                loading.add(path)
-    return loading
+    naming = {
+        path
+        for path, text in texts.items()
+        if filename in text and names_the_script(text, filename)
+    }
+    stems = frozenset(path.stem for path in naming)
+    return naming | {path for path, text in texts.items() if _imports_one_of(text, stems)}
 
 
 @functools.lru_cache(maxsize=1)
@@ -338,7 +335,8 @@ def _corpus() -> tuple[frozenset[Path], dict[str, frozenset[Path]]]:
     has an attribute of that name -- a module-valued one included -- and the same
     spelling on an unrelated module is the safe over-inclusion, never a miss.
     """
-    texts = {path: _read(path) for path in _test_tree_files()}
+    texts = dict(source_corpus.texts_with("pr_status.py", under="test"))
+    texts.update(source_corpus.texts_with(sorted({path.stem for path in texts}), under="test"))
     scanned = loading_files(texts, "pr_status.py")
     facade = load_skill_script("pr_status_owners_corpus", SCRIPT)
     patches: dict[str, set[Path]] = collections.defaultdict(set)
@@ -376,8 +374,8 @@ def test_the_corpus_reads_the_shared_helper_and_every_suite_importing_it():
     assert "prepare_pr_status_helpers.py" in names, sorted(names)
     importers = {
         path.name
-        for path in _test_tree_files()
-        if "prepare_pr_status_helpers" in {a or b for a, b in _IMPORTED_MODULE.findall(_read(path))}
+        for path, text in source_corpus.texts_with("prepare_pr_status_helpers", under="test")
+        if _imports_one_of(text, frozenset({"prepare_pr_status_helpers"}))
     }
     assert importers and importers <= names, sorted(importers - names)
 
@@ -450,7 +448,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(monkeypatch):
     this_file = (root / "test" / Path(__file__).name).relative_to(root).as_posix()
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 def test_a_replaced_runner_reaches_the_rollup_read_the_facade_keeps(facade):

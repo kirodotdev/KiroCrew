@@ -8,8 +8,6 @@ the line said once, and the run-time failover hop. Agent files are written into 
 per-test agents dir the conftest pins. No test asserts user-facing words.
 """
 
-# guard-tier: not a member -- its source-tree scan moved to test_spawn_backend_positions.py
-
 from __future__ import annotations
 
 import asyncio

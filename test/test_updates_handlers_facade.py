@@ -46,7 +46,6 @@ SHARED_FACADE_CHECKS = ("known_seams", "corpus_gate")
 FACADE = "kiro_crew.dashboard.handlers.updates"
 OWNER_PREFIX = "kiro_crew.dashboard.handlers.updates_"
 HANDLERS_DIR = Path(updates.__file__).resolve().parent
-_THIS_FILE = Path(__file__).resolve()
 
 #: Names the test trees are known to patch through the facade, one of each seam the
 #: handlers have: the release feed fetch the suite-wide floor refuses, the running version,
@@ -106,24 +105,11 @@ def _family() -> list[ModuleType]:
     return [updates, *(sys.modules[name] for name in _index().owners)]
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel:
-            out.append(path)
-    return out
-
-
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch through the facade, scanned once per worker."""
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "handlers" not in text or "updates" not in text:
-            continue
+    for _, text in source_corpus.texts_with("handlers", "updates", under=source_corpus.TEST_TREES):
         names = facade_mirror_scan.patched_names(text, {FACADE: FACADE})
         found |= names.get(FACADE, set())
     return frozenset(found)
@@ -316,9 +302,3 @@ def test_the_facade_runs_as_a_module(tmp_path: Path) -> None:
         **UTF8_TEXT,
     )
     assert out.returncode == 0, out.stdout + out.stderr
-
-
-def test_the_test_tree_walk_reaches_this_file() -> None:
-    walked = {path.resolve() for path in _test_tree_files()}
-    assert _THIS_FILE in walked
-    assert source_corpus.repo_root() / "test" / "test_dashboard_updates_coverage.py" in walked

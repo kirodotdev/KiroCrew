@@ -26,6 +26,7 @@ import functools
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 _TEST_ROOT = Path(__file__).resolve().parent
 _FIXTURE = "fresh_darwin_libc_handles"
@@ -47,7 +48,7 @@ _LOADER_NAMES = frozenset({"CDLL", "find_library"})
 _DAMAGING = _CACHE_NAMES | _LOADER_NAMES
 
 #: Every damaging name contains one of these, so a file whose text holds none of
-#: them cannot match and is not parsed.
+#: them cannot match.
 _TEXT_GATE = ("CDLL", "find_library", "_darwin_lib")
 
 
@@ -121,12 +122,7 @@ def scan(root: Path) -> tuple[dict[str, list[int]], set[str]]:
     """
     offenders: dict[str, list[int]] = {}
     damaging: set[str] = set()
-    for path in sorted(root.rglob("*.py")):
-        if "__pycache__" in path.parts:
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not any(token in text for token in _TEXT_GATE):
-            continue
+    for path, text in source_corpus.texts_with(_TEXT_GATE, under=root):
         tree = ast.parse(text, filename=str(path))
         lines = damaging_lines(tree)
         if not lines:

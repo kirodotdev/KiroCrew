@@ -16,10 +16,8 @@ what catches parse errors at all. Only the combination with a bare
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 
-ROOT = Path(__file__).resolve().parent.parent
-SCAN_ROOTS = (ROOT / "src" / "kiro_crew", ROOT / "test", ROOT / "scripts")
+import source_corpus
 
 
 def _is_json_decode_error(node: ast.expr) -> bool:
@@ -52,26 +50,15 @@ def _redundant_handlers(tree: ast.AST) -> list[int]:
 
 def test_no_except_tuple_pairs_jsondecodeerror_with_bare_valueerror() -> None:
     offenders: list[str] = []
-    for root in SCAN_ROOTS:
-        for path in sorted(root.rglob("*.py")):
-            try:
-                text = path.read_text(encoding="utf-8")
-            except (OSError, UnicodeDecodeError):
-                continue  # not this ratchet's job
-            # A violation needs BOTH names in the same except tuple, so a file
-            # missing either token textually cannot contain one -- necessary,
-            # not sufficient, so parsing the survivors still decides it. This
-            # is the whole tree's ~1250+ modules down to a couple dozen: the
-            # cost was one `ast.parse` per file for a check the text already
-            # answers "no" for on every file that lacks one of the two names.
-            if "JSONDecodeError" not in text or "ValueError" not in text:
-                continue
-            try:
-                tree = ast.parse(text)
-            except SyntaxError:
-                continue  # not this ratchet's job
-            for lineno in _redundant_handlers(tree):
-                offenders.append(f"{path.relative_to(ROOT)}:{lineno}")
+    for path, text in source_corpus.texts_with(
+        "JSONDecodeError", "ValueError", under=("src/kiro_crew", "test", "scripts")
+    ):
+        try:
+            tree = ast.parse(text)
+        except (SyntaxError, UnicodeError):
+            continue  # not this ratchet's job
+        for lineno in _redundant_handlers(tree):
+            offenders.append(f"{path.relative_to(source_corpus.repo_root())}:{lineno}")
     assert not offenders, (
         "except tuples pairing json.JSONDecodeError with a bare ValueError "
         "(the member is redundant -- JSONDecodeError subclasses ValueError, "

@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from source_corpus import parsed_candidates
+from source_corpus import attribute, parsed_candidates
 from test_browser_decisions import FakePage, FakeProvider
 from test_browser_decisions import _ctx as pick_ctx
 from test_browser_judge import notes  # noqa: F401 - fixture
@@ -543,7 +543,7 @@ def test_every_call_that_sends_a_request_is_captured_here():
     """A new ``decide`` call is a new request: capture it above and list its keys."""
     callers: dict[str, int] = {}
     asked = 0
-    for path, _text, tree in parsed_candidates(["decide("]):
+    for path, _text, tree in parsed_candidates([attribute("decide")]):
         for node in ast.walk(tree):
             if (
                 path.name == "decide.py"

@@ -21,12 +21,15 @@ subscript is read as a local value, not the facade.
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 from contextlib import nullcontext
 from pathlib import Path
 from unittest import mock
 
 import pytest
+import source_corpus
+from facade_mirror_scan import MOCK_PATCH
 from stale_package_attribute import package_attribute_replaced
 
 from kiro_crew import cli_doctor
@@ -84,15 +87,13 @@ def _module_name(path: Path) -> str:
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
+@functools.lru_cache(maxsize=1)
 def _facade_paths() -> frozenset[str]:
     """The facade's dotted name, plus ``<module>.<name>`` for each src module that
     binds it at module level -- another spelling of the same object."""
     paths = {_FACADE}
     package, _, leaf = _FACADE.rpartition(".")
-    for path in sorted(_SRC.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if package not in text:
-            continue
+    for path, text in source_corpus.texts_with(package, leaf):
         module = _module_name(path)
         for node in _module_level(ast.parse(text).body):
             if isinstance(node, ast.Import):
@@ -108,9 +109,6 @@ def _facade_paths() -> frozenset[str]:
                     if alias.name == leaf
                 )
     return frozenset(paths)
-
-
-_FACADE_PATHS = _facade_paths()
 
 
 class _Scope:
@@ -230,7 +228,7 @@ def _patched_names(call: ast.Call, form: str, scope: _Scope) -> list[str]:
         if text is None:
             return [_DYNAMIC]
         owner, _, name = text.rpartition(".")
-        return [name] if owner in _FACADE_PATHS else []
+        return [name] if owner in _facade_paths() else []
     target = _argument(call, 0, "target")
     if target is None:
         return [_DYNAMIC]
@@ -239,7 +237,7 @@ def _patched_names(call: ast.Call, form: str, scope: _Scope) -> list[str]:
         module = scope.text(target)
     if module is None:
         return [_DYNAMIC]
-    if module not in _FACADE_PATHS:
+    if module not in _facade_paths():
         return []
     if form == "object":
         attribute = _argument(call, 1, "attribute")
@@ -427,7 +425,7 @@ def test_the_facade_is_found_under_every_name_src_binds_it_to() -> None:
         f"kiro_crew.doctor_checks.{family}.cli_doctor"
         for family in ("agents", "confinement", "install", "resources", "services")
     }
-    assert {_FACADE} | families <= _FACADE_PATHS
+    assert {_FACADE} | families <= _facade_paths()
 
 
 @pytest.mark.parametrize("split", [False, True], ids=["as-imported", "package-attribute-stale"])
@@ -451,22 +449,13 @@ def test_the_premise_create_true_through_the_facade_unbinds_the_family(split: bo
 
 
 def test_no_test_patches_a_forwarded_name_that_it_may_create() -> None:
-    roots = [_REPO / "test", *sorted(_SRC.rglob("tests"))]
     # Every spelling of the facade -- its import, its dotted name, a family's
-    # ``cli_doctor`` attribute -- carries its leaf name, so a file without it cannot
-    # reach the facade and is not parsed.
-    needles = {_FACADE.rpartition(".")[2]}
-    scanned = 0
+    # ``cli_doctor`` attribute -- carries its leaf name.
+    words = ("create", _FACADE.rpartition(".")[2], MOCK_PATCH)
     hits: dict[tuple[str, str], list[str]] = {}
-    for root in roots:
-        for path in sorted(root.rglob("*.py")):
-            text = path.read_text(encoding="utf-8")
-            scanned += 1
-            if "create" not in text or not any(needle in text for needle in needles):
-                continue
-            relative = path.relative_to(_REPO).as_posix()
-            for line, function, name in _create_patches(ast.parse(text)):
-                hits.setdefault((relative, function), []).append(f"line {line}: {name}")
-    assert scanned > 100, f"the scan read only {scanned} test files, so it measured nothing"
+    for path, text in source_corpus.texts_with(*words, under=source_corpus.TEST_TREES):
+        relative = path.relative_to(_REPO).as_posix()
+        for line, function, name in _create_patches(ast.parse(text)):
+            hits.setdefault((relative, function), []).append(f"line {line}: {name}")
     assert set(hits) == _ALLOWED, hits
     assert [len(hits[key]) for key in sorted(_ALLOWED)] == [1] * len(_ALLOWED), hits

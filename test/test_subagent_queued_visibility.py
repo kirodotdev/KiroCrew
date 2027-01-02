@@ -12,6 +12,7 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+import source_corpus
 from overload_fakes import mock_ctx, mock_sessions, wait_taskq_open
 
 import kiro_crew.subagent as subagent_mod
@@ -915,7 +916,6 @@ def test_no_child_probe_spells_a_slots_session_key_by_hand() -> None:
     under, and a probe keyed on it answers "no children" while one is queued.
     Every child probe takes ``effective_session_key(slot)`` instead."""
     import ast
-    from pathlib import Path
 
     probes = {
         "running_agents_for",
@@ -930,13 +930,9 @@ def test_no_child_probe_spells_a_slots_session_key_by_hand() -> None:
         "has_in_memory_pending_work_for",
         "has_unfinished_report_for",
     }
-    src = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
     offenders: list[str] = []
-    for path in sorted(src.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "dashboard:" not in text:
-            continue
-        for node in ast.walk(ast.parse(text)):
+    for path, _, tree in source_corpus.parsed_candidates(["dashboard:"], sorted(probes)):
+        for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
             name = getattr(node.func, "attr", None) or getattr(node.func, "id", None)
@@ -949,7 +945,8 @@ def test_no_child_probe_spells_a_slots_session_key_by_hand() -> None:
                     and isinstance(arg.values[0], ast.Constant)
                     and str(arg.values[0].value).startswith("dashboard:")
                 ):
-                    offenders.append(f"{path.relative_to(src)}:{node.lineno}")
+                    rel = path.relative_to(source_corpus.src_root())
+                    offenders.append(f"{rel}:{node.lineno}")
     assert offenders == [], f"hand-built dashboard session keys in child probes: {offenders}"
 
 

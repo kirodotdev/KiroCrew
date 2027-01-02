@@ -13,18 +13,20 @@ module-name constants, f-strings and concatenation. A target it cannot resolve i
 reported as ``<dynamic>`` rather than dropped, because a guard that skips what it
 cannot read passes exactly the patch it exists to refuse. It has two blind spots: a
 call it cannot resolve to ``mock.patch`` -- a local helper that wraps it, say -- is
-not examined at all, and neither is a file that never spells ``source_providers``.
+not examined at all, and neither is a file that never names the handler.
 """
 
 from __future__ import annotations
 
 import ast
-import inspect
 from pathlib import Path
 
 import pytest
+import source_corpus
+from facade_mirror_scan import MOCK_PATCH, words_reaching
 
 from kiro_crew.dashboard.handlers import source_providers as sp
+from scripts.ci_test_deps_words import question
 
 _FACADE = sp.__name__
 _DYNAMIC = "<dynamic>"
@@ -327,9 +329,13 @@ def test_the_detector_answers_both_ways(source: str, expected: list[str]) -> Non
     assert [name for _line, _function, name in _create_patches(ast.parse(source))] == expected
 
 
+#: What a test file that patches the handler names; ``create`` is judged from the AST.
+_WORDS = (*words_reaching(_FACADE), [MOCK_PATCH])
+
+
 def _worth_scanning(text: str) -> bool:
-    """Whether a file can reach the handler at all; ``create`` is judged from the AST."""
-    return "source_providers" in text
+    """Whether the scan reads a test file."""
+    return question(source_corpus.TEST_TREES, [".py"], _WORDS).holds(text)
 
 
 @pytest.mark.parametrize(
@@ -346,18 +352,13 @@ def test_the_scan_reads_every_file_that_names_the_handler(text: str, worth: bool
 
 
 def test_no_test_patches_a_forwarded_name_that_it_may_create() -> None:
-    repo = Path(inspect.getfile(sp)).parents[4]
-    roots = [repo / "test", *sorted((repo / "src" / "kiro_crew").rglob("tests"))]
-    scanned = 0
+    repo = source_corpus.repo_root()
     hits: dict[tuple[str, str], list[str]] = {}
-    for root in roots:
-        for path in sorted(root.rglob("*.py")):
-            text = path.read_text(encoding="utf-8")
-            scanned += 1
-            if not _worth_scanning(text):
-                continue
-            relative = path.relative_to(repo).as_posix()
-            for line, function, name in _create_patches(ast.parse(text)):
-                hits.setdefault((relative, function), []).append(f"line {line}: {name}")
-    assert scanned > 100, f"the scan read only {scanned} test files, so it measured nothing"
+    scanned = set()
+    for path, text in source_corpus.texts_with(*_WORDS, under=source_corpus.TEST_TREES):
+        scanned.add(path)
+        relative = path.relative_to(repo).as_posix()
+        for line, function, name in _create_patches(ast.parse(text)):
+            hits.setdefault((relative, function), []).append(f"line {line}: {name}")
+    assert Path(__file__).resolve() in scanned
     assert set(hits) == _ALLOWED, hits

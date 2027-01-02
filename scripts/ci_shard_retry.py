@@ -107,6 +107,8 @@ ENV_RESULTS = "CI_SHARD_RETRY_RESULTS"
 # Set only on the retry pass: the JSON list of failed node ids it runs.
 ENV_TARGETS = "CI_SHARD_RETRY_TARGETS"
 PLUGIN = "scripts.ci_shard_retry"
+#: The retry pass runs its few tests in its own process, whatever ran the shard.
+FORK_RUNNER = "scripts.ci_fork_runner"
 MAX_RETRY = 5
 # The record's `outcome` for a retried test.
 PASSED_ON_RETRY = record.PASSED_ON_RETRY
@@ -506,7 +508,8 @@ class _Retry:
             [str(arg) for arg in config.getini("addopts")],
             config.rootpath,
             config.inipath,
-            coverage_options(config),
+            coverage_options(config)
+            + (["--fork-workers=0"] if config.pluginmanager.hasplugin(FORK_RUNNER) else []),
         )
         self._say(session, f"shard-retry: retrying {len(nodeids)} failed test(s) once.")
         # xdist ends its workers in its own sessionfinish, after this one, and each
@@ -558,6 +561,14 @@ class _Results:
         self.matched: dict[str, str] = {}
         self.passed: set[str] = set()
         self.failed: set[str] = set()
+        self.files = {file_of(target) for target in targets}
+
+    @pytest.hookimpl(tryfirst=True)
+    def pytest_make_collect_report(self, collector: Any) -> pytest.CollectReport | None:
+        """Import the failed tests' files only, not the shard's other files to deselect them."""
+        if isinstance(collector, pytest.File) and collector.nodeid not in self.files:
+            return pytest.CollectReport(collector.nodeid, "passed", None, [])
+        return None
 
     def pytest_collection_modifyitems(self, config: Any, items: list[Any]) -> None:
         self.matched = match_targets([item.nodeid for item in items], self.targets)
@@ -589,6 +600,15 @@ def _targets(env: dict[str, str]) -> list[str]:
     except ValueError:
         return []
     return [str(target) for target in targets] if isinstance(targets, list) else []
+
+
+@pytest.hookimpl(optionalhook=True)
+def pytest_fork_child_started(session: Any) -> None:
+    """A child of ``scripts/ci_fork_runner.py`` is a worker: its parent retries, it does not."""
+    manager = session.config.pluginmanager
+    plugin = manager.getplugin("ci-shard-retry")
+    if plugin is not None:
+        manager.unregister(plugin)
 
 
 def pytest_configure(config: Any) -> None:

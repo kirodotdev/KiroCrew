@@ -35,6 +35,7 @@ import types
 from pathlib import Path
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -263,6 +264,7 @@ def test_every_moved_function_keeps_its_base_kind_signature_and_defaults() -> No
 # ── 2. a patch of the facade reaches every owner reader ─────────────────────
 
 
+@functools.lru_cache(maxsize=1)
 def _spellings() -> dict[str, str]:
     """The facade's dotted name, plus ``<module>.cli_doctor`` for each src module that binds
     it at module level -- another spelling of the same object a test can patch through."""
@@ -279,30 +281,23 @@ def _spellings() -> dict[str, str]:
     return spellings
 
 
-def _test_tree_files() -> list[Path]:
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    out = []
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if rel == "conftest.py" or path.is_relative_to(test_root) or "/tests/" in rel:
-            out.append(path)
-    return out
+@file_facts.per_text
+def _patched_in(text: str, facade_spellings: tuple[str, ...]) -> set[str]:
+    """The names one test file patches on the facade through any of *facade_spellings*."""
+    spellings = dict.fromkeys(facade_spellings, FACADE)
+    try:
+        return facade_mirror_scan.patched_names(text, spellings).get(FACADE, set())
+    except SyntaxError:
+        return set()
 
 
 @functools.lru_cache(maxsize=1)
 def _corpus_patched_names() -> frozenset[str]:
     """Every name the test trees patch on the facade, scanned once per worker."""
-    spellings = _spellings()
+    spellings = tuple(_spellings())
     found: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "cli_doctor" not in text:
-            continue
-        try:
-            found |= facade_mirror_scan.patched_names(text, spellings).get(FACADE, set())
-        except SyntaxError:
-            continue
+    for _, text in source_corpus.texts_with("cli_doctor", under=source_corpus.TEST_TREES):
+        found |= _patched_in(text, spellings)
     return frozenset(found)
 
 
@@ -314,7 +309,7 @@ def test_leaf_test_scope_derives_this_file_as_a_corpus_gate(
     monkeypatch.syspath_prepend(str(root / "scripts"))
     leaf_test_scope = importlib.import_module("leaf_test_scope")
     this_file = Path(__file__).resolve().relative_to(root).as_posix()
-    assert this_file in leaf_test_scope.corpus_gates(root)
+    assert leaf_test_scope.is_corpus_gate(this_file, root)
 
 
 def test_the_spellings_include_a_family_binding_of_the_facade() -> None:

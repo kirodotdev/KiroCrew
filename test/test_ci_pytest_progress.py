@@ -15,6 +15,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from ci_shards_helpers import full_run_shards
 from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.testing.wait import wait_until
@@ -417,9 +418,7 @@ class TestCIProgress(unittest.TestCase):
             job["timeout-minutes"],
             "${{ startsWith(needs.changes.outputs.windows_runner, 'codebuild-') && 60 || 70 }}",
         )
-        count = job["env"]["SHARD_COUNT"]
-        self.assertEqual(count, 8)
-        self.assertEqual(job["strategy"]["matrix"]["group"], list(range(1, count + 1)))
+        self.assertEqual(full_run_shards(job), list(range(1, 9)))
         command = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run tests"))
         for flag in [
             '-n "$WORKERS"',
@@ -487,7 +486,7 @@ class TestCIProgress(unittest.TestCase):
             "${{ startsWith(needs.changes.outputs.linux_runner_large, "
             "'codebuild-') && 65 || 70 }}",
         )
-        self.assertEqual(job["env"]["SHARD_COUNT"], 8)
+        self.assertEqual(full_run_shards(job), list(range(1, 9)))
         step = next(s for s in job["steps"] if s.get("name", "").startswith("Run tests"))
         command = step["run"]
         self.assertNotIn("continue-on-error", step)
@@ -495,29 +494,34 @@ class TestCIProgress(unittest.TestCase):
         self.assertEqual(step["env"]["PYTHONPATH"], "${{ github.workspace }}")
         self.assertIn("-p scripts.ci_pytest_progress", command)
         self.assertIn('--ci-progress-dir="$RUNNER_TEMP/pytest-progress"', command)
-        self.assertIn("--max-worker-restart=0", command)
-        self.assertEqual(command.count('"${PROGRESS[@]}"'), 4)
-        self.assertEqual(command.count("--timeout=120"), 4)
+        # The leaf gates, the leaf changed files, a selected, a reduced and a full run.
+        self.assertEqual(command.count('"${PROGRESS[@]}"'), 5)
+        self.assertEqual(command.count("--timeout=120"), 5)
         # A hang SIGALRM cannot end still dumps every thread's stack, after
-        # pytest-timeout had its chance; PROGRESS reaches all four invocations.
+        # pytest-timeout had its chance; PROGRESS reaches all five invocations.
         dump_after = re.search(
             r"PROGRESS=\([^)]*-p scripts\.ci_faulthandler_budget --faulthandler-grace=(\d+)",
             command,
         )
         self.assertIsNotNone(dump_after, "the Linux shards carry no faulthandler dump")
         self.assertGreater(int(dump_after.group(1)), 0)
-        self.assertEqual(command.count('-n "$WORKERS"'), 4)
-        self.assertNotIn("-n auto", command)
-        # One worker per 3 GiB after 2 GiB for the host: 4 on the 15,738 MiB
-        # fleet runner. At 2.5 GiB (5 workers) shard 3 peaked at 15,219 MiB and
-        # the host stalled or killed a worker.
-        self.assertIn("by_mem=$(( (mem_mib - 2048) / 3072 ))", command)
-        self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
-        self.assertEqual(command.count("-p scripts.ci_file_shards"), 3)
+        # A forked child per test file on every vCPU, and no xdist worker beside them.
+        # With 8 on the 8-vCPU fleet runner a shard peaks at 5.6 to 5.9 GB of its 15.7.
+        self.assertIn(
+            'if [ "$LINUX_TEST_RUNNER" = "xdist" ]; then\n'
+            "  PROGRESS+=(-n 4 --max-worker-restart=0)\n"
+            "else\n"
+            "  PROGRESS+=(-p scripts.ci_fork_runner -n0 --fork-workers=auto)\n"
+            "fi\n",
+            command,
+        )
+        self.assertEqual(step["env"]["LINUX_TEST_RUNNER"], "${{ vars.LINUX_TEST_RUNNER }}")
+        self.assertNotRegex(command, r"\bpytest\b.* -n ?[^0\s]")
+        self.assertEqual(command.count("-p scripts.ci_file_shards"), 4)
         self.assertIn("--cov=kiro_crew", command.split())
         self.assertIn("--cov=src/kiro_crew/crew_packaging", command)
         # The full-suite run writes its data file and prints no terminal table;
-        # the reduced and leaf runs carry --no-cov, so the flag appears once.
+        # the other runs carry --no-cov, so the flag appears once.
         full = command.rsplit("exit 0", 1)[1]
         self.assertIn("--cov-report=", full.split())
         self.assertEqual(command.count("--cov-report"), 1)

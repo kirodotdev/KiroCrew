@@ -13,6 +13,7 @@ import re
 from pathlib import Path
 
 import pytest
+import source_corpus
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_cron_gate_pool_stub_guard")
 
@@ -34,24 +35,17 @@ _ALLOWED = {
 }
 
 
-def _patches_without_pool_stub() -> set[str]:
-    found: set[str] = set()
-    for path in sorted(_TEST_ROOT.rglob("*.py")):
-        if path == Path(__file__).resolve():
-            continue
-        text = path.read_text(encoding="utf-8")
-        if _PATCHES_THE_CHECK.search(text) and not _STUBS_THE_POOL.search(text):
-            found.add(path.relative_to(_TEST_ROOT).as_posix())
-    return found
-
-
-def _patching_files() -> set[str]:
+def _patching_files() -> dict[str, str]:
+    """``{file: text}`` of every other test module that patches the check."""
     return {
-        path.relative_to(_TEST_ROOT).as_posix()
-        for path in _TEST_ROOT.rglob("*.py")
-        if path != Path(__file__).resolve()
-        and _PATCHES_THE_CHECK.search(path.read_text(encoding="utf-8"))
+        path.relative_to(_TEST_ROOT).as_posix(): text
+        for path, text in source_corpus.texts_with("vet_job_at_fire_time", under="test")
+        if _PATCHES_THE_CHECK.search(text) and path != Path(__file__).resolve()
     }
+
+
+def _patches_without_pool_stub() -> set[str]:
+    return {name for name, text in _patching_files().items() if not _STUBS_THE_POOL.search(text)}
 
 
 def test_the_pattern_tells_a_patch_from_a_call() -> None:
@@ -63,8 +57,7 @@ def test_the_pattern_tells_a_patch_from_a_call() -> None:
 
 def test_the_scan_sees_the_files_that_patch_the_check() -> None:
     # Positive control: an empty scan would pass the guard below for nothing.
-    assert set(_ALLOWED) <= _patching_files()
-    assert "cron_gateway_integration_helpers.py" in _patching_files()
+    assert {*_ALLOWED, "cron_gateway_integration_helpers.py"} <= set(_patching_files())
 
 
 def test_every_file_that_patches_the_check_stubs_the_gate_pool() -> None:

@@ -19,6 +19,8 @@ import textwrap
 from pathlib import Path
 from types import ModuleType
 
+import source_corpus
+
 from kiro_crew import _sqlite_compat
 
 # Every module whose module-level ``sqlite3`` is the resolver's binding (the backup
@@ -119,8 +121,8 @@ def test_the_idiom_lives_in_exactly_one_file():
     pattern = re.compile(r"^\s*import pysqlite3", re.MULTILINE)
     carriers = sorted(
         path.relative_to(SRC_ROOT).as_posix()
-        for path in SRC_ROOT.rglob("*.py")
-        if pattern.search(path.read_text(encoding="utf-8"))
+        for path, source in source_corpus.texts_with("import pysqlite3")
+        if pattern.search(source)
     )
     assert carriers == ["_sqlite_compat.py"]
 
@@ -194,10 +196,12 @@ STDLIB_CONNECT_SITES = {
 
 def test_every_stdlib_connect_names_the_database_it_opens():
     found = set()
-    for path in SRC_ROOT.rglob("*.py"):
-        source = path.read_text(encoding="utf-8")
-        if "sqlite3" not in source:
-            continue
+    # The import of the stdlib's module itself: most modules import the resolver's name.
+    imports_it = re.compile(
+        r"(?:^|[;:])[ \t\f]*(?:from(?:[ \t.]|\\\n)+|import\b(?:[^#\n\\]|\\\n)*)\bsqlite3\b",
+        re.MULTILINE,
+    )
+    for path, source in source_corpus.texts_with("connect", imports_it):
         tree = ast.parse(source)
         # An import under ``if TYPE_CHECKING:`` binds nothing at run time.
         typing_only = {

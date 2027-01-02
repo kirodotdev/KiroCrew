@@ -33,6 +33,7 @@ from types import ModuleType
 from typing import Any
 
 import facade_mirror_scan
+import file_facts
 import pytest
 import source_corpus
 
@@ -40,7 +41,7 @@ from kiro_crew import _facade_mirror
 from kiro_crew import sel as sel_mod
 from kiro_crew.sel import SecurityEventLog
 
-# The reach check parses the test trees; keep it on one worker.
+# The reach check reads the test trees; keep it on one worker.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_sel_bindings")
 
 SHARED_BINDINGS_CHECKS = (
@@ -435,19 +436,17 @@ def test_a_star_import_binds_no_class_member_or_typing_glue() -> None:
     )
 
 
+@file_facts.per_text
+def _patched_in(text: str) -> set[str]:
+    """The names one test file patches through the facade."""
+    return facade_mirror_scan.text_patched_names(text, {_FACADE: _FACADE}).get(_FACADE, set())
+
+
 def _patched_through_the_facade() -> set[str]:
-    patched: set[str] = set()
-    root = source_corpus.repo_root()
-    for path in source_corpus.repo_files_named(".py"):
-        rel = path.relative_to(root).as_posix()
-        if not (rel == "conftest.py" or rel.startswith("test/") or "/tests/" in rel):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if "kiro_crew" not in text or not re.search(r"\bsel\b|kiro_crew\.sel\b", text):
-            continue
-        found = facade_mirror_scan.text_patched_names(text, {_FACADE: _FACADE})
-        patched |= found.get(_FACADE, set())
-    return patched
+    naming = source_corpus.texts_with(
+        *facade_mirror_scan.words_naming(_FACADE), under=source_corpus.TEST_TREES
+    )
+    return {name for _, text in naming for name in _patched_in(text)}
 
 
 def _reads(module: ModuleType) -> set[str]:

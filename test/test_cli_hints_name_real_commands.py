@@ -14,25 +14,29 @@ from __future__ import annotations
 
 import ast
 import re
-from pathlib import Path
+
+import pytest
+import source_corpus
 
 from kiro_crew.cli_help import COMMAND_GROUPS
-
-_SRC = Path(__file__).resolve().parents[1] / "src" / "kiro_crew"
 
 #: ``kirocrew <name>`` where the text tells someone to run it.
 _HINT = re.compile(r"(?:`|\bwith: |\b(?:[Rr]un|[Tt]ry|[Uu]se):? )kirocrew ([a-z][a-z0-9-]*)")
 
 _KNOWN = frozenset(name for _, rows in COMMAND_GROUPS for name, _ in rows)
 
-
-#: What the source text of any string whose value holds ``kirocrew `` contains:
-#: the word followed by the space itself, or by the quote or backslash that ends
-#: the literal when the space starts the next implicitly concatenated piece. A
-#: source without it holds no hint, so the scan skips parsing it.
-#: shortcut: a hint spelled with an escape (``kirocrew\x20``) or split inside the
-#: word is missed; widen this pattern if a message is ever written so.
-_CANDIDATE = re.compile(r"""kirocrew[ "'\\]""")
+#: The source of a string whose value hints at a command that is not registered: what
+#: tells someone to run it, ``kirocrew`` and another name. The string may be written in
+#: pieces, so quotes, a prefix, a parenthesis or a line break may stand at either space,
+#: a piece that ends after ``kirocrew`` does not show the name, and one that ends after a
+#: registered name may not show all of it.
+#: shortcut: a hint spelled with an escape (``kirocrew\x20``), split inside a word or with
+#: a comment between two pieces is missed; widen this pattern if a message is written so.
+_CANDIDATE = re.compile(
+    r"""(?:`|(?:with:|[Rr]un:?|[Tt]ry:?|[Uu]se:?)[ "'\\])[\s"'\\()rbfuRBFU]*kirocrew"""
+    r"""(?: ?["'\\]| (?!mcp-|(?:%s)(?![a-z0-9-]|["'][\s\\()rbfuRBFU]*["']))[a-z])"""
+    % "|".join(sorted(_KNOWN))
+)
 
 _DEFS = (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)
 
@@ -59,22 +63,17 @@ def _scan(source: str) -> list[tuple[int, str]]:
     return sorted(found)
 
 
-def _hinted_commands(source: str) -> list[tuple[int, str]]:
-    if not _CANDIDATE.search(source):
-        return []
-    return _scan(source)
-
-
 def _unknown(name: str) -> bool:
     return name not in _KNOWN and not name.startswith("mcp-")
 
 
 def test_every_hinted_command_is_registered():
-    unknown = []
-    for path in sorted(_SRC.rglob("*.py")):
-        for line, name in _hinted_commands(path.read_text(encoding="utf-8")):
-            if _unknown(name):
-                unknown.append(f"{path.relative_to(_SRC).as_posix()}:{line}: kirocrew {name}")
+    unknown = [
+        f"{path.relative_to(source_corpus.src_root()).as_posix()}:{line}: kirocrew {name}"
+        for path, source in source_corpus.texts_with("kirocrew", _CANDIDATE)
+        for line, name in _scan(source)
+        if _unknown(name)
+    ]
     assert unknown == []
 
 
@@ -90,24 +89,42 @@ def f():
     d = "SELinux hosts with kirocrew under $HOME"
     return a, b, c, d
 '''
-    named = [name for _, name in _hinted_commands(source)]
+    named = [name for _, name in _scan(source)]
     assert named == ["start", "bogus", "gateway"]
     assert [n for n in named if _unknown(n)] == ["start", "bogus"]
 
 
-def test_the_candidate_filter_keeps_every_hint(monkeypatch):
-    assert "kirocrew " in _HINT.pattern
-    source = '''
-def f():
-    """`kirocrew nosuch` in a docstring."""
-    a = "Start it with `kirocrew start`."
-    b = ("Run `kirocrew" " bogus` first.")
-    return a, b
-'''
-    assert _hinted_commands(source) == _scan(source) == [(4, "start"), (5, "bogus")]
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "'Start it with `kirocrew bogus`.'",
+        "'start it with: kirocrew bogus'",
+        "'Run kirocrew bogus first.'",
+        "'use: kirocrew gateways'",
+        "f'run: kirocrew bogus {1}'",
+        "'Run `kirocrew' ' bogus` first.'",
+        "('Run `kirocrew '\n    'bogus` first.')",
+        "('Please try '\n    rf'kirocrew bogus')",
+        "'Run ' 'kirocrew' ' bogus'",
+        "'Run kirocrew gateway' 's first.'",
+        "('Run kirocrew gateway'\n    f'-bogus {1}')",
+    ],
+)
+def test_the_candidate_filter_keeps_every_hint_at_an_unknown_command(literal):
+    source = f"x = {literal}\n"
+    assert [_unknown(name) for _, name in _scan(source)] == [True]
+    assert _CANDIDATE.search(source)
 
-    def _refuse(*args, **kwargs):
-        raise AssertionError("a source with no candidate is parsed")
 
-    monkeypatch.setattr(ast, "parse", _refuse)
-    assert _hinted_commands("x = 'Run `kiro-crew start` in ~/.kirocrew/.'\n") == []
+@pytest.mark.parametrize(
+    "literal",
+    [
+        "'Run `kirocrew gateway`.'",
+        "'use: kirocrew mcp-core'",
+        "['Run kirocrew gateway', 'then wait']",
+        "'kirocrew under $HOME'",
+        "'Run `kiro-crew start` in ~/.kirocrew/.'",
+    ],
+)
+def test_the_candidate_filter_leaves_the_rest(literal):
+    assert not _CANDIDATE.search(f"x = {literal}\n")

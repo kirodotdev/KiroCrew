@@ -24,6 +24,7 @@ direction that would catch a regression rather than the direction that restates 
 from __future__ import annotations
 
 import ast
+import functools
 import importlib
 import importlib.util
 import os
@@ -35,7 +36,9 @@ from pathlib import Path
 from typing import NamedTuple
 from unittest import mock
 
+import file_facts
 import pytest
+import source_corpus
 
 from .test_producer import BUILD_PY, PIPELINE_DIR, REPO_ROOT, builder_owners, load_build
 
@@ -537,9 +540,6 @@ class TestOneNamespaceForWrites:
 
 # Every write through the facade
 
-#: Directory names a repository-wide scan never enters.
-_NOT_SCANNED = frozenset({".worktrees", "node_modules", ".venv", "__pycache__"})
-
 #: The ``mock`` patch callables by the dotted path they resolve to: which one, and the index
 #: of ``create`` among its positional parameters.
 _PATCH_CALLABLES = {
@@ -938,8 +938,17 @@ def _module_name(path: Path) -> str | None:
     return ".".join(parts)
 
 
-def _in_a_test_directory(path: Path) -> bool:
-    return any(part.endswith("tests") for part in path.relative_to(REPO_ROOT).parts[:-1])
+@file_facts.per_text
+def _write_rows(source: str, module: str | None) -> list[tuple[str, str, str, bool, int]]:
+    """The fields of each ``_Write`` in *source*."""
+    tree = ast.parse(source)
+    resolver = _Resolver(tree, module)
+    return [
+        (resolver.function_of(node), form, name, creates, node.lineno)
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.Call, ast.Assign, ast.AugAssign, ast.Delete))
+        for form, name, creates in resolver.writes(node)
+    ]
 
 
 def _facade_writes(source: str, module: str | None = None) -> list[_Write]:
@@ -952,14 +961,7 @@ def _facade_writes(source: str, module: str | None = None) -> list[_Write]:
     augmented assignment and ``del`` of an attribute. The facade is named by an import of
     it, a ``load_build`` copy, a fixture returning one, or an assignment chain to either.
     """
-    tree = ast.parse(source)
-    resolver = _Resolver(tree, module)
-    return [
-        _Write(resolver.function_of(node), form, name, creates, node.lineno)
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.Call, ast.Assign, ast.AugAssign, ast.Delete))
-        for form, name, creates in resolver.writes(node)
-    ]
+    return [_Write(*row) for row in _write_rows(source, module)]
 
 
 def _refusal(write: _Write, by_name: dict[str, set[str]]) -> str | None:
@@ -977,17 +979,19 @@ def _refusal(write: _Write, by_name: dict[str, set[str]]) -> str | None:
     return None
 
 
-def _patch_sources() -> Iterator[tuple[Path, str]]:
-    """``(path, text)`` for every test module in the repository that may write the facade."""
-    needles = ("load_build", "packaging.build", "packaging import build", "..build", "FACADE")
-    paths = [*(REPO_ROOT / "test").rglob("*.py")]
-    paths += [path for path in (REPO_ROOT / "src").rglob("*.py") if _in_a_test_directory(path)]
-    for path in paths:
-        if _NOT_SCANNED.intersection(path.relative_to(REPO_ROOT).parts):
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if any(needle in text for needle in needles):
-            yield path, text
+@functools.lru_cache(maxsize=1)
+def _suite_writes() -> tuple[tuple[str, _Write], ...]:
+    """``(file, write)`` for every facade write in the repository's test modules."""
+    # The facade is reached by its dotted name, however it is put together, or by the loader.
+    named = (FACADE_NAME.split(".")[-2], _LOADER.rpartition(".")[2])
+    found = source_corpus.texts_with(
+        named, FACADE_NAME.rpartition(".")[2], under=source_corpus.TEST_TREES
+    )
+    return tuple(
+        (path.relative_to(REPO_ROOT).as_posix(), write)
+        for path, text in found
+        for write in _facade_writes(text, _module_name(path))
+    )
 
 
 #: The names the facade forwards, read once for the reader cases below.
@@ -1356,11 +1360,7 @@ class TestPatchSpellings:
     def test_the_scan_reads_the_suites_writes(self) -> None:
         # Non-vacuity: a reader matching nothing would pass the rule below while checking
         # nothing, so the suite's own facade writes -- a few dozen -- must be found.
-        writes = [
-            write
-            for path, text in _patch_sources()
-            for write in _facade_writes(text, _module_name(path))
-        ]
+        writes = _suite_writes()
         assert len(writes) >= 30, writes
 
     def test_no_write_through_the_facade_is_one_it_cannot_honour(self) -> None:
@@ -1376,9 +1376,8 @@ class TestPatchSpellings:
         """
         by_name = _by_name_imports()
         refused = [
-            (path.relative_to(REPO_ROOT).as_posix(), write, reason)
-            for path, text in _patch_sources()
-            for write in _facade_writes(text, _module_name(path))
+            (path, write, reason)
+            for path, write in _suite_writes()
             if (reason := _refusal(write, by_name)) is not None
         ]
         found = {(path, write.function) for path, write, _reason in refused}

@@ -3,23 +3,26 @@
 
 Reads only: `gh` (completed pull_request `CI` runs, each run's verdict artifact,
 its Linux `Backend Tests` jobs, their annotations and, where those may not be the
-whole answer, their logs; the main-red issues, in one call). Appends to a JSONL ledger,
-writes proposed tier rates as JSON and a markdown summary. It never edits the
-checked-in rates file: a person moves the proposal in by PR.
+whole answer, their logs; the main-red issues, in one call). Appends to a JSONL ledger
+and writes a markdown summary.
 
 A verdict is uploaded by the pull request's own run, so its numbers are evidence
-for a person and never a switch: nothing may turn selection on, or make a tier
-skippable, from this ledger alone. Turning selection off on it is safe.
+for a person and never a switch: nothing may turn selection on from this ledger
+alone. Turning selection off on it is safe.
 
-A verdict is the scorer's JSON for one PR run (`schema` 1: `verdict`, `tiers`,
-`would_skip`, and `covered` when the scorer wrote it), read from the run's `--artifact`, or from `<--verdict-dir>/<run
-id>.json` when it was scored offline. A failing test file the verdict lists in
-`would_skip` is a MISS.
+A verdict is the JSON `scripts/ci_test_selection.py` wrote for one PR run, read from
+the run's `--artifact`, or from `<--verdict-dir>/<run id>.json` when it was scored
+offline. A failure is a MISS when a run that follows the verdict leaves the failing test
+out (`scripts/ci_test_selection_ledger_verdict.py`). Which tests it leaves out of a file
+it runs in part is in a second artifact, the parts (`<run id>.parts.json` offline), read
+only when such a file failed. Parts that cannot be read leave it open whether the failure
+is a miss, so the run is excluded (`UNREAD_PARTS`), never recorded as one without.
 
 Only a run that proves what it ran is an observation: every Linux backend shard
-ended in success or failure, ran the full suite (the reduced and leaf scopes
-skip the `FULL_SUITE_STEP` step), and every failed shard names a failing test.
-Any other run is recorded as excluded, with the reason, and fits nothing.
+ended in success or failure, every failed one names a failing test, and a step
+before the tests (`FULL_SUITE_STEP`), which each green one and one at least has,
+shows that the run's scope was the full suite. Any other run is recorded as
+excluded, with the reason, and counts for nothing.
 
 What a failed shard failed is read from the annotations of its check run, which
 the Actions token can read; it cannot read a job log in this repository
@@ -44,9 +47,10 @@ jobs; its verdict alone when, on its first attempt, it is green and its verdicts
 are `full` on both systems (it can show no miss and no shard of it failed);
 otherwise one download for its verdict (the artifacts are listed a hundred to a
 call, and a run that listing does not name exactly one artifact of is asked for
-its own), the jobs of each attempt, and one read for each failed backend shard. `--max-calls` ends a pass at a number of calls and
-`--reserve` keeps the pass from starting, and stops it, when the pool is under
-that many requests; rows are kept every `KEEP_EVERY_RUNS` runs and when a pass
+its own), the jobs of each attempt, one read for each failed backend shard, and a
+download for its parts when they are needed. `--max-calls` ends a pass at a number of
+calls and `--reserve` keeps the pass from starting, and stops it, when the pool is
+under that many requests; rows are kept every `KEEP_EVERY_RUNS` runs and when a pass
 ends, however it ends, so a later pass reads only the rest. A window of more
 runs than GitHub lists for one query (1,000) is read in parts.
 
@@ -55,24 +59,26 @@ appends only what the ledger does not hold; a rerun appends a fresh observation
 of the whole run, and the report reads each run's newest attempt only:
 
     {"kind": "run", "run", "attempt", "source", "fork", "pr", "head", "date",
-     "verdict", "tiers": {tier: files}, "covered": {cause: rows},
-     "unknown": {kind: files}, "timings": {step: seconds}}
-    {"kind": "failure", <the same seven>, "file", "tier", "miss", "rerun_green", "main_red",
-     "poisoned_shard"}
+     "verdict", "tiers": {tier: files}, "partly": files, "covered": {kind: files},
+     "share": {system: part}, "unknown": {kind: files}, "timings": {step: seconds}}
+    {"kind": "failure", <the same seven>, "file", "tier", "miss", "caught", "rerun_green",
+     "main_red", "poisoned_shard"}
     {"kind": "skip", <the same seven>, "reason"}
 
-`covered` is the verdict's own: what let the diff be narrowed where a rule
-would else fall back. A git status letter (`A`, `D`, `M`, `R`) counts the
-changed docs and frontend paths whose readers took the place of a fall-back
-(`scripts/ci_test_data_readers.py`); `added_test` counts the test files the
-diff adds and `added_source` the modules. Any key of letters and underscores
-is kept as written, so a cause the scorer names later needs no change here. A
-verdict written before the scorer had the field reads as none, and so does a
-run row without it. The summary splits the `select` runs and every miss by it,
-so a cause that lets misses through shows before selection is turned on.
+`miss` says that a failing test of the file is left out, `caught` that one runs: a
+file that runs in part can be both.
 
-`unknown` and `timings` are the verdict's own too, kept as written and summed
-up in the summary (`scripts/ci_test_selection_ledger_measures.py`).
+`covered`, `share`, `unknown` and `timings` are the verdict's own, kept as written, so a
+name the scorer adds later needs no change here. `covered` counts the test files
+(`added_test`) and the modules under `src/` (`added_source`) the diff adds. The summary
+splits the `select` runs and every miss by it, so a kind of diff that lets misses through
+shows before selection is turned on. It sums the other three up
+(`scripts/ci_test_selection_ledger_measures.py`).
+
+A run row without `partly` is from before tests were selected one by one: its verdict
+left out whole files, by a map of files. Its failures still say which files fail
+elsewhere. Nothing else of it is counted: its misses and its days of data say nothing
+of the selection there is now.
 
 Rows are joined and deduplicated only on values every later pass reads the same:
 the run id and attempt, the run's creation `date`, and `source`, which is `<head
@@ -80,8 +86,8 @@ repository id>:<head branch>` as the run recorded them. A run keeps both after
 its PR merges and after the branch is deleted or the repository renamed. `pr` is
 the number GitHub lists only while the PR is open; it is kept for the summary
 and never compared. Two PRs opened one after the other from one branch share a
-`source`, so a failure they have in common is not marked `shared`: that keeps a
-rate up, never down. A run whose head repository no longer exists has no
+`source`, so a failure they have in common is not marked `shared`: that can add a
+miss, never hide one. A run whose head repository no longer exists has no
 `source` and is excluded.
 
 A failure is not caused by the diff when the shard that failed it ended green on
@@ -92,7 +98,7 @@ watcher's open main-red issue named its file when the row was recorded and the
 run is no older than the first red run on main (`main_red`), or the same file
 failed under another `source` within `--window-days` (`shared`, decided over the
 ledger at report time). Those rows stay in the ledger and are reported apart; a
-poisoned shard is one event in the miss tables and the Windows-only failure count.
+poisoned shard counts as one event.
 
 Two more reasons are decided at report time, in
 `scripts/ci_test_selection_ledger_causes.py`. `flake`: another `source` failed
@@ -105,62 +111,54 @@ file while the run was created, open or closed since. Each pass writes the spans
 of the issues it listed, and whether it left a listed run unread, to the notes
 file. Without `--notes` an issue closed before the pass, or a retry, clears nothing.
 
-Each tier's rate is its diff-caused failing files over the files `select`
-verdicts placed in it, with the upper bound of the two-sided 95% Wilson
-interval. A test file the Linux suite never collects still counts as a trial. A
-
 Trust: what a run from another repository (a fork) says is never evidence. Its
 verdict and its logs are written by code the fork controls, so its rows are
-recorded and its misses are listed, but the fit, the `shared` evidence, the days
-of data and the withheld-rates check read same-repository rows only. No fork row
-can change a number this script proposes. A same-repository run is trusted as
+recorded and its misses are listed, but the counts, the `shared` evidence and the
+days of data read same-repository rows only. A same-repository run is trusted as
 far as its author, who can already push to the repository. The main-red issue is
 trusted only when the watcher wrote it.
 
 Every row is checked with `valid_row` before it is written, the same check a
 later pass applies when it reads the ledger; a run whose rows fail it is
 recorded as excluded. The ledger is replaced through a temporary file, so an
-interrupted pass leaves the old ledger whole. A
-failing file a `select` verdict gave no tier cannot be fitted: the summary lists
-it first and no rates are written.
+interrupted pass leaves the old ledger whole.
 
 Windows, on unless `--no-windows`: a run with a verdict is read again for its
 `Backend Tests (Windows)` shards, under the same full-suite rule, and the failed
 push runs on `main` are listed for them alone: a push selects nothing, so it can
 show no miss, and a failed one says which files failed elsewhere than on a pull
-request. The Linux shards need not
-have run the full suite (once Linux selection is enforced they will not), only
-ended in a pass or a fail naming each failing test; a file a selected Linux run
-skipped then counts as not failing on Linux, which keeps a Windows rate up,
-never down. A file that failed on Windows and not on Linux in the same run is a
-Windows-only failure,
-labelled `os`, `timing` or `unclear` from its messages; outside the verdict's
-`windows.run` while `windows.verdict` is `select`, it is a Windows MISS:
+request. The Linux shards need not have run the full suite (once Linux selection is
+enforced they will not), only ended in a pass or a fail naming each failing test; a
+file a selected Linux run skipped then counts as not failing on Linux, which can add a
+Windows miss, never hide one. A file that failed on Windows and not on Linux in the
+same run is a Windows-only failure, labelled `os`, `timing` or `unclear` from its
+messages. It is a Windows MISS by the rule above, read from the verdict's `windows`
+block and the parts of that system:
 
-    {"kind": "windows_run", <the same seven>, "os": "windows", "verdict", "trial", "files"}
+    {"kind": "windows_run", <the same seven>, "os": "windows", "verdict", "trial", "files",
+     "partly"}
     {"kind": "windows_failure", <the same seven>, "os": "windows", "file", "in_run",
-     "label", "miss", "rerun_green", "main_red", "poisoned_shard"}
+     "label", "miss", "caught", "rerun_green", "main_red", "poisoned_shard"}
     {"kind": "windows_skip", <the same seven>, "os": "windows", "reason"}
 
-`trial` is `push` for a push run, else the block's `source` (`shadow` when it
-names none). `shared` reads Linux and Windows failures alike; every Windows
-number is reported apart from the Linux ones, ending in one JSON status line
-(`windows_status`) that turns Windows selection off. Only a trial under a
-`select` Windows verdict can show a miss, so the status counts those apart
-(`trials_that_can_miss`) and holds them to the same minimum. With `--notes` the
-line says whether the pass was `settled`; an unsettled pass holds the answer
-of the newest settled one of the last 36 hours (`held_from`), and is judged on
-its own rows when there is none. A `windows` block
-of the wrong shape excludes the Windows half alone; the Linux half still counts.
+`trial` is `push` for a push run, else `shadow`. `shared` reads Linux and Windows
+failures alike; every Windows number is reported apart from the Linux ones, ending in
+one JSON status line (`windows_status`): whether what was seen lets Windows selection
+stay on. It is for a person; nothing reads it to decide. Only a trial
+under a `select` Windows verdict can show a miss, so the status counts those apart
+(`trials_that_can_miss`) and holds them to the same minimum. With `--notes` the line
+says whether the pass was `settled`; an unsettled pass holds the answer of the newest
+settled one of the last 36 hours (`held_from`), and is judged on its own rows when
+there is none. A `windows` block of the wrong shape excludes the Windows half alone;
+the Linux half still counts.
 
-Exit codes: 0 the proposal was written; 2 the pass ended on a ledger line of the
-wrong shape or a failed `gh` call (the rows read before it are kept); 3 the
-rates are withheld; 4 the pass did not start, the pool being under `--reserve`.
-1 is left to the interpreter, so an error this script did not foresee is never
-read as one of those.
+Exit codes: 0 the summary was written; 2 the pass ended on a ledger line of the
+wrong shape or a failed `gh` call (the rows read before it are kept); 4 the pass
+did not start, the pool being under `--reserve`. 1 is left to the interpreter, so
+an error this script did not foresee is never read as one of those.
 
-Verdicts, logs and the ledger are data: parsed as JSON, checked field by field,
-size-capped, and every table cell is cut to a fixed character set.
+Verdicts, parts, logs and the ledger are data: parsed as JSON, checked field by
+field, size-capped, and every table cell is cut to a fixed character set.
 """
 
 from __future__ import annotations
@@ -171,7 +169,6 @@ import functools
 import heapq
 import io
 import json
-import math
 import os
 import re
 import subprocess
@@ -186,18 +183,25 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
-import ci_main_red_skip as red_skip  # noqa: E402  (path set immediately above)
-import ci_test_map_shadow as shadow  # noqa: E402
+import ci_gh_runs as gh_runs  # noqa: E402  (path set immediately above)
+import ci_main_red_skip as red_skip  # noqa: E402
 import ci_test_selection_ledger_causes as causes  # noqa: E402
 import ci_test_selection_ledger_measures as measures  # noqa: E402
+import ci_test_selection_ledger_verdict as verdicts  # noqa: E402
+import ci_test_selection_step as step  # noqa: E402
 
-# ci.yml's `backend-test` job runs this step only when `steps.scope.outputs.reduced`
-# is 'false'; `test_the_full_suite_step_is_the_one_ci_gates_on_scope` pins that.
-FULL_SUITE_STEP = "Prewarm assertion rewrites"
-VERDICT_SCHEMA = 1
+# The step ci.yml runs in a system's backend shards, before their tests, only when the
+# scope is the full suite.
+FULL_SUITE_STEP = {
+    "Linux": "Full suite, not a part of it",
+    "Windows": "Prewarm assertion rewrites",
+}
+TEST_STEP = "Run tests ("
 MAX_VERDICT_BYTES = 8 * 1024 * 1024
-# A verdict's archive is its one JSON file, compressed, and a zip's own headers.
-MAX_ARCHIVE_BYTES = MAX_VERDICT_BYTES + 64 * 1024
+# Parts that name every test of the suite for both systems would take about 40 MB.
+MAX_PARTS_BYTES = 64 * 1024 * 1024
+# An archive of either: JSON of this kind packs to about a quarter.
+MAX_ARCHIVE_BYTES = 16 * 1024 * 1024
 # GitHub lists at most 1,000 runs for one query: a window that holds more is
 # read as two halves, each listed for itself, down to `MIN_LISTING_SECS`.
 MAX_RUN_PAGES = 10
@@ -209,8 +213,6 @@ MIN_LISTING_SECS = 60
 ANNOTATED_FAILURES_MAX = 10
 ANNOTATION_PAGE = 100
 UNREAD_FAILURES = "the failing tests of a failed backend shard could not all be read"
-# `gh api` ends a refused request with its status: `gh: Not Found (HTTP 404)`.
-Z95 = 1.959964
 NO_VERDICT = "no verdict artifact"
 BAD_VERDICT = "invalid verdict"
 NO_SOURCE = "its head repository no longer exists"
@@ -234,7 +236,6 @@ _NO_WINDOWS_HALF = (
     FULL_GREEN,
 )
 EXIT_NOT_RECORDED = 2
-EXIT_WITHHELD = 3
 EXIT_REFUSED = 4
 # Rows are kept in the ledger every this many runs, so a pass that ends badly
 # loses at most that many; and the pool is read again every this many calls.
@@ -242,14 +243,10 @@ KEEP_EVERY_RUNS = 25
 RECHECK_CALLS = 100
 # ci.yml's `backend-test-windows` matrix job, `Backend Tests (Windows) (3)`.
 WINDOWS_BACKEND_JOB = re.compile(r"Backend Tests \(Windows\)(?: \(\d+\))?")
-LANES = {"Linux": shadow.LINUX_BACKEND_JOB, "Windows": WINDOWS_BACKEND_JOB}
-NO_WINDOWS_BLOCK = "the verdict has no windows block"
-BAD_WINDOWS_BLOCK = "the verdict's windows block is invalid"
-# A push runs the full Windows suite and selects nothing: a trial that cannot miss.
-PUSH_BLOCK = {"verdict": "full", "run": frozenset(), "source": "push"}
-TRIAL_SOURCES = ("shadow", "sample", "label", "push")
+LANES = {"Linux": gh_runs.LINUX_BACKEND_JOB, "Windows": WINDOWS_BACKEND_JOB}
+TRIALS = ("shadow", "push")
 WINDOWS_LABELS = ("os", "timing", "unclear")
-# Windows selection stays on while fewer than WINDOWS_MISS_BAR diff-caused
+# The status is in favour of Windows selection while fewer than WINDOWS_MISS_BAR diff-caused
 # Windows misses fall in the last WINDOWS_STATUS_DAYS days, and only with at
 # least WINDOWS_MIN_TRIALS full-Windows trials there to say so, as many of
 # them under a `select` Windows verdict: no other trial can show a miss.
@@ -268,9 +265,6 @@ _TIMING_FAILURE = re.compile(
     re.IGNORECASE,
 )
 
-_TIER = re.compile(r"[A-Za-z0-9_-]{1,20}")
-_STATUS = re.compile(r"[A-Za-z_]{1,20}")
-_FILE = re.compile(r"[A-Za-z0-9_./-]{1,300}\.py")
 _SHA = re.compile(r"[0-9a-f]{40}")
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
@@ -285,79 +279,10 @@ def cell(value: object) -> str:
     return _NOT_CELL.sub("?", str(value))[:120]
 
 
-def _files(value: object) -> set[str] | None:
-    if not isinstance(value, list):
-        return None
-    if not all(isinstance(item, str) and _FILE.fullmatch(item) for item in value):
-        return None
-    return set(value)
-
-
-def _covered(value: object) -> dict[str, int] | None:
-    """A `covered` table, `{cause: rows}` with every count above zero, else None."""
-    if not isinstance(value, dict):
-        return None
-    for status, rows in value.items():
-        if not isinstance(status, str) or not _STATUS.fullmatch(status):
-            return None
-        if not _is_int(rows) or rows < 1:
-            return None
-    return dict(sorted(value.items()))
-
-
-def parse_verdict(text: str) -> Row | None:
-    """A verdict's `verdict`, `tiers` and `would_skip`, None unless each has its fixed shape.
-
-    `windows` is the parsed block, or the reason the run has no Windows half.
-    `covered` is the verdict's table, empty for a verdict that has none, and
-    `unknown` and `timings` are too, also for one of another shape.
-    """
+def _capped_text(path: Path, most: int) -> str:
+    """The file's text, or "" (never a valid artifact) for a link, a non-file or one over `most`."""
     try:
-        doc = json.loads(text)
-    except (ValueError, RecursionError):
-        return None
-    if not isinstance(doc, dict) or doc.get("schema") != VERDICT_SCHEMA:
-        return None
-    raw, skip = doc.get("tiers"), _files(doc.get("would_skip"))
-    if doc.get("verdict") not in ("select", "full") or not isinstance(raw, dict) or skip is None:
-        return None
-    covered = _covered(doc.get("covered", {}))
-    if covered is None:
-        return None
-    tiers: dict[str, set[str]] = {}
-    for tier, listed in raw.items():
-        files = _files(listed)
-        if not isinstance(tier, str) or not _TIER.fullmatch(tier) or files is None:
-            return None
-        tiers[tier] = files
-    windows: Row | str = NO_WINDOWS_BLOCK
-    if doc.get("windows") is not None:
-        windows = parse_windows(doc["windows"]) or BAD_WINDOWS_BLOCK
-    return {
-        "verdict": doc["verdict"],
-        "tiers": tiers,
-        "would_skip": skip,
-        "windows": windows,
-        "covered": covered,
-        **{field: measures.table(doc.get(field)) or {} for field in measures.FIELDS},
-    }
-
-
-def parse_windows(block: object) -> Row | None:
-    """A verdict's `windows` block: `verdict`, `run` (may be absent under `full`), `source`."""
-    if not isinstance(block, dict) or block.get("verdict") not in ("select", "full"):
-        return None
-    listed = block.get("run", [] if block["verdict"] == "full" else None)
-    run, source = _files(listed), block.get("source", "shadow")
-    if run is None or source not in TRIAL_SOURCES or source == "push":
-        return None
-    return {"verdict": block["verdict"], "run": run, "source": source}
-
-
-def _capped_text(path: Path) -> str:
-    """The file's text, or "" (never a valid verdict) for a link, a non-file or an oversized one."""
-    try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_VERDICT_BYTES:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > most:
             return ""
         return path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -381,8 +306,8 @@ def _unexpired(listed: object, name: str, run_id: int | None = None) -> dict[int
     return found
 
 
-class Verdicts:
-    """The verdict artifact of each run, from the repository's artifact listing.
+class Artifacts:
+    """The artifact named `name` of each run, from the repository's artifact listing.
 
     One page names a hundred runs' artifacts, where asking each run for its own
     costs a call a run. The listing is newest first, like the runs, so it is read
@@ -404,8 +329,8 @@ class Verdicts:
 
     def _more(self) -> None:
         page = self.read + 1
-        url = f"repos/{shadow.REPO}/actions/artifacts?name={self.name}&per_page=100&page={page}"
-        listed = _dict(shadow._gh_json(["api", url], self.root)).get("artifacts")
+        url = f"repos/{gh_runs.REPO}/actions/artifacts?name={self.name}&per_page=100&page={page}"
+        listed = _dict(gh_runs._gh_json(["api", url], self.root)).get("artifacts")
         if not isinstance(listed, list):
             raise ValueError("the artifact listing is not a page of artifacts")
         for run_id, held in _unexpired(listed, self.name).items():
@@ -415,7 +340,7 @@ class Verdicts:
         self.read, self.ended = page, not listed
 
     def of(self, run: Row) -> dict[int, int]:
-        """The run's unexpired verdict artifacts, each with its listed size. Raises when `gh` fails."""
+        """The run's unexpired artifacts, each with its listed size. Raises when `gh` fails."""
         run_id = run["id"]
         while (
             run_id not in self.found
@@ -426,32 +351,33 @@ class Verdicts:
         held = self.found.get(run_id, {})
         if len(held) != 1:
             url = (
-                f"repos/{shadow.REPO}/actions/runs/{run_id}/artifacts?name={self.name}&per_page=100"
+                f"repos/{gh_runs.REPO}/actions/runs/{run_id}/artifacts"
+                f"?name={self.name}&per_page=100"
             )
-            own = _dict(shadow._gh_json(["api", url], self.root)).get("artifacts")
+            own = _dict(gh_runs._gh_json(["api", url], self.root)).get("artifacts")
             if not isinstance(own, list):
                 raise ValueError("a run's artifact listing is not a page of artifacts")
             held = _unexpired(own, self.name, run_id).get(run_id, {})
         return held
 
 
-def _only_json(archive: bytes) -> str | None:
+def _only_json(archive: bytes, most: int) -> str | None:
     """The text of the JSON file an archive holds and nothing else; "" for any other
-    archive (never a valid verdict), None for bytes that are no archive or whose
+    archive (never a valid artifact), None for bytes that are no archive or whose
     member does not unpack.
 
     Nothing is unpacked on the archive's word for its size: the one member is
-    read through to `MAX_VERDICT_BYTES` and no further.
+    read through to `most` bytes and no further.
     """
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as held:
             members = held.infolist()
             if len(members) != 1 or not members[0].filename.endswith(".json"):
                 return ""
-            if members[0].file_size > MAX_VERDICT_BYTES:
+            if members[0].file_size > most:
                 return ""
             with held.open(members[0]) as member:
-                text = shadow.capped(member, MAX_VERDICT_BYTES)
+                text = gh_runs.capped(member, most)
             return "" if text is None else text.decode("utf-8", errors="replace")
     except (zipfile.BadZipFile, zlib.error, EOFError):
         # Damaged on the way or in the making: what it held cannot be known.
@@ -460,19 +386,27 @@ def _only_json(archive: bytes) -> str | None:
         return ""
 
 
-def verdict_text(run: Row, args: argparse.Namespace, root: Path, verdicts: Verdicts) -> str | None:
-    """The run's verdict JSON text, None when the run has none. Raises when `gh` fails.
+def artifact_text(
+    run: Row,
+    args: argparse.Namespace,
+    root: Path,
+    artifacts: Artifacts,
+    most: int,
+    offline: str = "json",
+) -> str | None:
+    """The JSON text of the run's artifact, None when the run has none. Raises when `gh` fails.
 
+    Under `--verdict-dir` the artifact is the file `<run id>.<offline>`, of `most` bytes.
     An artifact is whatever the pull request's run uploaded, so it is held to
     `MAX_ARCHIVE_BYTES` before a byte of it is kept: one GitHub lists as larger
-    is not downloaded, and a download is cut off at the limit. Either is an
-    invalid verdict, for good: the artifact will not shrink. A download that is
+    is not downloaded, and a download is cut off at the limit. Either reads as "",
+    never a valid artifact, for good: it will not shrink. A download that is
     not an archive at all is a failed read: it raises, so the run is asked for again.
     """
     if args.verdict_dir:
-        path = Path(args.verdict_dir) / f"{run['id']}.json"
-        return _capped_text(path) if path.exists() else None
-    held = verdicts.of(run)
+        path = Path(args.verdict_dir) / f"{run['id']}.{offline}"
+        return _capped_text(path, most) if path.exists() else None
+    held = artifacts.of(run)
     if not held:
         return None
     if len(held) != 1:
@@ -480,14 +414,29 @@ def verdict_text(run: Row, args: argparse.Namespace, root: Path, verdicts: Verdi
     ((artifact, listed),) = held.items()
     if listed > MAX_ARCHIVE_BYTES:
         return ""
-    argv = ["gh", "api", f"repos/{shadow.REPO}/actions/artifacts/{artifact}/zip"]
-    archive = shadow._gh_bytes(argv, root, MAX_ARCHIVE_BYTES)
+    argv = ["gh", "api", f"repos/{gh_runs.REPO}/actions/artifacts/{artifact}/zip"]
+    archive = gh_runs._gh_bytes(argv, root, MAX_ARCHIVE_BYTES)
     if archive is None:
         return ""
-    text = _only_json(archive)
+    text = _only_json(archive, most)
     if text is None:
         raise subprocess.CalledProcessError(1, argv)
     return text
+
+
+def run_parts(run: Row, args: argparse.Namespace, root: Path, artifacts: Artifacts) -> Row | None:
+    """The parts of the run's verdict, `{system: {test file: {"skip": [test, ...]}}}`, unchecked.
+
+    Empty when the run has none that read, for good; None when `gh` could not read them.
+    """
+    try:
+        text = artifact_text(run, args, root, artifacts, MAX_PARTS_BYTES, step.PARTS_NAME)
+    except subprocess.CalledProcessError as error:
+        return causes.unread(error)
+    try:
+        return _dict(json.loads(text or "{}"))
+    except (ValueError, RecursionError):
+        return {}
 
 
 def _stamp(moment: datetime) -> str:
@@ -506,8 +455,8 @@ def _listed(
     dropped in silence.
     """
     created = f"&created={_stamp(start)}..{_stamp(end)}" if start else ""
-    url = f"repos/{shadow.REPO}/actions/workflows/ci.yml/runs?{query}&per_page=100"
-    first = _dict(shadow._gh_json(["api", f"{url}&page=1{created}"], root))
+    url = f"repos/{gh_runs.REPO}/actions/workflows/ci.yml/runs?{query}&per_page=100"
+    first = _dict(gh_runs._gh_json(["api", f"{url}&page=1{created}"], root))
     total = _int(first.get("total_count"))
     runs = first.get("workflow_runs")
     if not isinstance(runs, list) or total is None:
@@ -532,7 +481,7 @@ def _listed(
         page += 1
         if page > MAX_RUN_PAGES:
             return
-        runs = _dict(shadow._gh_json(["api", f"{url}&page={page}{created}"], root)).get(
+        runs = _dict(gh_runs._gh_json(["api", f"{url}&page={page}{created}"], root)).get(
             "workflow_runs"
         )
         if not isinstance(runs, list):
@@ -548,20 +497,23 @@ def list_runs(
     yield from _listed(root, f"{query}&status=completed", start, end, cut)
 
 
-def ran_full_suite(job: Row) -> bool:
-    steps = job.get("steps") or []
-    return any(
-        str(step.get("name", "")).startswith(FULL_SUITE_STEP)
-        and step.get("conclusion") not in (None, "skipped")
-        for step in steps
-    )
+def ran_full_suite(shards: dict[str, Row], lane: str) -> bool:
+    """Whether the shards of one lane show a full-suite run: each that ran tests, one at least."""
+
+    def reached(job: Row, name: str) -> bool:
+        return any(
+            str(step.get("name")).startswith(name)
+            and step.get("conclusion") not in (None, "skipped")
+            for step in job.get("steps") or []
+        )
+
+    tested = [
+        job for job in shards.values() if job["conclusion"] == "success" or reached(job, TEST_STEP)
+    ]
+    return bool(tested) and all(reached(job, FULL_SUITE_STEP[lane]) for job in tested)
 
 
 Listing = Callable[[int], list[Row] | None]
-
-
-# The watcher's own readers of a job's annotations and log, loaded once.
-_watch = functools.cache(shadow.watch_module)
 
 
 def job_failing(
@@ -579,17 +531,17 @@ def job_failing(
     excludes the run. None is an unreadable annotation list, left for a later pass.
     """
     try:
-        rows = shadow._gh_json(
+        rows = gh_runs._gh_json(
             [
                 "api",
-                f"repos/{shadow.REPO}/check-runs/{job['id']}/annotations"
+                f"repos/{gh_runs.REPO}/check-runs/{job['id']}/annotations"
                 f"?per_page={ANNOTATION_PAGE}",
             ],
             root,
         )
     except subprocess.CalledProcessError as error:
         return causes.unread(error)
-    watch = _watch()
+    watch = gh_runs.watch_module()
     named: dict[str, str] = watch.parse_annotations(rows)
     listed = rows if isinstance(rows, list) else []
     # The suite's limit is on the annotations it writes, and one test may take
@@ -598,7 +550,7 @@ def job_failing(
     if 0 < written < ANNOTATED_FAILURES_MAX and len(listed) < ANNOTATION_PAGE:
         return named
     try:
-        log = shadow.job_log(job, root)
+        log = gh_runs.job_log(job, root)
     except subprocess.CalledProcessError as error:
         # Refused or gone is an answer that will not change; anything else
         # (a rate limit, a server error, a time-out) is a read to make again.
@@ -616,7 +568,7 @@ def read_run(
     listing: Listing,
     lane: str = "Linux",
     full: bool = True,
-    notes: dict[str, list[str]] | None = None,
+    tests: verdicts.Failed | None = None,
     poisoned: dict[str, int] | None = None,
 ) -> dict[str, bool] | str | None:
     """`{failing file: its shard ended green on a rerun}` for a full-suite run of one lane.
@@ -625,7 +577,7 @@ def read_run(
     observation; None means `gh` could not read it, so a later pass tries again.
     Which attempts are read is `causes.attempts_read`'s to say.
     `full=False` drops the full-suite rule alone: what a selected run failed.
-    `notes` takes each failing file's messages, and `poisoned` each failing file
+    `tests` takes each failing file's tests, and `poisoned` each failing file
     that only shards one setup error poisoned failed, with one such job's id.
     """
     final: dict[str, Row] = {}
@@ -647,9 +599,9 @@ def read_run(
                 if failures is None or isinstance(failures, str):
                     return failures
                 for nodeid, message in failures.items():
-                    if notes is not None:
-                        notes.setdefault(nodeid.split("::", 1)[0], []).append(message)
-                named[job["id"]] = set(shadow.failing_test_files(failures))
+                    if tests is not None:
+                        tests.setdefault(nodeid.split("::", 1)[0], []).append((nodeid, message))
+                named[job["id"]] = set(gh_runs.failing_test_files(failures))
                 held[job["id"]] = failures
             failed.setdefault(job["name"], set()).update(named[job["id"]])
         bad = causes.poisoned(shards, held)
@@ -664,10 +616,10 @@ def read_run(
     for job in final.values():
         if job["conclusion"] not in ("success", "failure"):
             return "a backend shard neither passed nor failed"
-        if full and not ran_full_suite(job):
-            return "a backend shard did not run the full suite"
         if job["conclusion"] == "failure" and not named[job["id"]]:
             return "a failed backend shard names no failing test"
+    if full and not ran_full_suite(final, lane):
+        return "its backend shards do not show a full-suite run"
     failing: dict[str, bool] = {}
     for name, files in failed.items():
         green = final[name]["conclusion"] == "success" or causes.passed_over(listing)
@@ -685,7 +637,7 @@ def main_red_issues(root: Path) -> object:
     still says `main` is red.
     """
     query = f"state=all&labels={red_skip.LABEL}&sort=updated&direction=desc&per_page=100"
-    return shadow._gh_json(["api", f"repos/{shadow.REPO}/issues?{query}"], root)
+    return gh_runs._gh_json(["api", f"repos/{gh_runs.REPO}/issues?{query}"], root)
 
 
 def main_red_files(issues: object) -> tuple[int, set[str]]:
@@ -694,12 +646,12 @@ def main_red_files(issues: object) -> tuple[int, set[str]]:
     Read with the watcher's own `pick_issue` and `parse_state`. With no such issue
     the set is empty.
     """
-    watch = shadow.watch_module()
+    watch = gh_runs.watch_module()
     issue = watch.pick_issue(red_skip.as_watcher_rows(issues if isinstance(issues, list) else []))
     state = watch.parse_state(str(issue.get("body") or "")) if issue else None
     if not state:
         return 0, set()
-    return int(state["first_run_id"]), set(shadow.failing_test_files(state["failures"]))
+    return int(state["first_run_id"]), set(gh_runs.failing_test_files(state["failures"]))
 
 
 def _dict(value: object) -> Row:
@@ -729,7 +681,7 @@ def run_key(run: Row) -> Row:
 def run_rows(
     key: Row,
     verdict: Row,
-    failing: dict[str, bool],
+    failing: dict[str, Row],
     main_red: set[str],
     poisoned: dict[str, int] | None = None,
 ) -> list[Row]:
@@ -741,8 +693,9 @@ def run_rows(
             **key,
             "verdict": verdict["verdict"],
             "tiers": {tier: len(files) for tier, files in sorted(tiers.items())},
-            "covered": verdict.get("covered", {}),
-            **{field: verdict.get(field, {}) for field in measures.FIELDS},
+            "partly": len(verdict["partly"]),
+            "covered": verdict["covered"],
+            **{field: verdict[field] for field in measures.FIELDS},
         }
     ]
     for test_file in sorted(failing):
@@ -752,8 +705,7 @@ def run_rows(
                 **key,
                 "file": test_file,
                 "tier": next((t for t in sorted(tiers) if test_file in tiers[t]), None),
-                "miss": test_file in verdict["would_skip"],
-                "rerun_green": failing[test_file],
+                **failing[test_file],
                 "main_red": test_file in main_red,
                 "poisoned_shard": poisoned.get(test_file),
             }
@@ -774,11 +726,16 @@ def windows_rows(
     run: Row,
     key: Row,
     block: Row | str,
-    linux: dict[str, bool] | str,
+    linux: dict[str, Any] | str,
+    on_linux: verdicts.Failed,
     read: tuple[Path, Callable[[str], dict[str, str]], Listing],
+    parts: verdicts.Parts,
     main_red: set[str],
 ) -> list[Row] | None:
-    """The Windows rows of one run attempt; None when `gh` could not read its Windows shards."""
+    """The Windows rows of one run attempt; None when `gh` could not read its Windows half.
+
+    They tell of the tests that failed on Windows alone: `on_linux` holds the others.
+    """
     base = {**key, "os": "windows"}
     if isinstance(linux, str):
         reason = RUN_CANCELLED if run.get("conclusion") == "cancelled" else f"Linux: {linux}"
@@ -786,33 +743,36 @@ def windows_rows(
     if isinstance(block, str):
         return [{"kind": "windows_skip", **base, "reason": block}]
     root, parse, listing = read
-    notes: dict[str, list[str]] = {}
+    tests: verdicts.Failed = {}
     poisoned: dict[str, int] = {}
-    seen = read_run(run, root, parse, listing, "Windows", notes=notes, poisoned=poisoned)
-    if seen is None:
+    seen = read_run(run, root, parse, listing, "Windows", tests=tests, poisoned=poisoned)
+    if isinstance(seen, dict):
+        tests = verdicts.without(tests, on_linux)
+        seen = {test_file: green for test_file, green in seen.items() if test_file in tests}
+    failing = verdicts.judged(block, seen, tests, parts, "windows")
+    if failing is None:
         return None
-    if isinstance(seen, str):
-        return [{"kind": "windows_skip", **base, "reason": seen}]
+    if isinstance(failing, str):
+        return [{"kind": "windows_skip", **base, "reason": failing}]
     rows: list[Row] = [
         {
             "kind": "windows_run",
             **base,
             "verdict": block["verdict"],
-            "trial": block["source"],
+            "trial": "push" if run.get("event") == "push" else "shadow",
             "files": len(block["run"]),
+            "partly": len(block["partly"]),
         }
     ]
-    for test_file in sorted(set(seen) - set(linux)):
-        in_run = test_file in block["run"]
+    for test_file in sorted(failing):
         rows.append(
             {
                 "kind": "windows_failure",
                 **base,
                 "file": test_file,
-                "in_run": in_run,
-                "label": windows_label(notes.get(test_file, [])),
-                "miss": block["verdict"] == "select" and not in_run,
-                "rerun_green": seen[test_file],
+                "in_run": test_file in block["run"],
+                "label": windows_label([message for _nodeid, message in tests[test_file]]),
+                **failing[test_file],
                 "main_red": test_file in main_red,
                 "poisoned_shard": poisoned.get(test_file),
             }
@@ -826,12 +786,15 @@ def examine(
     root: Path,
     parse: Callable[[str], dict[str, str]],
     listing: Listing,
-    verdicts: Verdicts,
+    artifacts: Artifacts,
+    parts: verdicts.Parts,
+    tests: verdicts.Failed,
     poisoned: dict[str, int] | None = None,
-) -> tuple[Row | None, dict[str, bool] | str | None]:
+) -> tuple[Row | None, dict[str, Any] | str | None]:
     """`(verdict, what the run showed)`: a string excludes the run, None leaves it for later.
 
-    `poisoned` takes what `read_run` says of a pull request's Linux shards.
+    `tests` takes the tests that failed on Linux, and `poisoned` what `read_run` says of a
+    pull request's Linux shards.
     """
     # A conclusion speaks for a run's last attempt alone. What it decides is
     # decided on a first attempt only: a later one may sit on top of an attempt
@@ -841,14 +804,14 @@ def examine(
         # Decided from the listing: no job, log or artifact of such a run is read.
         return None, RUN_CANCELLED if run["conclusion"] == "cancelled" else NEVER_RAN
     if run.get("event") == "push":
-        return {"windows": PUSH_BLOCK}, read_run(run, root, parse, listing)
+        return {"windows": verdicts.PUSH_BLOCK}, read_run(run, root, parse, listing, tests=tests)
     try:
-        text = verdict_text(run, args, root, verdicts)
+        text = artifact_text(run, args, root, artifacts, MAX_VERDICT_BYTES)
     except subprocess.CalledProcessError as error:
         return None, causes.unread(error)
     if text is None:
         return None, NO_VERDICT
-    verdict = parse_verdict(text)
+    verdict = verdicts.parse_verdict(text)
     if verdict is None:
         return None, BAD_VERDICT
     if run_key(run)["source"] is None:
@@ -861,7 +824,8 @@ def examine(
         # It can show no miss on either system and no shard of it failed: its
         # jobs would be read to learn nothing.
         return None, FULL_GREEN
-    return verdict, read_run(run, root, parse, listing, poisoned=poisoned)
+    seen = read_run(run, root, parse, listing, tests=tests, poisoned=poisoned)
+    return verdict, verdicts.judged(verdict, seen, tests, parts, "linux")
 
 
 def runs_to_read(
@@ -929,7 +893,7 @@ class Budget:
         self.most, self.reserve, self.root = most, reserve, root
         self.spent = 0
         self._checked = 0
-        self._read = shadow._gh_json  # the uncounted reader, for `/rate_limit`
+        self._read = gh_runs._gh_json  # the uncounted reader, for `/rate_limit`
 
     def left(self) -> int:
         """The REST requests the pool has left this hour."""
@@ -965,7 +929,7 @@ class Budget:
     @contextlib.contextmanager
     def counting(self) -> Iterator[None]:
         """Count every `gh` call the pass makes, through whichever reader makes it."""
-        readers = {name: shadow for name in ("_gh_json", "_run", "_gh_bytes")}
+        readers = {name: gh_runs for name in ("_gh_json", "_run", "_gh_bytes")}
         originals = {name: getattr(owner, name) for name, owner in readers.items()}
 
         inside = [False]
@@ -1031,10 +995,10 @@ def _each_run(
     saw: causes.Seen,
 ) -> Iterator[list[Row]]:
     """`collect`, without the end a spent budget puts to it."""
-    parse = shadow._nodeid_parser()
+    parse = gh_runs._nodeid_parser()
     saw.issues = main_red_issues(root)
     red_since, red_files = main_red_files(saw.issues)
-    verdicts = Verdicts(root, args.artifact)
+    artifacts, all_parts = Artifacts(root, args.artifact), Artifacts(root, step.PARTS_DIR)
     taken = 0
     on_linux, on_windows = recorded
     for run in runs_to_read(root, args, saw.left):
@@ -1060,9 +1024,12 @@ def _each_run(
             saw.left.append(ended)
             print(f"stopped early: {ended}; a later pass reads the rest", file=sys.stderr)
             break
-        listing = causes.Attempts(functools.partial(shadow.attempt_jobs, key["run"], root=root))
+        listing = causes.Attempts(functools.partial(gh_runs.attempt_jobs, key["run"], root=root))
+        # Asked for when a file that runs in part failed, and once for both systems.
+        parts = functools.cache(functools.partial(run_parts, run, args, root, all_parts))
         poisoned: dict[str, int] = {}
-        verdict, seen = examine(run, args, root, parse, listing, verdicts, poisoned)
+        tests: verdicts.Failed = {}
+        verdict, seen = examine(run, args, root, parse, listing, artifacts, parts, tests, poisoned)
         if seen == NO_VERDICT and args.verdict_dir:
             continue  # not scored offline: nothing was fetched, so nothing is recorded
         named = red_files if key["run"] >= red_since else set()
@@ -1074,12 +1041,14 @@ def _each_run(
         if args.windows and seen is not None and verdict is not None:
             # A Linux run that selected its tests still says which files failed on Linux.
             linux = (
-                read_run(run, root, parse, listing, full=False) if isinstance(seen, str) else seen
+                read_run(run, root, parse, listing, full=False, tests=tests)
+                if isinstance(seen, str)
+                else seen
             )
             more = None
             if linux is not None:
                 more = windows_rows(
-                    run, key, verdict["windows"], linux, (root, parse, listing), named
+                    run, key, verdict["windows"], linux, tests, (root, parse, listing), parts, named
                 )
             win_unread = more is None
             if more is not None:
@@ -1095,9 +1064,7 @@ def _each_run(
             continue
         if win_unread:
             # The Linux half is recorded; the unread Windows half stays for a later pass.
-            print(
-                f"run {key['run']}: gh could not read its Windows shards ({said})", file=sys.stderr
-            )
+            print(f"run {key['run']}: gh could not read its Windows half ({said})", file=sys.stderr)
         elif below := saw.was_read(key, listing):
             print(below, file=sys.stderr)
         fresh = [r for r in fresh if (need_windows if _on_windows(r) else need_linux)]
@@ -1145,8 +1112,17 @@ def _int(value: object) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _count(value: object) -> bool:
+    """Whether `value` is a whole number from 0 up."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def valid_row(row: object) -> bool:
-    """Whether one parsed ledger line has the shape this script writes."""
+    """Whether one parsed ledger line has the shape this script writes, or wrote.
+
+    A run row without `partly` is from before tests were selected one by one: nothing but
+    its run is read, so nothing else is checked. A failure row of then has no `caught`.
+    """
     if not isinstance(row, dict) or not _is_int(row.get("run")) or not _is_int(row.get("attempt")):
         return False
     if row["attempt"] < 1:
@@ -1170,21 +1146,24 @@ def valid_row(row: object) -> bool:
         return False
     if kind in ("skip", "windows_skip"):
         return isinstance(row.get("reason"), str)
+    if kind in ("run", "windows_run") and "partly" not in row:
+        return True
     if kind == "windows_run":
         return (
             row.get("verdict") in ("select", "full")
-            and row.get("trial") in TRIAL_SOURCES
-            and _is_int(row.get("files"))
-            and row["files"] >= 0
+            and row.get("trial") in TRIALS
+            and _count(row.get("files"))
+            and _count(row["partly"])
         )
     if kind == "windows_failure":
         return (
             isinstance(row.get("file"), str)
-            and _FILE.fullmatch(row["file"]) is not None
+            and verdicts.FILE.fullmatch(row["file"]) is not None
             and row.get("label") in WINDOWS_LABELS
             and all(
                 isinstance(row.get(k), bool) for k in ("in_run", "miss", "rerun_green", "main_red")
             )
+            and isinstance(row.get("caught", True), bool)
             and _shard(row.get("poisoned_shard"))
         )
     if kind == "run":
@@ -1192,18 +1171,25 @@ def valid_row(row: object) -> bool:
         return (
             row.get("verdict") in ("select", "full")
             and isinstance(tiers, dict)
-            and all(isinstance(t, str) and _TIER.fullmatch(t) for t in tiers)
-            and all(_is_int(n) and n >= 0 for n in tiers.values())
-            and _covered(row.get("covered", {})) is not None
-            and all(measures.table(row.get(field, {})) is not None for field in measures.FIELDS)
+            and all(isinstance(t, str) and verdicts.TIER.fullmatch(t) for t in tiers)
+            and all(_count(n) for n in tiers.values())
+            and _count(row["partly"])
+            and all(
+                measures.table(row.get(field, {})) is not None
+                for field in ("covered", *measures.FIELDS)
+            )
         )
     if kind == "failure":
         tier = row.get("tier")
         return (
             isinstance(row.get("file"), str)
-            and _FILE.fullmatch(row["file"]) is not None
-            and (tier is None or (isinstance(tier, str) and _TIER.fullmatch(tier) is not None))
+            and verdicts.FILE.fullmatch(row["file"]) is not None
+            and (
+                tier is None
+                or (isinstance(tier, str) and verdicts.TIER.fullmatch(tier) is not None)
+            )
             and all(isinstance(row.get(k), bool) for k in ("miss", "rerun_green", "main_red"))
+            and isinstance(row.get("caught", True), bool)
             and _shard(row.get("poisoned_shard"))
         )
     return False
@@ -1246,13 +1232,18 @@ def current(rows: list[Row], since: str | None) -> list[Row]:
     ]
 
 
-def classify(rows: list[Row], window_days: float, notes: list[Row] | None = None) -> list[Row]:
-    """The failure rows of `select` runs, each with its reasons and `diff_caused` set.
+def counted(rows: list[Row], kind: str) -> list[Row]:
+    """The `kind` rows a count may use: not those of before tests were selected one by one."""
+    return [row for row in rows if row["kind"] == kind and "partly" in row]
 
-    Only a same-repository failure is evidence that a file fails elsewhere; under
-    a `full` verdict it has no tier to fit, but it is evidence all the same.
+
+def classify(rows: list[Row], window_days: float, notes: list[Row] | None = None) -> list[Row]:
+    """The failure rows of counted `select` runs, each with its reasons and `diff_caused` set.
+
+    Only a same-repository failure is evidence that a file fails elsewhere, whatever
+    the verdict of its run and whoever wrote it.
     """
-    select = {row["run"] for row in rows if row["kind"] == "run" and row["verdict"] == "select"}
+    select = {row["run"] for row in counted(rows, "run") if row["verdict"] == "select"}
     picked = [r for r in rows if r["kind"] == "failure" and r["run"] in select]
     return _marked(picked, rows, ("failure",), window_days, notes or [])
 
@@ -1260,12 +1251,13 @@ def classify(rows: list[Row], window_days: float, notes: list[Row] | None = None
 def classify_windows(
     rows: list[Row], window_days: float, notes: list[Row] | None = None
 ) -> list[Row]:
-    """The Windows-only failure rows, marked as `classify` marks Linux ones.
+    """The Windows-only failure rows of counted runs, marked as `classify` marks Linux ones.
 
     A same-repository failure of the file on either OS under another `source` is
     evidence it fails elsewhere.
     """
-    picked = [r for r in rows if r["kind"] == "windows_failure"]
+    trials = {row["run"] for row in counted(rows, "windows_run")}
+    picked = [r for r in rows if r["kind"] == "windows_failure" and r["run"] in trials]
     return _marked(picked, rows, ("failure", "windows_failure"), window_days, notes or [])
 
 
@@ -1296,59 +1288,6 @@ def _marked(
     return out
 
 
-def untiered(failures: list[Row]) -> list[Row]:
-    """Same-repository failing files a `select` verdict gave no tier: they cannot be fitted."""
-    return [row for row in failures if row["tier"] is None and not row["fork"]]
-
-
-def wilson_upper(failures: int, trials: int) -> float:
-    """The upper end of the two-sided 95% Wilson interval.
-
-    1.0 with no trial, and for a count the interval is not defined on: as many
-    failures as trials, or more, which only a ledger this script did not write holds.
-    """
-    if trials <= 0 or failures >= trials:
-        return 1.0
-    p = failures / trials
-    centre = p + Z95 * Z95 / (2 * trials)
-    margin = Z95 * math.sqrt(p * (1 - p) / trials + Z95 * Z95 / (4 * trials * trials))
-    return min(1.0, (centre + margin) / (1 + Z95 * Z95 / trials))
-
-
-def fit(rows: list[Row], failures: list[Row]) -> dict[str, Row]:
-    """Per tier, from same-repository runs: files held, failures, the rate and its upper bound.
-
-    The bound is rounded up, so rounding never makes a tier look safer than the data.
-    """
-    tiers: dict[str, Row] = {}
-
-    def entry(tier: str) -> Row:
-        return tiers.setdefault(tier, {"trials": 0, "failures": 0, "other": 0})
-
-    for row in rows:
-        if row["kind"] == "run" and row["verdict"] == "select" and not row["fork"]:
-            for tier, count in row["tiers"].items():
-                entry(tier)["trials"] += count
-    for row in failures:
-        if row["tier"] is not None and not row["fork"]:
-            entry(row["tier"])["failures" if row["diff_caused"] else "other"] += 1
-    for counts in tiers.values():
-        below = counts["failures"] < counts["trials"]
-        counts["rate"] = round(counts["failures"] / counts["trials"], 8) if below else 1.0
-        counts["upper95"] = (
-            math.ceil(wilson_upper(counts["failures"], counts["trials"]) * 1e8) / 1e8
-        )
-    return dict(sorted(tiers.items()))
-
-
-def proposed_rates(tiers: dict[str, Row]) -> Row:
-    """The fit in the scorer's rates shape: `{"schema": 1, "tiers": {tier: {rate, upper95}}}`."""
-    return {
-        "schema": VERDICT_SCHEMA,
-        "tiers": {t: {"rate": c["rate"], "upper95": c["upper95"]} for t, c in tiers.items()},
-    }
-
-
 def _table(head: list[str], body: list[list[object]]) -> list[str]:
     lines = ["| " + " | ".join(head) + " |", "|" + "---|" * len(head)]
     return lines + ["| " + " | ".join(cell(value) for value in line) + " |" for line in body]
@@ -1359,55 +1298,42 @@ def _where(row: Row) -> list[object]:
     return [pr, row["head"][:12], row["run"], row["file"]]
 
 
-def _covered_cell(covered: dict[str, int]) -> str:
-    return " ".join(f"{cause}:{rows}" for cause, rows in sorted(covered.items()))
-
-
-def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> str:
-    runs = [row for row in rows if row["kind"] == "run"]
+def summarize(rows: list[Row], failures: list[Row]) -> str:
+    runs = counted(rows, "run")
     select = [row for row in runs if row["verdict"] == "select"]
-    fitted = [row for row in select if not row["fork"]]
-    days = [_when(row) for row in fitted]
+    own = [row for row in select if not row["fork"]]
+    days = [_when(row) for row in own]
     span = (max(days) - min(days)).total_seconds() / 86400 if days else 0.0
     skipped = Counter(row["reason"] for row in rows if row["kind"] == "skip")
-    covered = {(row["run"], row["attempt"]): row.get("covered", {}) for row in runs}
-    by_status = Counter(status for row in fitted for status in row.get("covered", {}))
+    adds = {row["run"]: {k: n for k, n in row.get("covered", {}).items() if n} for row in runs}
+    by_kind = Counter(kind for row in own for kind in adds[row["run"]])
+    failed = causes.events([row for row in failures if not row["fork"]])
+    caused = sum(1 for row in failed if row["diff_caused"])
+    ran = [row for row in rows if row["kind"] in ("run", "windows_run")]
+    before = len({row["run"] for row in ran if "partly" not in row})
     lines = [
-        f"Runs fitted: {len(fitted)} with a `select` verdict; {len(runs) - len(select)} more "
+        f"Runs counted: {len(own)} with a `select` verdict; {len(runs) - len(select)} more "
         f"had a `full` verdict. Days of data: {span:.1f}. "
-        f"Fork runs, reported but not fitted: {len(select) - len(fitted)}.",
+        f"Fork runs, reported but not counted: {len(select) - len(own)}.",
         f"Runs excluded: {sum(skipped.values())}"
         + "".join(f"; {cell(reason)}: {n}" for reason, n in sorted(skipped.items()))
         + ".",
-        "Fitted runs by what their verdict covered, a status of a docs or frontend path, "
-        f"an added test file or module (a run counts under each it has): none {sum(1 for r in fitted if not r.get('covered'))}"
-        + "".join(f"; {cell(status)}: {n}" for status, n in sorted(by_status.items()))
+        "Counted runs by what their diff adds (a run counts under each it has): "
+        f"none {sum(1 for row in own if not adds[row['run']])}"
+        + "".join(f"; {cell(kind)}: {n}" for kind, n in sorted(by_kind.items()))
         + ".",
-        "",
+        f"Failing files of the counted runs: {caused} caused by the diff, "
+        f"{len(failed) - caused} not.",
     ]
-    unfitted = untiered(failures)
-    if unfitted:
-        lines += [
-            f"**Failing files a `select` verdict gave no tier: {len(unfitted)}. "
-            "No rates are proposed while the ledger holds one.**",
-            "",
-            *_table(["PR", "Head", "Run", "File"], [_where(row) for row in unfitted]),
-            "",
-        ]
-    lines += _table(
-        ["Tier", "Files held", "Diff-caused failures", "Other failures", "Rate", "Upper 95%"],
-        [
-            [t, c["trials"], c["failures"], c["other"], f"{c['rate']:.8f}", f"{c['upper95']:.8f}"]
-            for t, c in tiers.items()
-        ],
-    )
-    measured = measures.rows(fitted)
+    if before:
+        lines.append(f"Runs from before tests were selected one by one, not counted: {before}.")
+    measured = measures.rows(own)
     lines += ["", measures.HEAD, "", *_table(measures.COLUMNS, measured)] if measured else []
     misses = causes.events([row for row in failures if row["miss"]])
     groups = [
         ("Misses caused by the diff", [r for r in misses if r["diff_caused"] and not r["fork"]]),
         ("Misses not caused by it", [r for r in misses if not r["diff_caused"] and not r["fork"]]),
-        ("Misses on fork runs, reported and not fitted", [r for r in misses if r["fork"]]),
+        ("Misses on fork runs, reported and not counted", [r for r in misses if r["fork"]]),
     ]
     for title, picked in groups:
         lines += ["", causes.miss_line(title, picked, failures, picked is groups[0][1])]
@@ -1417,22 +1343,22 @@ def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> st
                     *_where(row),
                     row["tier"],
                     causes.reasons(row),
-                    _covered_cell(covered.get((row["run"], row["attempt"]), {})),
+                    " ".join(f"{kind}:{n}" for kind, n in adds[row["run"]].items()),
                 ]
                 for row in picked
             ]
-            head = ["PR", "Head", "Run", "File", "Tier", "Not diff-caused", "Covered paths"]
+            head = ["PR", "Head", "Run", "File", "Tier", "Not diff-caused", "Diff adds"]
             lines += ["", *_table(head, body)]
     return "\n".join(lines)
 
 
 def windows_status(rows: list[Row], failures: list[Row], now: datetime) -> Row:
-    """The auto-off line: same-repository trials and diff-caused misses in the last window."""
+    """The status line: same-repository trials and diff-caused misses in the last window."""
 
     def recent(row: Row) -> bool:
         return (now - _when(row)).total_seconds() <= WINDOWS_STATUS_DAYS * 86400
 
-    trials = [r for r in rows if r["kind"] == "windows_run" and not r["fork"] and recent(r)]
+    trials = [r for r in counted(rows, "windows_run") if not r["fork"] and recent(r)]
     can_miss = sum(1 for r in trials if r["verdict"] == "select")
     misses = sum(
         1 for r in failures if r["miss"] and r["diff_caused"] and not r["fork"] and recent(r)
@@ -1449,12 +1375,11 @@ def windows_status(rows: list[Row], failures: list[Row], now: datetime) -> Row:
 
 def summarize_windows(rows: list[Row], failures: list[Row], status: Row) -> str:
     """The Windows section: its own trials, misses and days, never mixed into a Linux number."""
-    trials = [row for row in rows if row["kind"] == "windows_run" and not row["fork"]]
+    trials = [row for row in counted(rows, "windows_run") if not row["fork"]]
     days = [_when(row) for row in trials]
     span = (max(days) - min(days)).total_seconds() / 86400 if days else 0.0
-    sources = Counter(row["trial"] for row in trials)
+    by_trial = Counter(row["trial"] for row in trials)
     can_miss = sum(1 for row in trials if row["verdict"] == "select")
-    source_of = {row["run"]: row["trial"] for row in rows if row["kind"] == "windows_run"}
     skipped = Counter(row["reason"] for row in rows if row["kind"] == "windows_skip")
     shown = causes.events([row for row in failures if not row["fork"]])
     labels = Counter("poisoned_shard" if r.get("poisoned_shard") else r["label"] for r in shown)
@@ -1462,7 +1387,7 @@ def summarize_windows(rows: list[Row], failures: list[Row], status: Row) -> str:
         "## Windows",
         "",
         f"Windows trials: {len(trials)}"
-        + "".join(f"; {source}: {sources[source]}" for source in TRIAL_SOURCES)
+        + "".join(f"; {trial}: {by_trial[trial]}" for trial in TRIALS)
         + f". Days of data: {span:.1f}.",
         f"Windows trials that can show a miss (a `select` Windows verdict): {can_miss}.",
         "Not read, so not a trial: a green push, and a green run whose verdicts are both `full`.",
@@ -1489,15 +1414,13 @@ def summarize_windows(rows: list[Row], failures: list[Row], status: Row) -> str:
                 [
                     *_where(row),
                     row["label"],
-                    source_of.get(row["run"], ""),
                     "fork" if row["fork"] else "",
                     causes.reasons(row),
                     "one_off" if row["one_off"] else "",
                 ]
                 for row in picked
             ]
-            head = ["PR", "Head", "Run", "File", "Label", "Source", "Fork", "Not diff-caused"]
-            head.append("Note")
+            head = ["PR", "Head", "Run", "File", "Label", "Fork", "Not diff-caused", "Note"]
             lines += ["", *_table(head, body)]
     return "\n".join(lines + ["", json.dumps(status, sort_keys=True)])
 
@@ -1518,7 +1441,7 @@ def _with_spans(path: Path | None, notes: list[Row], saw: causes.Seen, now: date
     """`notes` with the spans of the issues this pass listed; unchanged when no notes are kept."""
     if path is None:
         return notes
-    spans = causes.issue_spans(saw.issues, shadow.watch_module(), red_skip.LABEL, now)
+    spans = causes.issue_spans(saw.issues, gh_runs.watch_module(), red_skip.LABEL, now)
     return causes.merge_notes(notes, spans, now)
 
 
@@ -1536,18 +1459,19 @@ def _keep_notes(
 def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     parser = argparse.ArgumentParser(description=(__doc__ or "").split("\n", 1)[0])
     parser.add_argument("--ledger", required=True, help="JSONL ledger to read and append to")
-    parser.add_argument("--rates-out", required=True, help="where the proposed tier rates go")
     parser.add_argument("--summary-out", help="where the markdown summary goes (always printed)")
     parser.add_argument("--limit", type=int, default=50, help="run attempts to record; 0 reports")
     parser.add_argument("--since", type=_day, help="only runs created on or after YYYY-MM-DD")
     parser.add_argument("--window-days", type=float, default=3.0, help="the `shared` window")
-    parser.add_argument("--artifact", type=_artifact, default="test-selection-verdict")
-    parser.add_argument("--verdict-dir", help="verdicts scored offline, <run id>.json each")
+    parser.add_argument("--artifact", type=_artifact, default=step.VERDICT_DIR)
+    parser.add_argument(
+        "--verdict-dir", help="verdicts scored offline: <run id>.json, <run id>.parts.json"
+    )
     parser.add_argument("--root", default=str(REPO_ROOT))
     parser.add_argument(
         "--no-windows", dest="windows", action="store_false", help="read no Windows shard"
     )
-    parser.add_argument("--windows-status-out", help="where the Windows auto-off JSON goes")
+    parser.add_argument("--windows-status-out", help="where the Windows status JSON goes")
     parser.add_argument(
         "--notes",
         help="JSONL of main-red spans and settled passes, read and kept beside the ledger",
@@ -1605,9 +1529,7 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     rows = current(ledger + new, args.since)
     if args.limit > 0:
         notes = _with_spans(notes_path, notes, saw, now)
-    failures = classify(rows, args.window_days, notes)
-    tiers = fit(rows, failures)
-    text = summarize(rows, failures, tiers)
+    text = summarize(rows, classify(rows, args.window_days, notes))
     if args.windows:
         on_windows = classify_windows(rows, args.window_days, notes)
         status = windows_status(rows, on_windows, now)
@@ -1628,12 +1550,6 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     if args.summary_out:
         Path(args.summary_out).write_text(text + "\n", encoding="utf-8")
     print(text)
-    if untiered(failures):
-        print("no rates written: a failing file has no tier", file=sys.stderr)
-        return EXIT_WITHHELD
-    Path(args.rates_out).write_text(
-        json.dumps(proposed_rates(tiers), indent=2) + "\n", encoding="utf-8"
-    )
     return 0
 
 

@@ -512,6 +512,8 @@ class TestScopedDiscovery:
                 visited.append(entry[1])
                 yield entry
 
+        # The first loader of a process also walks the packaged skills, once.
+        _loader(tmp_path, opened=opened).scoped_skills(only=paths)
         monkeypatch.setattr(module, "_iter_skill_files", counting_walk)
         loader = _loader(tmp_path, opened=opened)
         rows = loader.scoped_skills(only=paths)

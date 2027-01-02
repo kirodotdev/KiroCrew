@@ -26,12 +26,14 @@ from collections import Counter
 from collections.abc import Iterator
 
 import pytest
-from source_corpus import repo_root
+from source_corpus import TOKEN_GAP, repo_root, texts_with
 
 #: One worker owns the whole-tree scan.
 pytestmark = pytest.mark.xdist_group(name="tree_scan_redaction_literal_ratchet")
 
 _AWS_KEY_ID = re.compile(r"AKIA[0-9A-Z]{16}")
+#: The operator, whose two words may stand on two lines.
+_NOT_IN = re.compile(rf"not{TOKEN_GAP}in\b")
 
 _RULE = (
     "A test that asserts a credential is REMOVED builds it with "
@@ -255,10 +257,7 @@ def test_the_detector_follows_enclosing_function_bindings() -> None:
 def _tree_sites() -> Counter[str]:
     test_root = repo_root() / "test"
     counts: Counter[str] = Counter()
-    for path in sorted(test_root.rglob("*.py")):
-        text = path.read_text(encoding="utf-8")
-        if "AKIA" not in text:
-            continue  # every site spells the prefix
+    for path, text in texts_with("AKIA", [_NOT_IN, "assertNotIn"], under="test"):
         found = len(_sites(ast.parse(text)))
         if found:
             counts[path.relative_to(test_root).as_posix()] = found

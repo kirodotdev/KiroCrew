@@ -27,6 +27,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import file_facts
 import owner_import_scan
 import pytest
 import source_corpus
@@ -87,44 +88,27 @@ def _source(module: ModuleType) -> str:
     return Path(module.__file__ or "").read_text(encoding="utf-8")
 
 
-def _test_tree_files() -> list[Path]:
-    """Every test-tree source: ``test/``, the root conftest, and the builtin apps' tests."""
-    root = source_corpus.repo_root()
-    test_root = root / "test"
-    builtins_root = root / "src" / "kiro_crew" / "apps" / "builtins"
-    crew_image_root = root / "src" / "kiro_crew" / "crew_image"
-    found = []
-    for path in source_corpus.repo_files_named(".py"):
-        if path == root / "conftest.py" or path.is_relative_to(test_root):
-            found.append(path)
-        elif path.is_relative_to(builtins_root) and (
-            "tests" in path.relative_to(builtins_root).parts[:-1]
-            or path.name.startswith("test_")
-            or path.name == "conftest.py"
-        ):
-            found.append(path)
-        elif path.is_relative_to(crew_image_root) and (
-            path.name.startswith("test_") or path.name == "conftest.py"
-        ):
-            found.append(path)
-    return found
+@file_facts.per_text
+def _patched_in(text: str) -> set[str]:
+    """The names one test file patches through the facade."""
+    spellings = {FACADE: FACADE}
+    if not facade_mirror_scan._mentions(text, spellings):
+        return set()
+    names = facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
+    if facade_mirror_scan.needs_syntax_tree(text, spellings):
+        try:
+            events = facade_mirror_scan.patch_events(text, spellings)
+        except SyntaxError:
+            return names
+        names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
+    return names
 
 
 @source_corpus.untraced()
 def _corpus_patched_names() -> set[str]:
-    spellings = {FACADE: FACADE}
     names: set[str] = set()
-    for path in _test_tree_files():
-        text = path.read_text(encoding="utf-8", errors="replace")
-        if not facade_mirror_scan._mentions(text, spellings):
-            continue
-        names |= facade_mirror_scan.text_patched_names(text, spellings).get(FACADE, set())
-        if facade_mirror_scan.needs_syntax_tree(text, spellings):
-            try:
-                events = facade_mirror_scan.patch_events(text, spellings)
-            except SyntaxError:
-                continue
-            names |= facade_mirror_scan.names_by_target(events, {FACADE}).get(FACADE, set())
+    for _, text in facade_mirror_scan.tests_naming([FACADE]):
+        names |= _patched_in(text)
     return names
 
 

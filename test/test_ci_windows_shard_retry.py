@@ -130,10 +130,7 @@ def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(
     names = [s.get("name", "") for s in steps]
     listed = names.index("List the files this pull request changed")
     ran = next(i for i, n in enumerate(names) if n.startswith(_JOBS[job][0]))
-    prewarm = next(i for i, n in enumerate(names) if n.startswith("Prewarm assertion rewrites"))
-    # Before the prewarm, which stays the step right before the tests: nothing
-    # may run between warming the cache and using it.
-    assert listed < prewarm == ran - 1
+    assert listed < ran
     step = steps[listed]
     assert step["if"] == "${{ github.event_name == 'pull_request' }}"
     assert step["shell"] == _JOBS[job][2]
