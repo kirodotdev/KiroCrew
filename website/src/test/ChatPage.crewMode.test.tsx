@@ -538,7 +538,9 @@ describe('Conductor mode on ChatPage', () => {
   })
 
   it('Y1: a plain chat with the same pending approval still offers its own controls', async () => {
-    await renderWith({ messages: [{ role: 'user', content: 'hello' }, permission()], pendingApproval: true })
+    // A turn that waits for an approval still runs: a chat read that says otherwise retires the request.
+    detail.running = true
+    await renderWith({ messages: [{ role: 'user', content: 'hello' }, permission()], pendingApproval: true, slotRunning: true, listedRunning: true })
     expect(await screen.findByText('Allow once')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-worker-approval-waiting')).toBeNull()
   })
