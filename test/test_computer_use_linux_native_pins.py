@@ -53,6 +53,8 @@ NEW_MODULES: tuple[str, ...] = (
     "computer_use/desktop_peer.py",
     "computer_use/atspi_bus.py",
     "computer_use/atspi_tree.py",
+    "computer_use/atspi_rects.py",
+    "computer_use/atspi_unseen.py",
     "computer_use/atspi_actions.py",
     "dbus_wire.py",
     "dbus_client.py",

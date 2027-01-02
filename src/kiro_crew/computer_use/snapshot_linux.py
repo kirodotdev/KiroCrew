@@ -36,6 +36,7 @@ from kiro_crew.computer_use.atspi_actions import vocabulary
 from kiro_crew.computer_use.atspi_tree import (
     CONDITIONAL_TEXT_ROLES,
     ELIDABLE_ROLES,
+    FIELD_ROLES,
     IFACE_EDITABLE_TEXT,
     IFACE_TEXT,
     ROLE_ALERT,
@@ -168,6 +169,8 @@ ROLE_COMPACT: dict[int, str] = {
 
 #: ``ATSPI_STATE_INDETERMINATE``, which only this walk reads.
 STATE_INDETERMINATE = 32
+#: Where GTK 3 says a part is that it takes to be out of view.
+NO_PLACE = -(2**31)
 
 #: Roles whose value is their on or off state.
 TOGGLE_ROLES: frozenset[int] = frozenset(
@@ -261,7 +264,7 @@ def _frame(node: Node, origin: tuple[int, int]) -> Frame | None:
     if node.extents is None:
         return None
     ex, ey, ew, eh = node.extents
-    if ew <= 0 or eh <= 0:
+    if ew <= 0 or eh <= 0 or ex == NO_PLACE:
         return None
     return (float(ex - origin[0]), float(ey - origin[1]), float(ew), float(eh))
 
@@ -387,19 +390,24 @@ def build_snapshot(
         _record(node, at, depth, focused=at == focus_at, place=place)
         for at, (node, depth) in enumerate(kept)
     )
-    focused_secure = focus_at >= 0 and kept[focus_at][0].secure
+    # What is selected in a field that hides its text, or that did not give it, is not told.
+    at_focus = kept[focus_at][0] if focus_at >= 0 else None
+    untold = at_focus is not None and (
+        at_focus.secure or (at_focus.role in FIELD_ROLES and at_focus.text_unread)
+    )
     bx, by, bw, bh = win.bounds
     snap = Snapshot(
         app=app,
         elements=elements,
         window_title=win.title,
         captured_at=captured_at,
-        truncated=walk.truncated,
+        truncated=walk.truncated or bool(walk.stop),
         depth_truncated=walk.depth_truncated,
-        has_secure=any(rec.secure for rec in elements),
+        walk_stop=walk.stop,
+        has_secure=walk.saw_secure or any(rec.secure for rec in elements),
         window_bounds=(float(bx), float(by), float(bw), float(bh)),
-        selected_text="" if focused_secure else walk.selected_text,
-        selected_from="" if focused_secure else walk.selected_from,
+        selected_text="" if untold else walk.selected_text,
+        selected_from="" if untold else walk.selected_from,
         walk_budget=req,
     )
     refs = WalkRefs(
