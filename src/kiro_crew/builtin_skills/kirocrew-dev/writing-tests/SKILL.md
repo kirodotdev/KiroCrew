@@ -327,8 +327,8 @@ naming the shape; the contract line holds the detail and its numbers. The helper
 
 Outside Windows every test gets an `os.fsync` that checks its descriptor and
 returns, so a stalled runner disk does not fail a wait. SQLite and child
-processes, forked ones included, still sync. Do not stub `os.fsync` for these
-platforms yourself.
+processes, forked ones included, still sync. Outside Windows, do not stub
+`os.fsync` yourself.
 
 Windows gets no stand-in. A test that runs there and holds a deadline across a
 sync asks for `usefixtures("no_disk_sync")`, or `unsync_appends` for session-log

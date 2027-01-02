@@ -736,11 +736,20 @@ def _reset_member_eventlog_service() -> None:
         service.set_service(None)
 
 
-#: Bound at import: a test may patch ``os.fstat`` to fail the code under test.
+#: Everything the stand-in calls is bound at import: a test may patch any of these on
+#: its module to fail or observe the code under test, and the stand-in must not see it.
+_REAL_GETPID = os.getpid
 _REAL_FSTAT = os.fstat
+_REAL_STRERROR = os.strerror
+_IS_REG, _IS_DIR, _IS_BLK = stat.S_ISREG, stat.S_ISDIR, stat.S_ISBLK
+#: 0 where there is no path-only open, which is also where ``fcntl`` may be missing.
+_PATH_ONLY = getattr(os, "O_PATH", 0)
+if _PATH_ONLY:
+    from fcntl import F_GETFL as _F_GETFL
+    from fcntl import fcntl as _REAL_FCNTL
 
 #: The process that installed the stand-in and the ``os.fsync`` it stands in for.
-_STOOD_IN_FOR = (os.getpid(), os.fsync)
+_STOOD_IN_FOR = (_REAL_GETPID(), os.fsync)
 
 
 def checked_noop_fsync(fd) -> None:
@@ -749,7 +758,7 @@ def checked_noop_fsync(fd) -> None:
     A forked child inherits this patch and is another process: it gets the real call.
     """
     owner, real = _STOOD_IN_FOR
-    if os.getpid() != owner:
+    if _REAL_GETPID() != owner:
         return real(fd)
     if not isinstance(fd, int):
         fileno = getattr(fd, "fileno", None)
@@ -761,15 +770,11 @@ def checked_noop_fsync(fd) -> None:
     if fd < 0:
         raise ValueError(f"file descriptor cannot be a negative integer ({fd})")
     mode = _REAL_FSTAT(fd).st_mode  # EBADF on a closed descriptor
-    if not (stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISBLK(mode)):
-        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
-    # Linux only: a path-only descriptor stats like any other and cannot be synced.
-    path_only = getattr(os, "O_PATH", 0)
-    if path_only:
-        import fcntl
-
-        if fcntl.fcntl(fd, fcntl.F_GETFL) & path_only:
-            raise OSError(errno.EBADF, os.strerror(errno.EBADF))
+    if not (_IS_REG(mode) or _IS_DIR(mode) or _IS_BLK(mode)):
+        raise OSError(errno.EINVAL, _REAL_STRERROR(errno.EINVAL))
+    # A path-only descriptor stats like any other and cannot be synced.
+    if _PATH_ONLY and _REAL_FCNTL(fd, _F_GETFL) & _PATH_ONLY:
+        raise OSError(errno.EBADF, _REAL_STRERROR(errno.EBADF))
 
 
 @floor_guard
@@ -791,5 +796,5 @@ def _disk_sync_is_checked_not_done(request, _floor_monkeypatch):
         return
     if sys.platform != "win32":
         if os.fsync is not checked_noop_fsync:
-            _STOOD_IN_FOR = (os.getpid(), os.fsync)
+            _STOOD_IN_FOR = (_REAL_GETPID(), os.fsync)
         _floor_monkeypatch.setattr(os, "fsync", checked_noop_fsync)

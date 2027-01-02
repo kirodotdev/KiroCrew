@@ -9,6 +9,8 @@ from __future__ import annotations
 import errno
 import multiprocessing
 import os
+import signal
+import stat
 import sys
 import types
 
@@ -102,16 +104,60 @@ def test_a_forked_child_gets_the_call_the_floor_stands_in_for(tmp_path, monkeypa
     with open(tmp_path / "synced", "wb") as synced:
         os.fsync(synced)  # this process: checked, the call stood in for is not reached
         child = multiprocessing.get_context("fork").Process(target=lambda: os.fsync(synced))
-        child.start()
+        # An ignored SIGCHLD, inherited from whatever started pytest, loses the exit code.
+        inherited = signal.signal(signal.SIGCHLD, signal.SIG_DFL)
         try:
+            child.start()
             child.join(30)
             assert child.exitcode == 0
         finally:
             if child.is_alive():
                 child.kill()
                 child.join(30)
+            signal.signal(signal.SIGCHLD, inherited)
 
     assert calls.read_text().split() == [str(child.pid)]
+
+
+@posix_only
+def test_a_stubbed_getpid_does_not_make_this_process_look_forked(tmp_path, monkeypatch):
+    reached = []
+    monkeypatch.setattr(seams, "_STOOD_IN_FOR", (os.getpid(), reached.append))
+
+    with open(tmp_path / "f", "wb") as handle, monkeypatch.context() as patch:
+        patch.setattr(os, "getpid", lambda: -1)
+        os.fsync(handle)
+
+    assert reached == []
+
+
+@posix_only
+def test_a_tests_own_stubs_do_not_reach_the_stand_in(tmp_path, monkeypatch):
+    def _stub(*_args):
+        raise AssertionError("the stand-in called a function this test patched")
+
+    def _record(_fd, _cmd, _arg):  # the shape a lease test gives fcntl.fcntl
+        _stub()
+
+    read, write = os.pipe()
+    try:
+        with open(tmp_path / "f", "wb") as handle, monkeypatch.context() as patch:
+            for name in ("fstat", "strerror"):
+                patch.setattr(os, name, _stub)
+            for name in ("S_ISREG", "S_ISDIR", "S_ISBLK"):
+                patch.setattr(stat, name, _stub)
+            if hasattr(os, "O_PATH"):
+                import fcntl
+
+                patch.setattr(fcntl, "fcntl", _record)
+                patch.setitem(sys.modules, "fcntl", None)
+            os.fsync(handle)
+            with pytest.raises(OSError) as refused:
+                os.fsync(write)
+    finally:
+        os.close(read)
+        os.close(write)
+    assert refused.value.errno == errno.EINVAL
 
 
 @posix_only
