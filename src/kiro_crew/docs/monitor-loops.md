@@ -27,8 +27,10 @@ yourself.
 
 When the chat also holds a schedule its agent set with the `schedule` tool, the
 control opens on a list instead: the chat's goal loop or pull request watch,
-then each schedule. A watch on MCP events (`deliver: "events"`, below) is in
-it too; `list(kind: "subscriptions")` also shows it and `cancel` ends it.
+then each schedule. A watch on MCP events (`deliver: "events"`, below) takes
+the loop's place in it only while no goal loop or other watch holds the chat;
+when one does, find the watch with `list(kind: "subscriptions")` and end it
+with `cancel` and its id.
 Each row acts on itself only, with **More** holding the rest; Pause shows only
 while the row is running:
 

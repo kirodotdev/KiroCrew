@@ -179,9 +179,10 @@ Tapping it opens a page with two cards:
   figures read **At least**.
 
 The sessions a Bot opens are listed in its **Sessions** tab. The background
-tasks running in the Bot's own chat are rows there too, in the Working group,
-each with its name, a `task` tag, its run time and **Stop**; an ended task
-leaves the list. So a Bot's chat shows no Background tasks bar above the
+tasks the Bot's engine reports as running in its own chat are rows there too,
+in the Working group, each with its name, a `task` tag, its run time and
+**Stop**; an ended task leaves the list. A task whose end the engine cannot
+report, such as a Claude Code background shell, gets no row. So a Bot's chat shows no Background tasks bar above the
 message box, and the line under the Bot's name counts its running tasks while
 the Bot rests. To see its sessions on
 the Sessions page too, turn on **Show {name}'s sessions in Sessions** at the
