@@ -157,6 +157,9 @@ async def test_without_a_list_a_folder_argument_is_told_by_its_name(
         assert await chat.use("run", command="pwd", cwd=".") == str(own), "as with the list known"
         # A URL further down can be plain data, so it does not keep the folder as it came.
         assert await chat.use("status", repo_path=".", data={"url": "x"}) == str(chat.folder)
+        other = await gateway.chat("b")
+        for one in (other, chat):
+            assert await one.use("status", repo_path=".") == str(one.folder)
 
         # A folder left out stays left out: the server names what it misses, or uses its own.
         assert "repo_path" in await chat.use("status")
@@ -429,6 +432,35 @@ async def test_calls_that_waited_take_turns_like_any_others(gateway: Gateway) ->
             gateway.release_answer()
         assert at_the_server == [1, 2, 3], "the next goes out when the last one was answered"
         assert [await chat.answer(rid) for chat, rid in sent] == ["a", "b", "c"]
+
+
+async def test_calls_that_waited_run_on_the_next_server_when_theirs_dies(gateway: Gateway) -> None:
+    gateway.env[GIT] = {
+        "FAKE_FOLDER_LIST": "held,answer",
+        "FAKE_FOLDER_WRITER": "1",
+        "FAKE_FOLDER_ANSWERS": "held",
+    }
+    async with gateway:
+        chats = [await gateway.chat(name) for name in "abc"]
+        sent = [await chat.send("remember", text=chat.folder.name) for chat in chats]
+        await gateway.asked_for_its_list()
+        for chat in chats:
+            await chat.handled()
+        gate = caller_scope.state(gateway.backend()).call_gate
+        gateway.release()
+        await gateway.reached(1)
+        await async_wait_until(
+            lambda: len(gate.queued()) == 2, describe=lambda: f"{gate.queued()} wait for a turn"
+        )
+
+        await gateway.kill()
+
+        died = await chats[0].conn.wait_for(lambda m: m.get("id") == sent[0])
+        assert "error" in died, "it had reached the server that died"
+        for turn in (2, 3):
+            await gateway.reached(turn)
+            gateway.release_answer()
+        assert [await chat.answer(rid) for chat, rid in zip(chats[1:], sent[1:])] == ["b", "c"]
 
 
 @pytest.mark.parametrize("tool", ["status", "remember"], ids=["at once", "in turn"])

@@ -2479,7 +2479,8 @@ gateway start). With it off each is main's:
   written in place, and the daemon loads no HTTP front, per-chat copy or `live_bound`
   module. Each fabric half sits behind one switch read in the main function
   (`identity_fabric`, `claim_fabric`, `gatewayd_fabric`, `first_list_fabric`);
-  `test_mcp_gateway_fabric_off.py` pins main's answers;
+  `test_mcp_gateway_fabric_off.py` and, for the tool list,
+  `test_mcp_first_list_fabric.py` pin main's answers;
 - `kas_mcp_list_ask.scoped_current` returns the declarations as written (no
   `KIROCREW_MCP_SESSION_SCOPE`, no lazy launcher), and a `KIROCREW_MCP_LAZY` opt-out
   adds no env entry;
