@@ -78,6 +78,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.file_index import FileIndexRegistry
     from kiro_crew.dashboard.listener_guard import ListenerGuard
     from kiro_crew.dashboard.loop_watchdog import LoopStallWatchdog
+    from kiro_crew.dashboard.members_roster_last import LastRoster
     from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
     from kiro_crew.dashboard.state_parts.refresh_coalesce import RefreshCoalescer
     from kiro_crew.dashboard.state_parts.slot_turns import _ConsumedMergeCard
@@ -239,6 +240,8 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
+    # The last crew roster built for this state (``members_roster_last``).
+    _last_roster: "LastRoster | None" = None
     # Each agents folder's signature as last seen by a turn end or by the route write that
     # announced it (dashboard/agent_folders.py). Replaced, never mutated, so the class
     # default is never shared state.

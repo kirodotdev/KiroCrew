@@ -184,9 +184,10 @@ async def test_one_unreadable_identity_does_not_wake_twice_for_the_same_memory(
 
 
 @pytest.mark.usefixtures("rss_runtimes_read_under_ceiling")
+@pytest.mark.parametrize("left_mb", [0, OVER_MB], ids=["nothing-left", "a-job-holds-memory"])
 @pytest.mark.asyncio
 async def test_a_gone_runtime_rearms_the_replacement_workers_share_wake(
-    growth_wakes, monkeypatch: pytest.MonkeyPatch
+    growth_wakes, monkeypatch: pytest.MonkeyPatch, left_mb: int
 ) -> None:
     key = "dashboard:worker-1"
     pid = unallocatable_pids(1)[0]
@@ -211,7 +212,7 @@ async def test_a_gone_runtime_rearms_the_replacement_workers_share_wake(
     for live, size, wakes in (
         ("first-runtime", OVER_MB, 1),
         ("first-runtime", OVER_MB, 1),
-        (None, 0, 1),
+        (None, left_mb, 1),
         ("replacement-runtime", OVER_MB, 2),
     ):
         if live is not None:

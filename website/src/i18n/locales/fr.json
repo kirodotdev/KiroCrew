@@ -21419,6 +21419,7 @@
       "roster_load_failed": "Impossible de charger tes Bots.",
       "roster_load_failed_ask": "Demander à {{productName}} (ouvre une discussion)",
       "roster_load_retry": "Réessayer",
+      "roster_refresh_failed": "Impossible d'actualiser tes Bots. Voici la dernière liste chargée.",
       "search_members": "Rechercher des Bots…",
       "add_member": "Nouveau Bot",
       "import_from_file": "Importer depuis un fichier",
@@ -24749,6 +24750,24 @@
     "type_reply": "Écrire une réponse",
     "typed_placeholder": "Ta réponse…",
     "viewing": "Tu consultes",
-    "your_reply": "Ta réponse"
+    "your_reply": "Ta réponse",
+    "command_allow_title": "Autoriser cette commande ?",
+    "command_allowed": "Autorisé",
+    "command_hidden": "Commande, secrets masqués",
+    "command_lines": "{{n}} lignes",
+    "command_locked": "Commande exacte",
+    "command_more": "{{n}} de plus en attente",
+    "command_more_below": "Suite plus bas",
+    "command_open_chat": "Ouvrir le chat",
+    "command_reading": "Lecture de cette demande",
+    "command_rejected": "Refusé",
+    "command_said": "{{name}} dit : <words/>",
+    "command_trusted": "De confiance",
+    "tool_allow_title": "Autoriser cet appel d’outil ?",
+    "tool_locked": "Demande exacte",
+    "tool_request": "Demande",
+    "command_asks": "{{name}} veut exécuter",
+    "tool_asks": "{{name}} veut faire",
+    "tool_hidden": "Demande, secrets masqués"
   }
 }

@@ -138,6 +138,7 @@ import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { useFirstChatShown } from '../lib/firstScreen'
+import { useEarlyPaneReread } from './useEarlyPaneReread'
 import { platformShortcut } from '../utils/platform'
 import { showsSubagentWork } from '../pages/chat/sessionLane'
 import { useChatPaneSessionControls } from './ChatPaneSessionControls'
@@ -810,6 +811,7 @@ export default function ChatPane({
   const activePageLoaded = useAppSelector((s) => selectPageLoaded(s, slotKey))
   const transcriptLoaded = paneIsActive ? activePageLoaded : warmHasMore !== undefined
   useFirstChatShown(transcriptLoaded)
+  useEarlyPaneReread(slotKey, connected, transcriptLoaded)
   // Rows can come live before the first page does. The skeleton gives way to them, so
   // the earlier-messages bar, busy and with its spinner, says the rest of the chat is still on its way.
   // `historyKnown` also turns true on this chat's own first send, which has nothing older, so
@@ -868,7 +870,7 @@ export default function ChatPane({
   // thinking block expanding) and turn-collapse shrink re-pin too.
 
 
-  const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
+  const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, advertisedModels: pickerModels.ownModelsQuery.data, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
   const { switchError, setSwitchError } = pickerActions
   const memorySwitch = useChatPaneMemorySwitch({ slotKey, paneSlot, dispatch, replace: onReplaceSession, carryHostDraft: carryHostDraft && draft.handOver(carryHostDraft), readDraft: draft.readDraft, mountedRef, showError: setSwitchError })
   const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage, memory: onReplaceSession ? memorySwitch : undefined })

@@ -21398,6 +21398,7 @@
       "roster_load_failed": "Impossibile caricare i tuoi Bot.",
       "roster_load_failed_ask": "Chiedi a {{productName}} di questo (apre una chat)",
       "roster_load_retry": "Riprova",
+      "roster_refresh_failed": "Impossibile aggiornare i tuoi Bot. Questo è l'ultimo elenco caricato.",
       "search_members": "Cerca Bot…",
       "add_member": "Nuovo Bot",
       "import_from_file": "Importa da file",
@@ -24749,6 +24750,24 @@
     "type_reply": "Scrivi una risposta",
     "typed_placeholder": "La tua risposta…",
     "viewing": "Stai guardando",
-    "your_reply": "La tua risposta"
+    "your_reply": "La tua risposta",
+    "command_allow_title": "Consentire questo comando?",
+    "command_allowed": "Consentito",
+    "command_hidden": "Comando, segreti nascosti",
+    "command_lines": "{{n}} righe",
+    "command_locked": "Comando esatto",
+    "command_more": "Altri {{n}} in attesa",
+    "command_more_below": "Continua sotto",
+    "command_open_chat": "Apri chat",
+    "command_reading": "Lettura della richiesta",
+    "command_rejected": "Rifiutato",
+    "command_said": "{{name}} dice: <words/>",
+    "command_trusted": "Attendibile",
+    "tool_allow_title": "Consentire questa chiamata allo strumento?",
+    "tool_locked": "Richiesta esatta",
+    "tool_request": "Richiesta",
+    "command_asks": "{{name}} vuole eseguire",
+    "tool_asks": "{{name}} vuole fare",
+    "tool_hidden": "Richiesta, segreti nascosti"
   }
 }

@@ -3739,10 +3739,11 @@ the account the newest caller read.
   measured that tick and nothing known about it changes: its footprint, its turn's
   notice and its growth mark stay.
   A gone pid, and any pid on a host that can read no process, still go to the reader,
-  since neither reading can be a stranger's. A gone pid reads 0, or on Linux the
-  memory of jobs left in its session. The reader warns once on a Mac without libproc,
-  or on a platform other than Linux, macOS and Windows. Neither case recycles or ends
-  anything.
+  since neither reading can be a stranger's. A gone runtime counts as 0, whatever the
+  jobs left in its session hold, so the worker growth wake arms again for its
+  replacement. The reader warns once on a Mac without libproc, on a Linux host where
+  the gateway cannot read its own `/proc` memory record, or on a platform other than
+  Linux, macOS and Windows. Neither case recycles or ends anything.
   A reading over the ceiling taken less than `RSS_SETTLE_SECS` (60 s) after a
   turn released a session on that runtime (the newest `last_used` among its idle
   sessions, `session_rss_rebound.last_release_by_pid`, so a shared runtime's
@@ -3809,7 +3810,9 @@ the account the newest caller read.
   `session.watchdog_end_leftovers_mid_turn` (default off) they are also ended
   then. `AcpRuntime.kill` and `AcpClient.shutdown` also read their root's
   leftovers before they signal and end them the same way once the root is gone
-  (`runtime_tree_kill.kill_ending_session_leftovers`), so a job a closed chat's
+  (`runtime_tree_kill.kill_ending_session_leftovers`; each is then checked again by
+  identity, and one that still runs is in `_unreaped_pids` as a `RecordedPid`, so a later
+  check knows a reused number, with the tree not confirmed dead), so a job a closed chat's
   shell already left does not outlive it, and a recycle through either leaves
   `end_after_recycle` nothing to end. So does every other `AcpClient` stop of a
   live agent (a gate tripwire, a stalled tool or stdin, a steer loop that ignored
@@ -3834,7 +3837,10 @@ the account the newest caller read.
   spend the budget. Every reading of an idle session goes to
   `session_rss_rebound.judge_rss_reading`, which keeps one **footprint** per
   runtime pid (`CleanupState.rss_footprints`, dropped by `prune_rss_records`
-  once no session names the pid). The tick that first reads a runtime only
+  once no session names the pid). It carries the start identity recorded for the
+  runtime at spawn, and a reading of a process with another one drops it first
+  (`own_footprint`), so a new process on a reused number starts with no history; while
+  either identity is unknown it is kept. The tick that first reads a runtime only
   notes it and never recycles; the next tick that reads it takes the footprint,
   because the first can catch the MCP servers still starting. Local MCP servers
   set a fresh process's size (measured on Windows: about 610 MB plus 108 MB per
@@ -3924,7 +3930,8 @@ the account the newest caller read.
   "Harness background work" below). Linux sums the `/proc` tree; Windows uses
   `platform_compat.proc_rss_tree_mb_for_pid`; macOS sums each process's
   footprint over libproc's live child lists (`platform_compat.darwin_footprint_tree_mb`).
-  Any other host reads 0 and logs one warning that the ceiling cannot measure.
+  Any other host, and a Linux one whose `/proc` cannot be read, reads 0 and logs one
+  warning that the ceiling cannot measure.
   On macOS the background runtime's 1536 MiB fallback ceiling applies too.
 - **Idle session pressure recycle** (`session_pressure_recycle.py`,
   `session.pressure_recycle`, default off; design in

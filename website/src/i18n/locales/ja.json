@@ -20424,6 +20424,7 @@
       "roster_load_failed": "Bot を読み込めませんでした。",
       "roster_load_failed_ask": "{{productName}} に聞く（チャットが開きます）",
       "roster_load_retry": "もう一度試す",
+      "roster_refresh_failed": "Bot を更新できませんでした。これは最後に読み込んだ一覧です。",
       "search_members": "Bot を検索…",
       "add_member": "新しい Bot",
       "import_from_file": "ファイルからインポート",
@@ -23657,6 +23658,24 @@
     "type_reply": "返信を入力",
     "typed_placeholder": "あなたの返信…",
     "viewing": "表示中",
-    "your_reply": "あなたの返信"
+    "your_reply": "あなたの返信",
+    "command_allow_title": "このコマンドを許可しますか？",
+    "command_allowed": "許可済み",
+    "command_hidden": "コマンド（シークレットは非表示）",
+    "command_lines": "{{n}} 行",
+    "command_locked": "コマンドの原文",
+    "command_more": "ほかに {{n}} 件が待機中",
+    "command_more_below": "下に続きがあります",
+    "command_open_chat": "チャットを開く",
+    "command_reading": "リクエストを読み込み中",
+    "command_rejected": "却下済み",
+    "command_said": "{{name}} より: <words/>",
+    "command_trusted": "信頼済み",
+    "tool_allow_title": "このツール呼び出しを許可しますか？",
+    "tool_locked": "リクエストの原文",
+    "tool_request": "リクエスト",
+    "command_asks": "{{name}} が実行しようとしています",
+    "tool_asks": "{{name}} が次の操作をしようとしています",
+    "tool_hidden": "リクエスト（シークレットは非表示）"
   }
 }

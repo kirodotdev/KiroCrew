@@ -854,6 +854,10 @@ still uses it as its temp directory, as its working directory or through an open
 file. The gateway log names it and that process in a WARNING line when a sweep
 first keeps it for that process, then about once a day while it stays kept:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
+On a Linux host whose `/proc` is mounted with `hidepid=2`, a process can use the directory
+without being listed, so there each such directory is kept until three weeks with no write,
+unless the gateway holds `CAP_SYS_PTRACE` (root normally does, root in a container
+often does not) or is in the mount's `gid=` group. In a user namespace neither counts.
 A Codex runtime's private database directory goes sooner: when Kiro Crew stops
 that runtime and finds none of its processes left, it deletes the directory at
 once with the same checks, and leaves anything it cannot delete to the hourly

@@ -20911,6 +20911,7 @@
       "roster_load_failed": "तुम्हारे Bot लोड नहीं हो सके।",
       "roster_load_failed_ask": "इस बारे में {{productName}} से पूछो (एक चैट खुलती है)",
       "roster_load_retry": "फिर से कोशिश करो",
+      "roster_refresh_failed": "तुम्हारे Bot रीफ़्रेश नहीं हो सके। यह आख़िरी बार लोड हुई सूची है।",
       "search_members": "Bot खोजो…",
       "add_member": "नया Bot",
       "import_from_file": "फ़ाइल से आयात करो",
@@ -24203,6 +24204,24 @@
     "type_reply": "जवाब लिखो",
     "typed_placeholder": "तुम्हारा जवाब…",
     "viewing": "अभी देख रहे हो",
-    "your_reply": "तुम्हारा जवाब"
+    "your_reply": "तुम्हारा जवाब",
+    "command_allow_title": "यह कमांड चलने दो?",
+    "command_allowed": "अनुमति दी गई",
+    "command_hidden": "कमांड, सीक्रेट छिपे हैं",
+    "command_lines": "{{n}} लाइनें",
+    "command_locked": "हूबहू कमांड",
+    "command_more": "{{n}} और इंतज़ार में",
+    "command_more_below": "नीचे और है",
+    "command_open_chat": "चैट खोलो",
+    "command_reading": "यह अनुरोध पढ़ा जा रहा है",
+    "command_rejected": "अस्वीकृत",
+    "command_said": "{{name}} का कहना है: <words/>",
+    "command_trusted": "विश्वसनीय",
+    "tool_allow_title": "इस टूल कॉल की अनुमति दो?",
+    "tool_locked": "हूबहू अनुरोध",
+    "tool_request": "अनुरोध",
+    "command_asks": "{{name}} यह चलाना चाहता है",
+    "tool_asks": "{{name}} यह करना चाहता है",
+    "tool_hidden": "अनुरोध, सीक्रेट छिपे हैं"
   }
 }

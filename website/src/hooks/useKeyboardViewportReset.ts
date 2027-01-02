@@ -1,4 +1,5 @@
 import { useEffect } from 'react'
+import { deepActiveElement } from '../utils/editableTarget'
 
 /** Visual viewport is considered keyboard-reduced when it is this much shorter
  *  than the layout viewport. Large enough to ignore Safari's collapsing URL
@@ -64,7 +65,8 @@ export function useKeyboardViewportReset(): void {
     // closed one. Treat it as open until that focus ends; by then the keyboard
     // is closing and the record has grown to the keyboard-free height.
     const textFieldFocused = () => {
-      const el = document.activeElement
+      // Through shadow roots: the code editor's field sits in one.
+      const el = deepActiveElement()
       if (!(el instanceof HTMLElement)) return false
       if (el.isContentEditable || el instanceof HTMLTextAreaElement) return true
       return el instanceof HTMLInputElement && !NON_TEXT_INPUTS.has(el.type)
@@ -97,16 +99,20 @@ export function useKeyboardViewportReset(): void {
       }
     }
 
+    let focusedAt = -Infinity
+    const resetAfter = (delay: number) => {
+      const id = window.setTimeout(() => {
+        timers.delete(id)
+        // A field that took focus since this was queued has a keyboard of its own to wait for.
+        const wait = textFieldFocused() ? focusedAt + KEYBOARD_REPORT_MS - performance.now() : 0
+        if (wait > 0) resetAfter(wait)
+        else reset()
+      }, delay)
+      timers.add(id)
+    }
     const scheduleReset = () => {
       const earliest = textFieldFocused() ? KEYBOARD_REPORT_MS : 0
-      for (const delay of SETTLE_DELAYS_MS) {
-        if (delay < earliest) continue
-        const id = window.setTimeout(() => {
-          timers.delete(id)
-          reset()
-        }, delay)
-        timers.add(id)
-      }
+      for (const delay of SETTLE_DELAYS_MS) if (delay >= earliest) resetAfter(delay)
     }
 
     // The resting record is taken in the next frame: reading the layout width
@@ -126,6 +132,7 @@ export function useKeyboardViewportReset(): void {
       else if (!open) reset()
       wasOpen = open
     }
+    const onFocusIn = () => { focusedAt = performance.now() }
     const onFocusOut = () => scheduleReset()
     // A plain window scroll is AMBIGUOUS: it also fires as iOS pans the layout
     // viewport to reveal a focused input, and that pan can arrive BEFORE
@@ -139,6 +146,7 @@ export function useKeyboardViewportReset(): void {
 
     vv?.addEventListener('resize', onViewportChange)
     vv?.addEventListener('scroll', onViewportChange)
+    document.addEventListener('focusin', onFocusIn)
     document.addEventListener('focusout', onFocusOut)
     // Chrome on iPad shows a ~90px autofill accessory bar (passwords / cards /
     // addresses) above the keyboard and leaves the page panned by that amount
@@ -150,6 +158,7 @@ export function useKeyboardViewportReset(): void {
       cancelAnimationFrame(firstRead)
       vv?.removeEventListener('resize', onViewportChange)
       vv?.removeEventListener('scroll', onViewportChange)
+      document.removeEventListener('focusin', onFocusIn)
       document.removeEventListener('focusout', onFocusOut)
       window.removeEventListener('scroll', onWindowScroll)
       timers.forEach((id) => window.clearTimeout(id))

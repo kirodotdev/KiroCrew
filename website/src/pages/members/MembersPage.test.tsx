@@ -8,7 +8,7 @@ import { screen, fireEvent, waitFor, act, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
 import { claimOutageBanner, noteTransportRejection, noteTransportResponse } from '../../api/transportHealth'
 import { memberProjectionStore } from '../../state/memberProjectionStore'
-import { memberThreadQueryKey } from '../../api/membersQuery'
+import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey } from '../../api/membersQuery'
 import { __resetPaneDraftsForTests } from '../../utils/chatPaneDrafts'
 import { _resetViewedThreadForTests } from '../../lib/viewedThread'
 import {
@@ -304,6 +304,7 @@ import MembersPage from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
 import { __resetPanelTabs } from '../../hooks/usePanelTabs'
 import {
+  echoThread,
   LAST_MEMBER_KEY,
   WIDE_WINDOW,
   setWindowWidth,
@@ -542,6 +543,8 @@ describe('MembersPage roster', () => {
     // open and the hero is gated on a good read — the chat column's, so a
     // wide window is never half blank.
     expect(await screen.findByTestId('member-roster-error')).toHaveTextContent(/Could not load your Bots/i)
+    expect(screen.getByTestId('member-roster-error')).not.toHaveTextContent(/last list loaded/i)
+    expect(within(screen.getByTestId('member-roster-error')).getByRole('button')).toBeInTheDocument()
     const column = screen.getByTestId('member-column-load-error')
     expect(column).toHaveTextContent(/Could not load your Bots/i)
     expect(column.className).toMatch(/\bmd:flex\b/)
@@ -565,6 +568,64 @@ describe('MembersPage roster', () => {
     expect(screen.queryByTestId('member-roster-error')).toBeNull()
     expect(screen.queryByTestId('member-column-load-error')).toBeNull()
     expect(await probeAddCrewmate()).toEqual({ held: false, reason: null })
+  })
+
+  it('leaves it to the connection banner while the gateway is away: the rows stay, with no second notice or Try again', async () => {
+    (window as Window & { __mcEarlyBots?: Promise<Response> }).__mcEarlyBots = Promise.resolve(
+      new Response(JSON.stringify({ members: [row({ bound: true, slot_key: 'member-oncall' })], last: true })),
+    )
+    ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation(echoThread)
+    let fail!: (why: Error) => void
+    ;(api.members as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      .mockRejectedValue(new TypeError('Failed to fetch'))
+    const { queryClient } = renderWithProviders(<MembersPage />, { queryDefaults: { retryDelay: 0 }, route: '/members?member=oncall' })
+    await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await waitFor(() => expect(api.members).toHaveBeenCalled())
+    const release = claimOutageBanner()
+    act(() => { noteTransportRejection('/api/members', new TypeError('Failed to fetch'), 0) })
+    await act(async () => { fail(new TypeError('Failed to fetch')) })
+    await waitFor(() => expect(queryClient.getQueryState(MEMBERS_ROSTER_QUERY_KEY)?.status).toBe('error'))
+    expect(await rosterRow('oncall')).toBeInTheDocument()
+    expect(screen.queryByTestId('member-roster-error')).toBeNull()
+    expect(screen.queryByTestId('member-roster-retry')).toBeNull()
+    // Nor an empty strip above the chat.
+    expect(screen.queryByTestId('member-main-roster-errors')).toBeNull()
+    await act(async () => { await noteTransportResponse('/api/health', new Response('{}'), Number.MAX_SAFE_INTEGER) })
+    release()
+  })
+
+  it('says so when the list that was to replace the gateway\'s last one cannot be read, and keeps the open chat', async () => {
+    (window as Window & { __mcEarlyBots?: Promise<Response> }).__mcEarlyBots = Promise.resolve(
+      new Response(JSON.stringify({ members: [row({ bound: true, slot_key: 'member-oncall' })], last: true })),
+    )
+    ;(api.memberThread as ReturnType<typeof vi.fn>).mockImplementation(echoThread)
+    let fail!: (why: Error) => void
+    ;(api.members as ReturnType<typeof vi.fn>)
+      .mockReturnValueOnce(new Promise((_, reject) => { fail = reject }))
+      .mockRejectedValue(new Error('boom'))
+    renderWithProviders(<MembersPage />, { queryDefaults: { retryDelay: 0 }, route: '/members?member=oncall' })
+    const pane = await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+    await waitFor(() => expect(api.members).toHaveBeenCalled())
+    expect(screen.queryByTestId('member-roster-error')).toBeNull()
+    await act(async () => { fail(new Error('boom')) })
+    const notice = await screen.findByTestId('member-roster-error')
+    // The rows below did load: the notice says the refresh failed, not the load,
+    // and offers no hand-off, because the open Bot's Profile may hold a draft.
+    expect(notice).toHaveTextContent("Couldn't refresh your bots. This is the last list loaded.")
+    expect(within(notice).queryByRole('button')).toBeNull()
+    // Shown at every width, and above the chat while the roster is folded.
+    expect(notice.closest('li')?.className).not.toMatch(/md:hidden/)
+    expect(screen.getByTestId('member-main-roster-load-error')).toHaveTextContent("Couldn't refresh your bots. This is the last list loaded.")
+    expect(screen.queryByTestId('member-column-load-error')).toBeNull()
+    expect(screen.getByTestId('chat-pane-stub')).toBe(pane)
+    expect(await rosterRow('oncall')).toBeInTheDocument()
+    ;(api.members as ReturnType<typeof vi.fn>).mockResolvedValue({ members: [row({ bound: true, slot_key: 'member-oncall' }), row({ name: 'added', slug: 'added' })] })
+    fireEvent.click(screen.getByTestId('member-main-roster-retry'))
+    expect(await rosterRow('added')).toBeInTheDocument()
+    expect(screen.queryByTestId('member-roster-error')).toBeNull()
+    expect(screen.queryByTestId('member-main-roster-load-error')).toBeNull()
+    expect(screen.getByTestId('chat-pane-stub')).toBe(pane)
   })
 
   it.each(['member-roster-retry', 'member-column-load-retry'])(

@@ -413,6 +413,7 @@ def _work_rows(state: Mapping[str, Any]) -> int:
         + _rows_in(state.get("order"))
         + _rows_in(state.get("closed"))
         + _rows_in(state.get("tombstones"))
+        + _rows_in(state.get("wake_refs"))
     )
 
 
@@ -656,7 +657,7 @@ _FOLDS: Final[dict[str, _Fold]] = {
         copy_state=_work_copy,
         count_rows=_work_rows,
         count_opaque=_work_opaque,
-        # Six past the base. The state carries ``closed``, ``tombstones`` and
+        # Seven past the base. The state carries ``closed``, ``tombstones`` and
         # ``forgotten``, and a closed item past the window leaves ``items``: a
         # savepoint of the shape that holds every item would resume holding them.
         # Each item carries ``pending_since`` and ``pending_wake_at``, which a
@@ -667,8 +668,11 @@ _FOLDS: Final[dict[str, _Fold]] = {
         # (``worker_instance_id``): a savepoint without them would take the peer's
         # rows again and read them as the hub's own. A ``bind`` clears the item's
         # ``status`` and ``reason`` and stamps ``_bound_ms``: an older savepoint holds
-        # an earlier worker's status past a bind.
-        state_version=_FOLD_STATE_VERSION_BASE + 6,
+        # an earlier worker's status past a bind. ``wake_refs`` joined: an older
+        # savepoint does not know which wake an item is for.
+        state_version=_FOLD_STATE_VERSION_BASE + 7,
+        # An older build still reads the board a carry written now holds, without them.
+        carried_apart=(("wake_refs", {}),),
     ),
     PANEL_FOLD_NAME: _Fold(
         PANEL_FOLD_NAME,
@@ -722,19 +726,29 @@ _FOLDS: Final[dict[str, _Fold]] = {
         _workstreams_render,
         bind_slot=_workstreams_bind_slot,
         affects=WORKSTREAMS_TYPES,
-        # Nine past the base: ``charged`` joined the state, then each item's
+        # Ten past the base: ``charged`` joined the state, then each item's
         # ``reason`` and ``answered``, then ``asked``, then ``answered`` came to mean
         # answered since the newer of the report and the ``ask``, then a full
         # ``spend`` map came to drop an unbound row instead of refusing a newly bound worker,
         # then a full board came to let its oldest closed task go for a new one,
         # then an ``accept`` came to clear the task's ``verdict``,
         # then a report ``mirror`` stopped minting a board,
-        # then a ``bind`` came to clear the task's ``status`` and ``reason``;
+        # then a ``bind`` came to clear the task's ``status`` and ``reason``,
+        # then the spending of each owner's wake (``wakes``) joined;
         # an older savepoint lacks them, reads the old meaning, has refused a bound
         # worker's charges, holds a full board's first tasks, holds a verdict an
         # earlier bar earned, holds a board a mirror minted or holds an earlier
         # worker's status past a bind, so it rebuilds.
-        state_version=_FOLD_STATE_VERSION_BASE + 9,
+        state_version=_FOLD_STATE_VERSION_BASE + 10,
+        # A carry is all that is left of its units: an older one keeps its spending, and
+        # an older build still reads the spending of one written now.
+        carried_apart=(
+            ("wakes", {}),
+            ("wakes_omitted", 0),
+            ("no_wake_credits", 0.0),
+            ("no_wake_reported", 0),
+            ("wake_board", ""),
+        ),
         copy_state=_workstreams_copy,
         count_rows=_workstreams_rows,
     ),
