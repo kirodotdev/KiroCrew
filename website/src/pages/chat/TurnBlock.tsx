@@ -12,6 +12,7 @@ import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { useSearchHighlight } from '../../hooks/SearchHighlightContext'
 import { ExpandStepsContext } from '../../hooks/useToolCallsStartExpanded'
 import { isWorkflowRunTool } from './WorkflowRunCard'
+import { isKasRunWorkflowTool } from '../../components/workflows/kas/kasChatParts'
 import { isSpawnRunTool } from './SubagentRunCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
@@ -74,7 +75,7 @@ function desktopPlacements(items: TurnItem[], placed: readonly PlacedCard[] | un
 // (WorkflowRunCard), so it must never be folded into the collapsible tool-call
 // group — treat it as a non-tool, always-visible item.
 const isWorkflowRunItem = (it: TurnItem) =>
-  it.kind === 'single' && it.msg.role === 'tool' && isWorkflowRunTool(it.msg)
+  it.kind === 'single' && it.msg.role === 'tool' && (isWorkflowRunTool(it.msg) || isKasRunWorkflowTool(it.msg))
 // Same for a spawn_run launch (SubagentRunCard): folding it into "Worked
 // through N steps" would leave a spawned wave with no visible record in
 // scrollback.
