@@ -21,7 +21,11 @@ def newest_first(paths: list[Path]) -> list[Path]:
     """
 
     def age(path: Path) -> tuple[float, float]:
-        mtime = path.stat().st_mtime
+        try:
+            mtime = path.stat().st_mtime
+        except OSError:
+            # Gone since it was listed (a concurrent run pruned it): oldest, not a crash.
+            mtime = 0.0
         # The stamp ``snapshot_main`` writes (``%Y%m%dT%H%M%SZ``), right after the prefix.
         match = re.match(r"kirocrew-snapshot-(\d{8}T\d{6}Z)", path.name)
         if match is None:
