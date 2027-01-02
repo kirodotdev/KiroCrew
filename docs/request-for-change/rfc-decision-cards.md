@@ -1,6 +1,6 @@
 ---
 title: Decision cards, a Bot's question that every dashboard tab shows in one tray
-summary: "Accepted 2026-12-29 by maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)) and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)). Lands with the gateway's code in the same PR, [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on top of it, behind the `decision_cards` Feature Preview, off by default. Answers [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Measured with both PRs applied, on top of `8e6e0e5300`: a Bot opens, lists and withdraws its own cards with the `decision_card` tools (`mcp_mate_decision_cards.py`); `DecisionCardStore` (`dashboard/decision_cards.py`) keeps them signed in `decision-cards/decision_cards.json` and a log beside it, hidden from sandboxed agent code; `DecisionTrayMount` draws one tray on every page of the main window; an answer is one `POST /api/chat` with `origin: \"decision_card\"` into the card's own chat, never an approval. Off, a card's own routes answer `404 decision_cards_preview_off` and no card is opened, listed, answered or settled. Section 7 (command cards: a command that waits for approval, or one to run oneself, shown in the tray) was accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)); of it, the card for a command that waits for approval and the Bot's picture and colours are built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)), and the card for a command to run oneself is not."
+summary: "Accepted 2026-12-29 by maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)) and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)). Lands with the gateway's code in the same PR, [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on top of it, behind the `decision_cards` Feature Preview, off by default. Answers [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Measured with both PRs applied, on top of `8e6e0e5300`: a Bot opens, lists and withdraws its own cards with the `decision_card` tools (`mcp_mate_decision_cards.py`); `DecisionCardStore` (`dashboard/decision_cards.py`) keeps them signed in `decision-cards/decision_cards.json` and a log beside it, hidden from sandboxed agent code; `DecisionTrayMount` draws one tray on every page of the main window; an answer is one `POST /api/chat` with `origin: \"decision_card\"` into the card's own chat, never an approval. Off, a card's own routes answer `404 decision_cards_preview_off` and no card is opened, listed, answered or settled. Section 7 (command cards: a command that waits for approval, or one to run oneself, shown in the tray) was accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)); of it, the card for a command that waits for approval and the Bot's picture and colours are built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)), and so is the card for a command to run oneself ([#63923](https://github.com/kirodotdev/KiroCrew/pull/63923)). A clock in the tray that lists the cards answered last (the end of section 4) was accepted 2027-01-01 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63941#issuecomment-8299898893)) and is built ([#64032](https://github.com/kirodotdev/KiroCrew/pull/64032))."
 status: accepted
 author: buluoray
 created: 2026-12-21
@@ -27,6 +27,9 @@ superseded-by: []
   maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)).
   The card for a command that waits for approval is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)), and so is the one for a command to run
   oneself.
+- A clock in the tray that lists the cards answered last ("Recently answered" at the end of section 4, and its lines
+  under Security and privacy and under Backward compatibility): accepted 2027-01-01 by maintainer buluoray
+  ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63941#issuecomment-8299898893)). Built ([#64032](https://github.com/kirodotdev/KiroCrew/pull/64032)).
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary
@@ -322,6 +325,41 @@ An answered card stays in its chat. A long page is not carried in the chat's own
 `GET /api/chat/slots/{slot}/card-picture/{name}` returns a picture an answer put in that chat's attachments. Both are for
 whoever may read that chat, as its history is.
 
+**Recently answered.** *(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63941#issuecomment-8299898893; built in [#64032](https://github.com/kirodotdev/KiroCrew/pull/64032))* The rest of this section says
+how the list works.
+
+The tray has one more button, a clock. A press on it opens a list of the last five decision cards that were answered or
+thrown away with the bin, newest first, from every Bot's own chat with the owner. In the tray the clock stands under the
+settings button, and the bin of an open card then stands under the clock. With a card open on a phone or a narrow page,
+the clock stands left of the buttons under the cards. The clock is there only while the tray is up, or on a phone while
+a card is open. Once no card waits, the tray goes as it does today, and the clock goes with it. So a person who has just
+answered the last card, or thrown it away with the bin, has no clock to press. They look in that Bot's chat, or open the
+tray when the next card comes and press the clock there. What is lost: while no card waits, the list cannot be opened at
+all. The reason is that the tray is there for cards that wait for an answer. It does not stay on every page for a list
+that can only be read, and each answer is already in its Bot's chat. Nothing on a small card changes.
+
+Each row shows the question, the answer, the Bot's picture and name, and how long ago the answer was given. A card that
+was thrown away reads "Not answered". A card answered with "Type a reply" reads "Written reply", and the row does not
+show the words. An answer that still waits for its Bot's turn reads "Waiting" in place of the time.
+
+The list only shows. No row changes, repeats or takes back an answer. A press on a row opens that Bot's chat at that
+answer, or at the chat's end while the answer waits. There the person can write what they want changed.
+
+The list holds answers given on the dashboard and answers given from the owner's own client (section 5) alike, and a row
+does not say who gave the answer. It does not hold a card that its Bot withdrew, a card that expired, a command card
+(section 7), a card from an incognito or temporary chat, or a card of a Bot that was deleted.
+
+`GET /api/decision-cards/recent` returns the rows and changes nothing. The gateway keeps no list for it, in memory or on
+disk. Each time the list is opened, the gateway takes the answers that wait in the Bots' chats, and then reads those
+chats from their ends. It reads the chat that was written last first, at most 4 MiB of each and 32 MiB of all together.
+It stops once it has five answers and no chat left can hold a newer one. So no age ends a row: it is there while its
+answer is in the part of the chat that is read and is one of the last five. When a chat is deleted, or is rewound to
+before the answer, the row goes too. A restart, or closing the chat, keeps the row of an answer that its Bot's turn
+took. An answer that still waited then is not in the list until its chat is open again. An answer with more than 4 MiB
+of chat after it, or one that has moved to the chat's archive, is not in the list; it is still in the chat. Once 32 MiB
+are read, no more chats are read. So with many Bots the list can hold fewer than five answers, or none, while a chat
+that was not read still has one. Five rows, 4 MiB and 32 MiB are proposals.
+
 ### 5. What an answer does
 
 An answer is not a route of its own. The browser posts `POST /api/chat` with `origin: "decision_card"`, the card id,
@@ -473,6 +511,14 @@ decision card is still never for a tool approval, a permission or a credential.
   read for it. The Bot routes accept only an attested Bot chat (`_caller_thread`).
   - The route that takes a command's picture accepts only an attested Bot chat (`_caller_thread`).
     The route that gives a card its picture and colours checks the caller as the owner's list does (`_owner_refusal`).
+  - *(accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63941#issuecomment-8299898893; built in [#64032](https://github.com/kirodotdev/KiroCrew/pull/64032))* The route of the recently answered list checks the caller as the owner's list does
+    (`_owner_refusal`), before any chat is read. So the machine owner and a Shared Crew teammate can read it, and an app
+    token cannot. The Crew API has no such list, and a Bot has no tool or route for it.
+- **What the recently answered list shows.** *(accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63941#issuecomment-8299898893; built in [#64032](https://github.com/kirodotdev/KiroCrew/pull/64032))* A row holds the question, the answer's label,
+  the Bot, the time and the place in the chat. It holds no evidence, none of the card's pictures and none of the words a
+  person typed. Every one of these is already in the Bot's chat, which the same people can read today. What is new is
+  that, while a card waits, the last five can be shown together on any page. Anyone who looks at the owner's screen, or
+  to whom it is shared, can then see them, and a teammate sees what the owner answered for every Bot. This risk stays.
 - **The answer is only a message.** It goes through the one chat send path, into the chat that opened the card.
   While that chat is busy and has an open approval, permission prompt or question it is queued for a later turn, never
   steered. In an idle chat it starts a turn of its own, once nothing holds that chat's queue. Either way its row retires no question, so it can never answer
@@ -549,6 +595,11 @@ send (`origin: "dashboard_card"`) is unchanged and still needs the per-Bot switc
 
 *(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154)* The Crew API routes and events are additions. No route, event or step of the
 dashboard changes.
+
+*(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63941#issuecomment-8299898893; built in [#64032](https://github.com/kirodotdev/KiroCrew/pull/64032))* The clock and its route are additions behind the same
+preview. Off, there is no clock, and the route answers a caller it would let in with `404 decision_cards_preview_off`
+before any chat is read, as every decision-card route does. The one thing on screen that moves is the bin: in the tray
+it stands one place lower.
 
 ## Alternatives considered
 
