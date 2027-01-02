@@ -36,6 +36,7 @@ from kiro_crew.computer_use.types import (
     MIN_SCROLL_PAGES,
     READBACK_INCONCLUSIVE,
     READBACK_MATCHED,
+    READBACK_TIMED_OUT,
     SCROLL_DIRECTIONS,
     SURFACE_WEB,
     AppRef,
@@ -76,18 +77,28 @@ def set_value(
         with self._client(deadline) as client:
             refs, ref, node = self._resolve(app, rec, client, for_write=True, deadline=deadline)
             surface = refs.surfaces[rec.index]
+            late = atspi_actions.shows_late(refs.toolkit, surface)
             if IFACE_EDITABLE_TEXT in node.interfaces and STATE_EDITABLE in node.states:
                 if STATE_READ_ONLY in node.states:
                     return _fail(_ERR_READ_ONLY.format(index=rec.index, app=label))
-                if atspi_actions.set_text(
-                    client, ref, value, index=rec.index, app_label=label, deadline=deadline
-                ):
-                    return DriverResult(
-                        ok=True,
-                        text=_RESULT_SET.format(index=rec.index),
-                        effect=EffectFact(READBACK_MATCHED, same_handle=True, surface=surface),
-                    )
-                return _fail(_ERR_READS_DIFFERENTLY.format(index=rec.index, app=label))
+                reads = atspi_actions.set_text(
+                    client,
+                    ref,
+                    value,
+                    index=rec.index,
+                    app_label=label,
+                    deadline=deadline,
+                    late=late,
+                    sleep=self._sleep,
+                )
+                if reads is False:
+                    return _fail(_ERR_READS_DIFFERENTLY.format(index=rec.index, app=label))
+                readback = READBACK_MATCHED if reads else READBACK_TIMED_OUT
+                return DriverResult(
+                    ok=True,
+                    text=_RESULT_SET.format(index=rec.index),
+                    effect=EffectFact(readback, same_handle=True, surface=surface),
+                )
             if IFACE_VALUE in node.interfaces:
                 try:
                     number = float(value)
@@ -98,13 +109,24 @@ def set_value(
                         )
                     )
                 actual = atspi_actions.set_number(
-                    client, ref, number, index=rec.index, app_label=label, deadline=deadline
+                    client,
+                    ref,
+                    number,
+                    index=rec.index,
+                    app_label=label,
+                    deadline=deadline,
+                    late=late,
+                    sleep=self._sleep,
                 )
-                # A value the app clamped or rounded reads back as one not written.
-                readback = READBACK_MATCHED if actual == number else READBACK_INCONCLUSIVE
+                if actual is None:
+                    text, readback = _RESULT_SET.format(index=rec.index), READBACK_TIMED_OUT
+                else:
+                    text = _RESULT_SET_NUMBER.format(index=rec.index, actual=actual)
+                    # A value the app clamped or rounded reads back as one not written.
+                    readback = READBACK_MATCHED if actual == number else READBACK_INCONCLUSIVE
                 return DriverResult(
                     ok=True,
-                    text=_RESULT_SET_NUMBER.format(index=rec.index, actual=actual),
+                    text=text,
                     effect=EffectFact(readback, same_handle=True, surface=surface),
                 )
         return _fail(_ERR_NO_VALUE.format(index=rec.index, app=label))

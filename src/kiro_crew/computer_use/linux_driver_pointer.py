@@ -181,6 +181,7 @@ def _press(
                 clock=self._clock,
                 sleep=self._sleep,
                 refuse_secure=True,
+                late=atspi_actions.shows_late(refs.toolkit, refs.surfaces[rec.index]),
             )
             if held:
                 moves.held = True

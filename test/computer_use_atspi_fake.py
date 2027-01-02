@@ -38,7 +38,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any, Literal
 
 from kiro_crew import dbus_wire, platform_compat
@@ -108,8 +108,19 @@ class FakeAccessible:
     caret: int = -1
     selection: tuple[int, int] | None = None
     edit_result: bool = True
-    #: What reaches the text on InsertText, when it is not the whole string.
+    #: What reaches the text on InsertText and SetTextContents, when it is not the whole string.
     insert_takes: Callable[[str], str] | None = None
+    #: An editable box of a page, as Firefox has it: its text ends in a line break of its own
+    #: once it is empty and behind a last one, which is no part of what was typed.
+    page_box: bool = False
+    #: A field of a page that selects all its text after each edit, so that what is typed next
+    #: takes the place of it.
+    select_on_edit: bool = False
+    #: Seconds until the tree shows each write to the text, its marks or the value, in the order
+    #: of the writes, as in the page of a browser. A write without an entry shows at once.
+    shows_after: list[float] = field(default_factory=list)
+    #: ``(until, as it was)``: what the tree shows in place of each of those writes.
+    unshown: list[tuple[float, FakeAccessible]] = field(default_factory=list)
     value: float = 0.0
     minimum: float = 0.0
     maximum: float = 100.0
@@ -118,9 +129,9 @@ class FakeAccessible:
     grab_result: bool = True
     #: Whether GrabFocus sets the FOCUSED state.
     takes_focus: bool = True
-    #: GTK's ``gtk-entry-select-on-focus`` (on by default in GTK): GrabFocus on an
-    #: editable entry of a GTK app selects all its text and puts the caret at the end,
-    #: even when the entry already has focus or never shows FOCUSED.
+    #: GTK's ``gtk-entry-select-on-focus`` (on by default in GTK), and what some pages do:
+    #: GrabFocus on an editable field selects all its text and puts the caret at the end,
+    #: in GTK even when the entry already has focus or never shows FOCUSED.
     select_on_focus: bool = False
     #: Answers for one member (or ``Get:<property>``), overriding the tree: an error
     #: name, a :class:`DBusError` the call raises, :data:`HANG`, or a
@@ -446,11 +457,23 @@ class FakeAtspiBus:
     def _variant(signature: str, value: Any) -> tuple[str, tuple[Any, ...]]:
         return ("v", (dbus_wire.Variant(signature, value),))
 
+    def _write(self, obj: FakeAccessible) -> None:
+        """Keep what *obj* shows until its next write does, where that takes time."""
+        if obj.shows_after:
+            until = self.clock.monotonic() + obj.shows_after.pop(0)
+            obj.unshown.append((until, replace(obj)))
+
+    def _shown(self, obj: FakeAccessible) -> FakeAccessible:
+        """*obj* as the tree has it by now."""
+        now = self.clock.monotonic()
+        return next((before for until, before in obj.unshown if now < until), obj)
+
     def _property(self, app: FakeApp, path: str, obj: FakeAccessible, call: Call) -> Any:
         if call.member == "Set":
             interface, name, variant = call.args
             if (interface, name) == (VALUE, "CurrentValue") and VALUE in obj.interfaces:
                 if obj.value_writable:
+                    self._write(obj)
                     obj.value = min(obj.maximum, max(obj.minimum, float(variant.value)))
                 return ("", ())
             return DBusRemoteError(FAILED)
@@ -474,11 +497,11 @@ class FakeAtspiBus:
         if (interface, name) == (ACTION, "NActions"):
             return self._variant("i", len(obj.actions))
         if (interface, name) == (TEXT, "CharacterCount"):
-            return self._variant("i", len(obj.text))
+            return self._variant("i", len(self._shown(obj).text))
         if (interface, name) == (TEXT, "CaretOffset"):
-            return self._variant("i", obj.caret)
+            return self._variant("i", self._shown(obj).caret)
         values = {
-            "CurrentValue": obj.value,
+            "CurrentValue": self._shown(obj).value,
             "MinimumValue": obj.minimum,
             "MaximumValue": obj.maximum,
         }
@@ -552,8 +575,7 @@ class FakeAtspiBus:
             for other in app.objects.values():
                 other.states.discard(at.STATE_FOCUSED)
             obj.states.add(at.STATE_FOCUSED)
-        gtk = app.toolkit is not None and app.toolkit[0] == "GTK"
-        if obj.grab_result and obj.select_on_focus and gtk and at.STATE_EDITABLE in obj.states:
+        if obj.grab_result and obj.select_on_focus and at.STATE_EDITABLE in obj.states:
             # gtk_editable_select_region(0, -1), the caret at the end. GTK selects in
             # gtk_widget_grab_focus, whether or not the window holds focus, so it does
             # here when FOCUSED never shows too.
@@ -573,13 +595,14 @@ class FakeAtspiBus:
     # Text
     def _m_GetText(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         start, end = args
-        return ("s", (obj.text[start : len(obj.text) if end < 0 else end],))
+        text = self._shown(obj).text
+        return ("s", (text[start : len(text) if end < 0 else end],))
 
     def _m_GetNSelections(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
-        return ("i", (0 if obj.selection is None else 1,))
+        return ("i", (0 if self._shown(obj).selection is None else 1,))
 
     def _m_GetSelection(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
-        return ("ii", obj.selection or (0, 0))
+        return ("ii", self._shown(obj).selection or (0, 0))
 
     def _m_SetSelection(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         # GTK's bridge: only an existing selection is set, and the caret goes to the
@@ -587,6 +610,7 @@ class FakeAtspiBus:
         number, start, end = args
         if number != 0 or obj.selection is None:
             return ("b", (False,))
+        self._write(obj)
         obj.caret = end
         obj.selection = (min(start, end), max(start, end)) if start != end else None
         return ("b", (True,))
@@ -594,26 +618,39 @@ class FakeAtspiBus:
     def _m_SetCaretOffset(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         # gtk_editable_set_position: the caret moves and the selection is dropped.
         (offset,) = args
+        self._write(obj)
         obj.caret = min(max(offset, 0), len(obj.text))
         obj.selection = None
         return ("b", (True,))
 
     # EditableText
+    def _edit(self, obj: FakeAccessible, start: int, end: int, text: str) -> None:
+        """Put *text* in the place of ``[start, end)``."""
+        self._write(obj)
+        held = obj.text.removesuffix("\n") if obj.page_box else obj.text
+        obj.text = held[:start] + text + held[end:]
+        if obj.page_box and (not obj.text or obj.text.endswith("\n")):
+            obj.text += "\n"
+        if obj.select_on_edit:
+            obj.caret, obj.selection = len(obj.text), (0, len(obj.text)) if obj.text else None
+
     def _m_SetTextContents(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         if obj.edit_result:
-            obj.text = args[0]
+            taken = obj.insert_takes(args[0]) if obj.insert_takes else args[0]
+            self._edit(obj, 0, len(obj.text), taken)
         return ("b", (obj.edit_result,))
 
     def _m_DeleteText(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         start, end = args
         if obj.edit_result:
-            obj.text = obj.text[:start] + obj.text[end:]
-            obj.selection = None
+            self._edit(obj, start, end, "")
+            if not obj.select_on_edit:
+                obj.selection = None
         return ("b", (obj.edit_result,))
 
     def _m_InsertText(self, app: FakeApp, obj: FakeAccessible, args: tuple) -> Any:
         position, text, _length = args
         if obj.edit_result:
             taken = obj.insert_takes(text) if obj.insert_takes else text
-            obj.text = obj.text[:position] + taken + obj.text[position:]
+            self._edit(obj, position, position, taken)
         return ("b", (obj.edit_result,))
