@@ -56,6 +56,7 @@ _CONTAINERS = (
     ("kiro_crew.acp.mcp_start_history_fabric", "_UP"),
     ("kiro_crew.agent_parts.spec_lookup", "_SCANNED_NAMES"),
     ("kiro_crew.context_turn_fabric", "_PROBE_HELD"),
+    ("kiro_crew.dashboard.chat_turn.turn_marker", "_TURN_OBSERVERS"),
     ("kiro_crew.dashboard.create_rate_limit_fabric", "_waiters"),
     ("kiro_crew.dashboard.setup_failure_report", "_IN_FLIGHT"),
     ("kiro_crew.dashboard.work_dispatch_batch", "_TASKS"),
