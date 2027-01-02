@@ -4,7 +4,7 @@
  * a phone), the identity pill that opens the Profile card, and the side
  * panel's opener. On a phone it moves into the shell's single top bar.
  */
-import { useLayoutEffect, useMemo, useRef } from 'react'
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { ArrowLeft, ChevronRight, Search } from 'lucide-react'
 import { PanelLeftLight, PanelLeftSolid, PanelRightSolid } from '../../components/icons/panels'
@@ -33,6 +33,10 @@ import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
 import { BAR_STACK_FLOOR_REM, useBarStackCap } from './useBarStackCap'
 import { useBotMessagingSwitcherSlot } from './botMessaging/useBotMessaging'
+import { useHostUpdateLine } from '../../components/updateLineHost'
+
+// Lazy, as the shell loads it: the pill's code is only needed while an update shows.
+const UpdatePill = lazy(() => import('../../components/UpdatePill'))
 
 interface MembersPageThreadHeaderProps {
   layout: MembersPageLayout
@@ -117,6 +121,7 @@ export function MembersPageThreadHeader({
   const { activeSlot, confirmedSlot, entranceFaceHidden } = thread
   const {
     threadHeaderRef, topbarSlot, headerInBar, pillActivity,
+    updateLineRef, updateLineTop,
   } = threadView
   const { automationOf, isLoopOn, signalsOf } = rosterSignals
   // bot messaging (dev builds only): a channel covering the thread hosts the
@@ -144,6 +149,8 @@ export function MembersPageThreadHeader({
   // focus on it and can press it again to close the card.
   const stackStepsOut = headerInBar && overlayUnderBar
   const stackHit = stackStepsOut ? 'pointer-events-none' : 'pointer-events-auto'
+  // In the bar, the update shows as a line under the stack, not as the shell's pill.
+  useHostUpdateLine(headerInBar)
   // In the shell bar the stack is capped by what the two side groups leave
   // either side of the viewport's centre, measured (see `useBarStackCap`).
   const barHeaderRef = useRef<HTMLElement>(null)
@@ -385,6 +392,24 @@ export function MembersPageThreadHeader({
         </Glass>
       </button>
       </>
+      )}
+      {/* The update status, while the stack is in the shell bar: no pill fits
+          beside the name chip there (#63366), so it is a line of its own
+          below the stack, as wide as the bar, with its whole label. Out of
+          the grid like the stack; the transcript's inset counts its height
+          (`updateLineH`). It steps out with the stack while a sheet is open
+          under the bar. Empty, and so hidden, with no update to show. */}
+      {headerInBar && (
+        <div
+          ref={updateLineRef}
+          data-testid="member-update-line"
+          className={`fixed left-safe-offset-2 right-safe-offset-2 z-30 empty:hidden ${stackStepsOut ? 'invisible' : ''}`}
+          style={{ top: updateLineTop }}
+        >
+          <Suspense fallback={null}>
+            <UpdatePill variant="line" />
+          </Suspense>
+        </div>
       )}
       {/* The panel's opener. Same icon and hit-target as the chat
           page's side-panel toggle, so the two surfaces teach one

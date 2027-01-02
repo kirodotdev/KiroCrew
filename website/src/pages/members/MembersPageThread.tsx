@@ -110,6 +110,9 @@ export const PATROL_TICK_MS = 15_000
 /** The phone identity stack's offset from the top of the viewport: the
  *  header's `top-1` on the stack button (MembersPageThreadHeader.tsx). */
 const PHONE_STACK_TOP_PX = 4
+/** The phone update line's gap under the identity stack: with the line's 32px
+ *  floor, its 44px touch target still ends below the name chip. */
+const UPDATE_LINE_GAP_PX = 8
 
 /** The resting pill line, "Idle · 6m ago". The age is on screen for as long as
  *  the thread rests, so it moves on its own, re-reading the clock on the
@@ -486,8 +489,13 @@ export function useMembersPageThreadView({
   /** The transcript's top inset: the floating header's height, or, once the
    *  header sits in the shell bar, how far the identity stack (measured by
    *  the same ref) hangs below that bar. */
+  // The update status line under the stack, in the bar only (#63366): it sits
+  // a gap below the stack, and the inset grows by it while it shows.
+  const [updateLineRef, updateLineH] = useMeasuredHeight<HTMLDivElement>()
+  const updateLineTop = PHONE_STACK_TOP_PX + threadHeaderH + UPDATE_LINE_GAP_PX
   const headerInset = headerInBar
     ? Math.max(0, threadHeaderH + PHONE_STACK_TOP_PX - (topbarSlot?.offsetHeight ?? 0))
+      + (updateLineH > 0 ? UPDATE_LINE_GAP_PX + updateLineH : 0)
     : threadHeaderH
   const [betweenHeaderRef, betweenHeaderH] = useMeasuredHeight<HTMLDivElement>()
   // The ConnectionBanner starts at the page's top edge: tell it how far the stack hangs.
@@ -647,6 +655,7 @@ export function useMembersPageThreadView({
   return {
     threadHeaderRef, topbarSlot, headerInBar, headerInset,
     betweenHeaderH, betweenHeaderRef, pillActivity,
+    updateLineRef, updateLineTop,
     // The same "a person can see the thread" the read marking above uses; the
     // pane's unread landing marks a message read under the same condition.
     threadShown,

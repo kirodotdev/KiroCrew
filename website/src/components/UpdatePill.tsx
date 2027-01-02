@@ -1,6 +1,7 @@
+import { useId } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { Download, RefreshCw } from 'lucide-react'
+import { ChevronRight, Download, RefreshCw } from 'lucide-react'
 
 import { useAppDispatch, useAppSelector, type RootState } from '../store'
 import { setActiveId } from '../store/instancesSlice'
@@ -56,13 +57,18 @@ export function selectUpdateInstalling(s: RootState): boolean {
  * pill — the phone chat page's single top bar holds two controls on its right
  * and the update lands as the first item of its overflow menu. Same label
  * source, same destination (Settings › About), so the two forms cannot drift.
+ *
+ * `variant="line"`: the same control as a full-width line, for the phone Bots
+ * page while a Bot's identity stack is in the bar (`updateLineHost.ts`). No
+ * pill fits beside the stack's name chip there, so the status gets a line of
+ * its own below it, with its whole label in every state.
  */
 /**
  * `showLabel`: keep the text at every width. The phone Crewmates bar sets it:
  * there the pill sits alone beside the bell, and a bare download glyph did not
  * say it was an update.
  */
-export default function UpdatePill({ variant = 'pill', showLabel = false }: { variant?: 'pill' | 'menu-item'; showLabel?: boolean } = {}) {
+export default function UpdatePill({ variant = 'pill', showLabel = false }: { variant?: 'pill' | 'menu-item' | 'line'; showLabel?: boolean } = {}) {
   const navigate = useNavigate()
   // Settings › About unmounts the page on screen, so ask it first: a tap on
   // the pill must not drop an unsaved draft (a New crewmate card, a Schedules
@@ -98,6 +104,8 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
   })
 
   const installFailed = useFailedInstall()
+  // The line's status text, which its button names as its description.
+  const statusId = useId()
 
   // Read only while there is a pill to hide.
   const remindersShown = useUpdateRemindersShown({ enabled: updateAvailable && !installFailed })
@@ -169,32 +177,59 @@ export default function UpdatePill({ variant = 'pill', showLabel = false }: { va
     )
   }
 
-  return (
-    <>
-    {/* An alert, not a status: it is inserted with its text, since the pill is
-        only mounted while it shows, and an inserted status is not read out. */}
-    {failure && <span role="alert" className="sr-only">{failure}</span>}
-    {/* An in-page hint, not a native `title`: the pill sits in the desktop
-        window's drag band, where a `title` never paints. */}
-    <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>
+  // `variant="line"`: the whole label, wrapping rather than cut: the line is as
+  // wide as the phone bar, and its height is part of the transcript's top
+  // inset. An opaque ground, since it lies over the thread's top edge. Its name
+  // says what a tap does; its description says which step the update is at.
+  const line = variant === 'line'
+  const button = (
     <button
       type="button"
       data-testid="update-pill"
       // `showLabel` caps the pill at 88px (icon plus about one word) so a
       // long label or locale truncates instead of taking the room the phone
       // Crewmates header needs beside it, even on a 320px bar.
-      className={`flex items-center gap-1.5 h-7 px-2.5 rounded-xl shrink-0 cursor-pointer text-[12px] whitespace-nowrap border border-accent/30 bg-accent-subtle text-accent hover:opacity-90 transition-opacity${showLabel ? ' min-w-0 max-w-[88px]' : ''}`}
+      className={line
+        ? 'flex w-full items-center justify-center gap-1.5 min-h-8 px-2.5 py-1 rounded-xl cursor-pointer text-[12px] text-center border border-accent/30 bg-[linear-gradient(var(--accent-subtle),var(--accent-subtle))] bg-bg text-accent shadow-[var(--shadow-float,var(--shadow-lg))] hover:opacity-90 transition-opacity'
+        : `flex items-center gap-1.5 h-7 px-2.5 rounded-xl shrink-0 cursor-pointer text-[12px] whitespace-nowrap border border-accent/30 bg-accent-subtle text-accent hover:opacity-90 transition-opacity${showLabel ? ' min-w-0 max-w-[88px]' : ''}`}
       onClick={openAbout}
       aria-label={i18nT('components.updatePill.open_update_settings')}
+      aria-describedby={line ? statusId : undefined}
     >
       {/* The text label yields at narrow widths (the icon + aria-label carry
           the meaning) so the pill cannot push the notification control out of
           a 320px top bar. On desktop the actions group's last collapse rung
           hides it for the same reason (`tb-drop-update-label`, index.css).
           With `showLabel` it stays, truncated to the capped pill. */}
-      {status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
+      {line
+        ? <span className="flex min-w-0 flex-wrap items-center justify-center gap-x-1.5">
+            <span id={statusId} className="flex min-w-0 items-center gap-1.5">{status('min-w-0', 13)}</span>
+            {/* Where the tap goes, in the menu row's own words (`menu-item`
+                above): a "ready" or "installing" line must not read as a
+                restart or an interruption. */}
+            <span aria-hidden="true" className="text-muted">—</span>
+            <span className="text-muted" data-testid="update-line-destination">{i18nT('components.updatePill.open_update_settings')}</span>
+          </span>
+        : status(showLabel ? 'min-w-0 truncate' : 'tb-drop-update-label hidden sm:inline', 13)}
+      {/* The line opens a page (Settings › About) and does nothing on its own:
+          the same trailing chevron the identity chip uses for navigation. */}
+      {line && <ChevronRight size={13} className="shrink-0" aria-hidden="true" data-testid="update-line-chevron" />}
     </button>
-    </HoverTip>
+  )
+
+  return (
+    <>
+    {/* An alert, not a status: it is inserted with its text, since the pill is
+        only mounted while it shows, and an inserted status is not read out. */}
+    {failure && <span role="alert" className="sr-only">{failure}</span>}
+    {/* An in-page hint, not a native `title`: the pill sits in the desktop
+        window's drag band, where a `title` never paints. The line shows its
+        whole label, so it needs none. */}
+    {line ? button : (
+      <HoverTip label={showLabel || failure ? label : i18nT('components.updatePill.open_update_settings')}>
+        {button}
+      </HoverTip>
+    )}
     </>
   )
 }

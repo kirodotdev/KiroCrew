@@ -93,7 +93,10 @@ function hang(slot: HTMLElement, w: number, from: number | null, reduced: boolea
   const above = title?.getBoundingClientRect() ?? new DOMRect(0, 0, window.innerWidth, 0), c = cell?.getBoundingClientRect() ?? { left: 0, top: 0 }
   // A title that has scrolled away leaves the pill under the bar. A chat beside this one has a title row of its own.
   const top = own ? bar?.getBoundingClientRect().bottom : pane()?.getBoundingClientRect().top
-  const said = document.querySelector('[data-testid=decision-tray-notices]')?.getBoundingClientRect().bottom
+  // The phone Bots page's update line (#63366) hangs under the stack too: the pill stands below it, as below the notices.
+  const notices = document.querySelector('[data-testid=decision-tray-notices]')?.getBoundingClientRect().bottom
+  const line = document.querySelector('[data-testid=member-update-line]')?.getBoundingClientRect()
+  const said = line && line.height > 0 ? Math.max(notices ?? 0, line.bottom) : notices
   const x = (above.left + above.right - w) / 2 - c.left, underBar = Math.max(top ?? 0, said ?? 0) + CLEAR_PX
   let y = Math.max(above.bottom, top ?? 0, overlayBottom(own && title ? overlayScope(title) : document) ?? 0, said ?? 0) + CLEAR_PX - c.top
   if (choose) slot.toggleAttribute('data-beside', own && title?.dataset.testid === 'page-header' && meets(x, y, w) && !meets(x, underBar, w))
@@ -155,7 +158,7 @@ export function TrayBarIcon({ slot, shown, count, allDone = false, faces, countF
       if (!resize) return
       const title = own ? pageTitle() : null
       // `observe` does nothing for one it has already.
-      for (const e of own ? [title, title?.parentElement, document.getElementById('main-content')] : [bar?.querySelector('[data-bar-hangs]'), pane()]) if (e) resize.observe(e)
+      for (const e of own ? [title, title?.parentElement, document.getElementById('main-content')] : [bar?.querySelector('[data-bar-hangs]'), pane(), document.querySelector('[data-testid=member-update-line]')]) if (e) resize.observe(e)
     }
     fit()
     if (still) return
