@@ -246,6 +246,22 @@ def trusts(session_key: str) -> bool:
     return mode is not None and _is_trust(mode)
 
 
+def will_trust(crons: Any, session_key: str, execution: Any) -> bool:
+    """:func:`trusts` before :func:`begin`: whether the run that is about to hold
+    *session_key* will be on Trust. *execution* is what it runs as. From memory."""
+    from kiro_crew.config import live
+    from kiro_crew.cron_service.identity import agent_sequence_dispatches
+    from kiro_crew.cron_service.owner_grant import fire_approval_mode
+
+    job_id = _job_id(session_key)
+    job = crons.get_job(job_id) if job_id and crons is not None else None
+    if job is None:
+        return False
+    if agent_sequence_dispatches(job.agent_sequence or []):
+        execution = None  # a sequence never takes its Bot's Trust
+    return fire_approval_mode(job, execution, live.snapshot()) == approval_modes.TRUST
+
+
 def _is_trust(mode: Callable[[], str]) -> bool:
     return _mode_now(mode) == approval_modes.TRUST
 

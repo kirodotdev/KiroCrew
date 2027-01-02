@@ -755,7 +755,9 @@ pools outside `kiro_crew.executors` are still stdlib `ThreadPoolExecutor`s until
 checked for a loop-thread submit.
 
 All of them are `enqueue_only_pool.EnqueueOnlyThreadPoolExecutor`
-(`configure_default_executor` installs it as the default executor). Its `submit` takes
+(`configure_default_executor` installs `start_lane.StartLanePool` as the default executor:
+the same class, on which the steps of a start no person waits on take turns,
+[subagent](../modules/subagent.md#starts-take-turns)). Its `submit` takes
 only the pool's own lock, never one held across a `Thread.start()`, and puts the call
 on `_work_queue`. Building a pool starts its first worker and then one grower thread,
 both on the building thread (a shared pool's getter in `kiro_crew.executors` holds

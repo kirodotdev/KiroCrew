@@ -71,31 +71,37 @@ _SPAWN_TOOLS = frozenset({("kirocrew-core", "spawn_sub_agents"), ("kirocrew-core
 #: ``prompt.md``) is left as it is.
 SPAWN_SUB_AGENTS_SENTENCE = (
     "`spawn_sub_agents` blocks for inline results and takes no model or backend; use only "
-    "when the user asks you to wait for them or you cannot end the turn without them."
+    "when the user asks you to wait for them, no person reads this turn (a cron job) or you "
+    "cannot end the turn without them."
 )
-#: An older release's wording of it, which a ``prompt.md`` copied from that release holds.
-_OLDER_SUB_AGENTS_SENTENCE = (
+#: Older releases' wordings of it, which a ``prompt.md`` copied from such a release holds.
+_OLDER_SUB_AGENTS_SENTENCES = (
+    "`spawn_sub_agents` blocks for inline results and takes no model or backend; use only "
+    "when the user asks you to wait for them or you cannot end the turn without them.",
     "`spawn_sub_agents` blocks for inline results; use only if you cannot end the "
-    "turn without them."
+    "turn without them.",
 )
 _STEP_1 = (
     "1. Submit all independent tasks in ONE `spawn_run(tasks=[…])` batch. Each task states "
-    "its goal, ready inputs, file/worktree ownership, verifiable output and stop condition. "
-    "Never dispatch a task that needs a still-running result; serialize overlapping writers "
+    "its goal, ready inputs, file/worktree ownership, verifiable output and stop condition"
+)
+_STEP_1_ORDER = (
+    ". Never dispatch a task that needs a still-running result; serialize overlapping writers "
     "and shared services"
 )
+_STEP_1_OWN_TREE = ', or give writers on one repository their own tree with `isolate: "worktree"`.'
 _STEP_2_END = (
     " Do not poll or duplicate child work. `spawn_continue` always means yield immediately."
 )
 #: The shipped contract's three orchestration steps, which name ``spawn_run`` and its
 #: completion events; the chats that drop it read :data:`ENGINE_STEPS` in their place. Each
-#: holds this release's line first, then an older one, which a ``prompt.md`` copied from
-#: that release holds. The lines are whole, so a step a person edited stays theirs.
+#: holds this release's line first, then older ones, which a ``prompt.md`` copied from
+#: such a release holds. The lines are whole, so a step a person edited stays theirs.
 _SPAWN_STEPS: tuple[tuple[str, ...], ...] = (
     (
-        f"{_STEP_1}, or give writers on one repository their own tree with "
-        '`isolate: "worktree"`.',
-        f"{_STEP_1}.",
+        f"{_STEP_1}; what they share goes in `shared_brief`{_STEP_1_ORDER}{_STEP_1_OWN_TREE}",
+        f"{_STEP_1}{_STEP_1_ORDER}{_STEP_1_OWN_TREE}",
+        f"{_STEP_1}{_STEP_1_ORDER}.",
     ),
     (
         "2. Report the dispatch. When the spawn receipt says parent work is supported, go on "
@@ -353,8 +359,8 @@ def _with_engine_steps(prompt: str) -> str:
 
 
 def sub_agents_sentence(prompt: str) -> str:
-    """The shipped ``spawn_sub_agents`` sentence *prompt* holds, in either wording, else ``""``."""
-    shipped = (SPAWN_SUB_AGENTS_SENTENCE, _OLDER_SUB_AGENTS_SENTENCE)
+    """The shipped ``spawn_sub_agents`` sentence *prompt* holds, in any wording, else ``""``."""
+    shipped = (SPAWN_SUB_AGENTS_SENTENCE, *_OLDER_SUB_AGENTS_SENTENCES)
     return next((sentence for sentence in shipped if sentence in prompt), "")
 
 

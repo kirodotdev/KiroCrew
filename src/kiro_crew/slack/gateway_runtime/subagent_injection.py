@@ -1569,6 +1569,8 @@ async def _finish_subagent_cron_or_notify(
                         resumed=_resumed,
                         # Same rule as above: a completion triggers no skill.
                         skill_trigger_text="",
+                        # The job's request was split in its own turn, or not at all.
+                        can_split=False,
                     )
                 else:
                     msg = announce

@@ -14099,6 +14099,8 @@
         "decisions_browser_images_desc": "Envia uma captura de tela antes e depois de um passo para verificá-lo, e uma para encontrar um alvo desenhado em um canvas, que o esquema não consegue ver. Uma execução no modo rápido em que o agente pede para ver a página também envia uma a cada passo, e uma no fim se a revisão de execuções do navegador estiver ligada. Uma captura de tela mostra tudo o que estiver na tela. Nenhuma captura de tela é enviada enquanto um campo de senha aparece na página ou enquanto você tiver assumido o navegador. Um endpoint do System One aceita capturas de tela, seja hospedado, no seu próprio endpoint do SageMaker ou em um endereço que você definir; um modelo local que o {{productName}} executa para você não recebe nenhuma. Ativado por padrão assim que um modelo de decisão estiver ativo, exceto em um endpoint do SageMaker: ative você mesmo para enviar capturas de tela para lá.",
         "decisions_browser_images_no_effect": "Este modelo não aceita capturas de tela, então nenhuma é enviada a ele, esteja isto ligado ou não.",
         "decisions_browser_images_desc_summary": "Uma captura de tela mostra tudo o que estiver na tela. Desative para manter as capturas de tela nesta máquina.",
+        "decisions_point_work_size": "Uma tarefa ou várias partes",
+        "decisions_what_work_size": "Dá ao agente uma dica de quando iniciar vários subagentes ao mesmo tempo.",
         "decisions_point_computer_task": "Área de trabalho: tarefas curtas, feitas rápido",
         "decisions_what_computer_task": "Escolhe cada passo de uma tarefa curta no seu Mac.",
         "decisions_desktop_app_text": "Fazer tarefas curtas na área de trabalho sem perguntar a cada passo",

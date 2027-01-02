@@ -94,6 +94,7 @@ DECISION_POINT_NAMES = (
     "nudge.wake",
     "browser.step",
     "computer.task",
+    "work.size",
 )
 
 #: The ONE point that has two providers, so its authority is not simply "the

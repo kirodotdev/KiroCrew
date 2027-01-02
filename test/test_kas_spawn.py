@@ -852,7 +852,8 @@ class TestKasInvocation:
         )
         argv = (await runtime._resolve_spawn_plan()).argv
         assert argv[0] == str(kas_stub)
-        assert argv[2] == str(tmp_path / "kas-stub-engine" / "acp-server.js")
+        # After the output preload and the engine's own node flag.
+        assert argv[4] == str(tmp_path / "kas-stub-engine" / "acp-server.js")
         assert "--agent-engine" not in argv and "acp" not in argv
         assert runtime._kas_host_auth is True
 

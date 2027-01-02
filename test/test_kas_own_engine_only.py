@@ -101,12 +101,11 @@ class TestTheHarnessSpawnsTheEngine:
         with patch.object(kas_bundle, "installed_bundle", return_value=installed):
             harness = KasHarness()
             plan = await harness.resolve_spawn(ctx)
-        assert (
-            plan.argv[:3]
-            == build_kas_bundle_argv(
-                str(installed.node_bin), str(installed.acp_server), environ={}
-            )[:3]
+        engine = build_kas_bundle_argv(
+            str(installed.node_bin), str(installed.acp_server), environ={}
         )
+        assert plan.argv[0] == engine[0]
+        assert plan.argv[3:5] == engine[1:3]  # after the output preload
         assert "kiro-cli" not in " ".join(plan.argv)
         assert plan.engine_bundle is True
         assert plan.spawn_label == KAS_BUNDLE_SPAWN_LABEL
