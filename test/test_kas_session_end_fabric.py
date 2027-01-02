@@ -832,18 +832,20 @@ async def test_a_session_another_program_has_open_waits_until_it_is_let_go(engin
     """The engine's own delete would remove it under its holder."""
     caplog.set_level(logging.INFO, logger=released_sessions.__name__)
     record = engine.start()
-    engine.lets_go_after = 10**6
+    engine.taken_then = True
 
     await engine.runtime.terminate_session(_SID)
+    await async_wait_until(lambda: not kas_session_end_fabric._ENDING)
+    engine.lets_go_after = 10**6  # the other program's lease stays
     clock["now"] += 300.0
-    engine.lease(touched=clock["now"])
+    engine.lease(touched=clock["now"], token="2")
     await _sweep(engine)
 
     assert record.exists()
     assert engine.sent == [_CLOSE]
     assert list(_entries()) == [_SID]
     assert _said(caplog, released_sessions) == []  # every tick of a held record would say it
-    engine.lets_go_after = 0
+    engine.taken_then, engine.lets_go_after = False, 0
     await _sweep(engine)
     assert not record.exists()
     assert _entries() == {}
