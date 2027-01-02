@@ -3017,6 +3017,14 @@
       "guidable": true
     },
     {
+      "id": "notifications.logitech-mouse-haptics",
+      "label": "Logitech mouse haptics",
+      "tab": "notifications",
+      "route": "/settings/notifications/sound?highlight=notifications.logitech-mouse-haptics",
+      "searchWords": "mouse vibration, vibrate the mouse, buzz my mouse on alerts, haptic feedback, logi options plugin, feel alerts without sound",
+      "guidable": true
+    },
+    {
       "id": "notifications.mark-sessions-unread-only-when-they-need-you",
       "label": "Mark sessions unread only when they need you",
       "tab": "notifications",

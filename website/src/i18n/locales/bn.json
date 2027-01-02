@@ -18501,7 +18501,17 @@
         "dnd_until_off": "যতক্ষণ না আমি বন্ধ করি",
         "dnd_on_manual": "বন্ধ না করা পর্যন্ত চালু",
         "channel_crew_api": "Crew API-এর মাধ্যমে অ্যাপ",
-        "channel_tip_crew_api": "যখন এই {{productName}}-এ যুক্ত করা কোনো অ্যাপ তোমাকে বিজ্ঞপ্তি পাঠায়। প্রতিটি বিজ্ঞপ্তিতে অ্যাপের নাম দেখা যায়।"
+        "channel_tip_crew_api": "যখন এই {{productName}}-এ যুক্ত করা কোনো অ্যাপ তোমাকে বিজ্ঞপ্তি পাঠায়। প্রতিটি বিজ্ঞপ্তিতে অ্যাপের নাম দেখা যায়।",
+        "mouse_haptics": "Logitech মাউস হ্যাপটিক্স",
+        "mouse_haptics_requirement": "একটি Logitech {{mouseModel}} আর Logi Options+-এর জন্য {{productName}} প্লাগইন লাগবে। আপাতত প্লাগইনটি সোর্স থেকে বিল্ড করতে হবে।",
+        "mouse_haptics_needs_sound": "মাউস হ্যাপটিক্স ব্যবহার করতে “নতুন বিজ্ঞপ্তিতে শব্দ বাজান” চালু করো।",
+        "mouse_haptics_checking": "{{productName}} প্লাগইন খোঁজা হচ্ছে…",
+        "mouse_haptics_connected": "প্লাগইন সংযুক্ত হয়েছে। Logi Options+-এর Haptic feedback অংশে প্রতিটি সতর্কতার কম্পন বেছে নাও।",
+        "mouse_haptics_not_found": "প্লাগইন পাওয়া যায়নি। Logi Options+-এ তোমার মাউস → Haptic feedback থেকে এটি ইনস্টল করো। <guide>প্লাগইন কীভাবে পাবে</guide>",
+        "mouse_haptics_unreachable": "প্লাগইনে পৌঁছানো যায়নি। Logi Options+ হয়তো বন্ধ, বা প্লাগইন এখনও ইনস্টল হয়নি।",
+        "mouse_haptics_save_failed": "এই সেটিং সেভ করা যায়নি। এই ব্রাউজারের স্টোরেজ পূর্ণ বা ব্লক করা থাকতে পারে।",
+        "mouse_haptics_install_guidance": "Logi Options+-এ তোমার মাউস → Haptic feedback থেকে প্লাগইনটি ইনস্টল করো। <guide>প্লাগইন কীভাবে পাবে</guide>",
+        "mouse_haptics_loopback_only": "শুধু {{productName}} ডেস্কটপ অ্যাপে, বা তোমার মাউস যুক্ত কম্পিউটারের একটি localhost পেজে কাজ করে।"
       },
       "notificationsLearnedRules": {
         "title": "Bot বিজ্ঞপ্তি",

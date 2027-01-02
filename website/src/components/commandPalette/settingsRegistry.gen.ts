@@ -4035,6 +4035,17 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.note_feedback"
   },
   {
+    "id": "notifications.logitech-mouse-haptics",
+    "label": "Logitech mouse haptics",
+    "labelKey": "pages.settings.notificationsPanel.mouse_haptics",
+    "tab": "notifications",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "sound"
+    }
+  },
+  {
     "id": "notifications.mark-sessions-unread-only-when-they-need-you",
     "label": "Mark sessions unread only when they need you",
     "labelKey": "pages.settings.notificationsPanel.unread_only_when_done_or_waiting",

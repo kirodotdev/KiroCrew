@@ -20325,7 +20325,17 @@
         "use_default": "Varsayılanı kullan",
         "volume": "Ses düzeyi",
         "channel_crew_api": "Crew API üzerinden uygulamalar",
-        "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir."
+        "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir.",
+        "mouse_haptics": "Logitech fare dokunsal geri bildirimi",
+        "mouse_haptics_requirement": "Logitech {{mouseModel}} ve Logi Options+ için {{productName}} eklentisi gerekir. Şimdilik eklentiyi kaynak koddan derlersiniz.",
+        "mouse_haptics_needs_sound": "Fare dokunsal geri bildirimini kullanmak için “Yeni bildirimlerde ses çal” seçeneğini açın.",
+        "mouse_haptics_checking": "{{productName}} eklentisi aranıyor…",
+        "mouse_haptics_connected": "Eklenti bağlandı. Her uyarının titreşimini Logi Options+ içinde Dokunsal geri bildirim bölümünden seçin.",
+        "mouse_haptics_not_found": "Eklenti bulunamadı. Logi Options+ içinde farenizde → Dokunsal geri bildirim altından yükleyin. <guide>Eklentiyi nasıl edinirsiniz</guide>",
+        "mouse_haptics_unreachable": "Eklentiye ulaşılamadı. Logi Options+ kapalı olabilir veya eklenti henüz yüklenmemiş olabilir.",
+        "mouse_haptics_save_failed": "Bu ayar kaydedilemedi. Bu tarayıcının depolama alanı dolu veya engellenmiş olabilir.",
+        "mouse_haptics_install_guidance": "Eklentiyi Logi Options+ içinde farenizde → Dokunsal geri bildirim altından yükleyin. <guide>Eklentiyi nasıl edinirsiniz</guide>",
+        "mouse_haptics_loopback_only": "Yalnızca {{productName}} masaüstü uygulamasında veya farenizin bağlı olduğu bilgisayardaki bir localhost sayfasında çalışır."
       },
       "notificationsLearnedRules": {
         "title": "Bot bildirimleri",

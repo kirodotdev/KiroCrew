@@ -18957,7 +18957,17 @@
         "dnd_until_off": "Jusqu'à ce que je le désactive",
         "dnd_on_manual": "Activé jusqu'à ce que tu le désactives",
         "channel_crew_api": "Apps via la Crew API",
-        "channel_tip_crew_api": "Quand une app que tu as connectée à ce {{productName}} t'envoie une notification. Chacune affiche le nom de l'app."
+        "channel_tip_crew_api": "Quand une app que tu as connectée à ce {{productName}} t'envoie une notification. Chacune affiche le nom de l'app.",
+        "mouse_haptics": "Retour haptique de la souris Logitech",
+        "mouse_haptics_requirement": "Nécessite une Logitech {{mouseModel}} et le plug-in {{productName}} pour Logi Options+. Pour l’instant, tu compiles le plug-in depuis les sources.",
+        "mouse_haptics_needs_sound": "Active « Jouer un son pour les nouvelles notifications » pour utiliser le retour haptique de la souris.",
+        "mouse_haptics_checking": "Recherche du plug-in {{productName}}…",
+        "mouse_haptics_connected": "Plug-in connecté. Choisis la vibration de chaque alerte dans Logi Options+, sous Retour haptique.",
+        "mouse_haptics_not_found": "Plug-in introuvable. Installe-le dans Logi Options+ sous ta souris → Retour haptique. <guide>Comment obtenir le plug-in</guide>",
+        "mouse_haptics_unreachable": "Impossible de joindre le plug-in. Logi Options+ est peut-être fermé, ou le plug-in n’est pas encore installé.",
+        "mouse_haptics_save_failed": "Impossible d’enregistrer ce réglage. Le stockage de ce navigateur est peut-être plein ou bloqué.",
+        "mouse_haptics_install_guidance": "Installe le plug-in dans Logi Options+ sous ta souris → Retour haptique. <guide>Comment obtenir le plug-in</guide>",
+        "mouse_haptics_loopback_only": "Fonctionne uniquement dans l’app de bureau {{productName}} ou sur une page localhost de l’ordinateur relié à ta souris."
       },
       "notificationsLearnedRules": {
         "title": "Notifications de Bot",
