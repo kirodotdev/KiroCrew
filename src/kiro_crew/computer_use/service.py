@@ -985,7 +985,8 @@ class ComputerUseService:
         self, app: AppRef, req: "ClickRequest | DragRequest", snap: Snapshot
     ) -> "str | None":
         """Why the press of *req*, which asked nobody and was judged in *snap*, may not be sent:
-        what is at its point now is known to commit something (``commit_rule.may_go_to``).
+        what is at its point now, or where a drag ends, is known to commit something
+        (``commit_rule.may_go_to``).
 
         The one rule for every route, so none of them can press what the person was not asked
         about. An element click has no point.
@@ -996,7 +997,8 @@ class ComputerUseService:
         # Imported here: most calls need no rule, and it reads the whole window.
         from kiro_crew.computer_use import card_control, commit_rule
 
-        if commit_rule.may_go_to(self, app, point, snap):
+        end = req.end if isinstance(req, DragRequest) else None
+        if commit_rule.may_go_to(self, app, point, snap, end):
             return None
         return card_control.OTHER_CONTROL.format(app=app.name)
 

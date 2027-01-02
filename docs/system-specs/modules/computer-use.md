@@ -7023,7 +7023,11 @@ Every asymmetry below follows from that:
     `Edit` inside the row's `ListItem`, a label sits inside its button), so the climb
     passes over it, and an element whose cached `IsControlElement` is False is passed
     over too, because the control-view walk cannot have indexed it. Only an explicit
-    False passes, since the property's default is True. Of a control found with no word in
+    False passes, since the property's default is True. Of each field it passes
+    the climb tells whether a drag stays in it (`PointHit.writes`, "What a press commits"): in an
+    `Edit` while it has the focus, since a drag from a name that is being written marks its
+    text, and from one that is only shown it takes the file, and in a `ComboBox` always. Of a
+    control found with no word in
     its name `hit` also reads `SAYS_PROPERTIES`, live and only there: a system before
     Windows 10 1703 does not know `FullDescription`, and a cache request that names it
     would fail, while a live read then has no answer.
@@ -7231,7 +7235,7 @@ Every asymmetry below follows from that:
 - **Stop is asked last** (`served_call.check`), in `windows_ffi` right before each `SetFocus`,
   each pattern call that acts, each batch of keys and the press of a drag. What is read before
   them (the pattern, the read-only and the expand state, a scroller's position, the focus, the
-  control at the start of a drag that asked nobody) can wait for the app until its timeout, and
+  controls at both ends of a drag that asked nobody) can wait for the app until its timeout, and
   the person can press Stop meanwhile. Nothing more is sent then. A click at a point asks last
   in `ServedCall.press`. The question itself waits for nothing here, since only a run of the
   desktop agent makes it wait and that is macOS only, so the focus that was read before the keys
@@ -10442,7 +10446,7 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   chosen, and does not. A default of Trust gives the panel no Trust. While the config
   cannot be read the chat is on Normal. The key is the machine owner's (`OWNER_RULES`).
 - *What a press commits* (`computer_use/commit_rule.py`). In every chat on Approve for me, not only
-  the panel's, a click or a key press of the chat's own that sends, deletes, pays, signs in or the
+  the panel's, a click, a key press or a drag of the chat's own that sends, deletes, pays, signs in or the
   like shows its card. Neither the engine's verdict nor a grant for the tool answers it
   (`computer_card.asks_first`). The rule (`desktop_agent/items.py`, words in `never.py`) reads the
   control's own name and kind in the chat's live reading of each window the app's name can mean.
@@ -10521,9 +10525,10 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   point what the newer reading has there is judged, and the press goes by that very reading. It goes
   down only on what is at the point right then, once the call has the pointer and its window is
   where it was (`commit_rule.may_go_to`, asked in `service._aimed`, the one place for a click,
-  single or double, and the start of a drag, by every method, also for a click that presses the
+  single or double, and both ends of a drag, by every method, also for a click that presses the
   control found at its point). On a Mac, and on Windows with `global`, it is asked again right before each press goes out
-  (`served_call.ServedCall.press`, in `macos_ffi._post_built` and `windows_ffi.post_mouse_click`), since the driver waits itself and the
+  (`served_call.ServedCall.press`, in `macos_ffi._post_built`, `windows_ffi.post_mouse_click` and
+  `windows_ffi.post_mouse_drag`), since the driver waits itself and the
   first of two clicks can bring another control there: then the second one is not sent, and the reply
   says that a part of the click went out. Last of all the driver reads again which window has the point, as
   it does before the first press (`served_call.asking_last`): with `global` whether it is still the
@@ -10567,12 +10572,32 @@ chat meanwhile wins. A Stop, or Computer Use turned off, meanwhile is still answ
   for an act in it; seven of these only edit, as "Remove Link" does. A click at a point counts as one
   on each control that the reading has there, however deep in it the point's own element lies, and also on
   one hidden below another: the drivers go up to the button themselves, and where they send a click
-  of the mouse the app does. A drag counts as a click where it starts, since a short one is. A click
-  where the reading has none, or on a control with no name or no live reading, stays with the
-  engine's judgement, and so does a click in Crew's own browser. By the decision the card is for a press
-  that sends, pays, submits or deletes, and only the owner adds one for what cannot be told. Pinned by `test_desktop_agent_items.py`, `test_computer_use_commit_rule.py` and, for the second
-  judgement, `test_computer_use_card_control.py`, `test_computer_use_point_click.py` and
-  `test_computer_use_point_frame.py`.
+  of the mouse the app does. A drag counts as a click where it starts, since a short one is, and as a
+  deletion where it takes a mail or a file to the Trash (`commit_rule._to_trash`; decision
+  [2027-01-01](../../decisions/2027-01-01-under-approve-for-me-dragging-a-mail-or-a-file-to-the-trash-shows-a-card-first.md)).
+  That is a drag from an entry of a list, or a link, to another one that is called so by its own name or
+  by a text or a picture in it. A row with a button "Trash" in it is none, and neither is an entry with a
+  folder of that name in it or around it. A row of several cells goes by its own name alone, so one that
+  says "Bin" in a cell is no Trash. The names are those that Windows, macOS and the dashboard give the
+  place in the dashboard's languages, alone or with a count that stands apart (`never.is_trash`): "Trash
+  (3)" is the Trash, "Trash2", "Trash (2026-12-31)" and a folder "bin" are not. A drag that moves no entry
+  stays with the engine's judgement: one of a sash or over a text, one on what takes it for itself in a row
+  (a button, a checkbox, a list to choose from, a slider; one that was read there is gone where the hit
+  test names the row itself now), one from cell to cell of a table, which marks
+  them (in a tree it moves the entry), one with both ends in the entry, and one in a name that is being
+  written. Each end goes by the control that the hit test has there now (`commit_rule.may_go_to`, the one
+  place that judges this), and each text that it has at the point counts, a description beside a title too.
+  Where the last reading has that very control, the entry around it and the texts in it count from there. A
+  Mac tells all that is written at the point, so a text that is new stands in the place of what was read
+  there. Windows tells no text in a control, only what one without a name says of itself. Where the hit test
+  names none, the reading decides. A control that the reading does not have is a part of the entry that it
+  has there, unless it is an entry or a button itself. Whether a name is being written only Windows tells
+  (`PointHit.writes`), and elsewhere the reading does. A drag to a place of another name ("Deleted Items") stays with the engine too. So does a click where the
+  reading has no control, or on one with no name or no live reading, and a click in Crew's own browser. By
+  the decisions the card is for a press that sends, pays, submits or deletes and for that drag, and only the
+  owner adds one for what cannot be told. Pinned by `test_desktop_agent_items.py`, `test_computer_use_commit_rule.py`, `test_computer_use_trash_names.py` and, for the second
+  judgement, `test_computer_use_card_control.py`, `test_computer_use_point_click.py`,
+  `test_computer_use_point_frame.py` and `test_computer_use_windows_point_click.py`.
 - *What follows its own rule.* A call of a sub-agent asks as under Normal
   ([subagent](subagent.md)), except one that the engine runs inside this chat's session, whose
   calls the engine judges as the chat's: a press that commits asks there too. A routine opens its chat in `desktop_routine`, on the default

@@ -60,6 +60,7 @@ class _Node:
     #: The cached ``IsControlElement``: True, False, or None for no answer.
     control: Any = True
     enabled: Any = True
+    focused: Any = False
     runtime_id: "tuple[int, ...] | None" = None
     parent: "_Node | None" = None
     #: What ``GetParentElementBuildCache`` answers from this element.
@@ -200,6 +201,7 @@ class _FakeCom:
             ffi.UIA_IsEnabledPropertyId: node.enabled,
             ffi.UIA_BoundingRectanglePropertyId: node.rect,
             ffi.UIA_IsControlElementPropertyId: node.control,
+            ffi.UIA_HasKeyboardFocusPropertyId: node.focused,
         }[prop_id]
 
     def prop_value_ex(self, element: Any, prop_id: int) -> "tuple[int, int, Any]":
@@ -277,6 +279,7 @@ def _found(node: _Node) -> PointHit:
         title=node.name,
         frame=(left - _ORIGIN[0], top - _ORIGIN[1], width, height),
         enabled=True,
+        writes=False,
     )
 
 
@@ -287,6 +290,28 @@ class TestTheClimbFindsTheNearestControl:
         com.at = _chain(_Node("Edit", "a.txt"), row, _Node("List", "Files"), _Node("Window"))
         assert _hit(com) == _found(row)
         assert com.parents_read == ["a.txt"]
+
+    @pytest.mark.parametrize(
+        ("fields", "writes"),
+        [
+            ({}, False),
+            ({"Edit": True}, True),
+            ({"Edit": False}, False),
+            ({"Edit": None}, None),
+            ({"ComboBox": False}, True),
+            ({"Edit": None, "ComboBox": False}, True),
+        ],
+        ids=["none", "has the focus", "has it not", "no answer", "a list", "in a list"],
+    )
+    def test_a_field_on_the_way_says_whether_a_drag_stays_in_it(
+        self, com: _FakeCom, clock: Any, fields: "dict[str, bool | None]", writes: "bool | None"
+    ) -> None:
+        """From a name that is being written it marks the text, and from one that is only shown it
+        takes the file. A list to choose from takes each drag itself."""
+        inner = (_Node(role, "a.txt", focused=focused) for role, focused in fields.items())
+        row = _Node("ListItem", "a.txt", focused=True)
+        com.at = _chain(*inner, row, _Node("Window"))
+        assert _hit(com).writes is writes
 
     def test_the_nearest_of_nested_controls_wins(self, com: _FakeCom, clock: Any) -> None:
         button = _Node("Button", "Save")

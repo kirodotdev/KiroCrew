@@ -932,6 +932,8 @@ def post_mouse_drag(
 
     Whether the call may still act is asked right before the press (``served_call.check``):
     one that asked nobody has looked at the control there first, which waits for the app.
+    Right before that it looks once more, at both ends, as :func:`post_mouse_click` does at
+    its point (``served_call.ServedCall.press``).
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -953,6 +955,9 @@ def post_mouse_drag(
     # The aim and the press in one batch (see _send: nothing may interleave between
     # them), then one call per remaining point, then the aimed release.
     press = [aim, _mouse_event(down)]
+    asked = served_call.current().press
+    if asked and (why := asked()):
+        raise ComputerUseError(why)
     served_call.check()
     try:
         accepted, error = _send(press)

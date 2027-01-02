@@ -17,6 +17,7 @@ from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.computer_use import commit_rule
 from kiro_crew.computer_use import index as cu_index
 from kiro_crew.computer_use import what_changed
+from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     AX_PICK_ACTION,
     PLATFORM_LINUX,
@@ -43,6 +44,7 @@ def no_hit_test(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """The readings here are of no real window. ``test_computer_use_point_click.py`` has one."""
     no_answer = SimpleNamespace(point_target=lambda *_, **__: "It did not answer.")
     _floor_monkeypatch.setattr(commit_rule, "get_shared_service", lambda: no_answer)
+    _floor_monkeypatch.setattr(commit_rule, "_may_look", lambda _app: True)
 
 
 def _button(index: int, title: str, **more) -> ElementRec:
@@ -505,6 +507,225 @@ def test_a_drag_is_a_click_where_it_starts():
 
     assert asks(515, 517) and not asks(620, 515)
     assert not asks(515, 517, mouse_button="right")
+
+
+_MAIL = ElementRec(index=1, role="AXRow", title="Dana, lunch", frame=(10, 10, 80, 20))
+
+
+def _dropped_on(*there: ElementRec, dragged: ElementRec = _MAIL, **more) -> bool:
+    """Whether the drag of *dragged* to the right, onto what is *there*, asks."""
+    rows = (replace(rec, index=number) for number, rec in enumerate((dragged, *there), start=1))
+    _read(*rows, bounds=(500, 400, 300, 200))
+    ends = {"from_x": 515, "from_y": 415, "to_x": 615, "to_y": 415}
+    return _commits("computer_drag", **ends, **more)
+
+
+def _there(role: str, title: str = "", *, depth: int = 0, **more) -> ElementRec:
+    """What is under the end of that drag, *depth* deep in what stands before it."""
+    frame = more.pop("frame", (100, 0, 150, 40))
+    return ElementRec(index=0, role=role, title=title, depth=depth, frame=frame, **more)
+
+
+_ASIDE = (400, 400, 9, 9)
+
+
+@pytest.mark.parametrize(
+    ("name", "asks"),
+    [
+        *((name, True) for name in ("Trash", "Trash (3)", "Trash 3", "Bin", "Recycle Bin")),
+        *((name, True) for name in ("废纸篓", "废纸篓（3）", "ごみ箱", "रद्दी", "ট্র্যাশ (৩)")),
+        *((name, True) for name in ("Papelera de reciclaje", "Geri Dönüşüm Kutusu", "Çöp Sepeti")),
+        *((name, True) for name in ("Trash (1,234)", "Corbeille (1\u202f234)", "Trash 99+")),
+        *((name, True) for name in ("Papierkorb (1.234)", "Trash (1,00,000)", "Trash ( 3 )")),
+        *((name, False) for name in ("bin", "bin64", "Trash2", "Trash-3", "Trash pickup, 9:00")),
+        *((name, False) for name in ("Trash - 2026", "Trash (2026-12-31)", "Trash 31.12.2026")),
+        ("Trash 2026 12 31", False),
+        *((name, False) for name in ("Archive", "Delete", "3", "")),
+    ],
+)
+def test_a_mail_that_is_dragged_to_the_trash_asks_by_the_name_of_the_place(name, asks):
+    assert _dropped_on(_there("AXRow", name)) is asks
+    assert not _dropped_on(_there("AXRow", name), mouse_button="right")
+
+
+@pytest.mark.parametrize(
+    ("dragged", "trash"),
+    [
+        ("ListItem", [_there("TreeItem", "Trash")]),
+        ("AXRow", [_there("AXLink", "Trash")]),
+        # A tree that gives its rows no element.
+        ("cell", [_there("cell", "Trash")]),
+        ("icon", [_there("row"), _there("cell", "Trash", depth=1)]),
+        ("AXLink", [_there("AXRow"), _there("AXStaticText", value="Trash", depth=1)]),
+        ("listitem", [_there("listitem", "3 items"), _there("image", "Trash", depth=1)]),
+        ("listitem", [_there("listitem"), _there("static", "Trash", depth=1)]),  # Chrome on Linux
+        ("AXRow", [_there("AXRow", "Trash"), _there("AXButton", "Empty", depth=1)]),
+        ("row", [_there("row", "Trash"), _there("cell", "3", depth=1), _there("cell", depth=1)]),
+    ],
+)
+def test_the_trash_is_an_entry_called_so_or_with_a_text_or_a_picture_that_says_so(dragged, trash):
+    assert _dropped_on(*trash, dragged=replace(_MAIL, role=dragged))
+
+
+@pytest.mark.parametrize(
+    "there",
+    [
+        [
+            _there("row", "Dana"),
+            _there("button", "Trash", depth=1, frame=_ASIDE),
+            _there("label", "Trash", depth=2, frame=_ASIDE),
+        ],
+        [_there("AXRow", "Dana"), _there("AXButton", "Trash", depth=1)],
+        [_there("TreeItem", "Dana"), _there("TreeItem", "Trash", depth=1, frame=_ASIDE)],
+        [_there("TreeItem", "Trash"), _there("TreeItem", "Receipts", depth=1)],
+        *([_there(role, "Trash")] for role in ("AXButton", "AXStaticText", "AXGroup")),
+        # A list of what is in store, whose cells are marked down to this row.
+        [
+            _there("AXRow"),
+            _there("AXCell", "Bolts", depth=1),
+            _there("AXCell", "Bin 3", depth=1, frame=_ASIDE),
+        ],
+        [
+            _there("DataItem"),
+            _there("DataItem", "Bin 3", depth=1),
+            _there("DataItem", "Bolts", depth=1, frame=_ASIDE),
+        ],
+        # A thing to do, with the box that ticks it off.
+        [_there("listitem"), _there("checkbox", depth=1), _there("label", "Trash", depth=2)],
+        # A setting, with the field for its days.
+        [_there("listitem", "Keep"), _there("TextField", "Trash", depth=1, frame=_ASIDE)],
+    ],
+)
+def test_what_only_has_the_word_in_it_or_around_it_is_not_the_trash(there):
+    """A button of an entry, and an entry in another one, is a thing of its own. What a cell says
+    of a row is not what the row is called."""
+    assert not _dropped_on(*there)
+
+
+@pytest.mark.parametrize(
+    ("role", "of_a_row"),
+    [
+        *((role, True) for role in ("AXStaticText", "AXGroup")),
+        *((role, False) for role in ("AXSplitter", "AXButton", "AXSlider", "checkbox")),
+        *((role, False) for role in ("AXComboBox", "AXDisclosureTriangle")),
+    ],
+)
+def test_only_an_entry_of_a_list_is_dragged_to_the_trash(role, of_a_row):
+    """A sash that is moved over it, or a text that is marked up to it, deletes nothing. In a row a
+    text is a part of what is taken, and a slider or a list to choose from takes the drag itself."""
+    trash = _there("AXRow", "Trash")
+    assert not _dropped_on(trash, dragged=replace(_MAIL, role=role))
+    assert _dropped_on(ElementRec(0, role, depth=1, frame=_MAIL.frame), trash) is of_a_row
+
+
+def test_an_entry_that_has_both_ends_of_the_drag_in_it_stays_where_it_is():
+    both = (0, 0, 250, 40)
+    trash, aside = _there("TreeItem", "Trash", frame=both), replace(_MAIL, frame=_ASIDE)
+    assert not _dropped_on(trash, dragged=aside), "it is dropped on itself"
+    account = replace(_MAIL, role="TreeItem", frame=both)
+    assert not _dropped_on(_there("TreeItem", "Trash", depth=1), dragged=account)
+    texts = _there("text", depth=1, frame=_MAIL.frame), _there("text", depth=1)
+    assert not _dropped_on(*texts, dragged=replace(trash, frame=None)), "its place is not told"
+
+
+def test_a_drag_over_the_cells_of_a_table_marks_them_also_where_it_shows_no_rows():
+    """Some lists of places give their rows no element either, and hold no cell of the start."""
+    table = ElementRec(0, "table", frame=(0, 0, 250, 90))
+    cell, bin_3 = replace(_MAIL, role="cell", depth=1), _there("cell", "Bin 3", depth=1)
+    assert not _dropped_on(cell, bin_3, dragged=table)
+    assert _dropped_on(cell, _there("treetable"), bin_3, dragged=table)
+    for tree in ("treetable", "tree"):
+        assert _dropped_on(cell, bin_3, dragged=replace(table, role=tree)), "a folder of a tree"
+
+
+def test_a_file_is_dragged_by_its_name_but_a_name_that_is_being_written_is_marked():
+    """Explorer shows the name of each file in a field of its row."""
+    name = ElementRec(0, "Edit", title="Name", value="Notes.txt", depth=1, frame=_MAIL.frame)
+    file, trash = replace(_MAIL, role="ListItem"), _there("TreeItem", "Recycle Bin")
+    search = _there("Edit", "Search", frame=_ASIDE, focused=True)
+    assert _dropped_on(name, trash, search, dragged=file)
+    assert _dropped_on(name, trash, dragged=replace(file, focused=True)), "as after a click on it"
+    assert not _dropped_on(replace(name, focused=True), trash, dragged=file)
+
+
+def _now(monkeypatch, *, start="No answer.", end="No answer.") -> None:
+    """What the hit test has at the two ends of that drag."""
+    at = {(515, 415): start, (615, 415): end}
+    service = SimpleNamespace(
+        point_target=lambda _app, point, *, origin: at[point], point_click_roles=frozenset
+    )
+    monkeypatch.setattr(commit_rule, "get_shared_service", lambda: service)
+
+
+def _says(text: str, depth: int = 1, **more) -> ElementRec:
+    return _there("AXStaticText", value=text, depth=depth, **more)
+
+
+@pytest.mark.parametrize(
+    ("there", "at", "texts", "asks"),
+    [
+        ([_there("AXLink"), _says("Archive")], 0, ("Trash",), True),
+        ([_there("AXLink"), _says("Trash")], 0, ("Archive",), False),
+        ([_there("AXLink", value="Trash")], 0, ("Archive",), False),
+        ([_there("AXLink"), _there("AXImage", "Trash", depth=1)], 0, ("Archive",), False),
+        # Nothing that is new: no text, or only what the reading has there.
+        ([_there("AXLink"), _says("Trash")], 0, (), True),
+        ([_there("AXLink", "3 items"), _says("Trash")], 0, ("3 items",), True),
+        # A description, which the reading has too, behind a title or in a group.
+        ([_there("AXLink", "3 items", value="Trash")], 0, ("3 items", "Trash"), True),
+        ([_there("AXLink", "Trash", value="3 items")], 0, ("Trash", "3 items"), True),
+        ([_there("AXLink"), _there("AXGroup", value="Trash", depth=1)], 0, ("Trash",), True),
+        ([_there("AXLink", "3 items", value="Trash")], 0, ("3 items",), False),
+        ([_there("AXLink", "3 items", value="New"), _says("Trash")], 0, ("3 items", "New"), True),
+        # A count at the point, and the name beside it.
+        ([_there("AXLink"), _says("3"), _says("Trash", frame=_ASIDE)], 0, ("4",), True),
+        # A part of a row that takes a press, and a button in one, whose texts do not name it.
+        ([_there("AXRow"), _there("AXGroup", depth=1), _says("Archive", 2)], 1, ("Trash",), True),
+        ([_there("AXRow", "Trash"), _there("AXButton", "New", depth=1)], 1, ("New", "Menu"), True),
+        ([_there("AXRow", "Dana"), _there("AXButton", depth=1)], 1, ("Trash",), False),
+        # Windows tells what a control without a name says of itself, and none of the texts in it.
+        ([_there("ListItem"), _there("Text", "Trash", depth=1)], 0, ("A folder",), True),
+        ([_there("ListItem"), _there("Text", "Archive", depth=1)], 0, ("Trash",), True),
+    ],
+)
+def test_what_is_written_at_the_point_now_counts_in_the_place_of_what_was_read_there(
+    monkeypatch, there, at, texts, asks
+):
+    """The control is the one that was read, by its role, title and place. A list can show another
+    folder there since."""
+    _now(monkeypatch, end=PointHit(there[at].role, there[at].title, there[at].frame, True, texts))
+    assert _dropped_on(*there, dragged=replace(_MAIL, role=there[0].role)) is asks
+
+
+@pytest.mark.parametrize(("frame", "asks"), [((100, 0, 150, 40), True), (None, False)])
+def test_a_window_of_which_nothing_was_read_goes_by_what_is_there_now(monkeypatch, frame, asks):
+    """An app can tell what it shows only at a point. With no *frame* nothing says where it is."""
+    file = PointHit("ListItem", "Notes.txt", _MAIL.frame, True)
+    _now(monkeypatch, start=file, end=PointHit("TreeItem", "Recycle Bin", frame, True))
+    _read(bounds=(500, 400, 300, 200))
+    assert _commits("computer_drag", from_x=515, from_y=415, to_x=615, to_y=415) is asks
+
+
+def test_a_place_that_came_is_not_taken_for_a_text_that_came_in_the_mail(monkeypatch):
+    """Both ends changed since the window was read, which has its places before its mails."""
+    place, mail = _there("AXLink", "Archive"), replace(_MAIL, role="AXLink", title="")
+    lunch = PointHit("AXLink", "", mail.frame, True, ("Lunch",))
+    _now(monkeypatch, start=lunch, end=PointHit("AXLink", "Trash", place.frame, True))
+    assert _dropped_on(mail, dragged=place), "from the second one of the two to the first"
+
+
+@pytest.mark.parametrize(
+    ("now", "asks"),
+    [("ListItem", True), ("CheckBox", False), ("", False)],
+    ids=["gone", "still there", "not told"],
+)
+def test_a_box_in_a_row_takes_the_drag_itself_only_while_it_is_there(monkeypatch, now, asks):
+    """A row can show its box and its buttons only while the mouse is over it."""
+    file, box = replace(_MAIL, role="ListItem"), ElementRec(0, "CheckBox", depth=1)
+    title = file.title if now == "ListItem" else ""
+    _now(monkeypatch, start=PointHit(now, title, file.frame, True) if now else "No answer.")
+    trash = _there("TreeItem", "Recycle Bin")
+    assert _dropped_on(replace(box, frame=file.frame), trash, dragged=file) is asks
 
 
 @pytest.mark.parametrize("cut_off", ["truncated", "depth_truncated"])

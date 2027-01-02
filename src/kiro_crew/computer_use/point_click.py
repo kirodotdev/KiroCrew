@@ -167,7 +167,10 @@ class PointHit:
     written at the point in it, its value and its description too, and is never shown.
     ``itself`` is equal for two hits on one control and for no other, also one that is just like
     it and took its place; ``None`` when the app does not say. No snapshot has it. ``text`` is
-    what a control without a title shows in its place, where the backend reads it.
+    what a control without a title shows in its place, where the backend reads it. ``writes`` is
+    whether a drag from the point stays in a field of it: in one that has the focus, as the name of
+    a file has while it is being changed, or in a list to choose from. ``None`` when the backend
+    does not tell.
     """
 
     role: str
@@ -177,6 +180,7 @@ class PointHit:
     texts: "tuple[str, ...]" = ()
     itself: "int | tuple[int, ...] | None" = None
     text: str = ""
+    writes: "bool | None" = None
 
 
 def describe(role: str, title: str) -> str:
