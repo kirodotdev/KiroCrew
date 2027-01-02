@@ -5287,7 +5287,8 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   `settle()` runs in teardown BEFORE the `KIROCREW_HOME` pin lifts, because a writer
   job resolves the data home when it runs, so a batch still in flight lands in the
   next test's home (read there as a duplicate append). A test whose subject is the
-  records rather than their durability takes the fsync out with `unsync_appends`.
+  records rather than their durability takes the fsync out with `unsync_appends`, which
+  matters on Windows; elsewhere the floor below has already done it.
 - **A wait that spans a real chat turn is a wait on the disk.** A turn fsyncs several
   times before its prompt reaches the provider (transcript saves, event log appends),
   each off the loop, so `async_wait_until` polls normally while nothing is hung.
@@ -5295,14 +5296,37 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   in a row between releasing one turn and the next queued prompt, and timed out at 60 s
   on a Linux runner whose log showed one save holding the transcript lock for 27 s.
   Pricing each fsync at 22 s after the release reproduces it, with the default wait
-  kept at 60 s and `--timeout` raised. A shared fixture that drives real
-  turns and is not about durability stubs the sync
-  (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
-  `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
-  A test or module asks for the same stub with `usefixtures("no_disk_sync")`
-  (`test/conftest_opt_in.py`). To find such waits, price every fsync at 1 s: on 8 cores,
-  22 of 39 tests with a wait of at most 1 s per fsync it spans failed that way and all 39
-  passed unpriced; with their syncs stubbed, 39 of 39 passed priced.
+  kept at 60 s and `--timeout` raised. A longer timeout only moves the ceiling.
+  So every test gets an `os.fsync` that checks its descriptor and returns: a rootdir
+  floor (`_disk_sync_is_checked_not_done`, `test/conftest_floor_seams.py`) outside
+  Windows, where the real call also refuses a read-only handle that `fstat` cannot tell
+  apart. A closed, negative or wrong-typed descriptor, a pipe and a socket still fail as
+  they do on the disk, and so does a Linux path-only (`O_PATH`) one. The floor does not
+  reach SQLite commits or a child process, which sync as before: a fresh interpreter never
+  sees the patch, and a forked child is handed the call the floor stands in for.
+  Measured on Linux with a 27 s stall on the real call: 788 of 888 tests failed
+  without the floor and all 888 passed with it. The wall time of six full-suite shards
+  on 16 cores went from 5575 s to 4519 s. A sync that took long can hide a test's own
+  race: `test_a_person_can_cancel_the_wait` read the marker count as soon as the claim
+  was free, while the run's task was still clearing it. Wait on the state you assert.
+  Outside Windows, do not add a stub of your own. Windows gets no stand-in, so a test
+  that runs there and holds a deadline across a sync still asks for one:
+  `usefixtures("no_disk_sync")` (`test/conftest_opt_in.py`), or `unsync_appends` when
+  only session-log appends sync. A test whose subject is the real call says so:
+
+  ```python
+  # BAD: asserts what this platform's disk does, and gets the stand-in.
+  def test_a_directory_can_be_synced(tmp_path):
+      os.fsync(os.open(tmp_path, os.O_RDONLY))
+
+  # GOOD: the real call, with the reason the floor requires.
+  @pytest.mark.real_disk_sync(reason="shows this platform syncs a directory")
+  def test_a_directory_can_be_synced(tmp_path):
+      ...
+  ```
+
+  A test that only spies on or refuses `os.fsync` needs no marker: its patch sits on top
+  of the floor. A marked test must not hold a deadline across the sync.
 - **With Defender on, repeated opens of a growing file can dominate test setup, so set
   up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
   filled an event stream to near 8 MiB with some 35,000 announces; each one opens the

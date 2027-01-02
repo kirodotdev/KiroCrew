@@ -21,6 +21,7 @@ from kiro_crew.platform_compat import probe_file_persistence
 
 
 class TestProbeFilePersistence:
+    @pytest.mark.real_disk_sync(reason="the probe's flush step must reach the disk")
     def test_healthy_directory_passes(self, tmp_path: Path) -> None:
         assert probe_file_persistence(tmp_path) is None
 
