@@ -1273,6 +1273,23 @@ export interface CrewWorker {
   wake_result?: string
 }
 
+/** One row of `GET /api/chat/slots/{root}/crew-workers/search`: a session of the
+ *  root's own tree, open or closed, whose transcript holds the query. */
+export interface CrewWorkerSearchHit {
+  /** The session's slot key, which the Sessions tab opens. */
+  worker: string
+  /** Its transcript's listing key (`dashboard_<worker>`). */
+  key: string
+  /** Its saved title, redacted. */
+  title?: string
+  /** A redacted excerpt around the match. */
+  snippet?: string
+  /** The spans of `snippet` the query matched. */
+  marks?: Array<[number, number]>
+  /** `meaning` when the row was found by meaning, so `snippet` need not hold the words. */
+  match?: string
+}
+
 /** One session's recap from records only, no model call
  *  (`GET /api/chat/slots/{root}/crew-workers/{worker}/recap`). Every text field is
  *  "" when the record holds none. */

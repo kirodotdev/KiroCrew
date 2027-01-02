@@ -98,6 +98,7 @@ EVERY_CHAT_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/crew-workers/{worker}/steer"),
         ("POST", "/api/chat/slots/{slot}/crew-workers/{worker}/approve"),
         ("GET", "/api/chat/slots/{slot}/crew-workers/{worker}/recap"),
+        ("GET", "/api/chat/slots/{slot}/crew-workers/search"),
         ("POST", "/api/chat/slots/{slot}/crew-workers/pause"),
         ("POST", "/api/chat/slots/{slot}/crew-workers/resume"),
     }

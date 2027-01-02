@@ -28,6 +28,7 @@ import { useCrewmateThreadsFlag } from '../../hooks/useCrewmateThreadsFlag'
 import CrewDashboardTab from './CrewDashboardTab'
 import { useDashboardPanelLinkOpener } from './dashboardPanelLinks'
 import BotSessionsPanelTab from './BotSessionsPanelTab'
+import type { MateSessionOpenHint } from './MateSessionsTranscriptHits'
 import BotSessionListSwitches from './BotSessionListSwitches'
 import { useRunningBotTasks } from './BotTaskRows'
 import { memberCapabilitiesLink, type CapabilityFix } from '../chat/errorCardKinds'
@@ -261,22 +262,24 @@ export function useMembersPageSidePanel({
   // The session open in the panel's Sessions tab, per Bot (keyed on the Bot's
   // thread key), so it survives a tab switch and a Bot switch and back. Only the
   // Sessions tab reads it; the Dashboard tab never does.
-  const [openSessionBy, setOpenSessionBy] = useState<Record<string, string>>({})
+  const [openSessionBy, setOpenSessionBy] = useState<Record<string, { key: string; hint?: MateSessionOpenHint }>>({})
   // The open session's pane holds focus: it then owns the page's one dictation
   // key, which the Bot thread's composer gives up (MembersPageThread).
   const [panelSessionFocused, setPanelSessionFocused] = useState(false)
-  const openPanelSession = activeMemberKey ? openSessionBy[activeMemberKey] ?? null : null
+  const openPanelSessionPick = activeMemberKey ? openSessionBy[activeMemberKey] : undefined
+  const openPanelSession = openPanelSessionPick?.key ?? null
+  const openPanelSessionHint = openPanelSessionPick?.hint
   // The latest session pick on this page, which supersedes a closed-session click
   // that has not resumed yet (`closedSessionActions`): another such click, a
   // session opened in the panel, another Bot, or leaving the page.
   const closedClickRef = useRef(0)
   useEffect(() => () => { closedClickRef.current += 1 }, [activeMemberKey])
-  const setOpenPanelSession = useCallback((key: string | null) => {
+  const setOpenPanelSession = useCallback((key: string | null, hint?: MateSessionOpenHint) => {
     if (!activeMemberKey) return
     if (key) closedClickRef.current += 1
     setOpenSessionBy((prev) => {
       const next = { ...prev }
-      if (key) next[activeMemberKey] = key
+      if (key) next[activeMemberKey] = { key, ...(hint ? { hint } : {}) }
       else delete next[activeMemberKey]
       return next
     })
@@ -284,13 +287,13 @@ export function useMembersPageSidePanel({
   // Profile > Sessions: a row click opens that session in the panel's Sessions
   // tab, revealing the panel. A docked Profile column holds the space the panel
   // needs, so it closes behind the same draft question as `openCrewView`.
-  const openSessionInPanel = useCallback((key: string) => {
+  const openSessionInPanel = useCallback((key: string, hint?: MateSessionOpenHint) => {
     const unmountsCard = profile?.placement === 'column'
     const focus = () => {
       if (unmountsCard) setProfile(null)
       // An open reply thread is drawn over the whole panel; it steps aside.
       setOpenThreadMid(null)
-      setOpenPanelSession(key)
+      setOpenPanelSession(key, hint)
       tabsCtl.setActive(CREW_SESSIONS_TAB_ID)
       if (beside) setDockedOpen(true)
       else setOverlayOpen(true)
@@ -718,7 +721,7 @@ export function useMembersPageSidePanel({
     dashboardVisitedFor, closeOverlay, sidePanelOnScreen,
     sidePanelHiddenNow, actionError, setActionError, actionInfo, showActionError, showStopFailed, revealPanelAfterOpen, openArtifact,
     openFile, openWorkingTreeDiff, saveFile, submitComments, runInTerminalScope, openFileGuarded, openFolderGuarded, openArtifactGuarded,
-    openSessionGuarded, closedSessionActions, drivingSessions, openPanelSession, setOpenPanelSession, openSessionInPanel, slotsLoaded,
+    openSessionGuarded, closedSessionActions, drivingSessions, openPanelSession, openPanelSessionHint, setOpenPanelSession, openSessionInPanel, slotsLoaded,
     panelSessionFocused, setPanelSessionFocused, browserFollowKeys, browserFollowTitles, watchSessionBrowser,
     dashboardPreviewLink, focusPanelTab, leaveDashboardPreview, requestCloseOverlay, activeTabId,
     sessionLinkKey, settleSessionLink,
@@ -763,7 +766,7 @@ export function MembersPageSidePanel({
     panelDefaultW, activeMemberKey, tabsCtl, projectDir, hiddenViews, threadsOn, openThreadMid, activeThreadRunning,
     closeReplyThread, setShownTabId, dashboardVisitedFor, closeOverlay, sidePanelOnScreen, sidePanelHiddenNow,
     openFile, openWorkingTreeDiff, saveFile, submitComments, dashboardPreviewLink, leaveDashboardPreview, showActionError, showStopFailed,
-    requestCloseOverlay, drivingSessions, openPanelSession, setOpenPanelSession, openSessionGuarded, slotsLoaded,
+    requestCloseOverlay, drivingSessions, openPanelSession, openPanelSessionHint, setOpenPanelSession, openSessionGuarded, slotsLoaded,
     setPanelSessionFocused, historySearchOpen, historySearchOnScreen, setHistorySearchHost, openHistorySearch, closeHistorySearch,
     browserFollowKeys, browserFollowTitles, watchSessionBrowser, sessionLinkKey, settleSessionLink, openBotCapabilities,
     pins, pinsLoading, pinsLoadFailed, jumpToPin, putPinInComposer, unpin,
@@ -886,6 +889,7 @@ export function MembersPageSidePanel({
           liveSlots={drivingSessions}
           slotsLoaded={slotsLoaded}
           openKey={openPanelSession}
+          openHint={openPanelSessionHint}
           onOpenKey={setOpenPanelSession}
           linkKey={sessionLinkKey}
           onLinkSettled={settleSessionLink}

@@ -1128,6 +1128,13 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "through the work-ledger board's deep redactor before it reaches the browser.",
     ),
     (
+        "A Bot's session search",
+        "dashboard/handlers/crew_worker_search.py",
+        "The Bot Sessions tab's search of its own sessions: each hit's saved title and "
+        "transcript excerpt pass the session search's credential redaction (the "
+        "installed rules when added) before they reach the browser.",
+    ),
+    (
         "Remote session Git views",
         "coder/session_browse.py",
         "Git status, log and diff output and error text pass the shared "

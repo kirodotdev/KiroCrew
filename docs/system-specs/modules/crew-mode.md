@@ -3516,7 +3516,26 @@ built only from the brand mascot assets (`ghost-poses` pose-7 as the
 Bot, an accent `ArrowRight`, pose-4 and pose-6 at 30% opacity as the
 workers not here yet). The poses are fixed-palette `<img>` assets, so the fade
 is an opacity, never a recolour, and reads on both palettes. Rows are grouped as the Crew panel groups them (approval, working,
-"Waiting on <mate>" for `with_conductor`, interrupted, waiting, done), with Done folded. A click
+"Waiting on <mate>" for `with_conductor`, interrupted, waiting, done), with Done folded.
+From six rows up a search box sits at the top of the list (`CrewWorkerSearch`, the
+Crew panel's Workers box): it filters the loaded rows by title and summary line
+(`searchCrewWorkers`), and the running background tasks under Working by the name
+their row shows, counting them toward the six; it shows Done unfolded while a query is on, and keeps the query
+per Bot for the tab (`mateSessionsQueryKey`), so Back from an opened session finds
+it. Under the filtered rows, **Matches in titles and messages** lists the sessions whose
+title or transcript holds the query, with the matched excerpt (`MateSessionsTranscriptHits`,
+`GET .../crew-workers/search`, `handlers/crew_worker_search.py`). That route ranks
+as the session search does, scoped to the tree the list and the recap name (the
+live rows stamped with the Bot thread, and the closed sessions the session tree
+says it dispatched, at any depth), not to the Bot's home folder: a Crew Mode Bot's
+workers are not filed in it, a moved session leaves it, and a session the person
+files there is not the Bot's. The scope is taken before the scan window, so a closed
+session past the list's page is still found; a tree holding more sessions than the
+window (`session.search_scan_window`) is read newest first up to it, the answer carries
+the session search's `scan`, and the list says the older ones were not searched. Every hit is listed, one the filter
+also shows included, so the route's cap of 20 never hides a session behind rows
+already on screen; a query under two characters says it is too short for the
+messages rather than that nothing matched. A click on a row or a hit
 opens that session in the side panel's **Sessions** tab (below), revealing the
 panel; a docked Profile column closes behind the schedule-draft question. The list counts only
 rows stamped `mate_root`: a session adopted or released away keeps its birth

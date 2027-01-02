@@ -727,6 +727,7 @@ export function MembersPageProfileCard({
         slotsLoaded={slotsLoaded}
         empty={sessionsEmpty}
         onOpen={(w) => openSessionInPanel(w.key)}
+        onOpenKey={openSessionInPanel}
         header={active && <BotSessionListSwitches member={activeView ?? active} displayName={crewDisplayName(active)} />}
       />
     </div>

@@ -5,7 +5,7 @@
  * links, the send wire, and the composer autocomplete read.
  */
 
-import type { ChatMessage, ChatSlot, ChatSlotDetailResponse, CrewPause, CrewTimeline, CrewWorker, CrewWorkerRecap, SideSnapshot } from '../../types'
+import type { ChatMessage, ChatSlot, ChatSlotDetailResponse, CrewPause, CrewTimeline, CrewWorker, CrewWorkerRecap, CrewWorkerSearchHit, SideSnapshot } from '../../types'
 import type { SessionSummary } from '../../types/sessionSummary'
 import type { DynamicDashboardCard } from '../../types/dynamicDashboard'
 import { getStoredConsent } from '../../utils/themeConsent'
@@ -420,6 +420,11 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
      *  (`GET .../crew-workers/{worker}/recap`). No model call. */
     crewWorkerRecap: (root: string, worker: string, signal?: AbortSignal): Promise<CrewWorkerRecap> =>
       fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/' + encodeURIComponent(worker) + '/recap', signal ? { signal } : undefined).then(j),
+    /** The root's own sessions, open and closed, whose transcript holds `q`
+     *  (`GET .../crew-workers/search`), best match first; `scan` when the Bot's tree
+     *  holds more sessions than the search read. */
+    crewWorkerSearch: (root: string, q: string, signal?: AbortSignal): Promise<{ sessions: CrewWorkerSearchHit[]; scan?: { start: number; searched: number; total: number } }> =>
+      fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers/search?q=' + encodeURIComponent(q), signal ? { signal } : undefined).then(j),
     /** Pause all: stop the root's turn and every running crew member's, hold the
      *  crew until Resume all (`POST .../crew-workers/pause`). */
     crewPause: (root: string): Promise<{ ok: boolean; paused: boolean; stopped: string[]; not_stopped: string[] }> =>

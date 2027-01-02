@@ -198,6 +198,8 @@ HEAD /api/chat/slots/{slot}/crew-timeline api_crew_timeline
 GET /api/chat/slots/{slot}/crew-timeline api_crew_timeline
 HEAD /api/chat/slots/{slot}/crew-workers/{worker}/recap api_crew_worker_recap
 GET /api/chat/slots/{slot}/crew-workers/{worker}/recap api_crew_worker_recap
+HEAD /api/chat/slots/{slot}/crew-workers/search api_crew_worker_search
+GET /api/chat/slots/{slot}/crew-workers/search api_crew_worker_search
 POST /api/chat/slots/{slot}/crew-workers/pause api_crew_pause
 POST /api/chat/slots/{slot}/crew-workers/resume api_crew_resume
 POST /api/chat/slots/{slot}/terminal-run api_slot_terminal_run

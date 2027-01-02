@@ -44,6 +44,7 @@ import { SafetyFlagLine } from '../../components/SafetyFlagLine'
 import { allowLabel, asNamed } from '../../components/chat-input/sessionAllow'
 import { Btn } from '../../components/ui'
 import MateSessionsList, { MATE_SESSIONS_POLL_MS, MateSessionRecap, mateRecapQueryKey, recapGone, useMateSessionWorkers } from './MateSessionsList'
+import type { MateSessionOpenHint } from './MateSessionsTranscriptHits'
 import { useSlotActivity } from './useSlotActivity'
 
 export interface BotSessionsPanelTabProps {
@@ -55,7 +56,9 @@ export interface BotSessionsPanelTabProps {
   slotsLoaded: boolean
   /** The session open in the tab, or null for the list. */
   openKey: string | null
-  onOpenKey: (key: string | null) => void
+  /** Search metadata for an open session outside the loaded list. */
+  openHint?: MateSessionOpenHint
+  onOpenKey: (key: string | null, hint?: MateSessionOpenHint) => void
   /** Leave for the chat page on that session. */
   onOpenInChat: (key: string) => void
   /** See `MateSessionsListProps.taskSlot`. */
@@ -82,7 +85,7 @@ export interface BotSessionsPanelTabProps {
   onOpenCapabilities?: (member: string, fix: CapabilityFix) => void
 }
 
-export default function BotSessionsPanelTab({ root, taskSlot, onStopFailed, mateName, liveSlots, slotsLoaded, openKey, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled, onOpenCapabilities }: BotSessionsPanelTabProps) {
+export default function BotSessionsPanelTab({ root, taskSlot, onStopFailed, mateName, liveSlots, slotsLoaded, openKey, openHint, onOpenKey, onOpenInChat, onPaneFocusChange, panelHidden = false, header, onWatchBrowser, linkKey = null, onLinkSettled, onOpenCapabilities }: BotSessionsPanelTabProps) {
   const { t } = useTranslation()
   // Read only while a link waits; the list and the open session share this answer.
   const { listed, workers } = useMateSessionWorkers(linkKey ? root : '', liveSlots)
@@ -122,7 +125,7 @@ export default function BotSessionsPanelTab({ root, taskSlot, onStopFailed, mate
   useEffect(() => { if (openKey) setLinkMissed(false) }, [openKey])
   if (openKey) {
     return (
-      <BotSessionView key={openKey} root={root} mateName={mateName} sessionKey={openKey} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
+      <BotSessionView key={openKey} root={root} mateName={mateName} sessionKey={openKey} titleHint={openHint?.title} transcriptKey={openHint?.transcriptKey} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
         onBack={() => onOpenKey(null)} onReopened={onOpenKey} onOpenInChat={onOpenInChat} onPaneFocusChange={onPaneFocusChange} panelHidden={panelHidden} onOpenCapabilities={onOpenCapabilities} />
     )
   }
@@ -137,7 +140,7 @@ export default function BotSessionsPanelTab({ root, taskSlot, onStopFailed, mate
   return (
     <div className="h-full min-h-0 overflow-y-auto p-3" data-testid="bot-sessions-panel">
       <MateSessionsList root={root} taskSlot={taskSlot} hidden={panelHidden} onStopFailed={onStopFailed} mateName={mateName} liveSlots={liveSlots} slotsLoaded={slotsLoaded}
-        onOpen={w => onOpenKey(w.key)} header={header}
+        onOpen={w => onOpenKey(w.key)} onOpenKey={onOpenKey} header={header}
         onWatch={onWatchBrowser ? w => onWatchBrowser(w.key) : undefined}
         notice={linkNotice}
         empty={<>{linkNotice}<p className="m-0 text-[13px] text-muted" data-testid="bot-sessions-panel-empty">{t('pages.membersPage.sessions_panel_empty')}</p></>} />
@@ -145,10 +148,12 @@ export default function BotSessionsPanelTab({ root, taskSlot, onStopFailed, mate
   )
 }
 
-function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden, onOpenCapabilities }: {
+function BotSessionView({ root, mateName, sessionKey, titleHint, transcriptKey, liveSlots, slotsLoaded, onBack, onReopened, onOpenInChat, onPaneFocusChange, panelHidden, onOpenCapabilities }: {
   root: string
   mateName: string
   sessionKey: string
+  titleHint?: string
+  transcriptKey?: string
   liveSlots: readonly ChatSlot[]
   slotsLoaded: boolean
   onBack: () => void
@@ -172,7 +177,7 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
   // A closed session past the list's page is named by the recap a link read:
   // watched, never fetched here, so the cache keeps it while the view is open.
   const linkRecap = useQuery({ queryKey: mateRecapQueryKey(root, sessionKey), queryFn: ({ signal }) => api.crewWorkerRecap(root, sessionKey, signal), enabled: false })
-  const knownTitle = worker?.title || slot?.title || linkRecap.data?.title || ''
+  const knownTitle = worker?.title || slot?.title || linkRecap.data?.title || titleHint || ''
   const title = sessionDisplayTitle({ key: sessionKey, title: knownTitle })
   const group = worker?.group ?? (slot ? crewWorkerGroupOfRow(slot) : undefined)
   const resultTone = wakeResultTone(worker?.wake_result)
@@ -190,7 +195,9 @@ function BotSessionView({ root, mateName, sessionKey, liveSlots, slotsLoaded, on
     setReopenFailed(false)
     let opened = ''
     try {
-      const d = await api.resumeChatSlot(`dashboard_${sessionKey}`, knownTitle)
+      const d = transcriptKey
+        ? await api.resumeChatSlot(transcriptKey, knownTitle, sessionKey)
+        : await api.resumeChatSlot(`dashboard_${sessionKey}`, knownTitle)
       if (d.ok) {
         opened = d.key || sessionKey
         dispatch(addSlotOptimistic({ key: opened, title: knownTitle || opened, messages: 0, running: false, mode: d.mode, surface: d.surface ?? d.mode, memory_mode: d.memory_mode }))

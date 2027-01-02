@@ -13,6 +13,12 @@
  * session in the side panel's Sessions tab, where the recap is one toggle away.
  * A host that passes `onWatch` gets a Live button on each row whose session is
  * browsing now (the side panel's tab passes it).
+ *
+ * From `CREW_WORKER_SEARCH_MIN` rows up a search box sits at the top: it filters
+ * the loaded rows by title and summary line, as the Crew panel's Workers search
+ * does, with Done unfolded while a query is on, and under the rows the gateway's
+ * search of the Bot's sessions by title and messages (`MateSessionsTranscriptHits`),
+ * closed ones past the list's page included, each opened by key (`onOpenKey`).
  * The recap is read from records only, with no model call
  * (`GET .../crew-workers/{worker}/recap`).
  */
@@ -33,12 +39,15 @@ import {
   CREW_GROUP_TONE,
   crewRouteNotServed,
   groupCrewWorkers,
+  foldForSearch,
+  searchCrewWorkers,
   liveMateWorkers,
   liveWakeWorkers,
   mergeCrewWorkers,
   type CrewWorkerGroup,
 } from '../../lib/crewWorkers'
-import { CrewShowOlder, crewWorkersPollMs, crewWorkersQueryKey, useCrewWorkersPush } from '../chat/command-center/CrewWorkerList'
+import { CREW_WORKER_SEARCH_MIN, CrewShowOlder, CrewWorkerSearch, crewWorkersPollMs, crewWorkersQueryKey, useCrewWorkerQuery, useCrewWorkersPush } from '../chat/command-center/CrewWorkerList'
+import MateSessionsTranscriptHits, { type MateSessionOpenHint } from './MateSessionsTranscriptHits'
 import { readCrewWorkers } from '../../lib/crewWorkersPoll'
 import { isBrowsingNow, useBrowserLiveCurrent } from '../../hooks/useBrowserLive'
 import { timeAgo } from '../../utils/timeAgo'
@@ -75,6 +84,10 @@ function prLabel(url: string): string {
 
 export const mateRecapQueryKey = (root: string, worker: string) => ['crew-worker-recap', root, worker] as const
 
+/** Where a Bot's Sessions search is kept for this tab: opening a session unmounts
+ *  the list, and Back finds the search as it was left. */
+export const mateSessionsQueryKey = (root: string) => `mc-bot-sessions-search:${root}`
+
 const STATUS_KEY: Record<string, string> = {
   progress: 'pages.membersPage.recap_status_progress',
   done: 'pages.membersPage.recap_status_done',
@@ -110,6 +123,8 @@ export interface MateSessionsListProps {
   empty: ReactNode
   /** A row click: the host opens that session. */
   onOpen: (worker: CrewWorker) => void
+  /** Opens a session by key: a search hit may name a session the list did not load. */
+  onOpenKey: (key: string, hint?: MateSessionOpenHint) => void
   /** Offered on a row whose session is browsing now: the host shows that live view. */
   onWatch?: (worker: CrewWorker) => void
   /** Shown above the groups (a failed reopen, say). */
@@ -135,11 +150,20 @@ export function useMateSessionWorkers(root: string, liveSlots: readonly ChatSlot
   return { listed, workers }
 }
 
-export default function MateSessionsList({ root, taskSlot = '', hidden = false, onStopFailed, mateName, liveSlots, slotsLoaded, empty, onOpen, onWatch, notice, header }: MateSessionsListProps) {
+export default function MateSessionsList({ root, taskSlot = '', hidden = false, onStopFailed, mateName, liveSlots, slotsLoaded, empty, onOpen, onOpenKey, onWatch, notice, header }: MateSessionsListProps) {
   const { t } = useTranslation()
   const { listed, workers } = useMateSessionWorkers(root, liveSlots)
   const listRestoring = useAppSelector(selectSlotListRestoring)
+  const [query, setQuery] = useCrewWorkerQuery(root, mateSessionsQueryKey)
+  const searching = query.trim() !== ''
+  const shown = useMemo(() => (searching ? searchCrewWorkers(workers, query) : workers), [searching, workers, query])
+  const titles = useMemo(() => new Map(workers.map(w => [w.key, w.title])), [workers])
   const tasks = useRunningBotTasks(taskSlot)
+  // A running task is filtered by the name its row shows, as a session is by its title.
+  const shownTasks = useMemo(() => {
+    const q = foldForSearch(query.trim())
+    return q ? tasks.filter(task => foldForSearch(taskLabel(task)).includes(q)) : tasks
+  }, [tasks, query])
   const taskRead = useBackgroundTasksRead(taskSlot)
   const commands = useTaskCommands(taskSlot, tasks)
   const now = useTick(tasks.length > 0)
@@ -165,10 +189,10 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
   }
   // Running tasks sit in Working, after the sessions, also when no session works.
   const groups = useMemo(() => {
-    const out = groupCrewWorkers(workers)
-    if (tasks.length > 0 && !out.some(g => g.group === 'working')) out.push({ group: 'working', workers: [] })
+    const out = groupCrewWorkers(shown)
+    if (shownTasks.length > 0 && !out.some(g => g.group === 'working')) out.push({ group: 'working', workers: [] })
     return out.sort((a, b) => CREW_GROUP_ORDER.indexOf(a.group) - CREW_GROUP_ORDER.indexOf(b.group))
-  }, [workers, tasks.length])
+  }, [shown, shownTasks.length])
   // No hand-off: the Members page holds unsaved drafts (see below).
   const taskNotices = (
     <>
@@ -218,6 +242,12 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
       {failed && <ErrorNotice variant="inline" message={t('pages.membersPage.sessions_read_failed')} />}
       {notice}
       {taskNotices}
+      {(searching || workers.length + tasks.length >= CREW_WORKER_SEARCH_MIN) && (
+        <CrewWorkerSearch query={query} onChange={setQuery} className=""
+          placeholder={t('pages.membersPage.sessions_search_placeholder')}
+          label={t('pages.membersPage.sessions_search_label', { name: mateName })}
+          testId="mate-sessions-search" />
+      )}
       {groups.map(({ group, workers: rows }) => {
         const finished = group === CREW_FINISHED_GROUP
         const list = (
@@ -225,18 +255,20 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
             {rows.map(w => (
               <MateSessionRow key={w.key} worker={w} onOpen={() => onOpen(w)} onWatch={onWatch && !w.woken_by ? () => onWatch(w) : undefined} />
             ))}
-            {group === 'working' && tasks.map(task => (
+            {group === 'working' && shownTasks.map(task => (
               <BotTaskRow key={task.id} task={task} command={commands.get(task.id) ?? null} now={now} stopping={pendingIds.has(task.id)} onStop={stopTask} />
             ))}
           </ul>
         )
         if (finished) {
           return (
-            <details key={group} className="group" open={finishedOpen} data-testid="mate-sessions-done"
-              onToggle={e => setFinishedOpen((e.currentTarget as HTMLDetailsElement).open)}>
+            // A search shows its finished matches unfolded; the person's own choice comes back after.
+            <details key={group} className="group" open={searching || finishedOpen} data-testid="mate-sessions-done"
+              onToggle={e => { if (!searching) setFinishedOpen((e.currentTarget as HTMLDetailsElement).open) }}>
               <summary className="flex items-center gap-1 cursor-pointer list-none text-[12px] text-muted hover:text-text py-1">
                 <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden="true" />
-                {`${label(group)} · ${rows.length + closedOmitted}`}
+                {/* The closed sessions the answer left out are done, but the filter never read them. */}
+                {`${label(group)} · ${rows.length + (searching ? 0 : closedOmitted)}`}
               </summary>
               <div className="mt-1">{list}</div>
               <CrewShowOlder root={root} omitted={closedOmitted} />
@@ -248,12 +280,13 @@ export default function MateSessionsList({ root, taskSlot = '', hidden = false, 
           <section key={group} data-testid={`mate-sessions-group-${group}`} aria-label={label(group)}>
             <h3 className="m-0 mb-1.5 flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[1px] text-muted">
               <span className={`inline-block h-1.5 w-1.5 rounded-full bg-current ${CREW_GROUP_TONE[group]}`} aria-hidden="true" />
-              {`${label(group)} · ${rows.length + (group === 'working' ? tasks.length : 0)}`}
+              {`${label(group)} · ${rows.length + (group === 'working' ? shownTasks.length : 0)}`}
             </h3>
             {list}
           </section>
         )
       })}
+      {searching && <MateSessionsTranscriptHits root={root} query={query} listMatches={shown.length + shownTasks.length} titles={titles} onOpen={onOpenKey} />}
     </div>
   )
 }
