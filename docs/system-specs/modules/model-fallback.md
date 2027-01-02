@@ -179,7 +179,11 @@ and each error surface must receive the same safe text.
   candidate ends on `_on_acp_error_card`, whose own persist finds the partial already
   saved. Both swaps' conditions exclude nested prompts, a Stop-suppressed cycle and Kiro's
   per-user rate limit (`AcpError.user_rate_limit`), which every model shares, so that turn
-  ends on its own error row. The notice is `model_server_error_fallback` when the selected
+  ends on its own error row. A pre-token spent usage limit (`AcpError.usage_limit`) on a
+  `<provider>/<model>` id skips same-model retries and advances immediately to the next
+  fallback candidate naming another provider (`excluded_providers` skips same-provider and
+  unprefixed entries including `auto`, and remembers every spent provider for the walk);
+  without one (or for an unprefixed model) the turn ends on its `usage_limit` card. The notice is `model_server_error_fallback` when the selected
   model's ladder ended on a provider 5xx (`slot._fallback_walk_server_error`, written at the
   walk's first swap) and `model_throttled_fallback` otherwise. On exhaustion
   `_on_acp_error_card` (`chat_turn/turn_failures.py`) renders the slot-local walk in the

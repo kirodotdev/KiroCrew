@@ -115,6 +115,7 @@ def clear_slot_model_binding(slot: Any) -> None:
     """
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    slot._fallback_walk_excluded_providers = frozenset()
     slot._active_fallback_model = _CommitToken("")
     slot._fallback_primary_model = ""
     slot._fallback_slot_model = ""
@@ -1034,6 +1035,7 @@ async def switch_slot_agent(
         )
         prior_fallback_candidate_idx = slot._fallback_candidate_idx
         prior_fallback_walked = slot._fallback_walked
+        prior_fallback_walk_excluded_providers = slot._fallback_walk_excluded_providers
         prior_active_fallback_model = slot._active_fallback_model
         prior_fallback_primary_model = slot._fallback_primary_model
         prior_fallback_slot_model = slot._fallback_slot_model
@@ -1112,6 +1114,7 @@ async def switch_slot_agent(
                 ):
                     slot._fallback_candidate_idx = prior_fallback_candidate_idx
                     slot._fallback_walked = prior_fallback_walked
+                    slot._fallback_walk_excluded_providers = prior_fallback_walk_excluded_providers
                     slot._active_fallback_model = prior_active_fallback_model
                     slot._fallback_primary_model = prior_fallback_primary_model
                     slot._fallback_slot_model = prior_fallback_slot_model

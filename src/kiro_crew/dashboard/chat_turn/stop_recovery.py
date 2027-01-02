@@ -822,6 +822,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
         # fallback until the start-of-turn restore probe succeeds.
         slot._fallback_candidate_idx = 0
         slot._fallback_walked = []
+        slot._fallback_walk_excluded_providers = frozenset()
         # Reset the promise-only one-shot on a LANDED turn so the guard re-arms per
         # user turn (matching state_parts/slot_ladder.py's contract and the sibling budgets).
         # Without this a single false positive would disarm it for the slot's

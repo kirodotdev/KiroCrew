@@ -594,6 +594,7 @@ def _drop_queued(state: Any, own: set[str], failed: bool, running: _Running) -> 
         slot._turn_retries = {}
         slot._fallback_candidate_idx = 0
         slot._fallback_walked = []
+        slot._fallback_walk_excluded_providers = frozenset()
         runner._rearm_allowances(slot, POLICIES[ReplayFamily.CONTINUATION].drain_refunds)
     if failed and not _gone(state, slot) and not app_is_stopping(state):
         # An error row: it also ends the wait a "retrying" row above it opened.

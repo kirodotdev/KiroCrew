@@ -298,6 +298,14 @@ def provider_model_pin_partial(provider: LLMProvider) -> str:
     return value if isinstance(value, str) else ""
 
 
+def _model_provider(model_id: str) -> str:
+    """The ``<provider>`` prefix of a ``<provider>/<model>`` id, lowercased, or ``""``."""
+    head, sep, tail = (model_id or "").strip().partition("/")
+    if not sep or not head or not tail:
+        return ""
+    return head.lower()
+
+
 def next_fallback_candidate(
     chain: Sequence[str],
     active_model: str,
@@ -305,6 +313,7 @@ def next_fallback_candidate(
     *,
     backend: str = "",
     own_model: str | None = None,
+    excluded_providers: Sequence[str] | frozenset[str] | None = None,
 ) -> str | None:
     """First usable fallback candidate from *chain*, or ``None``.
 
@@ -334,6 +343,9 @@ def next_fallback_candidate(
     listed = {a.strip().lower() for a in adv}
     act = (active_model or "").strip().lower()
     own = act if own_model is None else own_model.strip().lower()
+    excluded = {
+        p.strip().lower() for p in (excluded_providers or ()) if isinstance(p, str) and p.strip()
+    }
     # A named fallback that is the failing model and the chat's own asks for
     # that model only, so "auto" is skipped once such an entry is.
     named_active = False
@@ -344,6 +356,10 @@ def next_fallback_candidate(
         low = cand.strip().lower()
         if not low or (low == "auto" and named_active):
             continue
+        if excluded:
+            cand_provider = _model_provider(cand)
+            if not cand_provider or cand_provider in excluded:
+                continue
         if low == act or (named_active and low == alias_id):
             if low != "auto" and (low == own or low == alias_id):
                 named_active = True
@@ -358,6 +374,10 @@ def next_fallback_candidate(
             if not served:
                 logger.debug("model fallback: skipping %r (not advertised)", cand)
                 continue
+            if excluded:
+                served_provider = _model_provider(served)
+                if not served_provider or served_provider in excluded:
+                    continue
             if served.strip().lower() == act:
                 # Post-fold active skip: a qualified entry that resolves to
                 # the currently-failing model cannot help.
@@ -406,6 +426,10 @@ class FallbackState:
     #: The chat's own model when the walk's primary is not it (a content-filter
     #: replay runs on another model); ``""`` means the primary is.
     own: str = ""
+    #: Provider prefixes (from ``<provider>/<model>``) whose usage limit is
+    #: spent in this walk; when non-empty, only candidates naming another
+    #: provider qualify.
+    excluded_providers: frozenset[str] = frozenset()
 
     def next_candidate(
         self, active_model: str, advertised: Sequence[str] | None, *, backend: str = ""
@@ -413,7 +437,12 @@ class FallbackState:
         """Advance to and return the next usable candidate, or ``None``."""
         remaining = self.chain[self.pos :]
         cand = next_fallback_candidate(
-            remaining, active_model, advertised, backend=backend, own_model=self.own or None
+            remaining,
+            active_model,
+            advertised,
+            backend=backend,
+            own_model=self.own or None,
+            excluded_providers=self.excluded_providers or None,
         )
         if cand is None:
             self.pos = len(self.chain)

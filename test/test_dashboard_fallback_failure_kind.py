@@ -52,6 +52,23 @@ _CREDENTIAL_DELAY_FRAME = {
     "message": "Internal error",
     "data": "UnrecognizedClientException: The security token included in the request is invalid.",
 }
+_ZAI_USAGE_LIMIT_FRAME = {
+    "code": -32603,
+    "message": "Internal error",
+    "data": (
+        "pi's model call failed (zai/glm-5.4): "
+        '429: {"code":"1308","message":"Usage limit reached for 5 hour. '
+        'Your limit will reset at 2026-12-30 16:39:57"}'
+    ),
+}
+_KIMI_USAGE_LIMIT_FRAME = {
+    "code": -32603,
+    "message": "Internal error",
+    "data": (
+        "pi's model call failed (kimi-coding/k3.1-pro): "
+        '429: {"code":"1308","message":"Usage limit reached for 5 hour."}'
+    ),
+}
 
 
 def _no_backoff(monkeypatch) -> None:
@@ -207,3 +224,199 @@ class TestFallbackReadsTheFailure:
         notices = self._rows(slot, "notice")
         assert [m["meta"]["notice"] for m in notices] == ["model_throttled_fallback"] * 2
         assert not any("server errors" in m["content"] for m in notices)
+
+
+class TestUsageLimitCrossProviderFallback:
+    _make_state = staticmethod(_FallbackSuite._make_state)
+    _wire_sessions = staticmethod(_FallbackSuite._wire_sessions)
+    _drain_bg = staticmethod(_FallbackSuite._drain_bg)
+    _client = staticmethod(_FallbackSuite._client)
+
+    @staticmethod
+    def _rows(slot, role):
+        return [m for m in slot.messages if m.get("role") == role]
+
+    @staticmethod
+    def _raised_pi(frame: dict) -> AcpError:
+        try:
+            _raise_acp_error(frame, backend="pi")
+        except AcpError as exc:
+            return exc
+        raise AssertionError("the frame raised nothing")
+
+    @pytest.mark.asyncio
+    async def test_usage_limit_skips_same_provider_and_swaps_immediately(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("zai/glm-5.3", "kimi-coding/k3.1-pro", "auto"),
+        )
+        attempts: list[str] = []
+        client = None
+
+        async def _stream(msg):
+            assert client is not None
+            attempts.append(client._model)
+            if client._model == "zai/glm-5.4":
+                raise self._raised_pi(_ZAI_USAGE_LIMIT_FRAME)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="kimi-answer")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        state = self._make_state(tmp_path, monkeypatch)
+        client = self._client(
+            _stream,
+            advertised=("zai/glm-5.4", "zai/glm-5.3", "kimi-coding/k3.1-pro", "auto"),
+        )
+        client._model = "zai/glm-5.4"
+        client.served_model = "zai/glm-5.4"
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        _no_backoff(monkeypatch)
+        await _run_chat(state, slot, "hello")
+        await self._drain_bg(state)
+
+        assert attempts == ["zai/glm-5.4", "kimi-coding/k3.1-pro"]
+        client.set_model.assert_awaited_once_with("kimi-coding/k3.1-pro")
+        assert slot._active_fallback_model == "kimi-coding/k3.1-pro"
+        assert self._rows(slot, "error") == []
+
+    @pytest.mark.asyncio
+    async def test_usage_limit_with_no_other_provider_ends_on_usage_limit_card(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard.chat import _run_chat
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("zai/glm-5.3", "auto"),
+        )
+        client = None
+
+        async def _stream(msg):
+            raise self._raised_pi(_ZAI_USAGE_LIMIT_FRAME)
+            yield  # pragma: no cover
+
+        state = self._make_state(tmp_path, monkeypatch)
+        client = self._client(_stream, advertised=("zai/glm-5.4", "zai/glm-5.3", "auto"))
+        client._model = "zai/glm-5.4"
+        client.served_model = "zai/glm-5.4"
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        _no_backoff(monkeypatch)
+        await _run_chat(state, slot, "hello")
+        await self._drain_bg(state)
+
+        client.set_model.assert_not_awaited()
+        errors = self._rows(slot, "error")
+        assert len(errors) == 1
+        assert (errors[0].get("meta") or {}).get("kind") == "usage_limit"
+        assert "Usage limit reached for 5 hour" in errors[0]["content"]
+
+    @pytest.mark.asyncio
+    async def test_usage_limit_never_returns_to_an_already_spent_provider(
+        self, tmp_path, monkeypatch
+    ):
+        from kiro_crew.dashboard.chat import _run_chat
+        from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("kimi-coding/k3.1-pro", "zai/glm-5.2", "anthropic/claude-sonnet-4", "auto"),
+        )
+        attempts: list[str] = []
+        client = None
+
+        async def _stream(msg):
+            assert client is not None
+            attempts.append(client._model)
+            if client._model == "zai/glm-5.4":
+                raise self._raised_pi(_ZAI_USAGE_LIMIT_FRAME)
+            if client._model == "kimi-coding/k3.1-pro":
+                raise self._raised_pi(_KIMI_USAGE_LIMIT_FRAME)
+            yield LLMEvent(kind=EVENT_TEXT_CHUNK, text="anthropic-answer")
+            yield LLMEvent(kind=EVENT_COMPLETE)
+
+        state = self._make_state(tmp_path, monkeypatch)
+        client = self._client(
+            _stream,
+            advertised=(
+                "zai/glm-5.4",
+                "zai/glm-5.2",
+                "kimi-coding/k3.1-pro",
+                "anthropic/claude-sonnet-4",
+                "auto",
+            ),
+        )
+        client._model = "zai/glm-5.4"
+        client.served_model = "zai/glm-5.4"
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        _no_backoff(monkeypatch)
+        await _run_chat(state, slot, "hello")
+        await self._drain_bg(state)
+
+        assert attempts == ["zai/glm-5.4", "kimi-coding/k3.1-pro", "anthropic/claude-sonnet-4"]
+        assert [c.args[0] for c in client.set_model.await_args_list] == [
+            "kimi-coding/k3.1-pro",
+            "anthropic/claude-sonnet-4",
+        ]
+        assert self._rows(slot, "error") == []
+
+    @pytest.mark.asyncio
+    async def test_usage_limit_on_unprefixed_model_ends_without_swap(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat import _run_chat
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("kimi-coding/k3.1-pro", "auto"),
+        )
+
+        async def _stream(msg):
+            raise self._raised_pi(_ZAI_USAGE_LIMIT_FRAME)
+            yield  # pragma: no cover
+
+        state = self._make_state(tmp_path, monkeypatch)
+        client = self._client(_stream, advertised=("claude-test-model", "kimi-coding/k3.1-pro"))
+        self._wire_sessions(state, client)
+        slot = state.get_or_create_slot("s1")
+        slot._titled = True
+        _no_backoff(monkeypatch)
+        await _run_chat(state, slot, "hello")
+        await self._drain_bg(state)
+
+        client.set_model.assert_not_awaited()
+        errors = self._rows(slot, "error")
+        assert len(errors) == 1
+        assert (errors[0].get("meta") or {}).get("kind") == "usage_limit"
+
+    @pytest.mark.asyncio
+    async def test_cleared_walk_does_not_leak_excluded_providers(self, tmp_path, monkeypatch):
+        from kiro_crew.dashboard.chat_api.agent_switch import clear_slot_model_binding
+        from kiro_crew.dashboard.chat_runner import _fallback_swap_for_turn
+
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_runner._agent_fallback_chain",
+            lambda: ("zai/glm-5.3", "kimi-coding/k3.1-pro"),
+        )
+        state = self._make_state(tmp_path, monkeypatch)
+        slot = state.get_or_create_slot("s1")
+        slot._fallback_walk_excluded_providers = frozenset({"zai"})
+        slot._fallback_walked = ["kimi-coding/k3.1-pro"]
+        clear_slot_model_binding(slot)
+        assert slot._fallback_walk_excluded_providers == frozenset()
+
+        async def _stream(_msg):
+            if False:
+                yield
+
+        client = self._client(_stream, advertised=("zai/glm-5.4", "zai/glm-5.3"))
+        client._model = "zai/glm-5.4"
+        client.served_model = "zai/glm-5.4"
+        assert await _fallback_swap_for_turn(slot, client) == "zai/glm-5.3"

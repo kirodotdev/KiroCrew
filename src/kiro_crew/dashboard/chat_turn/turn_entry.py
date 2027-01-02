@@ -1453,6 +1453,7 @@ async def _turn_release_handles(turn: _ChatTurn) -> None:
         slot._turn_retries = {}
         slot._fallback_candidate_idx = 0
         slot._fallback_walked = []
+        slot._fallback_walk_excluded_providers = frozenset()
     # Stash the hang-attribution snapshot BEFORE dropping the client ref:
     # if this turn was cut by the dashboard ceiling (_bounded_turn), the
     # done-callback (finish_turn_task) runs AFTER _run_chat's finally, when

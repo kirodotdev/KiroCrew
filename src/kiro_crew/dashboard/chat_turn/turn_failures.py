@@ -649,6 +649,7 @@ async def _on_acp_error_card(turn: _ChatTurn, exc) -> None:
         slot._fallback_walked = []
         slot._fallback_walk_refused = False
         slot._fallback_walk_server_error = False
+        slot._fallback_walk_excluded_providers = frozenset()
 
 
 async def _on_session_closing(turn: _ChatTurn) -> None:

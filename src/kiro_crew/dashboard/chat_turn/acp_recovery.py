@@ -55,7 +55,9 @@ from kiro_crew.llm_helpers import (
     credential_give_up_detail,
     credential_give_up_text,
     credential_retry_notice,
+    provider_active_model,
 )
+from kiro_crew.llm_helpers_parts.model_fallback import _model_provider
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
 from kiro_crew.security import redact
 
@@ -897,6 +899,7 @@ async def _on_acp_binding_mismatch(turn: _ChatTurn, exc) -> None:
     slot._infra_retries = 0
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    slot._fallback_walk_excluded_providers = frozenset()
     if turn_credit_cap.ends_on_error(turn):
         # The conversation is still discarded, so the next message starts a fresh one.
         await _on_acp_error_card(turn, exc)
@@ -1219,6 +1222,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
         slot._infra_retries = 0
         slot._fallback_candidate_idx = 0
         slot._fallback_walked = []
+        slot._fallback_walk_excluded_providers = frozenset()
     elif _prompt_depth == 0:
         # Single emit (see the _on_process_died note): slot.append persists +
         # broadcasts one chat_message; no explicit broadcast_ws. Back off,
@@ -1313,6 +1317,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
             slot._infra_retries = 0
             slot._fallback_candidate_idx = 0
             slot._fallback_walked = []
+            slot._fallback_walk_excluded_providers = frozenset()
         else:
             _count_turn_retry(slot, exc)
             _queue_recovery(
@@ -1470,6 +1475,7 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
         slot._infra_retries = 0
         slot._fallback_candidate_idx = 0
         slot._fallback_walked = []
+        slot._fallback_walk_excluded_providers = frozenset()
     else:
         # Through _queue_recovery like every other retry: a direct
         # queue_insert carries no admission stamp, so the drain's
@@ -1491,11 +1497,54 @@ async def _on_acp_transient_exhausted(turn: _ChatTurn, exc, _fb_candidate) -> No
 async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool:
     """Take the pre-token transient ladder's next step: a retry, or a fallback-model swap.
 
-    False when neither applies: output streamed, the error is not transient, or the
-    same-model budget is spent and no fallback takes the turn.
+    False when neither applies: output streamed, the error is not transient
+    (unless a spent usage limit on a ``<provider>/<model>`` id can move to a
+    fallback of another provider), or the same-model budget is spent and no
+    fallback takes the turn.
     """
     slot = turn.slot
-    if turn._turn_emitted or not acp_error_is_transient(exc):
+    if turn._turn_emitted:
+        return False
+    if getattr(exc, "usage_limit", False) is True:
+        # A spent usage limit is terminal for the provider serving this model:
+        # skip same-model retries and try only a fallback naming another provider.
+        active = (
+            provider_active_model(turn.client)
+            or str(getattr(slot, "served_model", "") or "").strip()
+            or str(getattr(slot, "_fallback_primary_model", "") or "").strip()
+        )
+        active_provider = _model_provider(active)
+        if (
+            not active_provider
+            or turn._prompt_depth != 0
+            or turn.client is None
+            or getattr(exc, "user_rate_limit", False) is True
+            or _should_suppress_requeue(slot)
+        ):
+            return False
+        has_excluded_attr = hasattr(slot, "_fallback_walk_excluded_providers")
+        prev_excluded: frozenset[str] = getattr(
+            slot, "_fallback_walk_excluded_providers", frozenset()
+        )
+        prior_excluded: frozenset[str] = (
+            prev_excluded if getattr(slot, "_fallback_walked", None) else frozenset()
+        )
+        excluded = frozenset((*prior_excluded, active_provider))
+        if has_excluded_attr:
+            slot._fallback_walk_excluded_providers = excluded
+        try:
+            candidate = await _fallback_swap_for_turn(slot, turn.client)
+        except BaseException:
+            if has_excluded_attr and not getattr(slot, "_fallback_walked", None):
+                slot._fallback_walk_excluded_providers = prev_excluded
+            raise
+        if candidate is None:
+            if has_excluded_attr:
+                slot._fallback_walk_excluded_providers = prev_excluded
+            return False
+        await _on_acp_transient_exhausted(turn, exc, candidate)
+        return True
+    if not acp_error_is_transient(exc):
         return False
     if request_limit_gate.paces(exc):
         # Kiro's per-user limit with the request limit gate active: the wait is the
@@ -1550,6 +1599,7 @@ async def _on_request_timeout(turn: _ChatTurn, exc: BaseException, *, single_att
     slot._infra_retries = 0
     slot._fallback_candidate_idx = 0
     slot._fallback_walked = []
+    slot._fallback_walk_excluded_providers = frozenset()
 
 
 async def _on_acp_posttoken_fallback(turn: _ChatTurn, exc) -> None:
@@ -1704,3 +1754,4 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         slot._fallback_walked = []
         slot._fallback_walk_refused = False
         slot._fallback_walk_server_error = False
+        slot._fallback_walk_excluded_providers = frozenset()

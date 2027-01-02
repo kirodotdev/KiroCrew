@@ -260,13 +260,15 @@ def is_auth_failure_output(haystack: str) -> bool:
 # allowance too; "overage" alone, without "limit", is not. So is Codex's
 # usageLimitExceeded refusal ("You've hit your usage limit."), which names the
 # allowance itself instead of a window; it needs its "hit" or "reached", so a
-# warning that a limit is near ("approaching your usage limit") is not one.
+# warning that a limit is near ("approaching your usage limit") is not one. z.ai
+# words its spent window without "your" or "has been" ("Usage limit reached for
+# 5 hour. Your limit will reset at ...").
 _RE_USAGE_LIMIT = re.compile(
     r"\b(?:monthly|daily|weekly|session)\s+(?:usage\s+)?limit\b"
     r"|\boverage\s+limit\b"
     r"|\b(?:hit|reached)\s+your\s+usage\s+limit\b"
     r"|\b(?:5|five)[\s-]?hour\s+limit\b"
-    r"|\busage\s+limit\s+has\s+been\s+reached\b"
+    r"|\busage\s+limit\s+(?:has\s+been\s+)?reached\b"
     r"|\b(?:MonthlyLimitError|FreeTierLimitExceeded)\b",
     re.IGNORECASE,
 )

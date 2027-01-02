@@ -137,6 +137,31 @@ class TestNextFallbackCandidate:
         adv = ["openai.gpt-6-astra[high]", "openai.gpt-6-astra[max]"]
         assert next_fallback_candidate(chain, "x", adv) is None
 
+    def test_excluded_providers_picks_other_provider_and_skips_same_or_unprefixed(self) -> None:
+        adv = [
+            "zai/glm-5.4",
+            "zai/glm-5.3",
+            "kimi-coding/k3.1-pro",
+            "glm-5.2",
+            "auto",
+        ]
+        chain = ["zai/glm-5.3", "ZAI/glm-5.4", "glm-5.2", "auto", "kimi-coding/k3.1-pro"]
+        assert (
+            next_fallback_candidate(
+                chain, "zai/glm-5.4", adv, excluded_providers=frozenset({"zai"})
+            )
+            == "kimi-coding/k3.1-pro"
+        )
+        assert (
+            next_fallback_candidate(
+                ["zai/glm-5.3", "glm-5.2", "auto"],
+                "zai/glm-5.4",
+                adv,
+                excluded_providers=frozenset({"zai"}),
+            )
+            is None
+        )
+
 
 class TestConfiguredFallbackChain:
     """agent.fallback_model -> walk-order derivation (the one shared derivation)."""

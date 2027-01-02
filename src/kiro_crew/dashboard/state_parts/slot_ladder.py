@@ -203,6 +203,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # Same first-swap snapshot: whether that ladder ended on a provider 5xx. The swap
     # notice names the selected model, so it describes that model's failure.
     self._fallback_walk_server_error = False
+    # Provider prefixes (from ``<provider>/<model>``) already skipped for a spent
+    # usage limit in this walk, so a later hop cannot return to a spent provider.
+    self._fallback_walk_excluded_providers = frozenset()
     self._active_fallback_model = ""
     self._fallback_primary_model = ""
     # Snapshot of slot.model taken when the fallback activated; it heals

@@ -43,6 +43,13 @@ CASES = [
     ("You've hit your usage limit.", PROVIDER_ERROR_USAGE_LIMIT),
     ("You\u2019ve hit your usage limit. Try again at 4:30 PM.", PROVIDER_ERROR_USAGE_LIMIT),
     ("You have reached your usage limit for this period.", PROVIDER_ERROR_USAGE_LIMIT),
+    # z.ai's spent window omits "your" / "has been".
+    (
+        '429: {"code":"1308","message":"Usage limit reached for 5 hour. '
+        'Your limit will reset at 2026-12-30 16:39:57"}',
+        PROVIDER_ERROR_USAGE_LIMIT,
+    ),
+    ("Usage limit reached for 1 week.", PROVIDER_ERROR_USAGE_LIMIT),
     ("Improperly formed request: field x", PROVIDER_ERROR_MALFORMED_REQUEST),
     ("The model 'claude-x' is not available", PROVIDER_ERROR_MODEL_UNAVAILABLE),
     ("The model you've selected is temporarily unavailable", PROVIDER_ERROR_MODEL_UNAVAILABLE),
@@ -115,3 +122,22 @@ def test_adapter_uses_no_private_client_names() -> None:
     source = inspect.getsource(acp_provider)
     assert "client._RE_" not in source
     assert "client._is_" not in source
+
+
+def test_zai_pi_usage_limit_tags_acp_error_terminal_and_non_kiro() -> None:
+    frame = {
+        "code": -32603,
+        "message": "Internal error",
+        "data": (
+            "pi's model call failed (zai/glm-5.4): "
+            '429: {"code":"1308","message":"Usage limit reached for 5 hour. '
+            'Your limit will reset at 2026-12-30 16:39:57"}'
+        ),
+    }
+    with pytest.raises(acp_client.AcpError) as info:
+        acp_client._raise_acp_error(frame, backend="pi")
+    assert info.value.transient is False
+    assert info.value.usage_limit is True
+    assert info.value.kiro_usage_limit is False
+    assert info.value.sign_in_needed is False
+    assert "Usage limit reached for 5 hour" in str(info.value)
