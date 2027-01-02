@@ -86,6 +86,7 @@ def test_a_file_a_file_object_and_a_directory_are_accepted(tmp_path):
 @posix_only
 def test_undoing_a_tests_own_patches_leaves_the_stand_in(monkeypatch):
     monkeypatch.setattr(os, "fsync", _REAL_FSYNC)
+    # nosemgrep: kirocrew.test-bare-monkeypatch-undo -- the undo is the subject: the floor's own patch must outlive it
     monkeypatch.undo()
 
     assert os.fsync is seams.checked_noop_fsync
