@@ -32,6 +32,20 @@ def non_negative_int(raw: str) -> int:
     return value
 
 
+def port_number(raw: str) -> int:
+    """A TCP port a client flag may dial: 1..65535.
+
+    Above 65535 the number does not fail, it wraps: glibc reduces a numeric
+    service to 16 bits, so ``--port 113530`` dials 47994 and the command
+    vouches for whatever answers there. Refusing at parse time matches the
+    range check the environment spelling already gets.
+    """
+    value = _parse_int(raw)
+    if not 1 <= value <= 65535:
+        raise argparse.ArgumentTypeError(f"port must be 1-65535, got {value}")
+    return value
+
+
 def positive_int(raw: str) -> int:
     """An integer of 1 or more: a count or number that starts at 1."""
     value = _parse_int(raw)

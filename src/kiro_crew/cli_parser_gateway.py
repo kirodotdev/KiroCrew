@@ -21,7 +21,7 @@ from datetime import date
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help
-from kiro_crew.cli_arg_types import non_negative_int, positive_int
+from kiro_crew.cli_arg_types import non_negative_int, port_number, positive_int
 
 if TYPE_CHECKING:
     _Commands = argparse._SubParsersAction[argparse.ArgumentParser]
@@ -264,7 +264,7 @@ def register_stop_parser(sub: _Commands) -> None:
     stop_parser = cli_help.add_command(sub, "stop")
     stop_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help=(
             "Dashboard port (default: resolved from KIROCREW_PORT env or "
@@ -297,7 +297,7 @@ def register_restart_parser(sub: _Commands) -> None:
     restart_parser = cli_help.add_command(sub, "restart")
     restart_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help=(
             "Dashboard port (default: resolved from KIROCREW_PORT env or "
@@ -346,7 +346,7 @@ def register_resume_parser(sub: _Commands) -> None:
     )
     resume_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config).",
     )
@@ -361,7 +361,7 @@ def register_gateway_pid_parser(sub: _Commands) -> None:
     gateway_pid_parser = cli_help.add_command(sub, "gateway-pid")
     gateway_pid_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help=(
             "When the lock is held but its holder cannot be named (a Windows "
@@ -522,7 +522,7 @@ def register_grants_parser(sub: _Commands) -> None:
     grants = cli_help.add_command(sub, "grants", allow_abbrev=False)
     grants.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
@@ -665,7 +665,7 @@ def register_token_parser(sub: _Commands) -> None:
 
     token_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
@@ -706,7 +706,7 @@ def register_logout_parser(sub: _Commands) -> None:
     logout_parser = cli_help.add_command(sub, "logout")
     logout_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )
@@ -752,7 +752,7 @@ def register_status_parser(sub: _Commands) -> None:
     status_parser = cli_help.add_command(sub, "status")
     status_parser.add_argument(
         "--port",
-        type=int,
+        type=port_number,
         default=None,
         help="Dashboard port (default: resolved from KIROCREW_PORT env or dashboard.url config)",
     )

@@ -164,3 +164,48 @@ def test_the_parser_modules_share_one_positive_int_type() -> None:
     assert not hasattr(cli_parser_agent, "_positive_int")
     assert cli_parser_agent.positive_int is cli_arg_types.positive_int
     assert cli_parser_admin.positive_int is cli_arg_types.positive_int
+
+
+def _port_parser() -> argparse.ArgumentParser:
+    root = argparse.ArgumentParser(prog="kirocrew")
+    sub = root.add_subparsers(dest="command")
+    cli_parser_gateway.register_status_parser(sub)
+    cli_parser_gateway.register_stop_parser(sub)
+    cli_parser_admin.register_tailnet_parser(sub)
+    cli_parser_agent.register_models_parser(sub)
+    return root
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [
+        pytest.param(["status", "--port", "113530"], id="status-wraps"),
+        pytest.param(["status", "--port", "65536"], id="status-one-past"),
+        pytest.param(["status", "--port", "0"], id="status-zero"),
+        pytest.param(["stop", "--port", "-1"], id="stop-negative"),
+        pytest.param(["tailnet", "up", "--port", "70000"], id="tailnet-wraps"),
+        pytest.param(["models", "--port", "113530"], id="models-wraps"),
+    ],
+)
+def test_a_client_port_outside_1_to_65535_is_refused(
+    argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Above 65535 glibc wraps the dialled port instead of failing."""
+    with pytest.raises(SystemExit) as exc:
+        _port_parser().parse_args(argv)
+    assert exc.value.code == 2
+    assert "port must be 1-65535" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("raw", ["1", "47994", "65535"])
+def test_a_client_port_in_range_parses(raw: str) -> None:
+    assert _port_parser().parse_args(["status", "--port", raw]).port == int(raw)
+
+
+def test_run_keeps_parsing_its_hidden_port_flag() -> None:
+    """``run`` never reads --port, so its hidden compat flag stays unvalidated."""
+    root = argparse.ArgumentParser(prog="kirocrew")
+    cli_parser_agent.register_run_parser(
+        root.add_subparsers(dest="command"), argparse.ArgumentParser(add_help=False)
+    )
+    assert root.parse_args(["run", "TASK.md", "--port", "0"]).port == 0

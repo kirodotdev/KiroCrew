@@ -19,7 +19,7 @@ import argparse
 from typing import TYPE_CHECKING
 
 from kiro_crew import cli_help, platform_compat
-from kiro_crew.cli_arg_types import positive_int
+from kiro_crew.cli_arg_types import port_number, positive_int
 from kiro_crew.cli_cloud import add_size_choices as _cloud_size_choices
 from kiro_crew.sel_filter import FIELD_KEYS
 
@@ -397,7 +397,7 @@ def register_tailnet_parser(sub: _Commands) -> None:
         # port outranks every heuristic.
         _tn.add_argument(
             "--port",
-            type=int,
+            type=port_number,
             default=None,
             help="Dashboard port to publish (default: discover the running gateway)",
         )
