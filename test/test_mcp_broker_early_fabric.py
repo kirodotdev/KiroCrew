@@ -24,6 +24,7 @@ from typing import Any
 from unittest.mock import patch
 
 import pytest
+from fake_pool_mcp_server import recorded
 from mcp_http_front_helpers import hold, release
 from mcp_launch_approval_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APPROVED_CMD,
@@ -801,6 +802,7 @@ async def test_a_chat_that_asks_before_the_real_daemon_has_its_list_is_served(re
         writer.close()
         assert orch._mcp_gateway_manager._process is process and process.returncode is None
     assert process.returncode is not None
+    assert recorded(real.tmp / "srv") == []  # nobody asked for the other server
 
 
 @pytest.mark.asyncio
