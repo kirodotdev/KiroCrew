@@ -76,6 +76,7 @@ DECLARED_SITES = frozenset(
         ("apps/backend_runtime/provisioning.py", "provision_app_deps"),
         ("apps/backend_sdk/data_home_mask.py", "_refuse_a_home_link_in_a_root"),
         ("apps/bridges_skills.py", "_deregister_skills"),
+        ("apps/bridges_skills.py", "_flat_link_points_at"),
         ("apps/bridges_skills.py", "_register_skills"),
         ("apps/bridges_skills.py", "_write_app_skill_links"),
         ("apps/bridges_skills.py", "reconcile_app_skills"),

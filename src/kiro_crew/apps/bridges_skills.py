@@ -59,6 +59,36 @@ def _links_to(link: Path, target: Path) -> bool:
         return False
 
 
+def _cleanup_left_to_other_os(link: Path) -> bool:
+    """Whether cleanup must keep *link*: it is a link whose target this OS cannot read.
+
+    A WSL-made LX link seen from Windows is a link whose target ``os.readlink`` cannot
+    return, and which Windows cannot follow. It is left for a later WSL pass, which can
+    read it and remove it with its flat link. A namespaced link this OS CAN read is
+    always removed, even when its flat link is unreadable: deregistration is also the
+    policy revoke path, so a link Windows can follow must not outlive it.
+    """
+    try:
+        os.readlink(link)
+    except (OSError, ValueError):
+        return True
+    return False
+
+
+def _flat_link_points_at(flat_link: Path, target: Path) -> bool:
+    """Whether *flat_link* is a link that resolves to *target*.
+
+    False for a flat link this OS cannot resolve, such as a WSL-made LX link on
+    Windows: whether it is this skill's is unknown, and Windows cannot follow it.
+    """
+    if not platform_compat.is_link_or_junction(flat_link):
+        return False
+    try:
+        return flat_link.resolve() == target
+    except (OSError, ValueError):
+        return False
+
+
 def _register_skills(
     app_name: str,
     manifest: AppManifest,
@@ -148,8 +178,9 @@ def _register_skills(
         # Namespaced link: ~/.kiro/crew/skills/{app_name}/{skill_name}
         link_path = app_skills_dir / skill_name
         link_stands = _links_to(link_path, skill_path)
+        # The link test runs first: exists() raises on a WSL-made LX link (WinError 1920).
         if not link_stands and (
-            link_path.exists() or platform_compat.is_link_or_junction(link_path)
+            platform_compat.is_link_or_junction(link_path) or link_path.exists()
         ):
             if platform_compat.is_link_or_junction(link_path):
                 # Symlink OR Windows junction — remove the link, not its target.
@@ -165,7 +196,7 @@ def _register_skills(
             flat_link = skills_root / skill_name
             if _links_to(flat_link, skill_path):
                 flat_link = None  # type: ignore[assignment]
-            elif flat_link.exists() or platform_compat.is_link_or_junction(flat_link):
+            elif platform_compat.is_link_or_junction(flat_link) or flat_link.exists():
                 if platform_compat.is_link_or_junction(flat_link):
                     platform_compat.unlink_link_or_junction(flat_link)
                 else:
@@ -243,19 +274,21 @@ def _deregister_skills(app_name: str) -> int:
         removed_skills = [
             item.name
             for item in app_skills_dir.iterdir()
-            if platform_compat.is_link_or_junction(item)
+            if platform_compat.is_link_or_junction(item) and not _cleanup_left_to_other_os(item)
         ]
         for item in app_skills_dir.iterdir():
             # Symlink on POSIX, directory junction on non-admin Windows.
             if platform_compat.is_link_or_junction(item):
                 if item.name in _RESERVED_SKILL_DIRS:
                     continue
-                target = item.resolve()
+                if _cleanup_left_to_other_os(item):
+                    continue
                 flat_link = skills_root / item.name
+                target = item.resolve()
                 # is_link_or_junction: a junction (non-admin Windows) is not a
                 # symlink, and unlink_link_or_junction removes the link, never
                 # the target it points at.
-                if platform_compat.is_link_or_junction(flat_link) and flat_link.resolve() == target:
+                if _flat_link_points_at(flat_link, target):
                     platform_compat.unlink_link_or_junction(flat_link)
 
                     # Another app that declares the same skill name keeps the flat link.
@@ -384,14 +417,15 @@ def reconcile_app_skills(app_name: str, *, relink: bool = True) -> list[str]:
                 entry.name not in manifest_skill_names
             ):
                 # Stale link — skill was removed from manifest
+                if _cleanup_left_to_other_os(entry):
+                    continue
+                flat_link = skills_root / entry.name
                 target = entry.resolve()
                 platform_compat.unlink_link_or_junction(entry)
                 # Also remove the flat link if it points to the same target
-                flat_link = skills_root / entry.name
-                if platform_compat.is_link_or_junction(flat_link):
+                if _flat_link_points_at(flat_link, target):
                     try:
-                        if flat_link.resolve() == target:
-                            platform_compat.unlink_link_or_junction(flat_link)
+                        platform_compat.unlink_link_or_junction(flat_link)
                     except OSError:
                         pass
                 logger.info(

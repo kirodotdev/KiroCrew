@@ -284,7 +284,7 @@ def ensure_dev_dist_symlink() -> Optional[Path]:
 
     # Case 1: real directory already populated (packaged install / a prior
     # local build landing in the source tree / user ran kirocrew init --ui).
-    if tree_dist.is_dir() and not tree_dist_is_link:
+    if not tree_dist_is_link and tree_dist.is_dir():
         if _has_index(tree_dist):
             return tree_dist
         # Empty real dir — fall through and try to resolve something usable.
@@ -324,9 +324,9 @@ def ensure_dev_dist_symlink() -> Optional[Path]:
     tree_dist.parent.mkdir(parents=True, exist_ok=True)
     # Guard against a lingering empty real dir from Case 1's fall-through, or a
     # stale link/junction (rmtree must never descend THROUGH a link).
-    if tree_dist.exists() or platform_compat.is_link_or_junction(tree_dist):
+    if platform_compat.is_link_or_junction(tree_dist) or tree_dist.exists():
         try:
-            if tree_dist.is_dir() and not platform_compat.is_link_or_junction(tree_dist):
+            if not platform_compat.is_link_or_junction(tree_dist) and tree_dist.is_dir():
                 shutil.rmtree(tree_dist)
             else:
                 platform_compat.unlink_link_or_junction(tree_dist)

@@ -1150,6 +1150,9 @@ def _screen_windows_links(
             if read_errors is not None:
                 read_errors.append(exc)
             return None
+        except ValueError:
+            # A WSL-made LX link is a link here, and os.readlink raises ValueError on it.
+            return None
         normalized = _normalize_windows_link_target(target, raw_target)
         if normalized is None:
             return None
