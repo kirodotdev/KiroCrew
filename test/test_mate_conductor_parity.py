@@ -546,14 +546,16 @@ def test_both_conductors_give_an_unexercised_result_a_check_by_a_non_author(spec
         "for a session that wrote none of the work",
         "uses the result for real",
         "first line verdict: pass or verdict: fail",
+        'a file bar with "exists": true and "verdict_line": true',
         "a mock, a skip or the author's pasted output is not a check",
         "tell the person in your next report that the check cannot start until a seat frees",
-        "keep the author's item open while its check runs and read that line yourself: only verdict: pass passes",
+        "keep the author's item open while its check runs",
         "re-plan, steer or replace the item yourself in that turn; nothing waits on the author",
         "never report a fail, or a check that could not run, as success",
         "a dev account the owner confirmed, under a spend cap they approved",
     ):
         assert phrase in rule, phrase
+    assert "read that line yourself" not in rule
     assert "check_item" in crewmate_prompts.placeholders(_MATE_PIECE)
     # The one-write settle defers to the verdict line for a check item.
     settle = _words(agent._LEDGER_CONDUCTOR_RULES["act_by_status"])

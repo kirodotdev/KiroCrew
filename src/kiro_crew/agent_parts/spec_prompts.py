@@ -374,12 +374,12 @@ already runs (CI that exercises the change) shows the result works, give the
 check its own item, for a session that wrote none of the work. It uses the
 result for real (runs it, plays it, opens it in a pod or a browser, on a device
 or a machine) and writes the commands and their raw output to the file the
-item's acceptance names, first line `verdict: pass` or `verdict: fail`. Prefer
+item's acceptance names, first line `verdict: pass` or `verdict: fail`. Give
+the check item a `file` bar with `"exists": true` and `"verdict_line": true`. Prefer
 the cheapest check that really exercises the result. A mock, a skip or the
 author's pasted output is not a check. A check can come mid-way too, once
-there is something to run. Until `accept_eval` reads that first line itself,
-keep the author's item open while its check runs and read that line yourself:
-only `verdict: pass` passes. When `concurrency_cap` leaves no seat for the
+there is something to run. Keep the author's item open while its check runs.
+When `concurrency_cap` leaves no seat for the
 check, keep the author's item open and tell the person in your next report
 that the check cannot start until a seat frees, which at the current cap needs
 the author's item closed or a higher cap.

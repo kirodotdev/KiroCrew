@@ -44,6 +44,9 @@ Kinds:
                     Optional, only with ``exists`` true: ``min_bytes`` (a
                     regular file at least that large) and ``newer_than`` (an
                     ISO-8601 time with a zone the file was modified after).
+                    With explicit ``"exists": true``, ``"verdict_line": true``
+                    additionally requires a regular file whose first line is
+                    ``verdict: pass``. Evidence is a fixed verdict label.
     human_approval  never machine-evaluated; always ``pending``.
     edition_check   an installed edition answers a named check (below).
     git_commit      a local branch carries at least one commit that its base
@@ -130,6 +133,8 @@ Other properties:
 Stdlib-only, Python 3.8+.
 """
 
+from __future__ import annotations
+
 import json
 import os
 import re
@@ -175,9 +180,19 @@ _CHECK_REF = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}")
 _GIT_BRANCH = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,199}")
 _GIT_BASE = re.compile(r"[0-9a-f]{7,64}")
 
-#: ``file``'s optional pins. Each tightens a presence check, so none may ride on
+#: ``file``'s metadata pins. Each tightens a presence check, so none may ride on
 #: ``"exists": false``.
 _FILE_PINS = ("min_bytes", "newer_than")
+
+#: Return fixed evidence even when the first line contains arbitrary report text.
+_REPORT_VERDICTS = {
+    b"verdict: pass": ("pass", "verdict: pass"),
+    b"verdict: fail": ("fail", "verdict: fail"),
+    b"verdict: not needed": ("fail", "verdict: not needed"),
+}
+_NO_VERDICT_LINE = ("fail", "no verdict line")
+#: Include room for CRLF and reject a truncated line that starts with a verdict.
+_REPORT_LINE_LIMIT = max(map(len, _REPORT_VERDICTS)) + len(b"\r\n")
 
 
 def _git_env():
@@ -665,19 +680,56 @@ def _parse_instant(value):
     return moment if moment.utcoffset() is not None else None
 
 
+def _file_report(path: str, min_bytes: int | None, since: datetime | None) -> tuple[str, str]:
+    """Judge one open regular file so a path swap cannot lend another file's verdict.
+
+    A nonblocking open lets the regular-file check reject a FIFO without waiting
+    for a writer. An unbuffered read keeps even read-ahead out of the report body.
+    """
+    try:
+        try:
+            from kiro_crew import platform_compat
+        except ImportError:
+            # The standalone script can use the POSIX flags directly. Windows
+            # needs platform_compat's reparse-point open to keep the same guarantee.
+            if not (hasattr(os, "O_NOFOLLOW") and hasattr(os, "O_NONBLOCK")):
+                return _NO_VERDICT_LINE
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        else:
+            fd = platform_compat.open_file_no_reparse(path, nonblocking=True, links_only=True)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                return _NO_VERDICT_LINE
+            if min_bytes is not None and info.st_size < min_bytes:
+                return _NO_VERDICT_LINE
+            if since is not None and datetime.fromtimestamp(info.st_mtime, timezone.utc) <= since:
+                return _NO_VERDICT_LINE
+            with os.fdopen(fd, "rb", buffering=0, closefd=False) as report:
+                line = report.readline(_REPORT_LINE_LIMIT)
+        finally:
+            os.close(fd)
+    except (OSError, ValueError):
+        return _NO_VERDICT_LINE
+
+    if line.endswith(b"\r\n"):
+        line = line[:-2]
+    elif line.endswith(b"\n"):
+        line = line[:-1]
+    return _REPORT_VERDICTS.get(line, _NO_VERDICT_LINE)
+
+
 def _file(accept):
     """Does a path exist (or not), and, when pinned, is it the file the work made?
 
     Presence alone passes an empty stub or a file left from an earlier round, so
-    the evidence names the size and modification time it saw, and the optional
-    pins hold the file to a floor (``min_bytes``) or a time (``newer_than``). A
-    pin with ``"exists": false`` is an ``error``: a path that must be gone has
-    nothing to pin.
+    the metadata pins hold the file to a floor (``min_bytes``) or a time
+    (``newer_than``). ``verdict_line`` checks a report that could exist even if
+    its check failed. A pin on a path that must be gone has nothing to judge.
 
-    Only metadata is read, never content, and through ``lstat``: the
-    ``accept_eval`` tool screens and resolves a path before this runs, so a
-    symbolic link found here was put in place afterwards, and its target's size
-    and time are not reported or judged.
+    The ``accept_eval`` tool screens and resolves a path before this runs.
+    Metadata uses ``lstat`` and report opens refuse a link at the final name,
+    so a link swapped in after screening cannot supply the target's evidence.
     """
     path = accept.get("path")
     if not isinstance(path, str) or not path:
@@ -688,6 +740,9 @@ def _file(accept):
     exists = accept.get("exists", True)
     if not isinstance(exists, bool):
         return ("error", "file spec needs a boolean exists")
+    verdict_line = "verdict_line" in accept
+    if verdict_line and (accept["verdict_line"] is not True or accept.get("exists") is not True):
+        return ("error", "file verdict_line must be true and requires exists: true")
     pins = [name for name in _FILE_PINS if accept.get(name) is not None]
     if pins and not exists:
         return (
@@ -703,6 +758,8 @@ def _file(accept):
     since = _parse_instant(newer_than) if newer_than is not None else None
     if newer_than is not None and since is None:
         return ("error", "file newer_than must be an ISO-8601 time with a zone")
+    if verdict_line:
+        return _file_report(path, min_bytes, since)
 
     target = Path(path)
     have = target.exists()
