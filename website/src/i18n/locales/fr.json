@@ -2227,7 +2227,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "Gérer les sources d’applications",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "Chemin du dossier de l’app"
+        "app_directory_path_label": "Chemin du dossier de l’app",
+        "choose_folder": "Choisir un dossier",
+        "folder_chooser_failed": "Impossible d’ouvrir le sélecteur de dossier. Saisis plutôt le chemin."
       },
       "types": {
         "built_in": "Intégré",

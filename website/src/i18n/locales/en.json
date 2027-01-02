@@ -1016,7 +1016,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "Manage app sources",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "App directory path"
+        "app_directory_path_label": "App directory path",
+        "choose_folder": "Choose folder",
+        "folder_chooser_failed": "The folder chooser could not open. Type the path instead."
       },
       "marketStore": {
         "action_failed": "That didn't work. Try again.",

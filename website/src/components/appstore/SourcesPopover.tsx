@@ -17,6 +17,8 @@ import { Popover, PopoverTrigger, PopoverContent } from '../ui/popover'
 import RegistryManager from '../RegistryManager'
 import MarketRegistryManager from './MarketRegistryManager'
 import { backendRefusedNotice } from './backendRefused'
+import ErrorNotice from '../ErrorNotice'
+import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
 
 import { i18nT } from '../../i18n/t'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -51,6 +53,35 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
   // offline (offlineProps names why), as on the Discover page around it.
   const connected = useConnected()
   const connecting = useGatewayConnecting()
+  const pathBox = useRef<HTMLInputElement>(null)
+  const [nativePickReady, setNativePickReady] = useState(false)
+  const [nativePickBusy, setNativePickBusy] = useState(false)
+  const [nativePickFailed, setNativePickFailed] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    setNativePickFailed(false)
+    if (!hasNativeFolderPicker()) return
+    let live = true
+    canPickFolderNatively().then(ok => { if (live) setNativePickReady(ok) })
+    return () => { live = false }
+  }, [open])
+
+  const browseAppFolder = async () => {
+    if (nativePickBusy) return
+    setNativePickBusy(true)
+    setNativePickFailed(false)
+    try {
+      const result = await pickFolderNatively(installPath)
+      if (result.status === 'picked') {
+        boxHasSent.current = false
+        pathDraft = result.path
+        setInstallPath(pathDraft)
+        pathBox.current?.focus()
+      } else if (result.status === 'failed') setNativePickFailed(true)
+    } finally {
+      setNativePickBusy(false)
+    }
+  }
 
   const handleInstall = async () => {
     const path = installPath.trim()
@@ -106,12 +137,25 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
             />
           </p>
           <div className="flex items-center gap-2">
-            <FolderOpen size={15} className="text-muted shrink-0" />
+            {nativePickReady ? (
+              <IconButton
+                aria-label={i18nT('components.appstore.sourcesPopover.choose_folder')}
+                title={i18nT('components.appstore.sourcesPopover.choose_folder')}
+                onClick={browseAppFolder}
+                aria-disabled={nativePickBusy || undefined}
+                className="shrink-0 aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+              >
+                <FolderOpen size={15} />
+              </IconButton>
+            ) : (
+              <FolderOpen size={15} className="text-muted shrink-0" />
+            )}
             <Input
+              ref={pathBox}
               placeholder={i18nT('components.appstore.sourcesPopover.path_to_app_directory')}
               aria-label={i18nT('components.appstore.sourcesPopover.app_directory_path_label')}
               value={installPath}
-              onChange={(e: React.ChangeEvent<HTMLInputElement>) => { boxHasSent.current = false; pathDraft = e.target.value; setInstallPath(pathDraft) }}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => { setNativePickFailed(false); boxHasSent.current = false; pathDraft = e.target.value; setInstallPath(pathDraft) }}
               {...ime.bindEnter({ onEnter: () => handleInstall() })}
               className="flex-1"
             />
@@ -123,6 +167,8 @@ export default function SourcesPopover({ open, onOpenChange, onError, onInstalle
               {installing ? i18nT('components.appstore.sourcesPopover.installing') : i18nT('components.appstore.sourcesPopover.install')}
             </Btn>
           </div>
+          {/* No hand-off: navigating to the chat would discard the unsaved Add Registry form above. */}
+          {nativePickFailed && <ErrorNotice message={i18nT('components.appstore.sourcesPopover.folder_chooser_failed')} variant="inline" className="mt-2" />}
         </div>
       </PopoverContent>
     </Popover>

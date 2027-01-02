@@ -1886,7 +1886,9 @@
         "installing": "Yükleniyor…",
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "Uygulama kaynaklarını yönet",
-        "path_to_app_directory": "/path/to/app-directory"
+        "path_to_app_directory": "/path/to/app-directory",
+        "choose_folder": "Klasör seç",
+        "folder_chooser_failed": "Klasör seçici açılamadı. Bunun yerine yolu yazın."
       },
       "updateAsk": {
         "title": "{{app}} {{version}} yeni izinler istiyor",

@@ -2276,7 +2276,9 @@
         "kirocrew_app_install_path": "kirocrew app install <path>",
         "manage_app_sources": "Управление источниками приложений",
         "path_to_app_directory": "/path/to/app-directory",
-        "app_directory_path_label": "Путь к папке приложения"
+        "app_directory_path_label": "Путь к папке приложения",
+        "choose_folder": "Выбрать папку",
+        "folder_chooser_failed": "Не удалось открыть окно выбора папки. Введи путь вручную."
       },
       "types": {
         "built_in": "Встроенное",
