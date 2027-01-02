@@ -75,9 +75,10 @@ CATEGORY_KIROCREW_SELF = "kirocrew_self"
 # Honest scope statement: this list
 # is *enumerable*, not provably complete. An app that embeds a shell without a
 # recognizable bundle id — a terminal pane inside an IDE, an in-app JS console —
-# is not covered. That is why the governance ``apps`` ruleset exists as the
-# enterprise force-pin on top, and why the input-text scan below is a second,
-# independent layer.
+# is not covered. No governance rule names a Computer Use target either: the
+# governance ``apps`` scope decides which installed Kiro Crew apps may run. The
+# input-text scan below is a second layer for typed text only, and its built-in
+# command rows ship off.
 _DENIED_BUNDLE_PREFIXES: tuple[DeniedApp, ...] = (
     DeniedApp(
         category=CATEGORY_KIROCREW_SELF,
