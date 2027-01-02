@@ -228,7 +228,7 @@ def _remove_scanned_dirs(
             # directory's parent IS the batch, so verifying only the parent verified
             # nothing about it, and `rmdir` addresses a NAME: an empty directory swapped
             # into that name would have been removed on the approval of another one.
-            _open_chain(batch_fd, key, cache=cache, dirs=dirs, device=device)
+            victim = _open_chain(batch_fd, key, cache=cache, dirs=dirs, device=device)
             parent = _open_chain(batch_fd, key[:-1], cache=cache, dirs=dirs, device=device)
         except OSError as exc:
             logger.warning("could not reach staged directory %r: %s", key[-1], exc)
@@ -237,6 +237,7 @@ def _remove_scanned_dirs(
             parent,
             key[-1],
             expect=(device, dirs[key]),
+            held_fd=victim,
         )
         if outcome.removed:
             continue
@@ -326,6 +327,7 @@ def _remove_pinned_batch(parent_fd: int, batch_fd: int, name: str) -> None:
         parent_fd,
         name,
         expect=(expected.st_dev, expected.st_ino),
+        held_fd=batch_fd,
     )
     if outcome.removed:
         return

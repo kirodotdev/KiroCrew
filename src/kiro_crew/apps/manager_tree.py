@@ -638,7 +638,9 @@ def _remove_tree(pin: _PinnedDir) -> None:
     """Remove the pinned directory and its contents; only the directory pinned goes.
 
     Best effort: a path naming another tree, or a tree that will not go, is
-    logged and left to :func:`sweep_completed_swap_leftovers`.
+    logged and left to :func:`sweep_completed_swap_leftovers`. The pin is closed
+    once the removal holds the same directory: a second open descriptor would keep
+    it from going on a Windows drive under WSL 2 (``remove_dir_verified``).
     """
     if not os.path.lexists(pin.path):
         return
@@ -650,7 +652,10 @@ def _remove_tree(pin: _PinnedDir) -> None:
         expected = os.fstat(pin.fd)
 
         def _same_tree(root_fd: int, _tree: pinned_fs.PinnedTree) -> str | None:
-            return None if os.path.samestat(os.fstat(root_fd), expected) else "not the pinned tree"
+            if not os.path.samestat(os.fstat(root_fd), expected):
+                return "not the pinned tree"
+            pin.close()
+            return None
 
         pinned_fs.remove_tree_pinned(
             str(pin.path), what="app update tree", approve=_same_tree, refusal=OSError
