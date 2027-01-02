@@ -74,6 +74,23 @@
         {"key": "maker"}
       ],
       "expected": {"root": [], "w": [], "maker": ["crewBusy", "crewApproval"]}
+    },
+    {
+      "name": "a remote worker's running answer keeps its conductor busy until its bound, unless an item is stalled", "lts": false, "now": 1000000,
+      "rows": [
+        {"key": "remote", "crew_work": {"open": 1, "person": 0, "items": [{"worker": "", "stale_at_ms": 0, "remote_running_until_ms": 1000001}]}},
+        {"key": "aged", "crew_work": {"open": 1, "person": 0, "items": [{"worker": "", "stale_at_ms": 0, "remote_running_until_ms": 1000000}]}},
+        {"key": "beside", "crew_work": {"open": 2, "person": 0, "items": [{"worker": "", "stale_at_ms": 0, "remote_running_until_ms": 1000001}, {"worker": "gone", "stale_at_ms": 1}]}}
+      ],
+      "expected": {"remote": ["crewBusy", "crewOpenWork"], "aged": ["crewOpenWork"], "beside": ["crewOpenWork", "crewStalled"]}
+    },
+    {
+      "name": "a standing ask held behind a remote running bound is the person's once the bound passes", "lts": false, "now": 1000000,
+      "rows": [
+        {"key": "held", "crew_work": {"open": 1, "person": 0, "items": [{"worker": "", "stale_at_ms": 0, "remote_running_until_ms": 1000001, "asked": true}]}},
+        {"key": "owed", "crew_work": {"open": 1, "person": 0, "items": [{"worker": "", "stale_at_ms": 0, "remote_running_until_ms": 1000000, "asked": true}]}}
+      ],
+      "expected": {"held": ["crewBusy", "crewOpenWork"], "owed": ["crewPerson"]}
     }
   ]
 }

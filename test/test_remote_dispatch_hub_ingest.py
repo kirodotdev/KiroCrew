@@ -484,6 +484,49 @@ def test_a_running_remote_worker_on_a_crew_gone_down_goes_stale(recorded, peer):
     asyncio.run(go())
 
 
+def test_a_pull_pushes_the_conductor_row_its_remote_worker_s_running_answer(
+    recorded, peer, monkeypatch
+):
+    from kiro_crew.crew_log import slot_prime
+    from kiro_crew.dashboard import crew_work
+
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
+    heard: list[str] = []
+    crew_work.forget_for_tests()
+    crew_work.set_listener(heard.append)
+    crew_work.follow(CONDUCTOR, (CONDUCTOR, f"dashboard:{CONDUCTOR}", CONDUCTOR))
+
+    def until() -> int:
+        (entry,) = crew_work.summary_for_state(CONDUCTOR, SimpleNamespace(_slots={}))["items"]
+        return entry["remote_running_until_ms"]
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        crew_work.remember(
+            CONDUCTOR, {"items": [work_ledger.read_work_item(CONDUCTOR, item_id).to_dict()]}
+        )
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        peer.report("progress", "building", "2026-10-29T10:00:00+00:00")
+        await _read(peer)
+        assert CONDUCTOR in heard and until() > 0
+        heard.clear()
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": True}]
+        await _read(peer)
+        assert heard == [CONDUCTOR] and until() == 0
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        await _read(peer)
+        assert until() > 0
+        heard.clear()
+        peer.state = "disconnected"
+        await _read(peer)
+        assert heard == [CONDUCTOR] and until() == 0
+
+    try:
+        asyncio.run(go())
+    finally:
+        crew_work.forget_for_tests()
+
+
 def test_a_running_remote_worker_whose_last_pull_is_old_reads_not_running(recorded, peer):
     async def go() -> None:
         item_id = await _remote_item(peer)
@@ -502,6 +545,71 @@ def test_a_running_remote_worker_whose_last_pull_is_old_reads_not_running(record
         assert _stale_in_an_hour(item) is True
 
     asyncio.run(go())
+
+
+def test_a_pull_that_did_not_read_the_roster_ends_both_running_answers_together(
+    recorded, peer, monkeypatch
+):
+    from kiro_crew.crew_log import slot_prime
+    from kiro_crew.dashboard import crew_work
+    from kiro_crew.dashboard.handlers import remote_ingest
+
+    monkeypatch.setattr(slot_prime, "schedule", lambda *a, **k: True)
+    crew_work.forget_for_tests()
+    crew_work.follow(CONDUCTOR, (CONDUCTOR, f"dashboard:{CONDUCTOR}", CONDUCTOR))
+
+    def row_until() -> int:
+        (entry,) = crew_work.summary_for_state(CONDUCTOR, SimpleNamespace(_slots={}))["items"]
+        return entry["remote_running_until_ms"]
+
+    async def go() -> None:
+        item_id = await _remote_item(peer)
+        item = work_ledger.read_work_item(CONDUCTOR, item_id)
+        crew_work.remember(CONDUCTOR, {"items": [item.to_dict()]})
+        peer.slots = [{"key": PEER_SLOT, "running": True, "pending_approval": False}]
+        peer.report("progress", "building", "2026-10-29T10:00:00+00:00")
+        await _read(peer)
+        record = work_ledger.read_remote_state(CONDUCTOR, item_id)
+        assert record.roster_read and record.roster_read_at == record.ingested_at
+        assert work_ledger.remote_liveness(CONDUCTOR, item) == (True, False)
+        assert row_until() > 0
+
+        async def no_roster(*_a, **_k):
+            return None
+
+        monkeypatch.setattr(remote_ingest, "_slot_list", no_roster)
+        fresh_secs = work_ledger.REMOTE_PULL_FRESH_SECS
+        inside = datetime.now(timezone.utc) - timedelta(seconds=fresh_secs // 2)
+        record.ingested_at = record.roster_read_at = inside.isoformat()
+        work_ledger.write_remote_state(CONDUCTOR, item_id, record)
+        await _read(peer)
+        assert work_ledger.remote_liveness(CONDUCTOR, item) == (True, False)
+        assert row_until() == int((inside.timestamp() + fresh_secs) * 1000)
+        record = work_ledger.read_remote_state(CONDUCTOR, item_id)
+        old = datetime.now(timezone.utc) - timedelta(seconds=fresh_secs + 60)
+        record.ingested_at = record.roster_read_at = old.isoformat()
+        work_ledger.write_remote_state(CONDUCTOR, item_id, record)
+        await _read(peer)
+        record = work_ledger.read_remote_state(CONDUCTOR, item_id)
+        assert (record.roster_read, record.running, record.roster_read_at) == (
+            False,
+            True,
+            old.isoformat(),
+        )
+        assert work_ledger.remote_liveness(CONDUCTOR, item) == (False, False)
+        assert row_until() == 0
+
+    try:
+        asyncio.run(go())
+    finally:
+        crew_work.forget_for_tests()
+
+
+def test_a_record_from_before_roster_read_at_takes_its_last_read_pull_time():
+    stamp = "2026-10-29T10:00:00+00:00"
+    read = work_ledger.RemoteState.from_dict({"roster_read": True, "ingested_at": stamp})
+    unread = work_ledger.RemoteState.from_dict({"roster_read": False, "ingested_at": stamp})
+    assert (read.roster_read_at, unread.roster_read_at) == (stamp, None)
 
 
 def test_no_ingest_yet_reads_neither_running_nor_closed():

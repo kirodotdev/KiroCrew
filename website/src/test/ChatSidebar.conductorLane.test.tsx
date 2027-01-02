@@ -65,6 +65,7 @@ vi.mock('framer-motion', async () => {
   })
   return {
     motion,
+    useReducedMotion: () => false,
     AnimatePresence: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
     LayoutGroup: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
   }
@@ -711,6 +712,21 @@ describe('chat sidebar — conductor lane', () => {
       expect(screen.getByTestId('crew-root-summary')).toHaveTextContent('Could not load the crew.')
       expect(screen.getByTestId('crew-root-state')).toHaveTextContent(/^Needs you$/)
     })
+  })
+
+  it('a conductor whose remote worker is mid-turn reads Running, and Waiting once that answer ages out', async () => {
+    const now = Date.UTC(2026, 10, 2, 12, 0)
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(now)
+    mocks.crewWorkersFail = true
+    const row = (until: number) => [{ key: 'k-root', title: 'Crew root', agent: 'kirocrew-conductor', messages: 1, running: false, modified: 4000, crew_mode_root: true,
+      crew_work: { open: 2, person: 0, items: [{ worker: '', stale_at_ms: 0, remote_running_until_ms: until }, { worker: 'k-w1', stale_at_ms: now + 14 * 60_000 }] } },
+    { key: 'k-w1', title: 'W1', messages: 2, running: false, modified: 3000, created_by: 'k-root', crew_root: 'k-root' }]
+    const slots = row(now + 200)
+    renderSidebar(slots, [], null, {}, [], slots)
+    await waitFor(() => expect(screen.getByTestId('crew-root-state')).toHaveTextContent(/^Running$/))
+    vi.setSystemTime(now + 1_000)
+    await waitFor(() => expect(screen.getByTestId('crew-root-state')).toHaveTextContent(/^Waiting$/))
   })
 
   it('a Bot whose own message waits in fair admission reads Waiting, never Running, with no live dot', async () => {

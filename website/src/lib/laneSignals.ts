@@ -32,7 +32,8 @@ export interface LaneSignals {
 }
 
 /** Key sets for the lane signals, from the live rows at `now`: busy is a session
- *  one of whose opened sessions is working (`hasRunningWork`); open is one whose ledger has open
+ *  one of whose opened sessions is working (`hasRunningWork`), or whose ledger has a remote
+ *  worker running and no work gone quiet; open is one whose ledger has open
  *  work not on a person (moving or gone quiet); person is one whose ledger has an
  *  item on a person. Only rows that opened a session or carry `crew_work` can land
  *  in any. */
@@ -61,6 +62,7 @@ export function crewLaneSets(slots: readonly CrewLaneRow[], now: number): { busy
     const counts = crewWorkCounts(s.crew_work, slots, now)
     if (!counts) continue
     if (counts.moving > 0) open.add(s.key)
+    if (counts.remoteRunning > 0 && counts.stalled === 0) busy.add(s.key)
     if (counts.stalled > 0) stalled.add(s.key)
     if (counts.person > 0) person.add(s.key)
   }

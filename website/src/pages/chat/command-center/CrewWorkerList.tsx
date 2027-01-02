@@ -151,15 +151,22 @@ export function crewWorkersPushKey(slots: readonly ChatSlot[], root: string): st
   return parts.join('\n')
 }
 
-/** The full key that wakes the worker and board reads: slot activity plus the
- * workflow and automation stores, whose events do not change a slot row. */
-export function crewWorkersRuntimePushKey(state: RootState, root: string): string {
-  if (!root) return ''
-  const slots = state.dashboard.slots
+function crewKeysOf(slots: readonly ChatSlot[], root: string): Set<string> {
   const crewKeys = new Set([root])
   for (const slot of slots) {
     if (slot.crew_root === root || slot.mate_root === root) crewKeys.add(slot.key)
   }
+  return crewKeys
+}
+
+/** The full key that wakes the worker and board reads: slot activity plus the
+ * workflow and automation stores, whose events do not change a slot row, how
+ * many remote workers are still inside their running bound, and the earliest of
+ * those bounds (`due`, 0 for none). */
+export function crewWorkersRuntimePushKey(state: RootState, root: string): string {
+  if (!root) return ''
+  const slots = state.dashboard.slots
+  const crewKeys = crewKeysOf(slots, root)
   const normalized = new Set([...crewKeys].map(normalizeRunSessionKey))
   const workflows = selectSidebarWorkflowActiveKeys(state)
     .filter(key => normalized.has(key))
@@ -167,10 +174,24 @@ export function crewWorkersRuntimePushKey(state: RootState, root: string): strin
   const automations = selectSidebarAutomationRunningKeys(state)
     .filter(key => crewKeys.has(key))
     .sort()
+  const now = Date.now()
+  let remoteRunning = 0
+  let due = 0
+  for (const slot of slots) {
+    if (!crewKeys.has(slot.key) || !Array.isArray(slot.crew_work?.items)) continue
+    for (const item of slot.crew_work.items) {
+      const until = item?.remote_running_until_ms
+      if (typeof until !== 'number' || until <= now) continue
+      remoteRunning += 1
+      if (!due || until < due) due = until
+    }
+  }
   return JSON.stringify({
     slots: crewWorkersPushKey(slots, root),
     workflows,
     automations,
+    remoteRunning,
+    due,
   })
 }
 
@@ -188,6 +209,13 @@ registerModuleStateReset(__resetPendingRefreshForTests)
 export function useCrewWorkersPush(root: string, enabled: boolean): void {
   const queryClient = useQueryClient()
   const key = useAppSelector(s => (enabled ? crewWorkersRuntimePushKey(s, root) : ''))
+  const due = useMemo(() => (key ? Number((JSON.parse(key) as { due?: number }).due) || 0 : 0), [key])
+  const [tick, setTick] = useState(0)
+  useEffect(() => {
+    if (!due) return
+    const id = setTimeout(() => setTick(n => n + 1), Math.min(Math.max(0, due - Date.now()) + 50, 2_000_000_000))
+    return () => clearTimeout(id)
+  }, [due, tick])
   // `null` until the first enabled run: a list cached by an earlier mount may predate
   // pushes that landed while nothing was mounted (queries never go stale on their own).
   const seen = useRef<string | null>(null)

@@ -1151,6 +1151,7 @@ from kiro_crew.work_ledger_remote import (  # noqa: E402, F401
     _binding,
     _board_dirs,
     _crew_seen_recently,
+    _fresh,
     _has_pending_close,
     _items_stamp,
     _open_remote_items,

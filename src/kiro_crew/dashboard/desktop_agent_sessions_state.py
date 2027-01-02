@@ -81,14 +81,19 @@ def state_of_row(row: Row, signals: Signals) -> str:
     return STATE_IDLE
 
 
-def _work_counts(work: object, running: set[str], now_ms: float) -> tuple[bool, bool, bool]:
-    """``(moving, stalled, person)`` of a row's ``crew_work`` (``crewWorkCounts``)."""
+def _work_counts(work: object, running: set[str], now_ms: float) -> tuple[bool, bool, bool, bool]:
+    """``(moving, stalled, person, remote)`` of a row's ``crew_work`` (``crewWorkCounts``)."""
     items = work.get("items") if isinstance(work, dict) else None
     if not isinstance(work, dict) or not isinstance(items, list):
-        return False, False, False
-    moving = stalled = False
+        return False, False, False, False
+    moving = stalled = remote = asked = False
     for item in items:
         if not isinstance(item, dict):
+            continue
+        until = item.get("remote_running_until_ms")
+        live = isinstance(until, (int, float)) and until > now_ms
+        if item.get("asked") is True and not live:
+            asked = True
             continue
         at = item.get("stale_at_ms")
         stale = (
@@ -98,8 +103,9 @@ def _work_counts(work: object, running: set[str], now_ms: float) -> tuple[bool, 
             and 0 < at <= now_ms
         )
         stalled, moving = stalled or stale, moving or not stale
+        remote = remote or (not stale and live)
     person = work.get("person")
-    return moving, stalled, isinstance(person, int) and person > 0
+    return moving, stalled, asked or (isinstance(person, int) and person > 0), remote
 
 
 def crew_signals(rows: Sequence[Row], now_ms: float) -> dict[str, Signals]:
@@ -124,9 +130,9 @@ def crew_signals(rows: Sequence[Row], now_ms: float) -> dict[str, Signals]:
     out: dict[str, Signals] = {}
     for row in rows:
         key = str(row.get("key") or "")
-        moving, stalled, person = _work_counts(row.get("crew_work"), running, now_ms)
+        moving, stalled, person, remote = _work_counts(row.get("crew_work"), running, now_ms)
         out[key] = Signals(
-            crew_busy=key in busy,
+            crew_busy=key in busy or (remote and not stalled),
             crew_open_work=moving,
             crew_stalled=stalled,
             crew_person=person,

@@ -140,6 +140,7 @@ class RemoteState:
     #: Whether the last pull read the crew's slot list. ``False`` means ``running``
     #: and ``closed`` are carried over from an older read.
     roster_read: bool = False
+    roster_read_at: str | None = None
     #: The CURRENT binding's newest filed peer stamp (wave 8): a peer snapshot no
     #: newer is not news. Each crew stamps with its own clock, so a retired
     #: worker's stamp must not gate its replacement. ``report_floor_known`` False
@@ -165,6 +166,7 @@ class RemoteState:
             "unrecorded_key": self.unrecorded_key,
             "unrecorded_at": self.unrecorded_at,
             "roster_read": self.roster_read,
+            "roster_read_at": self.roster_read_at,
             "report_floor": self.report_floor,
             "report_floor_known": self.report_floor_known,
             "binding": self.binding,
@@ -196,6 +198,8 @@ class RemoteState:
             unrecorded_key=_text("unrecorded_key"),
             unrecorded_at=_text("unrecorded_at"),
             roster_read=_flag("roster_read"),
+            roster_read_at=_text("roster_read_at")
+            or (_text("ingested_at") if _flag("roster_read") else None),
             report_floor=_text("report_floor"),
             report_floor_known=_flag("report_floor_known"),
             binding=_binding(raw.get("binding")),
@@ -230,6 +234,12 @@ def write_remote_state(board: str, item_id: str, state: RemoteState) -> None:
 
     mkdirs_owner_only(path.parent)
     _write_record(path, state.to_dict())
+    try:
+        from kiro_crew.dashboard import crew_work
+
+        crew_work.remote_moved(board, item_id, state)
+    except Exception:  # noqa: BLE001
+        logger.debug("crew work refresh failed for %s", item_id, exc_info=True)
 
 
 def remote_liveness(board: str, item: WorkItem) -> tuple[bool, bool] | None:
@@ -241,7 +251,7 @@ def remote_liveness(board: str, item: WorkItem) -> tuple[bool, bool] | None:
     read ``False``. Never raises.
 
     A stored ``running`` counts only while the crew is up and the last pull that
-    reached it is within :data:`REMOTE_PULL_FRESH_SECS`. A down crew keeps its last
+    read its slot list is within :data:`REMOTE_PULL_FRESH_SECS`. A down crew keeps its last
     answers (``_mark_down``), so without this a worker last seen running on a crew
     that went away would never read quiet-and-not-running and never go stale.
     """
@@ -254,14 +264,19 @@ def remote_liveness(board: str, item: WorkItem) -> tuple[bool, bool] | None:
         stored = None
     if stored is None:
         return False, False
-    return stored.running and _crew_seen_recently(stored), stored.closed
+    running = stored.running and _crew_seen_recently(stored) and _fresh(stored.roster_read_at)
+    return running, stored.closed
 
 
 def _crew_seen_recently(stored: RemoteState, now: datetime | None = None) -> bool:
     """Whether *stored*'s crew is up and a pull reached it within the fresh bound."""
     if stored.crew_state not in ("connected", "connecting"):
         return False
-    moment = parse_stamp(stored.ingested_at) if stored.ingested_at else None
+    return _fresh(stored.ingested_at, now)
+
+
+def _fresh(stamp: str | None, now: datetime | None = None) -> bool:
+    moment = parse_stamp(stamp) if stamp else None
     if moment is None:
         return False
     age = ((now or datetime.now(timezone.utc)) - moment).total_seconds()
