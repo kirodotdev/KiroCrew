@@ -13,7 +13,10 @@ own Kiro Agent session (``KasWorkflowRouter.start_in_session``), beside any turn
 the chat is running; no turn is queued for it.
 
 Every route is the dashboard OWNER's: these start runs that execute tools, and
-answer the permission prompts those tools raise. App tokens are refused.
+answer the permission prompts those tools raise. An app reaches only the runs of a
+chat it owns (:func:`_app_chat_refusal`), on four routes: that chat's runs, a step's
+question, Resume and Stop, and, with its ``sessionApproval`` grant, a step's
+permission request answered once. Every other app request is refused.
 """
 
 from __future__ import annotations
@@ -53,8 +56,51 @@ _READ_ONLY_WHEN_HELD = frozenset(
 )
 
 
-async def _refusal(request: web.Request, operation: str) -> web.Response | None:
+#: The run controls an app may send to a run of a chat it owns.
+_APP_CONTROLS = frozenset({"resume", "cancel"})
+
+#: The options an app may pick on a step's permission request: each covers this one call.
+_APP_ANSWER_KINDS = frozenset({"allow_once", "reject_once"})
+
+
+async def _app_chat_refusal(request: web.Request, operation: str, chat: str) -> web.Response | None:
+    """None when the requesting app owns the chat *chat* on its own session, else the refusal.
+
+    After a restart the request first waits for the app's own chat to be back
+    (``slot_ownership.hold_for_chats``); any other name is refused at once.
+    """
+    from kiro_crew.dashboard.slot_ownership import app_owns_slot_session, hold_for_chats
+
+    if chat:
+        waited = await hold_for_chats(request, chat)
+        if waited is not None:
+            return waited
+        state = request.app.get("state")
+        slot = state.get_slot(chat) if state is not None else None
+        if app_owns_slot_session(request["app"], slot):
+            return None
+    error = "app tokens cannot use Kiro Workflows routes"
+    _audit_authorization(request, operation, "denied", error=error)
+    return _error("dashboard user required", "dashboard_user_required", 403)
+
+
+async def _chat_of_run(workflow_id: str) -> str:
+    """The chat run *workflow_id* belongs to, ``""`` for none; builds no router."""
+    from kiro_crew.kas_workflows.router import built_router
+
+    router = built_router()
+    if router is None or not workflow_id:
+        return ""
+    return await router.chat_of_run(workflow_id) or ""
+
+
+async def _refusal(
+    request: web.Request, operation: str, *, app_chat: str = ""
+) -> web.Response | None:
     """Owner-only, and only while KAS owns workflows AND the operator opted in.
+
+    An app passes the first half only for a route that names the chat *app_chat*
+    it owns (:func:`_app_chat_refusal`).
 
     When the switch is off we are normally exactly origin/main: every route
     answers 409 ``engine_not_kas``. The one exception (gap 5): on a Kiro Agent
@@ -68,10 +114,9 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
     from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 
     if request.get("app"):
-        error = "app tokens cannot use Kiro Workflows routes"
-        _audit_authorization(request, operation, "denied", error=error)
-        return _error("dashboard user required", "dashboard_user_required", 403)
-    denied = await require_owner_dashboard_request(request, operation)
+        denied = await _app_chat_refusal(request, operation, app_chat)
+    else:
+        denied = await require_owner_dashboard_request(request, operation)
     if denied is not None:
         return denied
     config = await asyncio.to_thread(KiroCrewConfig.load)
@@ -1326,23 +1371,32 @@ async def api_kas_run_get(request: web.Request) -> web.Response:
 
 
 async def api_kas_slot_runs(request: web.Request) -> web.Response:
-    """GET /api/workflows/kas/slots/{slot}/runs — one chat's runs, reloaded after a restart."""
-    refusal = await _refusal(request, "workflow.kas.slot_runs")
+    """GET /api/workflows/kas/slots/{slot}/runs — one chat's runs, reloaded after a restart.
+
+    An app gets only the approvals and questions of this chat's runs.
+    """
+    slot_key = request.match_info["slot"]
+    refusal = await _refusal(request, "workflow.kas.slot_runs", app_chat=slot_key)
     if refusal is not None:
         return refusal
     from kiro_crew.kas_workflows.router import get_router
 
     router = get_router()
     try:
-        runs = await router.chat_runs(request.match_info["slot"])
+        runs = await router.chat_runs(slot_key)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
+    approvals = router.approvals()
+    questions = router.questions()
+    if request.get("app"):
+        approvals = [a for a in approvals if router.slot_of(a["workflowId"]) == slot_key]
+        questions = [q for q in questions if router.slot_of(q["workflowId"]) == slot_key]
     return web.json_response(
         _redact_obj(
             {
                 "runs": runs,
-                "approvals": router.approvals(),
-                "questions": router.questions(),
+                "approvals": approvals,
+                "questions": questions,
                 "revision": router.revision,
             }
         )
@@ -1378,18 +1432,24 @@ async def api_kas_step_transcript(request: web.Request) -> web.Response:
 
 
 async def api_kas_run_control(request: web.Request) -> web.Response:
-    """POST /api/workflows/kas/runs/{workflow_id}/{action} — pause|resume|cancel|delete."""
-    refusal = await _refusal(request, "workflow.kas.control")
+    """POST /api/workflows/kas/runs/{workflow_id}/{action} — pause|resume|cancel|delete.
+
+    An app may resume or cancel a run of a chat it owns.
+    """
+    action = request.match_info["action"]
+    workflow_id = request.match_info["workflow_id"]
+    app_chat = ""
+    if request.get("app") and action in _APP_CONTROLS:
+        app_chat = await _chat_of_run(workflow_id)
+    refusal = await _refusal(request, "workflow.kas.control", app_chat=app_chat)
     if refusal is not None:
         return refusal
     from kiro_crew.kas_workflows.router import CONTROL_METHODS, get_router
 
-    action = request.match_info["action"]
     if action not in CONTROL_METHODS:
         return _error("unknown action", "invalid_action", 400)
     body = await _body(request) or {}
     reason = body.get("reason") if isinstance(body.get("reason"), str) else None
-    workflow_id = request.match_info["workflow_id"]
     router = get_router()
     not_noted = await _noted(request, workflow_id)
     if not_noted is not None:
@@ -1491,21 +1551,35 @@ async def api_kas_step_model(request: web.Request) -> web.Response:
 
 
 async def api_kas_approval_answer(request: web.Request) -> web.Response:
-    """POST /api/workflows/kas/approvals/{key} — {optionId}: answer a step's prompt."""
-    refusal = await _refusal(request, "workflow.kas.approve")
+    """POST /api/workflows/kas/approvals/{key} — {optionId}: answer a step's prompt.
+
+    An app holding the ``sessionApproval`` grant may allow or reject once a step's
+    request in a chat it owns; never a plan, and its answer keeps no standing grant.
+    """
+    from kiro_crew.kas_workflows.router import built_router
+
+    request_app = str(request.get("app") or "")
+    router = built_router() if request_app else None
+    held = router._pending.get(request.match_info["key"]) if router is not None else None
+    app_chat = await _chat_of_run(held.workflow_id) if held is not None and not held.is_plan else ""
+    refusal = await _refusal(request, "workflow.kas.approve", app_chat=app_chat)
     if refusal is not None:
         return refusal
     body = await _body(request)
     option_id = body.get("optionId") if body else None
     if not isinstance(option_id, str) or not option_id:
         return _error("optionId is required", "invalid_option", 400)
+    if request_app and held is not None:
+        refused = await _app_answer_refusal(request, request_app, app_chat, held, option_id)
+        if refused is not None:
+            return refused
     from kiro_crew.dashboard.deny_override import teammate_access_ended, teammate_still_acting
     from kiro_crew.dashboard.session_approvals import owners_press
     from kiro_crew.kas_workflows.router import get_router
 
     still = _teammate_fence(request)
     try:
-        standing = owners_press(request, teammates=True)
+        standing = False if request_app else owners_press(request, teammates=True)
         await get_router().answer(
             request.match_info["key"], option_id, standing=standing, still=still
         )
@@ -1515,6 +1589,35 @@ async def api_kas_approval_answer(request: web.Request) -> web.Response:
         return _router_error(exc)
     _audit_authorization(request, "workflow.kas.approve", f"answered:{option_id[:64]}")
     return web.json_response({"answered": True})
+
+
+async def _app_answer_refusal(
+    request: web.Request, request_app: str, chat: str, held: Any, option_id: str
+) -> web.Response | None:
+    """The checks an app's answer to *held* meets once its body has arrived: None to answer.
+
+    The live ``sessionApproval`` grant, the chat still the app's own, and an option
+    that covers this one call.
+    """
+    from kiro_crew.dashboard.session_approval_refusal import session_approval_refusal
+    from kiro_crew.dashboard.slot_ownership import deny_app_session_control, session_grant
+
+    operation = "workflow.kas.approve"
+    if not await session_grant(request, request_app, fresh=True):
+        error = "session approval permission not granted"
+        _audit_authorization(request, operation, "denied", error=error)
+        return await session_approval_refusal(request_app)
+    state = request.app.get("state")
+    slot = state.get_slot(chat) if state is not None else None
+    denied = await deny_app_session_control(request, request_app, slot, chat, operation)
+    if denied is not None:
+        return denied
+    kinds = {o.get("optionId"): o.get("kind") for o in held.options}
+    if kinds.get(option_id) not in _APP_ANSWER_KINDS:
+        error = "an app may only allow or reject this one call"
+        _audit_authorization(request, operation, "denied", error=error)
+        return _error(error, "app_answers_once_only", 403)
+    return None
 
 
 async def api_kas_slot_reconnect(request: web.Request) -> web.Response:
@@ -1747,9 +1850,17 @@ async def api_kas_question_answer(request: web.Request) -> web.Response:
 
     Answers a step's question (its ``user_input`` tool) with one of the offered
     answers, or dismisses it so the step goes on without one. A question is
-    never answered by a chat's approval mode.
+    never answered by a chat's approval mode. An app may answer a question of a run
+    of a chat it owns.
     """
-    refusal = await _refusal(request, "workflow.kas.question")
+    app_chat = ""
+    if request.get("app"):
+        from kiro_crew.kas_workflows.router import built_router
+
+        router = built_router()
+        waiting = router._questions.get(request.match_info["key"]) if router is not None else None
+        app_chat = await _chat_of_run(waiting.workflow_id or "") if waiting is not None else ""
+    refusal = await _refusal(request, "workflow.kas.question", app_chat=app_chat)
     if refusal is not None:
         return refusal
     body = await _body(request)

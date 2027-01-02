@@ -708,8 +708,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
         "workflows.definition_apps.set", UNSTABLE
     ),
     # Kiro Workflows on Kiro Agent (handlers/kas_workflows.py ``_refusal``). The owner gate,
-    # which a Shared Crew teammate passes too; 403 for an app token and an internal
-    # caller. 409 ``engine_not_kas`` unless Kiro Agent is the backend and
+    # which a Shared Crew teammate passes too; 403 for an internal caller and for an app
+    # token, except on a run of a chat the app owns: that chat's runs, a step's question,
+    # Resume and Stop, and with ``sessionApproval`` a step's request answered once. 409 ``engine_not_kas`` unless Kiro Agent is the backend and
     # ``agent.kas_workflows`` is on; with the switch off and a run still held, the state,
     # run, runs, chat runs and step transcript reads and a run's cancel stay open.
     #

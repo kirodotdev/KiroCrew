@@ -850,7 +850,14 @@ whose router holds a run that has not ended
 (`engine.unfinished_run_held_while_off`, which builds no router): the chat page
 keeps showing that run with Stop, and where it is false asks for no run.
 
-- Every route is the dashboard owner's, and an app token is refused (403). Unless
+- Every route is the dashboard owner's, and an app token is refused (403), except on
+  a run of a chat the app owns (the chat the router maps the run to, which the saved
+  session map keeps across a restart, an app slot of that app on its own session):
+  `GET .../slots/{slot}/runs` with only that chat's approvals and questions,
+  `POST .../questions/{key}`, `POST .../runs/{id}/resume|cancel`, and, only with the
+  app's `sessionApproval` grant, `POST .../approvals/{key}` for a step's request (never
+  a plan) with an `allow_once` or `reject_once` option, which keeps no standing grant
+  (403 `app_answers_once_only` for any other option). Unless
   the gate holds, every route answers 409 `engine_not_kas`, with one exception: on a
   Kiro Agent backend whose router still holds a run, the reads (the state, a run, a
   project's runs, a chat's runs, a step transcript) and Stop stay open, so a run the

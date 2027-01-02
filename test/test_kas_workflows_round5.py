@@ -38,7 +38,7 @@ class _TranscriptRouter:
 
 @pytest.fixture
 def app(monkeypatch):
-    async def no_refusal(_request, _operation):
+    async def no_refusal(_request, _operation, **_kw):
         return None
 
     monkeypatch.setattr(router_mod, "_ROUTER", _TranscriptRouter())

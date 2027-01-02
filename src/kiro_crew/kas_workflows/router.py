@@ -1222,6 +1222,11 @@ class KasWorkflowRouter:
         parent = self.mirror.parent_of(workflow_id)
         return self._chat_of_session(parent) if parent else None
 
+    async def chat_of_run(self, workflow_id: str) -> str | None:
+        """:meth:`slot_of` once the saved session map is read, so it also holds after a restart."""
+        await self._ensure_chat_sessions()
+        return self.slot_of(workflow_id)
+
     # ── Chat-started runs ──
 
     def note_chat_session(
