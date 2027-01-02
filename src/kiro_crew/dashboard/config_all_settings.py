@@ -147,6 +147,9 @@ READONLY_REASONS: dict[str, str] = {
     "instances.pane_relay": WHY_REACH,
     "mcp_gateway.enabled": WHY_REACH,
     "mcp_gateway.forward_declared_env": WHY_REACH,
+    # On, a Bot's event source is pinned to what its owner connected. It has no
+    # Settings row of its own yet, so it is set outside the dashboard.
+    "mcp_gateway.event_subscriptions.bot_bindings": WHY_REACH,
     "tunnel.enabled": WHY_REACH,
     "tunnel.name_mode": WHY_REACH,
     "tunnel.relay_enabled": WHY_REACH,

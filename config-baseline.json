@@ -7064,7 +7064,8 @@
           "remote_enabled": false
         },
         "event_subscriptions": {
-          "enabled": false
+          "enabled": false,
+          "bot_bindings": false
         }
       }
     },
@@ -7668,7 +7669,8 @@
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "enabled": false
+        "enabled": false,
+        "bot_bindings": false
       }
     },
     {
@@ -7681,6 +7683,20 @@
       "tags": [],
       "label": "Event Subscriptions",
       "help": "Let an agent subscribe its chat to the events (SEP-3415) of a local MCP server the gateway fronts: subscribe(server, event, arguments, text), list(kind=sources), list(kind=event) and cancel. Kiro Crew then holds one gateway connection per session and server, and each event wakes the chat once, as an untrusted turn, also after a restart. Needs the chat wake inbox (channel_servers.wakes) set. Default False -- opt-in.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "mcp_gateway.event_subscriptions.bot_bindings",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Bot event source approvals",
+      "help": "While on, a subscription a Bot owns is made only from its owner's own turn with the owner's approval of that server as the Bot's event source, which that subscribe call gives: the subscription pins the server's command and env (as fingerprints, never env values) and its event type's events/list schema, and a change of any of them pauses it with zero wakes. It protects only subscriptions made or renewed while it is on. The approval gives the Bot no tool of the server. Off (the default), a Bot's subscriptions behave as before. Read at each use, so no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
