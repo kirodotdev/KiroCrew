@@ -368,6 +368,7 @@ class FirstStage:
         if runtime_fabric_on():  # on this thread: the work below asks for them off the loop
             from kiro_crew import execution_context_fabric  # noqa: F401, PLC0415
             from kiro_crew import resolved_pass_fabric  # noqa: F401, PLC0415
+            from kiro_crew.crew_log import tree_checkpoint_fabric  # noqa: F401, PLC0415
             from kiro_crew.dashboard import listen_backlog  # noqa: F401, PLC0415
         # Nobody waits for the list yet, and the page asks for it before anything else.
         self._list = self._keep(self._read_list(), "first-stage-list")
