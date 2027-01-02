@@ -1,7 +1,7 @@
 ---
 title: The queued line, with Cancel and Start now, in a Bot's chat
-summary: "Accepted 2026-12-29 by maintainer bolichen97 in [the decision on #62079](https://github.com/kirodotdev/KiroCrew/pull/62079#issuecomment-8208515069). Nothing on main. Built in [#62065](https://github.com/kirodotdev/KiroCrew/pull/62065), open. Answers [#61294](https://github.com/kirodotdev/KiroCrew/issues/61294) for a Bot's chat. Verified at `3059262bbe`: only `UserMessage.tsx` mounts `QueuedSendLabel`, and the Bot chat's `ChatFooter` draws nothing while `admission_queued` holds its turn. Proposes the same queued line, with Cancel and Start now, in the Bot chat column, its row picked by a hook both chats share, the cost as visible text, buttons named by their text, and no agent hand-off from its notices. Extends [rfc-start-queued-turn-now.md](rfc-start-queued-turn-now.md)."
-status: accepted
+summary: "Accepted 2026-12-29 by maintainer bolichen97 in [the decision on #62079](https://github.com/kirodotdev/KiroCrew/pull/62079#issuecomment-8208515069). On main from [#62065](https://github.com/kirodotdev/KiroCrew/pull/62065) (`fe944957681a`). Answers [#61294](https://github.com/kirodotdev/KiroCrew/issues/61294) for a Bot's chat. Verified at `3059262bbe`: only `UserMessage.tsx` mounts `QueuedSendLabel`, and the Bot chat's `ChatFooter` draws nothing while `admission_queued` holds its turn. Proposes the same queued line, with Cancel and Start now, in the Bot chat column, its row picked by a hook both chats share, the cost as visible text, buttons named by their text, and no agent hand-off from its notices. Extends [rfc-start-queued-turn-now.md](rfc-start-queued-turn-now.md)."
+status: implemented
 author: rnoack1
 created: 2026-12-29
 last-audited: 2026-12-29
@@ -15,7 +15,7 @@ superseded-by: []
 
 # RFC: The queued line, with Cancel and Start now, in a Bot's chat
 
-- Status: `accepted` on 2026-12-29 by maintainer bolichen97, as the design reads at `a88b5a134b`, in [the decision on #62079](https://github.com/kirodotdev/KiroCrew/pull/62079#issuecomment-8208515069). `website/AGENTS.md` asks for an accepted RFC and a maintainer's approval before anything is added to the Bot chat page.
+- Status: `implemented`. Accepted on 2026-12-29 by maintainer bolichen97, as the design reads at `a88b5a134b`, in [the decision on #62079](https://github.com/kirodotdev/KiroCrew/pull/62079#issuecomment-8208515069). On main from [#62065](https://github.com/kirodotdev/KiroCrew/pull/62065) (`fe944957681a`). `website/AGENTS.md` asks for an accepted RFC and a maintainer's approval before anything is added to the Bot chat page.
 - Tracking issue: [#61294](https://github.com/kirodotdev/KiroCrew/issues/61294)
 - Implementation: [#62065](https://github.com/kirodotdev/KiroCrew/pull/62065), open. It sits on [#61301](https://github.com/kirodotdev/KiroCrew/pull/61301), which fixes which row carries the line.
 
