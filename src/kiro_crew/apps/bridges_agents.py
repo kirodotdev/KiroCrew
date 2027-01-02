@@ -17,12 +17,12 @@ import logging
 import os
 import re
 import stat
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any, Callable, Container, Iterator, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
-from kiro_crew.apps import agent_copies
+from kiro_crew.apps import agent_copies, agent_permissions_merge
 from kiro_crew.apps.agent_mcp_policy_entry import (
     AmbientMcpUnreadable,
     agent_entry,
@@ -32,6 +32,7 @@ from kiro_crew.apps.agent_mcp_policy_entry import (
     record_policy_applied,
     unreadable_policy,
 )
+from kiro_crew.apps.agent_permissions_merge import PERMISSIONS_KEY
 from kiro_crew.apps.agent_template_values import HOST_PLACEHOLDERS, host_placeholder_values
 from kiro_crew.apps.bridges_mcp_config import _health_reconcile_guard, _read_mcp_json
 from kiro_crew.apps.bridges_sources import (
@@ -851,13 +852,27 @@ def _template_record(
 
     A key the user owns stays out even when the new template happens to equal
     their value, so a later template that changes it again cannot take it back.
+    ``permissions`` is the exception: the template and the user share its rules, so
+    the record keeps the template's block and the user's own rules
+    (:func:`agent_permissions_merge.refresh`), in the template key's place.
     """
     owned = _user_owned_agent_keys(prior, record)
-    return {
-        key: value
-        for key, value in fresh.items()
-        if key not in _FRAMEWORK_OWNED_AGENT_KEYS and key not in owned
-    }
+    shared = agent_permissions_merge.refresh(
+        prior, fresh.get(PERMISSIONS_KEY), record, shipped=fresh
+    ).record
+    kept: dict[str, Any] = {}
+    for key, value in fresh.items():
+        if key == PERMISSIONS_KEY:
+            kept.update(shared)
+        elif (
+            key not in _FRAMEWORK_OWNED_AGENT_KEYS
+            and key not in owned
+            and key not in agent_permissions_merge.RECORD_KEYS
+        ):
+            # A template key named like the merge's own would read as the owner's.
+            kept[key] = value
+    kept.update(shared)
+    return kept
 
 
 def _preserve_user_agent_edits(
@@ -865,6 +880,7 @@ def _preserve_user_agent_edits(
     prior: dict[str, Any] | None,
     fresh: dict[str, Any],
     template_record: Mapping[str, Any] | None = None,
+    withheld: list[str] | None = None,
 ) -> dict[str, Any]:
     """Carry a user's own edits in an existing agent config across a refresh.
 
@@ -896,6 +912,10 @@ def _preserve_user_agent_edits(
       deletion forever. These are not user preferences to honour; they are the
       reason the app agent cannot reach ``spawn_run``/``cron_*``/``task_run`` or
       inherit the global mcp.json.
+    * ``permissions`` is shared: the template's rules follow the new template, and
+      the rules the user added or removed stay that way
+      (:func:`agent_permissions_merge.refresh`). *withheld*, when given, collects
+      the allows a block from before records kept one lost.
 
     ``prior`` is the snapshot taken BEFORE the file was replaced; None (missing,
     unreadable, or not an object) means "nothing to preserve" and the fresh
@@ -908,11 +928,29 @@ def _preserve_user_agent_edits(
     merged = dict(fresh)
     kept: list[str] = []
     for key, value in prior.items():
-        if key not in owned:
+        if key not in owned or key == PERMISSIONS_KEY:
             continue
         if merged.get(key) != value:
             merged[key] = value
             kept.append(key)
+    shared = agent_permissions_merge.refresh(
+        prior, fresh.get(PERMISSIONS_KEY), template_record, shipped=fresh
+    )
+    if shared.block is None:
+        merged.pop(PERMISSIONS_KEY, None)
+    else:
+        merged[PERMISSIONS_KEY] = shared.block
+    if shared.block != fresh.get(PERMISSIONS_KEY):
+        kept.append(PERMISSIONS_KEY)
+    if shared.kept:
+        logger.warning(
+            "Kept the installed permissions block of %s: %s; its rules stay active as "
+            "they are until that is fixed",
+            name,
+            shared.kept,
+        )
+    if withheld is not None:
+        withheld.extend(shared.withheld)
     if kept:
         logger.info("Preserved user edits in %s: %s", name, ", ".join(sorted(kept)))
     return merged
@@ -1054,6 +1092,65 @@ def _render_shipped_agent(
             io_failures.append(str(agent_path))
         return None
     return target
+
+
+def _write_spec_and_record(
+    spec_path: Path,
+    payload: bytes,
+    record_path: Path,
+    record_text: str,
+    mode: int,
+    guard: Callable[[], Any],
+    settled_text: str | None = None,
+) -> None:
+    """Write an agent spec and its template record as a pair, or leave the last pair.
+
+    The record is read against the spec beside it, so one without the other moves
+    rules between the template and the owner: a new record beside the old spec reads
+    the old template's rules as the owner's, an old record beside the new spec reads
+    an owner's rule equal to one this write dropped as the template's. The record goes
+    first; when it cannot be written the spec is not, and when the spec cannot be
+    written (inside *guard*) a record this call replaced is put back. Either raises
+    the ``OSError``, so the registration of this agent reports the failure. A process
+    stopped between the two writes leaves the new record beside the old spec; the
+    record names the block each spec had (``agent_permissions_merge.PAIR_KEY``), so
+    the next merge reads the old spec against the record before it. Once the spec is
+    written, *settled_text* replaces the record (``agent_permissions_merge.settled``).
+    """
+    from kiro_crew.unchanged_file import already_written
+
+    try:
+        previous: bytes | None = read_bytes_with_retry(record_path)
+    except FileNotFoundError:
+        previous = None
+    replaced = not already_written(record_path, record_text)
+    if replaced:
+        atomic_write(record_path, record_text, mode=mode)
+    try:
+        with guard():
+            atomic_write(spec_path, payload, mode=mode)
+    except OSError:
+        if not replaced:
+            raise
+        try:
+            if previous is None:
+                record_path.unlink(missing_ok=True)
+            else:
+                atomic_write(record_path, previous, mode=mode)
+        except OSError as exc:
+            # With no record every installed deny and ask stays and no template
+            # allow is added: the failure that keeps the owner's limits.
+            logger.warning("Could not put back %s: %s", record_path.name, exc)
+            with suppress(OSError):
+                record_path.unlink()
+        raise
+    if settled_text is not None and settled_text != record_text:
+        try:
+            atomic_write(record_path, settled_text, mode=mode)
+        except OSError as exc:
+            # The pair stays readable: only an owner edit back to exactly the
+            # earlier block would read as a stopped write.
+            logger.warning("Could not settle %s: %s", record_path.name, exc)
 
 
 def _register_agents(
@@ -1286,7 +1383,10 @@ def _register_agents(
                 record = _template_record(merged, prior_on_disk, prior_record)
                 if source:
                     record[agent_copies.SOURCE_KEY] = source
-                merged = _preserve_user_agent_edits(link_name, prior_on_disk, merged, prior_record)
+                withheld: list[str] = []
+                merged = _preserve_user_agent_edits(
+                    link_name, prior_on_disk, merged, prior_record, withheld
+                )
                 # LAST governance pass, on the map that is about to be written. By this
                 # point `autoApprove` could have come from the app's own manifest, the
                 # per-agent MCP policy, a materialized managed ref, or a preserved
@@ -1352,8 +1452,18 @@ def _register_agents(
                                 declined.append(agent_name)
                             continue
                         if not unchanged:
-                            with crew_written(link_path, hooks, payload=payload, copied=True):
-                                atomic_write(link_path, payload, mode=owner_mode)
+                            _write_spec_and_record(
+                                link_path,
+                                payload,
+                                record_path,
+                                record_text,
+                                owner_mode,
+                                lambda: crew_written(
+                                    link_path, hooks, payload=payload, copied=True
+                                ),
+                                json.dumps(agent_permissions_merge.settled(record), indent=2)
+                                + "\n",
+                            )
                             written = True
                             logger.info("Registered agent: %s (from %s)", link_name, agent_path)
                             for granted_names, switched_off_names in applied:
@@ -1363,13 +1473,7 @@ def _register_agents(
                                     granted=granted_names,
                                     switched_off=switched_off_names,
                                 )
-                            try:
-                                atomic_write(record_path, record_text, mode=owner_mode)
-                            except OSError as exc:
-                                # The spec is in place and the previous record stays, so a
-                                # value this write took from a changed template reads as
-                                # the user's next time and is kept.
-                                logger.warning("Could not write %s: %s", record_path.name, exc)
+                            agent_permissions_merge.report_withheld(app_name, agent_name, withheld)
                         _finish_agent_copy(
                             app_name, link_path, copied, used=use_copy, source=source
                         )

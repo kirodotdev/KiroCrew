@@ -97,6 +97,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _unlink_unheld_app_lock,
         _unresolvable_tool_refs,
         _user_owned_agent_keys,
+        _write_spec_and_record,
         purge_uninstalled_agent_residue,
         snapshot_app_agent_configs,
     )
@@ -249,6 +250,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from contextlib import (  # noqa: F401
         ExitStack,
         contextmanager,
+        suppress,
     )
     from dataclasses import (  # noqa: F401
         dataclass,
@@ -278,6 +280,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         skill_live_loaders,
     )
     from kiro_crew.apps import agent_copies  # noqa: F401
+    from kiro_crew.apps import agent_permissions_merge  # noqa: F401
     from kiro_crew.apps import deps_boot as _deps_boot_module  # noqa: F401
     from kiro_crew.apps.agent_mcp_policy_entry import (  # noqa: F401
         AmbientMcpUnreadable,
@@ -288,6 +291,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         record_policy_applied,
         unreadable_policy,
     )
+    from kiro_crew.apps.agent_permissions_merge import PERMISSIONS_KEY  # noqa: F401
     from kiro_crew.apps.agent_template_values import (  # noqa: F401
         HOST_PLACEHOLDERS,
         host_placeholder_values,
