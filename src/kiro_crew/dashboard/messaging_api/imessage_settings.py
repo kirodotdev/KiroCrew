@@ -207,6 +207,15 @@ async def _imessage_config_save(request: web.Request) -> web.Response:
         except ValueError as exc:
             return _deny("invalid_session_folder", str(exc))
 
+    # 409, nothing written, when config.local.json sets a key this save changes
+    # to another value: the overlay would keep its own in force.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    owned = await asyncio.to_thread(overlay_owned_key, "imessage", staged)
+    if owned:
+        _audit_denial(f"imessage.{owned}=overlay_owned")
+        return overlay_owned_response(f"imessage.{owned}")
+
     # ── Phase 2: commit. The read-modify-write of config.json happens ENTIRELY
     # under the repo-wide config lock (read fresh, merge only the imessage
     # section, write atomic), so a concurrent save by another settings handler

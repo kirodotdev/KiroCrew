@@ -305,6 +305,21 @@ async def _webex_config_save(request: web.Request) -> web.Response:
         except ValueError as exc:
             return _deny(str(exc))
 
+    # 409, nothing verified or written, when config.local.json sets a key this
+    # save changes to another value: the overlay would keep its own in force.
+    from kiro_crew.dashboard.channel_overlay import overlay_owned_key, overlay_owned_response
+
+    owned = await asyncio.to_thread(overlay_owned_key, "webex", staged)
+    if owned:
+        _sel().log_api_access(
+            caller=caller,
+            operation="webex.config.update",
+            outcome="denied",
+            source="dashboard",
+            error=f"webex.{owned}=overlay_owned",
+        )
+        return overlay_owned_response(f"webex.{owned}")
+
     # ── Phase 1.5: verify a newly pasted token against Webex before storing.
     # Network failure is NOT a rejection: the save proceeds with a warning so
     # being offline never blocks config. Mirrors the Slack token verification.
