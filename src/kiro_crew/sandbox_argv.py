@@ -313,9 +313,6 @@ def _live_plan_host(
 ) -> sandbox_plan.PlanHost:
     """The production :class:`~kiro_crew.sandbox_plan.PlanHost`: this host, read now.
 
-    *app_layer* is an app agent's (``sandbox_app_layer``): its files are masked like a
-    moved store's file, and its read-only roots and writable folders join the operator's.
-
     Every fact is read from this module at call time -- the tier tables, the platform
     policy, the relocated data-home spellings, the voice-runtime cache, the pod
     environment -- so a test that rebinds one of them here reaches the plan. Only the
@@ -327,6 +324,8 @@ def _live_plan_host(
     (:func:`namespace_argv` reads it once per launch); ``None`` reads it here.
     *configured_hooks_dirs* is the configured hooks folder the launch made.
     *own_app_dirs* are the installed app folders the spawn may write (``sandbox_app_seal``).
+    *app_layer* is an app agent's (``sandbox_app_layer``): its files are masked like a
+    moved store's file, and its read-only roots and writable folders join the operator's.
     """
     namespace = request.backend == sandbox_plan.BACKEND_NAMESPACE
     from kiro_crew.sandbox_app_layer import (  # call-time
