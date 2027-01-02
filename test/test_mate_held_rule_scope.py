@@ -483,6 +483,25 @@ def test_a_record_whose_old_agent_cannot_be_read_keeps_its_reach(wide_record, mo
     assert "held_scope_rechecked" not in json.loads(wide_record.read_text(encoding="utf-8"))
 
 
+def test_only_the_owner_narrows_a_bots_held_limits(wide_record, tmp_path):
+    from kiro_crew.mate_config import _this_home, mate_config_path
+    from kiro_crew.mate_held_rescope import rescope_held_limits
+
+    mate_config_path("zxc").write_text(json.dumps(_FILE), encoding="utf-8")
+    owners = wide_record.with_name("owners.json")
+    owners.write_text(json.dumps({"zxc": str(tmp_path / "other")}), encoding="utf-8")
+    rules = _recorded(wide_record)
+
+    assert rescope_held_limits() == []
+    assert _recorded(wide_record) == rules
+    data = json.loads(wide_record.read_text(encoding="utf-8"))
+    assert "zxc" not in data.get("held_scope_rechecked", [])
+
+    owners.write_text(json.dumps({"zxc": _this_home()}), encoding="utf-8")
+    assert rescope_held_limits() == ["zxc"]
+    assert _recorded(wide_record)[0]["capability"] == "tool:use_aws"
+
+
 def test_the_narrowing_never_widens_a_recorded_limit():
     from kiro_crew.mate_held_rescope import narrowed
 

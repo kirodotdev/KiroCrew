@@ -27,6 +27,7 @@ isolated instance can resolve to different roots.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import json
@@ -1482,14 +1483,32 @@ def migrate_existing_crewmates(
 
 
 def _repair_moved(cfg: KiroCrewConfig | None) -> None:
-    """The repairs of the Bots an earlier start moved."""
+    """The repairs of the Bots an earlier start moved.
+
+    *cfg* may be from before a wait for the lock of the moves, and a Bot made again since has
+    another row: repaired by the old one, it would get the old Bot's limits or lose its own.
+    So the config is read again, and a Bot whose row changed, or every Bot when it cannot be
+    read, is left as it is for the next start.
+    """
+    from kiro_crew.config.unparsed import read_as_defaults
     from kiro_crew.mate_held_rescope import rescope_held_limits
     from kiro_crew.mate_mount_repair import restore_withheld_mounts
     from kiro_crew.mate_policy_repair import restore_dropped_policy
 
-    restore_withheld_mounts(cfg)
-    restore_dropped_policy(cfg)
-    rescope_held_limits()
+    try:
+        now = copy.copy(KiroCrewConfig.load())
+    except Exception:  # noqa: BLE001 - best effort; the next start tries again
+        logger.warning("crewmate migration: no Bot repaired; the next start tries", exc_info=True)
+        return
+    if read_as_defaults(now):
+        logger.warning("crewmate migration: no Bot repaired; a config file could not be read")
+        return
+    was = now.agents if cfg is None else cfg.agents
+    changed = {n for n in {*was, *now.agents} if _row(was.get(n)) != _row(now.agents.get(n))}
+    now.agents = {n: b for n, b in now.agents.items() if n not in changed}
+    restore_withheld_mounts(now)
+    restore_dropped_policy(now)
+    rescope_held_limits(skip=changed)
 
 
 def _migrate(cfg: KiroCrewConfig | None) -> MigrationReport:

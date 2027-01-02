@@ -8042,7 +8042,8 @@ names a relative path, and a call whose target cannot be told (no path, a variab
 relative path with no folder, a cut-short scan, a link resolution that stalls, a
 Windows path with no drive) are
 held as before. Records an earlier release wrote wider are narrowed once at
-startup from the old agent (`mate_held_rescope.rescope_held_limits`, ledger key
+startup from the old agent, skipping Bot files owned by another data home
+(`mate_held_rescope.rescope_held_limits`, ledger key
 `held_scope_rechecked`); the recorded text must itself name the same tool in its
 hook matcher or every candidate path of the same capability. A recorded
 `toolsSettings` text names only its tool, so its paths are read from the old agent's file.
@@ -8160,7 +8161,11 @@ first, is finished at the next start, before the repairs (`finish_moves`). A mov
 undone drops that entry before its held limits; one whose private copy is gone by then
 has moved all the same and keeps both. One gateway of a Kiro home runs the move at a time
 (`~/.kiro/mates/moves.lock`), and a Bot whose row changed while it waited is left for the
-next start; without the lock no Bot moves, and the repairs still run. Any other
+next start; without the lock no Bot moves, and the repairs still run. With the lock or
+without it, the config is read again before them (`_repair_moved`): a Bot whose row changed since
+the start read it keeps its file and the limits held for it as they are, until a start whose row is
+unchanged repairs it. When the config or its local overlay cannot be read, no repair runs.
+Any other
 user-level agent under its id
 is not Kiro Crew's: the Bot stays and is told once, and that spec is never
 written. A Bot named after a spec Kiro Crew generates is skipped. Its file would
