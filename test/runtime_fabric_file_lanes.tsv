@@ -588,3 +588,4 @@ src/kiro_crew/dashboard/handlers/work_unrecorded_fabric.py	L8a
 src/kiro_crew/dashboard/handlers/work_batch_create_fabric.py	L8a
 src/kiro_crew/dashboard/remote_ended.py	L8a
 src/kiro_crew/dashboard/card_send.py	L8b
+src/kiro_crew/cron_service/service/wake_timer.py	L7b
