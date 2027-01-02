@@ -591,3 +591,16 @@ src/kiro_crew/cron_service/service/wake_timer.py	L7b
 src/kiro_crew/slack/mcp_broker_early_fabric.py	L8b
 src/kiro_crew/code_fingerprint.py	L1
 src/kiro_crew/dashboard/turn_order_fabric.py	L9
+src/kiro_crew/turn_facts_fabric.py	L9
+src/kiro_crew/dashboard/chat_turn/model_fallback.py	L9
+src/kiro_crew/dashboard/chat_turn/turn_spec_hooks.py	L9
+src/kiro_crew/dashboard/chat_turn/recipient.py	L9
+src/kiro_crew/chat_names.py	L9
+src/kiro_crew/agent_sdk/spec_hooks.py	L5b-1
+src/kiro_crew/agent_sdk/spec_hooks_reproject.py	L5b-1
+src/kiro_crew/project_hooks_consent.py	L5b-1
+src/kiro_crew/kiro_prerequisite_identity_tracking.py	L5b-1
+src/kiro_crew/acp/client_timeouts.py	L6b
+src/kiro_crew/chat_sandbox_floor.py	L5b-2
+src/kiro_crew/context.py	L2
+src/kiro_crew/session_allocation_parts/get_or_create.py	L7b
