@@ -47,7 +47,9 @@ opens from Search Everywhere and at `/apps`.
 
 - **Enable** is the activation gate. A disabled app contributes no pages, no agents,
   no skills, no crons and no backend process.
-- **Disable** reverses all of that. Its data directory is kept.
+- **Disable** reverses all of that. Its data directory is kept. Its scheduled jobs are
+  removed, and the next enable rebuilds each one under the id it had; a job you paused
+  stays paused, and one you resumed stays on, whatever the manifest's `enabled` says.
 - **Uninstall** applies to apps you installed; a shipped app cannot be uninstalled,
   only disabled. Uninstalling keeps the app's data by default. Pass `--purge-data` on
   the CLI to delete that too — which is not reversible.

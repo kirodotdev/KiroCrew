@@ -54,6 +54,7 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``protected_app_ui.APP_UI_KIND``, ``crew_api_approval_records.APPROVALS_KIND``,
 #: ``crew_api_response_records.RESPONSES_KIND``,
 #: ``crew_api_conversations.CONVERSATIONS_KIND``, ``app_turn_transcripts.KIND``,
+#: ``kept_app_crons.KIND``,
 #: ``crew_api_idempotency.IDEMPOTENCY_KIND``, ``app_slack_posts.KIND``,
 #: ``member_space.SOUL_DIR_NAME``, ``crew_api_file_records.FILES_KIND``,
 #: ``crew_api_conversations.WORK_FOLDERS_KIND``, ``session_import_keys.KIND``,
@@ -87,6 +88,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "session-import-keys",
     "worker-reports",
     "app-update-trees",
+    "app-crons-kept",
     "remote-woken",
 )
 

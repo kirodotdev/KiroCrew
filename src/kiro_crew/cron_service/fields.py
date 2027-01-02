@@ -256,6 +256,8 @@ _CRON_STRING_FIELD_CAPS: tuple[tuple[str, int], ...] = (
 #: line, the same Cc-but-tab rule ``change_card_catalog_kinds`` applies to the
 #: text a card draws. ``message`` deliberately gets no such rule: it is a
 #: multi-line prompt and is meant to carry line breaks.
+#: The shape of an id ``build_job`` makes (``uuid4().hex[:8]``), the only one it reuses.
+_KEPT_JOB_ID_RE = re.compile(r"[0-9a-f]{8}")
 _NAME_LINE_BREAK_RE = re.compile(r"[\x00-\x08\x0a-\x1f\x7f-\x9f\u2028\u2029]")
 
 
@@ -522,8 +524,17 @@ def build_job(
     auto_pause_after_failures: int | None = None,
     alert_after_failures: int | None = None,
     hook: str = "",
+    job_id: str = "",
+    run_generation: int = 0,
 ) -> CronJob:
     """Validate inputs and construct the :class:`CronJob` (no I/O, no lock).
+
+    *job_id* reuses an id the caller held before (an app job a disable removed);
+    anything but eight lowercase hex digits gets a new id. *run_generation* starts
+    such a job above every run of the job it replaces, so a run of the removed job
+    that merges late is fenced off the new one (``run_merge._merge_job_result``).
+    The store gives a new id when another job holds this one
+    (``job_writes._persist_add_if_absent_locked``).
 
     Shared by :meth:`add_job` and :meth:`add_job_async` so both perform
     identical validation on the event loop before any disk work. Raises
@@ -642,7 +653,8 @@ def build_job(
     for _d in skip_dates:
         if not is_valid_skip_date(_d):
             raise ValueError(f"Invalid skip_date: {_d!r} (expected YYYY-MM-DD)")
-    job_id = uuid.uuid4().hex[:8]
+    if not (isinstance(job_id, str) and _KEPT_JOB_ID_RE.fullmatch(job_id)):
+        job_id = uuid.uuid4().hex[:8]
     if cron_expr:
         if not validate_cron_expr(cron_expr):
             raise ValueError(f"Invalid cron expression: {cron_expr}")
@@ -700,6 +712,7 @@ def build_job(
         auto_pause_after_failures=_auto_pause,
         alert_after_failures=_alert_after,
         hook=hook,
+        run_generation=run_generation if type(run_generation) is int and run_generation > 0 else 0,
     )
 
 

@@ -75,7 +75,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_audit_refused_removal": ("function", False, "a8d0fc85119c", "job_removal"),
     "_audit_requested_batch_removal": ("function", False, "cececffc99d5", "job_removal"),
     "_audit_requested_removal": ("function", False, "e0a80251bf41", "cron"),
-    "_build_job": ("staticmethod", False, "97fc49b5971a", "cron_service.fields"),
+    "_build_job": ("staticmethod", False, "9e9b086e4ee3", "cron_service.fields"),
     "_bump_grant_epochs_for": ("function", False, "0ae10d347b25", "job_removal"),
     "_chat_folder_ids_locked": ("function", False, "67a56d539800", "job_ownership"),
     "_claim_run": ("function", False, "3a245ae51baf", "run_registry"),

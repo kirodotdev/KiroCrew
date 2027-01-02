@@ -731,6 +731,12 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's deleted cron jobs", exc_info=True)
     try:
+        from kiro_crew.apps import kept_app_crons
+
+        kept_app_crons.forget(name)
+    except (OSError, ValueError):
+        logger.warning("could not clear an uninstalled app's kept cron jobs", exc_info=True)
+    try:
         protected_app_state.forget_owner_browser_sites(name)
     except (OSError, ValueError):
         logger.warning("could not clear an uninstalled app's browser sites", exc_info=True)
