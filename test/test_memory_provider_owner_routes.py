@@ -347,6 +347,36 @@ async def test_export_and_import_through_the_routes(served) -> None:
     assert resumed.status == 409
 
 
+@pytest.mark.asyncio
+async def test_an_import_names_a_masked_line_and_never_stores_the_placeholder(served) -> None:
+    def export(*records: dict) -> bytes:
+        lines = ({"format": migration.EXPORT_FORMAT}, *records)
+        return "".join(json.dumps(line) + "\n" for line in lines).encode()
+
+    masked = {
+        "id": "a",
+        "kind": "fact",
+        "text": "Deploy with GH_TOKEN=[REDACTED: credential]",
+        "masked": True,
+    }
+    whole = {"id": "b", "kind": "fact", "text": "The owner edits in vim."}
+    refusal = "line 2: the export masked a credential in this item"
+    set_provider("replace", FIXTURE_ID)
+    imported = await moves.api_memory_provider_import(
+        _owner_raw(served, "/api/memory/provider/import", export(masked, whole))
+    )
+    assert imported.status == 202 and refusal in _json(imported)["notes"]
+    done = await _job_state(_json(imported)["id"], {"done", "failed"})
+    assert done.state == "done" and done.outcomes == {"inserted": 1}
+    assert [item["text"] for item in served.items()] == ["The owner edits in vim."]
+    # A file whose every line is masked has nothing to import, so no job is made.
+    nothing = await moves.api_memory_provider_import(
+        _owner_raw(served, "/api/memory/provider/import", export(masked))
+    )
+    assert nothing.status == 400 and _json(nothing)["code"] == "invalid_import"
+    assert _json(nothing)["error"] == refusal
+
+
 def _junk_then_facts(junk: int, facts: int) -> bytes:
     """A trailerless export: *junk* lines that are not JSON, then *facts* items."""
     header = json.dumps({"format": migration.EXPORT_FORMAT}) + "\n"
