@@ -30,7 +30,7 @@ _RESPONSE_URL = "https://qyapi.weixin.qq.com/cgi-bin/aibot/reply?code=abc123"
 
 
 def _client(wire: FakeWireSession | None = None) -> WeComClient:
-    client = WeComClient(bot_id="bot-1", secret="s", ws_url="wss://example.invalid/ws")
+    client = WeComClient(wecom_bot_id="bot-1", secret="s", ws_url="wss://example.invalid/ws")
     if wire is not None:
         client._session = wire
     return client

@@ -218,7 +218,7 @@ class TestReceiveTrustedBots:
 
     @pytest.mark.asyncio
     async def test_trusted_bot_admitted(self, monkeypatch):
-        monkeypatch.setattr(enterprise_mod, "validated_self_bot_id", lambda: "B_SELF")
+        monkeypatch.setattr(enterprise_mod, "validated_self_slack_bot_id", lambda: "B_SELF")
         seen, dispatch = self._collector()
         t = SlackTransport(
             FakeClient(),
@@ -245,7 +245,7 @@ class TestReceiveTrustedBots:
 
     @pytest.mark.asyncio
     async def test_untrusted_bot_still_dropped(self, monkeypatch):
-        monkeypatch.setattr(enterprise_mod, "validated_self_bot_id", lambda: "B_SELF")
+        monkeypatch.setattr(enterprise_mod, "validated_self_slack_bot_id", lambda: "B_SELF")
         seen, dispatch = self._collector()
         t = SlackTransport(
             FakeClient(),
@@ -262,7 +262,7 @@ class TestReceiveTrustedBots:
 
         import kiro_crew.slack.transport as transport_mod
 
-        monkeypatch.setattr(enterprise_mod, "validated_self_bot_id", lambda: "B_SELF")
+        monkeypatch.setattr(enterprise_mod, "validated_self_slack_bot_id", lambda: "B_SELF")
         rec = MagicMock()
         monkeypatch.setattr(transport_mod, "sel", lambda: rec)
         t = SlackTransport(FakeClient(), trusted_bot_ids={"B_PEER"})
@@ -279,7 +279,7 @@ class TestReceiveTrustedBots:
 
         import kiro_crew.slack.transport as transport_mod
 
-        monkeypatch.setattr(enterprise_mod, "validated_self_bot_id", lambda: "B_SELF")
+        monkeypatch.setattr(enterprise_mod, "validated_self_slack_bot_id", lambda: "B_SELF")
         rec = MagicMock()
         monkeypatch.setattr(transport_mod, "sel", lambda: rec)
         seen, dispatch = self._collector()
@@ -299,7 +299,7 @@ class TestReceiveTrustedBots:
         ],
     )
     async def test_listed_bot_refused(self, monkeypatch, self_id, bot_id):
-        monkeypatch.setattr(enterprise_mod, "validated_self_bot_id", lambda: self_id)
+        monkeypatch.setattr(enterprise_mod, "validated_self_slack_bot_id", lambda: self_id)
         seen, dispatch = self._collector()
         t = SlackTransport(FakeClient(), trusted_bot_ids={bot_id}, dispatch=dispatch)
         await t.receive({"event": {"bot_id": bot_id, "channel": "C1", "text": "ping"}})
@@ -307,7 +307,7 @@ class TestReceiveTrustedBots:
 
     @pytest.mark.asyncio
     async def test_trusted_set_is_frozen_snapshot(self, monkeypatch):
-        monkeypatch.setattr(enterprise_mod, "validated_self_bot_id", lambda: "B_SELF")
+        monkeypatch.setattr(enterprise_mod, "validated_self_slack_bot_id", lambda: "B_SELF")
         seen, dispatch = self._collector()
         live = {"B_PEER"}
         t = SlackTransport(FakeClient(), trusted_bot_ids=live, dispatch=dispatch)

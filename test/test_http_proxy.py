@@ -396,7 +396,9 @@ def _make_client(kind, proxy):
         return discord_client.DiscordClient(token="t", proxy=proxy)
     if kind == "webex":
         return webex_client.WebexClient(token="t", proxy=proxy)
-    return wecom_client.WeComClient(bot_id="b", secret="s", ws_url="ws://127.0.0.1:1", proxy=proxy)
+    return wecom_client.WeComClient(
+        wecom_bot_id="b", secret="s", ws_url="ws://127.0.0.1:1", proxy=proxy
+    )
 
 
 @pytest.mark.parametrize("kind", ["discord", "webex", "wecom"])

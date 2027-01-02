@@ -395,7 +395,7 @@ def _our_canvas(monkeypatch: Any, *, user: str = "UBOT", bot: str = "", age: flo
     from kiro_crew.slack import enterprise
 
     monkeypatch.setattr(enterprise, "validated_self_user_id", lambda: "UBOT")
-    monkeypatch.setattr(enterprise, "validated_self_bot_id", lambda: "BBOT")
+    monkeypatch.setattr(enterprise, "validated_self_slack_bot_id", lambda: "BBOT")
     created = int(time_mod.time() + age)
 
     def info(_params: dict) -> dict:
@@ -499,7 +499,7 @@ def test_an_unverifiable_canvas_is_refused_and_code_channels_stay_on(
         env.api.responses["files.info"] = ConnectionResetError("socket reset")
     else:
         monkeypatch.setattr(enterprise, "validated_self_user_id", lambda: "")
-        monkeypatch.setattr(enterprise, "validated_self_bot_id", lambda: "")
+        monkeypatch.setattr(enterprise, "validated_self_slack_bot_id", lambda: "")
     out = _run(env, tools.PUBLISH_PLAN_CANVAS, {"markdown": "# Plan v2"})
     assert not out.ok and "did not create" in out.text
     assert _calls(env, "agents.conversations.setCanvasContent") == []

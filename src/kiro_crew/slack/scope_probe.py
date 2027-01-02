@@ -296,12 +296,12 @@ async def probe_manifest_status(
     )
 
 
-async def _app_id(client: Any, bot_id: str) -> str:
-    """The app id behind *bot_id* via ``bots.info`` (needs ``users:read``); '' on failure."""
-    if not bot_id:
+async def _app_id(client: Any, slack_bot_id: str) -> str:
+    """The app id behind *slack_bot_id* via ``bots.info`` (needs ``users:read``); '' on failure."""
+    if not slack_bot_id:
         return ""
     try:
-        info = await client.bots_info(bot=bot_id)
+        info = await client.bots_info(bot=slack_bot_id)
         bot = info.get("bot") or {}
         return str(bot.get("app_id") or "")
     except Exception:

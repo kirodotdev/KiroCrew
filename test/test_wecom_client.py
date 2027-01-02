@@ -136,7 +136,7 @@ class TestSendStream:
     async def test_intermediate_frame_structure(self) -> None:
         fake_ws = FakeWS()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -161,7 +161,7 @@ class TestSendStream:
     async def test_final_frame_structure(self) -> None:
         fake_ws = FakeWS()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -181,7 +181,7 @@ class TestSendStream:
     @pytest.mark.asyncio
     async def test_returns_false_when_no_ws(self) -> None:
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -194,7 +194,7 @@ class TestSendStream:
     async def test_returns_false_when_no_req_id(self) -> None:
         fake_ws = FakeWS()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -208,7 +208,7 @@ class TestSendStream:
     async def test_multiple_frames_correlate_by_req_id(self) -> None:
         fake_ws = FakeWS()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -234,7 +234,7 @@ class TestSendReply:
     @pytest.mark.asyncio
     async def test_posts_markdown_payload(self) -> None:
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -281,7 +281,7 @@ class TestSendReply:
     @pytest.mark.asyncio
     async def test_no_op_without_response_url(self) -> None:
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -317,7 +317,7 @@ class TestSendReply:
             async def close(self):
                 closed["n"] += 1
 
-        client = WeComClient(bot_id="b", secret="s", ws_url="wss://fake")
+        client = WeComClient(wecom_bot_id="b", secret="s", ws_url="wss://fake")
         client._session = LiveSession()  # type: ignore[assignment]
 
         # aiohttp.ClientSession is NOT patched: opening a new one would error out,
@@ -372,7 +372,7 @@ class TestSendReply:
             async def close(self):
                 pass
 
-        client = WeComClient(bot_id="b", secret="s", ws_url="wss://fake")
+        client = WeComClient(wecom_bot_id="b", secret="s", ws_url="wss://fake")
         client._session = LiveSession()  # type: ignore[assignment]
 
         try:
@@ -396,7 +396,7 @@ class TestInboundDispatch:
             received.append(msg)
 
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=handler,
@@ -438,7 +438,7 @@ class TestInboundDispatch:
             received.append(msg)
 
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=handler,
@@ -478,7 +478,7 @@ class TestInboundDispatch:
             await finish.wait()
 
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=slow_handler,
@@ -510,7 +510,7 @@ class TestAckPongHandling:
     @pytest.mark.asyncio
     async def test_pong_decrements_counter(self) -> None:
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -535,7 +535,7 @@ class TestAckPongHandling:
     ) -> None:
         """Non-zero errcode ACK logs a generic event, never errcode/errmsg."""
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -566,7 +566,7 @@ class TestAckPongHandling:
     async def test_stream_ack_zero_errcode_silent(self) -> None:
         """errcode=0 stream ACK is silently accepted."""
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -594,7 +594,7 @@ class TestDisconnectedEvent:
     @pytest.mark.asyncio
     async def test_kicked_flag_set(self) -> None:
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -631,7 +631,7 @@ class TestReconnectBackoff:
                 client._kicked = True
 
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -681,7 +681,7 @@ class TestConcurrentSends:
                 await asyncio.sleep(0.01)
                 depth["cur"] -= 1
 
-        client = WeComClient(bot_id="b", secret="s", ws_url="wss://fake")
+        client = WeComClient(wecom_bot_id="b", secret="s", ws_url="wss://fake")
         client._ws = SlowWS()  # type: ignore[assignment]
 
         await asyncio.gather(
@@ -720,7 +720,7 @@ class TestMalformedFrames:
     async def test_non_object_json_is_ignored(self, payload: object) -> None:
         handler = AsyncMock()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=handler,
@@ -752,7 +752,7 @@ class TestMalformedFrames:
     async def test_malformed_nested_objects_are_ignored(self, frame: dict) -> None:
         handler = AsyncMock()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=handler,
@@ -774,7 +774,7 @@ class TestMalformedFrames:
             {"cmd": "disconnected_event", "headers": {}, "body": {}},
         ]
         async with _wecom_ws_wire(monkeypatch, frames) as (url, received):
-            client = WeComClient(bot_id="bot1", secret="sec1", ws_url=url)
+            client = WeComClient(wecom_bot_id="bot1", secret="sec1", ws_url=url)
             try:
                 await asyncio.wait_for(client._connect_and_serve(), timeout=_WAIT_CEILING_S)
             finally:
@@ -791,7 +791,7 @@ class TestMalformedFrames:
         """A dropped non-dict frame logs only its type, never the payload content."""
         handler = AsyncMock()
         client = WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=handler,
@@ -819,7 +819,7 @@ class TestFrameLoggingOmitsContent:
     @staticmethod
     def _client() -> WeComClient:
         return WeComClient(
-            bot_id="bot1",
+            wecom_bot_id="bot1",
             secret="sec1",
             ws_url="wss://fake",
             on_message=AsyncMock(),
@@ -876,7 +876,7 @@ class TestStatusCallback:
     """Live connection-status reporting for the settings badge."""
 
     def _client(self) -> WeComClient:
-        return WeComClient(bot_id="b", secret="s", ws_url="wss://fake")
+        return WeComClient(wecom_bot_id="b", secret="s", ws_url="wss://fake")
 
     def test_transitions_are_deduped(self) -> None:
         """Only state TRANSITIONS reach the callback, not every report."""
@@ -952,7 +952,7 @@ class TestStatusCallback:
 
 def _make_client() -> WeComClient:
     return WeComClient(
-        bot_id="bot1",
+        wecom_bot_id="bot1",
         secret="sec1",
         ws_url="wss://fake",
         on_message=AsyncMock(),

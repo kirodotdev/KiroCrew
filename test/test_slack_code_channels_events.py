@@ -575,7 +575,7 @@ async def test_the_openers_message_before_the_binding_is_stored_waits_for_it(
     from kiro_crew.slack.code_channels.store import ROUTE_CODE_CHANNEL, Route
 
     origin, ts = "C0ORIGIN", "1700000000.000100"
-    sid = routing.session_id_for(routing._self_bot_id(), "T1", origin, ts)
+    sid = routing.session_id_for(routing._self_slack_bot_id(), "T1", origin, ts)
     env.store.record_decision(
         Route(
             session_id=sid,
@@ -621,7 +621,7 @@ async def test_a_retry_after_a_failed_first_bind_keeps_the_channels_opener(env: 
     from kiro_crew.slack.code_channels.store import ROUTE_CODE_CHANNEL, Route
 
     origin, ts = "C0ORIGIN", "1700000000.000100"
-    sid = routing.session_id_for(routing._self_bot_id(), "T1", origin, ts)
+    sid = routing.session_id_for(routing._self_slack_bot_id(), "T1", origin, ts)
     env.store.record_decision(
         Route(
             session_id=sid,
@@ -656,7 +656,7 @@ async def test_an_unmentioned_message_while_the_channel_opens_waits_for_its_bind
     from kiro_crew.slack.code_channels.store import ROUTE_CODE_CHANNEL, Route
 
     origin, ts = "C0ORIGIN", "1700000000.000100"
-    sid = routing.session_id_for(routing._self_bot_id(), "T1", origin, ts)
+    sid = routing.session_id_for(routing._self_slack_bot_id(), "T1", origin, ts)
     opener = SHARED if sender == SHARED else ""
     env.store.record_decision(
         Route(
@@ -774,7 +774,7 @@ async def test_an_openers_in_flight_retry_never_restores_a_revoked_channel(
     from kiro_crew.slack.code_channels.store import ROUTE_CODE_CHANNEL, Route
 
     origin, ts = "C0ORIGIN", "1700000000.000100"
-    sid = routing.session_id_for(routing._self_bot_id(), "T1", origin, ts)
+    sid = routing.session_id_for(routing._self_slack_bot_id(), "T1", origin, ts)
     env.store.record_decision(
         Route(
             session_id=sid,

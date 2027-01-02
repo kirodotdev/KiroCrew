@@ -73,7 +73,7 @@ def _telegram():
 def _wecom():
     from kiro_crew.wecom.client import WeComClient
 
-    return WeComClient(bot_id="b", secret="s", ws_url="wss://fake", on_message=AsyncMock())
+    return WeComClient(wecom_bot_id="b", secret="s", ws_url="wss://fake", on_message=AsyncMock())
 
 
 def _webex():

@@ -267,7 +267,7 @@ class Env:
         monkeypatch.setattr(binding_mod, "live_config", cfg)
         monkeypatch.setattr(routing, "sel", lambda: self.sel)
         monkeypatch.setattr(routing, "_self_user_id", lambda: SELF_USER)
-        monkeypatch.setattr(routing, "_self_bot_id", lambda: SELF_BOT)
+        monkeypatch.setattr(routing, "_self_slack_bot_id", lambda: SELF_BOT)
         monkeypatch.setattr(routing, "_dashboard_state", lambda: self.state)
 
         async def classify(_sessions: Any, text: str, _context: Any = ()) -> RouteDecision:

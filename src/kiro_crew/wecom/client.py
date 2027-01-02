@@ -183,13 +183,13 @@ class WeComClient:
     def __init__(
         self,
         *,
-        bot_id: str,
+        wecom_bot_id: str,
         secret: str,
         ws_url: str,
         on_message: Callable[[WeComInbound], Awaitable[None]] | None = None,
         proxy: str | None = None,
     ) -> None:
-        self._bot_id = bot_id
+        self._wecom_bot_id = wecom_bot_id
         self._secret = secret
         self._ws_url = ws_url
         self._on_message: Callable[[WeComInbound], Awaitable[None]] | None = on_message
@@ -868,7 +868,7 @@ class WeComClient:
             self._pending_pongs = 0
             self._ping_reqs.clear()
 
-            subscribe_frame = _build_subscribe_frame(self._bot_id, self._secret)
+            subscribe_frame = _build_subscribe_frame(self._wecom_bot_id, self._secret)
             await self._ws_send(ws, subscribe_frame)
             logger.info("WeCom WS connected and subscribed")
             # Healthy transition: the WS is up and the subscribe frame was
@@ -1175,14 +1175,14 @@ class WeComClient:
 # Frame builders (pure functions, no side effects)
 
 
-def _build_subscribe_frame(bot_id: str, secret: str) -> dict:
+def _build_subscribe_frame(wecom_bot_id: str, secret: str) -> dict:
     # The prefix is load-bearing, not cosmetic: the subscribe ACK carries no cmd,
     # so its req_id is the only thing that distinguishes it from a pong or a
     # reply receipt. See _SUBSCRIBE_REQ_PREFIX.
     return {
         "cmd": "aibot_subscribe",
         "headers": {"req_id": _SUBSCRIBE_REQ_PREFIX + _req_id()},
-        "body": {"bot_id": bot_id, "secret": secret},
+        "body": {"bot_id": wecom_bot_id, "secret": secret},
     }
 
 

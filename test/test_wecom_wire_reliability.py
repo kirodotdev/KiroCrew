@@ -51,7 +51,7 @@ CHANNEL_FIXTURES = _REPO_ROOT / "test" / "fixtures" / "channels"
 
 
 def _client() -> WeComClient:
-    return WeComClient(bot_id="bot", secret="s", ws_url="wss://example.invalid/ws")
+    return WeComClient(wecom_bot_id="bot", secret="s", ws_url="wss://example.invalid/ws")
 
 
 class RecordingWS:

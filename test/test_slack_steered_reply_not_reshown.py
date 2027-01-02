@@ -40,7 +40,7 @@ _BOB_TS = "1790000008.000100"
 
 @pytest.fixture(autouse=True)
 def _dispatch_env(_floor_monkeypatch):
-    _floor_monkeypatch.setattr(thread_replies, "validated_self_bot_id", lambda: _ctx._OWN_BOT)
+    _floor_monkeypatch.setattr(thread_replies, "validated_self_slack_bot_id", lambda: _ctx._OWN_BOT)
     _floor_monkeypatch.setattr(transport_dispatch, "_get_default_agent", lambda: "kirocrew")
     _floor_monkeypatch.setattr(
         transport_dispatch, "_hydrate_thread_overrides", AsyncMock(return_value=None)

@@ -389,7 +389,7 @@ async def dispatch_envelope(
     # ── Messages and mentions ──
     if event_type not in ("message", "app_mention"):
         return
-    _bot_id = event.get("bot_id")
+    _slack_bot_id = event.get("bot_id")
     _subtype = event.get("subtype")
     # ── message_deleted: cancel queued or in-flight messages ──
     if _subtype == "message_deleted":
@@ -418,11 +418,11 @@ async def dispatch_envelope(
     # untrusted denial must be audited (not silently subtype-dropped), and
     # a trusted bot's bot_message must pass the subtype gate below.
     _from_trusted_bot, _deny_error = trusted_bot_admission(
-        _bot_id or "", orch._cfg.slack.trusted_bot_ids
+        _slack_bot_id or "", orch._cfg.slack.trusted_bot_ids
     )
     if _deny_error:
         sel().log_api_access(
-            caller=_bot_id,
+            caller=_slack_bot_id,
             operation="slack.message",
             outcome="denied",
             source="slack",

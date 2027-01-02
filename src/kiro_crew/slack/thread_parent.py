@@ -144,9 +144,9 @@ async def fetch_thread_parent(
 
 async def _author(slack: "SlackClientOps", detail: dict[str, str]) -> tuple[str, str]:
     """``(display name, id)`` of whoever posted *detail*."""
-    bot_id = detail.get("bot_id", "")
-    if bot_id:
-        return detail.get("bot_name", "") or "a Slack app", bot_id
+    slack_bot_id = detail.get("bot_id", "")
+    if slack_bot_id:
+        return detail.get("bot_name", "") or "a Slack app", slack_bot_id
     user = detail.get("user", "")
     if not user:
         return "", ""

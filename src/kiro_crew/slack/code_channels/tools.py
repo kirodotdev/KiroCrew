@@ -902,9 +902,9 @@ async def _create_canvas(call: Call, channel: str, markdown: str, title: str, be
 
 def _made_by_us(user: str, bot: str) -> bool:
     """Whether a canvas creator is this gateway's own bot (unknown identity: no)."""
-    from kiro_crew.slack.enterprise import validated_self_bot_id, validated_self_user_id
+    from kiro_crew.slack.enterprise import validated_self_slack_bot_id, validated_self_user_id
 
-    self_user, self_bot = validated_self_user_id(), validated_self_bot_id()
+    self_user, self_bot = validated_self_user_id(), validated_self_slack_bot_id()
     return bool((self_user and user == self_user) or (self_bot and bot == self_bot))
 
 
