@@ -53,7 +53,8 @@ The page itself says little on purpose. What its other rows do:
 - **Automatic screenshots in chats**: Kiro Crew also takes a picture of the window the agent
   works in and gives the agent the file, so the picture can go to the AI model. The
   agent reads the window's controls first. A picture shows only that window, and a
-  window with a password field is never captured. With this off, no picture comes by
+  window with a password field is never captured. Kiro Crew deletes each picture after 24
+  hours, so an agent in an old chat can no longer open it. With this off, no picture comes by
   itself, but the agent can still ask for one. **Screenshots and live view in Ask Kiro Crew** is the
   switch for the [desktop agent](#the-desktop-agent-mac): while it is off, that
   agent gets none, and its chat shows no live view.

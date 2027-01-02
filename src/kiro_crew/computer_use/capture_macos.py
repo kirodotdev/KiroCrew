@@ -90,9 +90,6 @@ logger = logging.getLogger(__name__)
 # Owner-only. The directory holds pixels of the operator's own windows, so no
 # other local account may list or read it.
 _SHOT_DIR_MODE = 0o700
-#: ``_CS_DARWIN_USER_TEMP_DIR`` in Darwin's ``<unistd.h>``, which ``os.confstr_names``
-#: does not name: the per-user ``/var/folders/.../T/`` folder.
-_CS_DARWIN_USER_TEMP_DIR = 65537
 # ImageIO takes quality as 0.0-1.0; the config field is the 0-100 integer users
 # and the dashboard understand.
 _QUALITY_SCALE = 100.0
@@ -157,12 +154,7 @@ def ensure_shots_dir() -> str:
         " not using it",
         path,
     )
-    # ``os.confstr`` is POSIX only: with none there is no fallback.
-    confstr = getattr(os, "confstr", None)
-    try:
-        user_temp = (confstr(_CS_DARWIN_USER_TEMP_DIR) if confstr else "") or ""
-    except (ValueError, OSError):
-        user_temp = ""
+    user_temp = spool.darwin_user_temp()
     if user_temp and spool.private_dir(user_temp):
         fallback = os.path.join(user_temp, os.path.basename(path))
         if _owned_spool(fallback):

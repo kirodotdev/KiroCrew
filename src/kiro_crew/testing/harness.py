@@ -1007,6 +1007,10 @@ def harness_environment(
         # its upstream, and opens "Update available" over the dashboard once that
         # branch moves. Spelled literally (``update_capability.NO_CHECKOUT_ROOT_ENV``).
         "KIROCREW_UPDATE_NO_CHECKOUT_ROOT": "1",
+        # The Mac per-user temp folder no ``TMPDIR`` moves: the gateway deletes expired
+        # screenshots there, so a rig run outside pytest gets its own. Spelled literally
+        # (``computer_use.spool.HARNESS_USER_TEMP_ENV``).
+        "KIROCREW_HARNESS_USER_TEMP": os.environ.get("KIROCREW_HARNESS_USER_TEMP") or str(home),
     }
     for name in _RUNNING_INSTANCE_ENV:
         env.pop(name, None)
