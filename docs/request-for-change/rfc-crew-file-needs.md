@@ -1,6 +1,6 @@
 ---
 title: A copied chat gets the files it needs from its hub
-summary: "Nothing built; it changes no code. Acceptance requested from maintainer iamwhatever, and the new card kind and wake turn from maintainer bolichen97; answers part of [#7577](https://github.com/kirodotdev/KiroCrew/issues/7577). A copied chat gets no project file or attachment today (`api_instances_send_session`); this proposes one yes per chat and crew on a card in the source chat, then sends the files over the tunnel with a list of what was sent."
+summary: "Nothing built; it changes no code, and it is not accepted yet; answers part of [#7577](https://github.com/kirodotdev/KiroCrew/issues/7577). A copied chat gets no project file or attachment today (`api_instances_send_session`); this proposes a consent card in the source chat, then your own Crew sends the chat's files to the Remote Crew over the tunnel and lists what it sent. Maintainers iamwhatever and bolichen97 answered most questions; still open: whether Trust and YOLO leave the card to a person, the 30 second check, and what turning the preview off stops. houtianlu's yes is still needed before code."
 status: draft
 author: CrysisDeu
 created: 2026-12-31
@@ -109,8 +109,8 @@ person. It uses the copy's own approval settings. Under Trust or YOLO it follows
 the existing table
 ([2026-12-21](../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)),
 and adds no exception to it. The PR that builds the turn adds its rows to
-`test/test_trust_yolo_rule_table.py`. The turn is part of what bolichen97 decides
-(open question).
+`test/test_trust_yolo_rule_table.py`. bolichen97 allowed the turn for a chat a
+person copied ([Decided](#decided)).
 
 If no yes is active at step 5, the source chat shows the card again, unless one is
 already waiting there. A chat never has two of these cards open.
@@ -127,6 +127,11 @@ chat's menu.
 > Folder `shop-app`: 312 files, 14 changed · 2 attached files, 1.1 MB
 >
 > **Allow for this chat** · **Don't allow**
+
+That is the card once phase 2 ships. **In phase 1** the copy cannot ask again, so one
+yes sends once. The card then says: "This Crew will send these files once. Anyone who
+can steer the agent on *my-crew* can read them." It has no Stop sharing, because no
+later send exists. A yes given in phase 1 never becomes a lasting one.
 
 The card counts the whole folder, because the yes covers every tracked file in it,
 and new files that git does not ignore.
@@ -155,8 +160,9 @@ be one row in `OWNER_RULES` (`shared_crew/teammate_rules.py`), not a check here.
 But this card changes no Crew setting, and a need can raise it without a turn a
 person started. A new card also needs its own decision entry
 ([2026-12-22](../decisions/2026-12-22-only-the-owner-adds-an-approval-card.md)).
-So maintainer bolichen97 must decide the card, and the wake turn in section 1,
-before any code.
+Maintainer bolichen97 allowed the card, and the wake turn in section 1, for a chat a
+person copied ([Decided](#decided)). That Trust and YOLO leave the card to a person is
+[still open](#open-questions).
 
 ### 3. What "all the data this chat needs" means
 
@@ -245,8 +251,9 @@ peer to the hub, or any new transport. This includes a long-poll pull and a work
 writing back to the hub (owner decision 2026-11-20)."
 
 - **What stays.** The crew never calls the hub. The 30 second check is an ordinary
-  short request that the crew answers at once, not a long poll. No dispatched
-  worker writes back to the hub.
+  short request that the crew answers at once, not a long poll. Maintainer
+  iamwhatever is asked to confirm that reading ([open](#open-questions)). No
+  dispatched worker writes back to the hub.
 - **What needs an exception.** The streamed file upload from hub to crew uses the
   existing tunnel, but it counts as a new transport. See
   [Change to the remote dispatch design](#change-to-the-remote-dispatch-design).
@@ -303,18 +310,19 @@ does not edit that document while it is a draft.
 
 ## Migration plan
 
-Implementation starts only after this RFC is accepted and maintainer bolichen97
-has decided the card and the wake turn. Maintainer iamwhatever also asked for a
-yes from houtianlu.
+Implementation starts only after this RFC is accepted and the
+[open questions](#open-questions) are answered. Maintainer iamwhatever also asked for a yes from
+houtianlu, which is still needed before any code.
 
 | Phase | Ships | Done when |
 |---|---|---|
-| 1 | Link, card right after the copy, one send, the list, Stop sharing | On two real gateways, a copy gets an uncommitted edit, a committed edit, a deletion and a new upload. A planted `.env` is held back and asked for by name. Without a yes, the new upload route gets no request. After a kill on either side of the write, a retry leaves one copy of the files |
-| 2 | Need, pull, automatic later sends, the fixed line | The copy files a need, gets a file changed after the first send, and continues with nobody pressing anything. After Stop sharing, the same need sends nothing and the copy says why. With the clock 25 hours after the yes, a need sends nothing and shows one card, and a yes 3 days later still sends the files and wakes the copy. A hub that stays off ends in "expired". A kill around the wake never starts two turns |
+| 1 | Link, card right after the copy, one send per yes, the list | The card says the files go once. On two real gateways, a copy gets an uncommitted edit, a committed edit, a deletion and a new upload. A planted `.env` is held back and asked for by name. Without a yes, the new upload route gets no request. After a kill on either side of the write, a retry leaves one copy of the files |
+| 2 | Need, pull, automatic later sends, the fixed line, a yes that lasts 1 day, Stop sharing | The copy files a need, gets a file changed after the first send, and continues with nobody pressing anything. After Stop sharing, the same need sends nothing and the copy says why. With the clock 25 hours after the yes, a need sends nothing and shows one card, and a yes 3 days later still sends the files and wakes the copy. A hub that stays off ends in "expired". A kill around the wake never starts two turns |
 
 Phase 1 is useful alone. Until phase 2, a crew that cannot get the shared commit
-has only the changed files, and the copy says so. Both sit behind one Feature Preview that is off by
-default.
+has only the changed files, and the copy says so. Both sit behind one Feature
+Preview that is off by default. What turning it off stops is an
+[open question](#open-questions).
 
 ### Bring back
 
@@ -388,8 +396,20 @@ Maintainer iamwhatever answered these on 2026-12-31
 | Is the card shown right after the copy? | Yes |
 | How long does one yes last? | 1 day |
 
+Author's note, not part of that answer: the 1 day takes effect in phase 2; in phase 1
+one yes sends once.
+
+Maintainer bolichen97 answered this on 2027-01-01
+([comment](https://github.com/kirodotdev/KiroCrew/pull/63077#issuecomment-8277466633)).
+
+| Question | Answer |
+|---|---|
+| May this card kind exist: once after a copy, again when a need finds no active yes, and once per group of named files? May the gateway wake the copy after a send that answers its need, in a turn that follows the copy's own Trust or YOLO by the existing table? | "Question 4: yes. For a chat a person copied, both are allowed: the new consent card for sharing the files of the chat, and the automatic turn that continues the copy when the files arrive." |
+
 ## Open questions
 
 | Who | Question | Default |
 |---|---|---|
-| bolichen97 | May this card kind exist: once after a copy, again when a need finds no active yes, and once per group of named files? One yes lasts 1 day, so a chat that needs files on many days asks on each of them. Do Trust and YOLO leave it to a person? May the gateway wake the copy after a send that answers its need, in a turn that follows the copy's own Trust or YOLO by the existing table? | Yes to all |
+| bolichen97 | Do Trust and YOLO leave this card to a person? The answer above does not say so in words | Yes |
+| iamwhatever | The remote dispatch design rules out a long-poll pull. Is the 30 second check in section 7 OK? | Yes. Each check is a short request that the crew answers at once, so it is not a long poll |
+| iamwhatever | What stops when the Feature Preview is turned off? | Every yes ends. Waiting cards, needs and sends are cancelled, and no copy is woken. Files already sent stay. Turning it on again brings no yes back |
