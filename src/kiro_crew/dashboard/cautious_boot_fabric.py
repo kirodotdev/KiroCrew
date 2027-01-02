@@ -28,8 +28,7 @@ import weakref
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import cpu_lane, mcp_discovery, shutdown_event
-from kiro_crew.mcp_tool_names_store import remembered_tool_names
+from kiro_crew import cpu_lane, mcp_discovery, mcp_tool_names_store, shutdown_event
 from kiro_crew.start_priority import StartPriority
 
 if TYPE_CHECKING:
@@ -63,8 +62,10 @@ _NEW_CHAT_UNTIL: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, float] = (
 class _Round:
     """How long the servers of the start's own round are still held."""
 
-    def __init__(self, sessions: Any) -> None:
+    def __init__(self, sessions: Any, known: dict[str, list[str]]) -> None:
         self._sessions = sessions
+        #: The servers an earlier start heard from, with their tools.
+        self.known = known
         self._until: float | None = None
         #: Done once nothing is held any more: the gateway stops, or the answers are wanted.
         self.over: asyncio.Future[Any] = asyncio.ensure_future(shutdown_event.wait())
@@ -97,7 +98,7 @@ async def person_goes_first(
     state: DashboardState, run_round: Callable[[DashboardState], Awaitable[None]]
 ) -> None:
     """Run *run_round*, the start's own round of the handshake, behind a person's turn."""
-    start = _Round(state.sessions)
+    start = _Round(state.sessions, await asyncio.to_thread(mcp_tool_names_store._load))
     _ROUND.set(start)
     try:
         await run_round(state)
@@ -110,7 +111,7 @@ async def probe_in_turn(server: McpServerInfo, places: asyncio.Semaphore) -> Mcp
     start = _ROUND.get()
     while True:
         if start is not None and start.left() > 0:
-            if not await asyncio.to_thread(remembered_tool_names, server.name):
+            if not start.known.get(server.name):
                 start = None
             elif not await start.person_first():
                 return server

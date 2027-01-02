@@ -15,7 +15,7 @@ import pytest
 from runtime_fabric_fakes import Clock
 
 import kiro_crew
-from kiro_crew import cpu_lane, mcp_discovery
+from kiro_crew import cpu_lane, mcp_discovery, mcp_tool_names_store
 from kiro_crew.dashboard import cautious_boot_fabric as fabric
 from kiro_crew.dashboard import server
 from kiro_crew.dashboard.handlers import mcp as mcp_mod
@@ -185,14 +185,25 @@ async def test_every_server_is_asked_at_once_when_nobody_waits(start: _Start, mo
         pytest.fail("a server was held with nobody waiting")
 
     monkeypatch.setattr(cpu_lane, "window_change", _held)
-    # Nor does such a start look up what only a hold needs.
-    monkeypatch.setattr(fabric, "remembered_tool_names", lambda _name: pytest.fail("looked up"))
     start.run("alpha", "beta")
     await start.over()
     assert sorted(start.asked) == ["alpha", "beta"]
     assert [row["status"] for row in mcp_mod._mcp_probe_cache] == ["ok", "ok"]
     # Nothing of the round keeps running behind it.
     await async_wait_until(lambda: asyncio.all_tasks() == {asyncio.current_task()})
+
+
+@pytest.mark.asyncio
+async def test_a_held_round_reads_the_stored_names_once(start: _Start, monkeypatch) -> None:
+    reads: list[str] = []
+    load = mcp_tool_names_store._load
+    with _person_waits():
+        start.run("alpha", "beta", "gamma")
+        monkeypatch.setattr(mcp_tool_names_store, "_load", lambda: reads.append("read") or load())
+        await start.held(3)
+    await start.over()
+    assert reads == ["read"]
+    assert sorted(start.asked) == ["alpha", "beta", "gamma"]
 
 
 @pytest.mark.asyncio
