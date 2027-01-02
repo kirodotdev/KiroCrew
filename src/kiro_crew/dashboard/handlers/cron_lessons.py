@@ -1188,7 +1188,18 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
         return refusal
     from kiro_crew.memory_provider.chokepoints import session_route
 
+    # Only a workspace's lessons file holds workspace-tier rows: the vector store and a
+    # memory provider carry no tier, so a workspace-tier delete goes to that file alone
+    # and never reaches them (it would remove a global lesson the caller did not name).
+    # A silo has no workspace files (_lesson_jsonl_store ignores the tier for it, as the
+    # create route does), so its deletes keep their one store.
+    workspace_tier = scope == "workspace" and not _lesson_silo
     memory_route = await asyncio.to_thread(session_route, _lesson_silo, sk or None)
+    if memory_route.replaces and workspace_tier:
+        # The provider is the live lesson store and holds no workspace tier; the
+        # built-in workspace file is inactive while it replaces it, so nothing is
+        # removed from either.
+        return web.json_response({"ok": False})
     if memory_route.replaces:
         from kiro_crew.memory_provider import lesson_routes
 
@@ -1217,23 +1228,47 @@ async def api_lessons_delete(request: web.Request) -> web.Response:
     # and the store is a real union now that it is resolved per caller instead of
     # arriving untyped from the global getter.
     ok = False
-    if vs and (vs_lessons or vs.algorithm_version == "v2"):
+    vector_tier_live = bool(vs and (vs_lessons or vs.algorithm_version == "v2"))
+    v2 = vs is not None and vs.algorithm_version == "v2"
+    if workspace_tier and v2 and not _is_operator_browser(request, sk):
+        # On a V2 store a workspace file is reached only through this selector, so
+        # it is held to the caller's own workspace, as the create route holds a
+        # workspace write.
+        # shortcut: V1 and JSONL-only installs still let a session name any
+        # configured workspace here; the same check there would refuse deletes those
+        # installs accept.
+        if workspace != _get_active_workspace(state, sk):
+            error = f"workspace '{workspace}' is not this session's workspace"
+            _sel().log_api_access(
+                caller=sk,
+                operation="learn_remove",
+                outcome="denied",
+                source="dashboard",
+                resources="workspace_not_owned",
+                error=error,
+            )
+            return web.json_response({"error": error, "code": "workspace_not_owned"}, status=403)
+    if vs and not workspace_tier and vector_tier_live:
         ok = await asyncio.to_thread(
             vs.delete_lesson, rule_sub, repo_scope, exact=exact, keep_one=keep_one
         )
+    # A workspace-tier delete always goes to the named workspace's file. Otherwise,
     # V1 only: when the vector store matched nothing, try the JSONL tier, as
     # ``kirocrew learn remove`` does. Injection falls back to that file when every
     # vector row is withheld, so a lesson active in every turn must stay
     # removable. A V2 member's database is its only lesson store, so it stops here.
-    if not ok and not (vs is not None and vs.algorithm_version == "v2"):
-        store = _lesson_jsonl_store(state, _lesson_silo, scope, workspace)
-        # Off the loop. remove() now takes the store's shared lock, which a worker
-        # thread can be holding across file I/O for a concurrent save_or_enrich --
-        # so calling it inline would let one lessons write stall every task on the
-        # event loop. Same reason api_lessons_create offloads its write.
-        ok = await asyncio.to_thread(
-            store.remove, rule_sub, repo_scope, exact=exact, keep_one=keep_one
-        )
+    if not ok and (workspace_tier or not (vs is not None and vs.algorithm_version == "v2")):
+
+        # Off the loop, store lookup included. remove() takes the store's shared
+        # lock, which a worker thread can be holding across file I/O for a
+        # concurrent save_or_enrich, and resolving a workspace's store can wait on
+        # the context builder's store lock -- so either inline would stall every
+        # task on the event loop. Same reason api_lessons_create offloads its write.
+        def _remove_from_file() -> bool:
+            store = _lesson_jsonl_store(state, _lesson_silo, scope, workspace)
+            return store.remove(rule_sub, repo_scope, exact=exact, keep_one=keep_one)
+
+        ok = await asyncio.to_thread(_remove_from_file)
     if ok:
         state.push_refresh("lessons")
         # Global store only, for the reason the create route gives.
