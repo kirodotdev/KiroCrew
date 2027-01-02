@@ -207,7 +207,7 @@ export function jobsLine(names: readonly string[], action: 'close' | 'delete'): 
  *  does not ask names them in its notice (`closeSessionForUndo`). Read from the
  *  chat's cached task list, so a close never waits on the network. `''` too for a tab
  *  of a channel's session (a Slack thread), which outlives its tab with its tasks. */
-function runningTasksLine(state: RootState, slotKey: string): string {
+export function runningTasksLine(state: RootState, slotKey: string): string {
   if (state.dashboard.slots.find(s => s.key === slotKey)?.linked_session_key) return ''
   const list = queryClient.getQueryData<BackgroundTaskList>(backgroundTasksKey(slotKey))
   const count = (list?.tasks ?? []).filter(t => t.status === 'running' && t.backend === 'kas').length
@@ -257,7 +257,7 @@ function conductorClosePrompt(reasons: CloseBusyReason[], workers: number | null
 
 /** The name of the person who started `slotKey` when that is not the viewer,
  *  or `null`: no verified viewer, no human creator, or the viewer's own chat. */
-function otherStarter(state: RootState, slotKey: string, viewerIds: readonly string[]): string | null {
+export function otherStarter(state: RootState, slotKey: string, viewerIds: readonly string[]): string | null {
   if (viewerIds.length === 0) return null
   const creator = state.dashboard.slots.find(s => s.key === slotKey)?.attribution?.creator
   if (!creator || isUnknownPrincipal(creator) || creator.kind !== 'human' || viewerIds.includes(creator.id)) return null
