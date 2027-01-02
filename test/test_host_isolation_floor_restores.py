@@ -280,6 +280,23 @@ class TestTheShellsKiroCrewOverridesAreHidden:
                 name: f"exported-by-the-shell-{name}" for name in _SHELL_OVERRIDES
             }
 
+    def test_one_cycle_turns_the_memory_index_install_off_again(
+        self, request: pytest.FixtureRequest, tmp_path: Path
+    ) -> None:
+        """A test that writes the switch straight into ``os.environ`` leaves it for the next.
+
+        The drop at load runs once, so only the per-test floor sets it again.
+        """
+        floor = _autouse_floor_generator("_isolate_kirocrew_home")
+        mp = pytest.MonkeyPatch()
+        with pytest.MonkeyPatch.context() as leak:
+            leak.setenv("KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "0")
+            try:
+                floor(request, lambda folder: tmp_path / folder, mp)
+                assert os.environ.get("KIROCREW_SKIP_MEMORY_INDEX_INSTALL") == "1"
+            finally:
+                mp.undo()
+
     def test_the_rootdir_conftest_drops_every_override_when_it_loads(self, tmp_path: Path) -> None:
         """A module- or session-scoped fixture is set up before the per-test clear.
 
