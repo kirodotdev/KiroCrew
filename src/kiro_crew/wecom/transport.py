@@ -169,6 +169,8 @@ WECOM_CAPABILITIES = TransportCapabilities(
     # cap was ~60 KB of Chinese text against a 20480-BYTE limit.
     max_message_chars=WECOM_SAFE_REPLY_CHARS,
     max_message_bytes=WECOM_MAX_REPLY_BYTES,
+    # A plain send is sent as markdown; the byte cap already splits it fence-aware.
+    plain_renders_markdown=True,
     max_buttons=0,
     supports_proactive_send=True,
     # ``aibot_send_msg`` answers with no message id, so an empty return is SUCCESS

@@ -99,6 +99,8 @@ WEBEX_CAPABILITIES = TransportCapabilities(
     table_mode=TABLE_POLICY_AUTO,
     max_message_chars=WEBEX_SAFE_MESSAGE_CHARS,
     max_message_bytes=WEBEX_MAX_TEXT,
+    # A plain send is sent as markdown; the byte cap already splits it fence-aware.
+    plain_renders_markdown=True,
     # No broadcast-mention grammar, and the allow-list IS email addresses: the
     # shared defang would insert a ZWSP after every ``@`` and make every address
     # the agent prints uncopyable. ``webex_display_safe`` already omits it on the

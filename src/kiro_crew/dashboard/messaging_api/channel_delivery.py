@@ -542,13 +542,15 @@ async def _deliver_to_channel(
     # fence-aware splitter, off the loop like the sibling legs. So does a
     # byte-capped channel (Webex, WeCom): its char cap is only the bytes // 4
     # floor, so a plain slice at it cuts an ASCII body into quarters, and both
-    # render a plain send as markdown anyway.
+    # render a plain send as markdown anyway. So does a channel that declares it
+    # renders a plain send as markdown (Discord).
     safe = render_options_as_text(
         display_safe_for(text, transport.capabilities, redactor=redact_via_context),
         transport.capabilities,
     )
     byte_cap = getattr(transport.capabilities, "max_message_bytes", 0)
-    if markdown or (isinstance(byte_cap, int) and byte_cap > 0):
+    renders_markdown = getattr(transport.capabilities, "plain_renders_markdown", False) is True
+    if markdown or renders_markdown or (isinstance(byte_cap, int) and byte_cap > 0):
         parts = await asyncio.to_thread(
             chunk_for_transport, safe, transport.capabilities, redactor=redact_via_context
         )

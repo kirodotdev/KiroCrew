@@ -144,6 +144,14 @@ class TransportCapabilities:
       ASCII reply into quarters. So a byte-capped transport declares BOTH — the
       char value stays as the safe floor for a caller that can only count chars,
       and this is what a caller that can measure bytes uses instead.
+    * ``plain_renders_markdown`` — the own-conversation proactive leg
+      (``dashboard/messaging_api/channel_delivery.py``) splits this channel's plain
+      ``send_message`` with the fence-aware ``chunk_for_transport`` instead of a
+      fixed-width slice, because the platform renders it as markdown. Declared by
+      Discord, Webex and WeCom (the last two also take that path through
+      ``max_message_bytes``). Teams also renders a plain send as markdown
+      (``teams/client.py`` sets ``textFormat: markdown``) but does not declare it
+      yet, so its plain sends keep the slice. Default False: the slice.
     * ``supports_proactive_send`` — gates mirror-link creation (HTTP 400) and
       the outbound mirror leg (skipped).
     * ``supports_session_resume`` — gates whether connecting a channel from the
@@ -246,6 +254,7 @@ class TransportCapabilities:
     # parameters (channels differ widely -- NOT booleans)
     max_message_chars: int = 4096  # CHARS. Slack path caps 3900, Telegram 4000, Discord 1900
     max_message_bytes: int = 0  # UTF-8 BYTES; 0 = the platform is not byte-capped
+    plain_renders_markdown: bool = False  # plain proactive sends split fence-aware
     max_buttons: int = 3  # TOTAL interactive choices per prompt (WhatsApp reply buttons = 3)
     # send-policy
     supports_proactive_send: bool = True  # WhatsApp: False outside the 24h window
@@ -292,6 +301,7 @@ class TransportCapabilities:
             "native_tables": self.native_tables,
             "max_message_chars": self.max_message_chars,
             "max_message_bytes": self.max_message_bytes,
+            "plain_renders_markdown": self.plain_renders_markdown,
             "max_buttons": self.max_buttons,
             "supports_proactive_send": self.supports_proactive_send,
             "supports_session_resume": self.supports_session_resume,
