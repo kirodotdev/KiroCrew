@@ -13,6 +13,7 @@ import { mcpSessionLoading } from '../../lib/mcpSessionReport'
 import { SESSION_DOT_CLASS } from './McpToolsPanel'
 import { focusComposerElement, queryComposer } from './composerFocus'
 import { chromeQueryAll } from './appChrome'
+import { OTHER_CONVERSATION_BOX } from '../../components/otherConversationBox'
 import { isTouchDevice } from '../../utils/isTouchDevice'
 import { RING_MASK, RING_SIZE, mcpRingGradient } from './mcpRingPaint'
 
@@ -148,11 +149,11 @@ const McpLoadingBar = memo(function McpLoadingBar({ slot }: { slot: string | nul
     if (composer) { if (!isTouchDevice()) focusComposerElement(composer); return }
     // A collapsed composer is unmounted, so focus goes to its expand button,
     // and the composer stays collapsed. Only the main dock's composer can
-    // collapse (grid panes and the side chat cannot); the side-chat skip
+    // collapse (grid panes, the side chat and a step's box cannot); the skip
     // mirrors `queryComposer` in case that ever changes. Through `appChrome`,
     // so a message carrying the same marker is never the target.
     for (const bar of chromeQueryAll(document, '[data-testid="composer-collapsed-bar"]')) {
-      if (!bar.closest('[data-side-chat-input]')) { bar.focus(); return }
+      if (!bar.closest(OTHER_CONVERSATION_BOX)) { bar.focus(); return }
     }
   }, [visible])
   if (!visible) return null

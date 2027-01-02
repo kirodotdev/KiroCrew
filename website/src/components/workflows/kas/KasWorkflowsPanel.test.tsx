@@ -6,8 +6,9 @@ import type { KasRecipe } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasRow } from '../../../test/kasFixtures'
+import { namedCeiling } from '../../../test/namedCeiling'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from './KasTaskRunnerSection'
 import KasWorkflowsPanel, { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
-import KasTaskRunnerSection from './KasTaskRunnerSection'
 import { KAS_STATE_KEY } from './useKasWorkflows'
 import { i18nT } from '../../../i18n/t'
 
@@ -30,6 +31,10 @@ function recipe(over: Partial<KasRecipe> = {}): KasRecipe {
     ...over,
   }
 }
+
+/** The limit for a first wait behind a chain of reads: the engine probe, then
+ *  the recipe list, then the selected recipe's detail. */
+const chainedReads = () => namedCeiling('CHAINED_READS', 5000)
 
 const ws = recipe({ name: 'Local', source: '/p/.kiro/workflows/local.workflow.json', group: 'workspace', scope: 'workspace' })
 const global = recipe({ name: 'Shared', source: '/home/u/.kiro/workflows/shared.workflow.json', group: 'global', scope: 'global' })
@@ -66,6 +71,16 @@ describe('KasWorkflowsPanel recipes', () => {
     // Refresh and New controls are present.
     expect(screen.getByTestId('kas-recipe-refresh')).toBeTruthy()
     expect(screen.getByTestId('kas-recipe-new')).toBeTruthy()
+  })
+
+  it("names each step of a file-backed recipe by its id, with its agent beside it as a muted detail", async () => {
+    // Given: a recipe whose main step runs wf-coder, its file readable
+    // When: Customize > Workflows draws the recipe's steps
+    renderWithProviders(<KasWorkflowsPanel />)
+    const steps = await screen.findByTestId('kas-recipe-steps', {}, chainedReads())
+    // Then: the step reads its id, then its agent in the muted detail style
+    expect(within(steps).getByText('main')).toBeInTheDocument()
+    expect(within(steps).getByText('wf-coder')).toHaveClass('text-muted')
   })
 
   it('creates a recipe through the New form', async () => {
@@ -173,12 +188,17 @@ describe('KasWorkflowsPanel: each failure under the notice, titled', () => {
   })
 })
 
+/** The Task Runner page's Workflows tab, with its state from the page's hook. */
+function TaskRunnerTab() {
+  return <KasTaskRunnerWorkflowsTab workflows={useKasTaskRunnerWorkflows()} />
+}
+
 describe('KasWorkflowsPanel: the line above the project', () => {
   const WHERE = 'Each run opens a chat in the Workflows folder, and Kiro Agent posts a summary there when the run ends.'
 
   it.each([
     ['Customize', <KasWorkflowsPanel key="c" />],
-    ['the Task Runner', <KasTaskRunnerSection key="t" />],
+    ['the Task Runner', <TaskRunnerTab key="t" />],
   ])('in %s says only where a run reports', async (_where, ui) => {
     renderWithProviders(ui)
     expect(await screen.findByText(WHERE)).toBeInTheDocument()
@@ -237,52 +257,21 @@ describe('KasWorkflowsPanel: the runs of the project just picked', () => {
   })
 })
 
-describe('KasTaskRunnerSection: each failed read under the notice, titled', () => {
-  it("a failed read of the workflow list is titled Couldn't load saved workflows", async () => {
-    // Given: the workflow list read refused
-    vi.spyOn(api, 'kasRecipes').mockRejectedValue(new Error('workflow list unavailable'))
-    // When: the Task Runner's Workflows section draws
-    renderWithProviders(<KasTaskRunnerSection />)
-    // Then: the notice's title names the failed read
-    expect(await alertWith('workflow list unavailable')).toHaveTextContent("Couldn't load saved workflows")
-  })
-
-  it("a failed read of the runs is titled Couldn't load the workflow runs", async () => {
-    // Given: the live state read refused
-    vi.spyOn(api, 'kasState').mockRejectedValue(new Error('live state unavailable'))
-    // When: the Task Runner's Workflows section draws
-    renderWithProviders(<KasTaskRunnerSection />)
-    // Then: the notice's title names the failed read
-    expect(await alertWith('live state unavailable')).toHaveTextContent("Couldn't load the workflow runs")
-    expect(screen.queryByText('No workflow runs yet.')).toBeNull()
-  })
-})
-
-describe('KasTaskRunnerSection: the runs of the picked project alone', () => {
+describe("the Task Runner's Workflows tab: the picked project alone", () => {
   it("draws none of another project's runs, and the project's own that are not live", async () => {
     // Given: a live run of another project, and a saved run of /p
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [kasRow({ workflowId: 'wf-q', name: 'Run of q' })], approvals: [], revision: 1, recipesRevision: 1 })
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'wf-p', name: 'Run of p' })], approvals: [], revision: 1 })
-    // When: the section draws for /p
-    renderWithProviders(<KasTaskRunnerSection />)
-    // Then: only /p's run has a card
-    expect(await screen.findByRole('article', { name: 'Run of p' })).toBeInTheDocument()
-    expect(screen.queryByRole('article', { name: 'Run of q' })).toBeNull()
-  })
-
-  it('says it is loading, not that there are no runs, until the read is in', async () => {
-    let answer: () => void = () => {}
-    vi.spyOn(api, 'kasRuns').mockReturnValue(new Promise(resolve => { answer = () => resolve({ runs: [], approvals: [], revision: 1 }) }))
-    renderWithProviders(<KasTaskRunnerSection />)
-    expect(await screen.findByText('Loading…')).toBeInTheDocument()
-    expect(screen.queryByTestId('kas-runs-empty')).toBeNull()
-    await act(async () => { answer() })
-    expect(await screen.findByTestId('kas-runs-empty')).toBeInTheDocument()
+    // When: the tab draws for /p
+    renderWithProviders(<TaskRunnerTab />)
+    // Then: only /p's run is listed
+    expect(await screen.findByText('Run of p')).toBeInTheDocument()
+    expect(screen.queryByText('Run of q')).toBeNull()
   })
 
   it('a refused list read does not also say the project has no workflows', async () => {
     vi.spyOn(api, 'kasRecipes').mockRejectedValue(new Error('workflow list unavailable'))
-    renderWithProviders(<KasTaskRunnerSection />)
+    renderWithProviders(<TaskRunnerTab />)
     await alertWith('workflow list unavailable')
     expect(screen.queryByText(i18nT('apps.workflows.kas.no_recipes'))).toBeNull()
   })

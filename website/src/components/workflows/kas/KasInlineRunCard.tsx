@@ -2,17 +2,20 @@
  * The inline card a KAS `run_workflow` tool call draws in its chat's transcript
  * (agent.kas_workflows), shaped like the Kiro IDE's in-chat run card:
  *
- *   Revenue Analysis                         (● Running)  [⏸] [Stop]
- *   4-step workflow · Data → Analysis → Report → Export
+ *   Revenue Analysis  (Running)                                ⌄  [...]
+ *   Data → Analysis → Report → Export · Started … · 2/5 steps · 1m 4s
  *   ◌ Analysis  wf-coder
- *   Step 2/5 · 1m 4s
  *
- * The card spans the chat column, as the chat's other cards do. Clicking it
- * (or Enter/Space on it) opens the side panel's Workflows tab on this run. In a
- * pane (Split View, the Crew page) that panel shows the main chat's workflows,
- * and with Kiro Workflows off the tab shows no run, so there nothing on the card
- * opens it. A step's approval is answered under the card unless the composer of
- * this chat draws it (`kasComposerCopy.ts`).
+ * The card spans the chat column, as the chat's other cards do. It starts
+ * folded to its header line, as the chat's tool cards do: a click on the line
+ * unfolds the run's meta line, status line and steps tree. Open run, in the
+ * "..." menu with the run's controls, opens the side panel's Workflows tab on
+ * this run. In a pane (Split View, the Crew page) that panel shows the main
+ * chat's workflows, and with Kiro Workflows off the tab shows no run, so there
+ * nothing on the card opens it. What waits on the person (a step parked for a
+ * reply, a question, an approval, a loop out of passes) stays visible folded or
+ * not; an approval the composer of this chat draws is answered there instead
+ * (`kasComposerCopy.ts`).
  *
  * Identified from the tool's persisted OUTPUT, not its title: Kiro Agent
  * answers `run_workflow` with text that opens "Workflow 'wf_…' started
@@ -23,7 +26,7 @@
 import type { ReactNode } from 'react'
 import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { ChevronDown, ChevronRight, MessageSquareReply, Workflow } from 'lucide-react'
+import { ChevronDown, MessageSquareReply, Workflow } from 'lucide-react'
 
 import type { KasApproval, KasQuestion, KasRunNode, KasRunRow } from '../../../api/client'
 import { Badge, Btn } from '../../../components/ui'
@@ -60,6 +63,7 @@ import { KasQuestionCard } from './KasQuestionCard'
 import { KasStepsTree } from './KasStepsTree'
 import { useApprovalsAboveComposer } from './kasComposerCopy'
 import { setKasSelection } from './kasSelection'
+import { focusKasStepBox, kasStepComposerSlot } from './kasStepDrafts'
 import { useKasChatRuns, useKasState, useKasStepTranscript, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
 
 /** The `A → B → C` step chain, or null with no plan. The leaf-step COUNT lives
@@ -76,7 +80,6 @@ export function planMetaLine(row: Pick<KasRunRow, 'nodes'>): string | null {
  *  number the run detail's header shows. */
 export function runFooterLine(row: KasRunRow, now: number): string | null {
   const parts: string[] = []
-  // The IDE shows when the run started; Crew only ever showed elapsed (gap 24).
   const started = runStartedAt(row)
   if (started) parts.push(i18nT('apps.workflows.kas.started_at', { when: fmtDateTime(started) }))
   const tally = runStepTally(row)
@@ -85,8 +88,6 @@ export function runFooterLine(row: KasRunRow, now: number): string | null {
   if (elapsed != null) parts.push(fmtElapsed(elapsed, { wholeSeconds: true }))
   return parts.length > 0 ? parts.join(' · ') : null
 }
-
-const HEADER_LINE = 'flex-1 min-w-0 flex flex-col items-stretch gap-0.5 p-0 border-0 rounded text-left text-[length:inherit] text-text'
 
 export function KasRunCardCompact({
   row,
@@ -108,9 +109,13 @@ export function KasRunCardCompact({
   const canOpen = !readOnly && !paneScoped
   const aboveComposer = useApprovalsAboveComposer(slotId)
   const ownApprovals = readOnly ? [] : approvals.filter(approval => !aboveComposer.has(approval.key))
-  // The header's open target takes one of its row's two places, so the run's
-  // controls, Stop run among them, sit under "...".
-  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly, buttons: 0 })
+  const open = () => {
+    setKasSelection(slotId ?? row.slotKey, { workflowId: row.workflowId })
+    dispatch(openActivityToTab('workflows'))
+  }
+  // The header's own toggle takes one of its row's two places, so the run's
+  // controls, Stop run and Open run among them, sit under "...".
+  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly, buttons: 0, onOpenRun: canOpen ? open : undefined })
   const now = useNow(!isTerminalRun(row))
   const title = runTitle(row)
   const badge = runBadge(row)
@@ -124,76 +129,73 @@ export function KasRunCardCompact({
   // A step parked on the person's input: the card names the real question (from
   // the step's own note) and offers a Reply, in place of the generic pause line.
   const waitNode = readOnly ? null : inputWaitNode(row.nodes)
-  // Gap 14: the step tree rides inside the card — open while the run is live,
-  // collapsed once it ends; the reader's own toggle (non-null) wins over that.
-  const [treeOpen, setTreeOpen] = useState<boolean | null>(null)
+  // Folded to the header line until the reader unfolds it, like a tool card.
+  const [expanded, setExpanded] = useState(false)
   const showTree = !readOnly && row.nodes.length > 0
-  const treeExpanded = treeOpen ?? !isTerminalRun(row)
 
-  const open = () => {
-    setKasSelection(slotId ?? row.slotKey, { workflowId: row.workflowId })
-    dispatch(openActivityToTab('workflows'))
-  }
   const openStep = (nodeId: string, path: string) => {
     setKasSelection(slotId ?? row.slotKey, { workflowId: row.workflowId, nodeId, path })
     dispatch(openActivityToTab('workflows'))
   }
-
-  const header = (
-    <>
-      <span className="flex items-center gap-2 min-w-0">
-        <span className="font-semibold text-[13px] text-text-strong truncate min-w-0">{title}</span>
-        {/* A run that needs a person reads only "Needs you"; the base
-            "Paused" badge would otherwise sit redundantly beside it (gap F). */}
-        {showNeedsYouPill(row) ? (
-          <Badge variant="warn" className="text-[11px] px-1.5 py-0" data-testid="kas-needs-you">
-            {i18nT('apps.workflows.kas.state_needs_you')}
-          </Badge>
-        ) : (
-          <Badge variant={badge.variant} className="text-[11px] px-1.5 py-0" data-testid="kas-run-state">
-            {badge.label}
-          </Badge>
-        )}
-      </span>
-      {metaLine ? (
-        <span className="text-[12px] text-muted" data-testid="kas-inline-meta">
-          {metaLine}
-        </span>
-      ) : null}
-      {parked ? (
-        <span
-          className={`flex items-center gap-1.5 text-[12px] min-w-0 ${parked.kind === 'blocking' ? 'text-warn-text' : 'text-text'}`}
-          data-testid="kas-inline-status"
-        >
-          <KasRunStatusIcon display={row.controls.display} attention={parked.kind === 'blocking'} size={12} />
-          <span className="truncate min-w-0">{parked.text}</span>
-          {parked.kind === 'active' && parked.agent ? <AgentTag agent={parked.agent} /> : null}
-        </span>
-      ) : null}
-    </>
-  )
+  const replyToStep = (nodeId: string, path: string) => {
+    openStep(nodeId, path)
+    // With the step open already nothing above changes the page, so the caret goes
+    // to its box here, once a panel that was closed is drawn.
+    requestAnimationFrame(() => focusKasStepBox(kasStepComposerSlot(row.workflowId, path)))
+  }
 
   return (
     <article
-      className={`w-full rounded-lg border border-border bg-bg-elevated text-text transition-colors ${canOpen ? 'hover:border-accent/50' : ''}`}
+      className="w-full rounded-lg border border-border bg-bg-elevated text-text transition-colors hover:border-accent/50"
       data-testid="kas-inline-card"
       data-workflow-id={row.workflowId}
       aria-label={title}
     >
       <div className="flex items-start gap-2 px-3 py-2">
-        {canOpen ? (
-          <Btn
-            type="button"
-            className={`${HEADER_LINE} hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
-            onClick={open}
-            aria-label={i18nT('apps.workflows.kas.open_run_in_panel', { name: title })}
-            data-testid="kas-inline-open"
-          >
-            {header}
-          </Btn>
-        ) : (
-          <div className={HEADER_LINE}>{header}</div>
-        )}
+        <Btn
+          type="button"
+          className="flex-1 min-w-0 flex flex-col items-stretch gap-0.5 p-0 border-0 rounded text-left text-[length:inherit] text-text hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={() => setExpanded(v => !v)}
+          // The line's own text (the run's name and state) is its name;
+          // aria-expanded says whether the card is unfolded.
+          aria-expanded={expanded}
+          data-testid="kas-inline-toggle"
+        >
+          <span className="flex items-center gap-2 min-w-0">
+            <span className="font-semibold text-[13px] text-text-strong truncate min-w-0">{title}</span>
+            {/* A run that needs a person reads only "Needs you"; the base
+                "Paused" badge would otherwise sit redundantly beside it. */}
+            {showNeedsYouPill(row) ? (
+              <Badge variant="warn" className="text-[11px] px-1.5 py-0" data-testid="kas-needs-you">
+                {i18nT('apps.workflows.kas.state_needs_you')}
+              </Badge>
+            ) : (
+              <Badge variant={badge.variant} className="text-[11px] px-1.5 py-0" data-testid="kas-run-state">
+                {badge.label}
+              </Badge>
+            )}
+            <ChevronDown
+              size={13}
+              className={`ml-auto shrink-0 text-muted transition-transform ${expanded ? 'rotate-180' : ''}`}
+              aria-hidden="true"
+            />
+          </span>
+          {expanded && metaLine ? (
+            <span className="text-[12px] text-muted" data-testid="kas-inline-meta">
+              {metaLine}
+            </span>
+          ) : null}
+          {expanded && parked ? (
+            <span
+              className={`flex items-center gap-1.5 text-[12px] min-w-0 ${parked.kind === 'blocking' ? 'text-warn-text' : 'text-text'}`}
+              data-testid="kas-inline-status"
+            >
+              <KasRunStatusIcon display={row.controls.display} attention={parked.kind === 'blocking'} size={12} />
+              <span className="truncate min-w-0">{parked.text}</span>
+              {parked.kind === 'active' && parked.agent ? <AgentTag agent={parked.agent} /> : null}
+            </span>
+          ) : null}
+        </Btn>
         {controls}
       </div>
       {controlFailure ? (
@@ -220,31 +222,17 @@ export function KasRunCardCompact({
       ) : null}
       {waitNode ? (
         <div className="px-3 pb-2" data-testid="kas-inline-pause">
-          <InputWaitLine row={row} node={waitNode} onReply={canOpen ? () => openStep(waitNode.id, waitNode.path) : null} />
+          <InputWaitLine row={row} node={waitNode} onReply={canOpen ? () => replyToStep(waitNode.id, waitNode.path) : null} />
         </div>
-      ) : pauseLine(row) && live?.kind !== 'blocking' ? (
+      ) : expanded && pauseLine(row) && live?.kind !== 'blocking' ? (
         <div className="px-3 pb-2" data-testid="kas-inline-pause">
           <KasPauseReasonLine row={row} />
         </div>
       ) : null}
-      <KasPlanUpdateLine row={row} className="px-3 pb-2" testId="kas-inline-plan-update" />
-      {showTree ? (
+      {expanded ? <KasPlanUpdateLine row={row} className="px-3 pb-2" testId="kas-inline-plan-update" /> : null}
+      {expanded && showTree ? (
         <div className="px-3 pb-2" data-testid="kas-inline-tree">
-          <Btn
-            type="button"
-            className="gap-1 p-0 border-0 rounded-none text-[11.5px] text-muted hover:text-text-strong hover:bg-transparent transition-none active:scale-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-            onClick={() => setTreeOpen(!treeExpanded)}
-            aria-expanded={treeExpanded}
-            data-testid="kas-inline-tree-toggle"
-          >
-            {treeExpanded ? <ChevronDown size={12} aria-hidden="true" /> : <ChevronRight size={12} aria-hidden="true" />}
-            {i18nT('apps.workflows.kas.steps')}
-          </Btn>
-          {treeExpanded ? (
-            <div className="mt-1">
-              <KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={canOpen ? openStep : null} row={row} />
-            </div>
-          ) : null}
+          <KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={canOpen ? openStep : null} row={row} />
         </div>
       ) : null}
       {!readOnly ? (
@@ -381,7 +369,7 @@ export function KasInlineRunCard({ workflowId, fallback }: { workflowId: string;
   // on a Crew backend that is the final answer, so it must not flash away.
   if (loading) return <>{fallback}</>
   // On a Kiro Agent backend with the switch off, a run the router still holds is
-  // shown read-only (gap 5): view + Stop, no launch/resume/retry/grant/answers.
+  // shown read-only: view + Stop, no launch/resume/retry/grant/answers.
   // Anywhere else, OFF is origin/main — the generic tool line.
   const readOnly = !enabled && kasBackend
   if (!enabled && !readOnly) return <>{fallback}</>

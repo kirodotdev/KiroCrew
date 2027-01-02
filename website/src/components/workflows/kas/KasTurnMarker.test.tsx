@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import { screen } from '@testing-library/react'
 
+import type { MessageRenderContext } from '../../../app-sdk/messageRenderers'
+import type { ChatMessage } from '../../../types'
+import { createTranscriptRenderers } from '../../../pages/chat/transcriptRenderers'
 import { renderWithProviders } from '../../../test/helpers'
 import { KasTurnMarkerRow } from './KasTurnMarker'
-import { parseKasTurnMarker } from './kasChatParts'
+import { parseKasTurnMarker } from './kasTurnMarkers'
 
 const TOKEN = 'a'.repeat(32)
 const RECONNECT = `Reconnect workflow runs (reconnect ${TOKEN})`
@@ -56,22 +59,25 @@ describe('parseKasTurnMarker', () => {
 })
 
 describe('KasTurnMarkerRow', () => {
-  it('draws one notice line without the token', () => {
-    renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'observe', name: 'investigate', status: 'failed' }} />)
+  it('draws a reconnect as one notice line without the token', () => {
+    renderWithProviders(<KasTurnMarkerRow />)
     const row = screen.getByTestId('kas-turn-marker')
-    expect(row).toHaveTextContent('Workflow investigate failed')
-    expect(row.textContent).not.toContain('observe')
+    expect(row).toHaveTextContent('Reconnecting workflow runs')
+    expect(row.textContent).not.toContain(TOKEN)
   })
+})
 
-  it('renders the observe-turn verbs a step raises: update, waiting, error', () => {
-    const line = (status: string) => {
-      const { unmount } = renderWithProviders(<KasTurnMarkerRow marker={{ kind: 'observe', name: 'triage', status }} />)
-      const text = screen.getByTestId('kas-turn-marker').textContent
-      unmount()
-      return text
-    }
-    expect(line('update')).toBe('Update from workflow triage')
-    expect(line('waiting')).toBe('Workflow triage is waiting for you')
-    expect(line('error')).toBe('A step in workflow triage failed')
+describe('the transcript row of a turn marker', () => {
+  it("draws nothing for an observe turn, whose run-end or note row is the line, and a line for a reconnect", () => {
+    // Given: the transcript's marker renderer, an observe turn's row and a reconnect's row
+    const entry = createTranscriptRenderers({}).find(r => r.id === 'kas_turn_marker')
+    const ctx = { key: 'k', row: (el: unknown) => el } as unknown as MessageRenderContext
+    const observe = user(`[Workflow \`build-and-verify\` completed] Kiro Agent's reply follows (observe ${TOKEN})`) as ChatMessage
+    const reconnect = user(RECONNECT) as ChatMessage
+    // When: each row is rendered
+    // Then: the observe row is claimed and draws nothing, the reconnect row draws its line
+    expect(entry?.match?.(observe)).toBe(true)
+    expect(entry?.render(observe, ctx)).toBeNull()
+    expect(entry?.render(reconnect, ctx)).not.toBeNull()
   })
 })

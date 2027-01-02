@@ -5,7 +5,7 @@
  * paused. Every surface that draws the two marks asks through this hook, so
  * they read the same wherever the buttons sit.
  */
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { useConfirm } from '../../../components/ConfirmDialog'
@@ -36,7 +36,9 @@ function markCopy(mark: KasStepMark): { title: string; body: string; action: str
  * opens the confirm for `node` and resolves true only when the person presses
  * the action's own button (Mark done or Mark failed); Cancel, Escape and the
  * backdrop resolve false. The caller sends its request only on true, and
- * renders `confirmDialog` once beside its buttons.
+ * renders `confirmDialog` once beside its buttons. A mark picked from a menu
+ * passes the menu's `openerRef` as `returnFocusTo`, so focus goes back to the
+ * menu's trigger when the confirm closes.
  *
  * An open ask is withdrawn (it resolves false) once `node` can be marked
  * neither done nor failed, so a yes never goes to a step that already moved on.
@@ -44,13 +46,13 @@ function markCopy(mark: KasStepMark): { title: string; body: string; action: str
 export function useKasStepMarkConfirm(
   row: KasRunRow,
   node: KasRunNode | null,
-): { confirmMark: (mark: KasStepMark) => Promise<boolean>; confirmDialog: ReactNode } {
+): { confirmMark: (mark: KasStepMark, returnFocusTo?: RefObject<HTMLElement | null>) => Promise<boolean>; confirmDialog: ReactNode } {
   const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
   const markable = !!node && (nodeCan(node, 'complete') || nodeCan(node, 'fail'))
   // The Stop confirm's withdraw, keyed on whether the step can still be marked.
   const asking = useWithdrawStaleStop(markable, withdraw)
 
-  const confirmMark = async (mark: KasStepMark): Promise<boolean> => {
+  const confirmMark = async (mark: KasStepMark, returnFocusTo?: RefObject<HTMLElement | null>): Promise<boolean> => {
     if (!node) return false
     const copy = markCopy(mark)
     asking.current = true
@@ -66,6 +68,7 @@ export function useKasStepMarkConfirm(
         confirmLabel: copy.action,
         // The confirm button keeps the look of the button that opened it.
         danger: mark === 'failed',
+        returnFocusTo,
       })
     } finally {
       asking.current = false
