@@ -56,7 +56,7 @@ from typing import Any, Awaitable, Callable, Final, Optional, TypeVar
 
 from kiro_crew.connected_computers import protocol
 from kiro_crew.connected_computers.authenticated import Liveness, SessionFrames
-from kiro_crew.connected_computers.confinement import run_owned, wrap_off_loop
+from kiro_crew.connected_computers.confinement import real_python, run_owned, wrap_off_loop
 from kiro_crew.connected_computers.local_store import Grant
 from kiro_crew.connected_computers.mcp_filter import ToolFilter
 
@@ -538,7 +538,7 @@ class Connector:
         family, name = protocol.kind_of(kind)
         if family == protocol.KIND_WORKSPACE:
             tools = tools_dir()
-            argv = [sys.executable, "-I", "-u", os.path.join(tools, "workspace_tools.py")]
+            argv = [real_python(), "-I", "-S", "-u", os.path.join(tools, "workspace_tools.py")]
             return [*argv, "--root", self.grant.root], {}, [tools]
         for exposed in self.grant.mcp:
             if exposed.name == name:
