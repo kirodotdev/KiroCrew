@@ -26,7 +26,7 @@ import { i18nT } from '../i18n/t'
 
 vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => true }))
 
-const server = vi.hoisted(() => ({ mode: 'off', hold: false }))
+const server = vi.hoisted(() => ({ mode: 'off', hold: false, pinned: false }))
 const gate = vi.hoisted(() => ({ open: true }))
 vi.mock('../components/approvalModeGate', () => ({ useCanSetApprovalModes: () => gate.open }))
 const mocks = vi.hoisted(() => ({
@@ -36,7 +36,7 @@ const mocks = vi.hoisted(() => ({
 vi.mock('../api/client', () => ({
   api: {
     // `hold`: the read never answers, as a refetch still in flight.
-    dashboardConfig: () => server.hold ? new Promise(() => {}) : Promise.resolve({ default_approval_mode: server.mode }),
+    dashboardConfig: () => server.hold ? new Promise(() => {}) : Promise.resolve({ default_approval_mode: server.mode, default_approval_mode_pinned: server.pinned }),
     updateDashboardConfig: mocks.updateDashboardConfig,
     chatAllChatsMode: mocks.chatAllChatsMode,
   },
@@ -66,6 +66,7 @@ const offered = (el: HTMLSelectElement) => Array.from(el.options).filter(o => !o
 beforeEach(() => {
   server.mode = 'off'
   server.hold = false
+  server.pinned = false
   gate.open = true
   mocks.updateDashboardConfig.mockReset().mockImplementation((patch: { default_approval_mode: string }) => {
     server.mode = patch.default_approval_mode
@@ -404,6 +405,23 @@ describe('DefaultApprovalModeSetting', () => {
     await act(async () => { fireEvent.click(applySwitch()) })
     expect(await screen.findByText(/is set in config.local.json/)).toBeInTheDocument()
     expect(screen.queryByText('Could not change the open chats. Try again.')).toBeNull()
+  })
+
+  it('turns both controls off and says why while config.local.json sets the default', async () => {
+    server.mode = 'trust'
+    server.pinned = true
+    renderSetting()
+    const el = await screen.findByRole('combobox', { name: 'Default Approval Mode' }) as HTMLSelectElement
+    await waitFor(() => expect(el.value).toBe('trust'))
+    expect(el).toBeDisabled()
+    expect(el).toHaveAccessibleDescription('A config.local.json entry is pinning this setting. Remove it to change it here.')
+    expect(applySwitch()).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(applySwitch())
+    expect(mocks.chatAllChatsMode).not.toHaveBeenCalled()
+    // A pick from a list that was open before the pin was read saves nothing.
+    fireEvent.change(el, { target: { value: 'normal' } })
+    await act(async () => {})
+    expect(mocks.updateDashboardConfig).not.toHaveBeenCalled()
   })
 
   it('a failed second turn-on says so and puts the switch back off', async () => {

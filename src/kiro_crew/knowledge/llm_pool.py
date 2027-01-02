@@ -1035,6 +1035,7 @@ class CCWorker(Worker):
             if self._sandbox_mode is not None
             else await asyncio.to_thread(_get_sandbox_mode)
         )
+        child_env = await asyncio.to_thread(scrub_agent_subprocess_env)
         # ``strip_python_env`` for the same reason every other agent spawn
         # passes it: this is a FOREIGN runtime, and any Python it reaches for
         # must not inherit Kiro Crew's interpreter paths.
@@ -1071,7 +1072,7 @@ class CCWorker(Worker):
             # readable inside it. The tier does not cover this: no tier below
             # ``strict`` scrubs the agent-denied keys, so the parent side is
             # where they are removed.
-            env=scrub_agent_subprocess_env(),
+            env=child_env,
             # A stream-json line carries a whole event, a fetched page echoed
             # back in a tool_result included; asyncio's 64 KiB default would
             # refuse it. Same ceiling as the ACP transports. stdout is the only

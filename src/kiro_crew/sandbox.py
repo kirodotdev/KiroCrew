@@ -816,6 +816,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _CC_EXPOSE_FILES,
         _CC_FILES,
         _CGROUP_AGENTS_SLICE,
+        _CODER_AGENT_ENV_PREFIX,
         _IN_SANDBOX_LEVEL_VAR,
         _IN_SANDBOX_MARKER,
         _PACKAGED_INSTALL_DIR_NAMES,
@@ -870,7 +871,9 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         crew_home_visible_spellings,
         effective_sandbox_mode,
         enterprise_policy_cache_view,
+        has_coder_agent_env,
         install_root_targets_for,
+        scrub_prefixes_for,
         warn_readonly_layer_unenforced,
     )
     from kiro_crew.sandbox_unavailable import (  # noqa: F401

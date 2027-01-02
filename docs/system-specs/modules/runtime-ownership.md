@@ -752,8 +752,10 @@ With the runtime fabric on, one trip to a worker thread reads the rules that ref
 and every keyed input but the account era (`resolve_chat_share`), the facts that keep a chat
 off a shared engine last. A start that joins a running
 engine within 50 ms of that reading goes by it (`_READING_HOLDS_SECS`, about as long as a
-second reading takes) and asks for the account alone; what else changes within them counts
-from the next start on. Every other start reads everything again after the acquisition: one
+second reading takes) and asks for the account alone and, in a Coder workspace, whether the
+engine holds its variables as the owner now allows
+(`ssh_auth_sock_consent.coder_env_outdated`, [security](security.md)); what else changes
+within them counts from the next start on. Every other start reads everything again after the acquisition: one
 that anything held for longer (its own preparation, a place, another start's launch, the end
 of its own dead engine, the table's look at the histories, the account's store), one that
 launched the engine, and one whose first placement moved. So a setting or an agent's file that

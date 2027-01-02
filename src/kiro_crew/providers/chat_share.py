@@ -755,6 +755,7 @@ class ChatSharePlacement:
             era = self._raw_era
         forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
         tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
+        tier += await asyncio.to_thread(_coder_env_mark)
         telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
         return generation, era, tier, forward, telemetry, codex_sandbox
 
@@ -825,6 +826,7 @@ class ChatSharePlacement:
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
         """Take a lease on a compatible runtime (or found one), then confirm the placement."""
         from kiro_crew.mate_worker import MATE_WORKER_AGENT
+        from kiro_crew.ssh_auth_sock_consent import coder_env_outdated
 
         if self._tool_surface_pinned and self._agent == MATE_WORKER_AGENT:
             # The Bot's own file, merged in per session, decides this worker's tool
@@ -847,6 +849,7 @@ class ChatSharePlacement:
                 # subagents, tool surface) is read again here, inside the same
                 # release guard.
                 native = not self._keys_spec and await self._spec_needs_own_process_now()
+                coder_moved = await asyncio.to_thread(coder_env_outdated, placed.runtime)
             except BaseException:
                 await _kill_stranded(
                     await _settle_release(placed.lease),
@@ -869,6 +872,7 @@ class ChatSharePlacement:
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
                 and codex_sandbox == self._codex_external_sandbox
+                and not coder_moved
             ):
                 if native:
                     # The spec changed after the admission read in a way that
@@ -885,13 +889,14 @@ class ChatSharePlacement:
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
                 "(spec=%s era=%s tier=%s forward=%s telemetry=%s "
-                "codex_sandbox=%s); retrying on the fresh key",
+                "codex_sandbox=%s coder_env=%s); retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
                 tier != self._sandbox_tier,
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
                 codex_sandbox != self._codex_external_sandbox,
+                coder_moved,
             )
             await _kill_stranded(
                 await _settle_release(placed.lease),
@@ -1115,6 +1120,17 @@ def _log_why_not_joined(key: ChatRuntimeKey, session_key: str, runtime: object) 
         logger.debug("chat-runtime-sharing: key diff log failed", exc_info=True)
 
 
+def _coder_env_mark() -> str:
+    """What the keyed sandbox tier carries when a process keeps the Coder variables.
+
+    A process holds them for its whole life, so a chat started after the owner allowed
+    or withdrew them must not join one started before. Blocking; empty outside Coder.
+    """
+    from kiro_crew.ssh_auth_sock_consent import coder_agent_env_kept
+
+    return "+coder_agent_env" if coder_agent_env_kept() else ""
+
+
 def _kas_telemetry_for(
     backend: str, work_dir: str | Path, agent_env: dict[str, str], extra_env: dict[str, str]
 ) -> bool:
@@ -1307,7 +1323,7 @@ async def resolve_chat_share(
                 if pinned or "spec_generation" not in per_session
                 else ""
             ),
-            effective_sandbox_mode(sandbox_mode),
+            effective_sandbox_mode(sandbox_mode) + _coder_env_mark(),
             _forward_ssh_auth_sock(sandbox_mode, ()),
             configured_env,
             telemetry,

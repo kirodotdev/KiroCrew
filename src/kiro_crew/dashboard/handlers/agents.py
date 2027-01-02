@@ -1163,7 +1163,7 @@ async def _fetch_kiro_catalog() -> list[dict]:
         # the same single key the interactive ACP spawn receives.  Keep
         # the protected .env read off the gateway loop.
         await asyncio.to_thread(lambda: (inject_kiro_cli_api_key(env), launch.record()))
-        env = scrub_agent_subprocess_env(env)
+        env = await asyncio.to_thread(scrub_agent_subprocess_env, env)
         # Supervised so the call ends whatever it leaves behind. A kiro-cli
         # launcher wrapper can start a ~140-thread credential helper for each
         # call and leave it running; the self-heal loop re-polls every 8s while

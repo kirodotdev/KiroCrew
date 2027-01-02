@@ -1094,6 +1094,22 @@ class TestChatSharePlacement:
         assert stale.kills == ["chat runtime sharing: placement moved before confirm"]
         assert getattr(p.key, field) == expected
 
+    def test_a_process_holding_withdrawn_coder_variables_is_not_accepted(self, fresh_table):
+        # The owner allowed them while the process started and withdrew them before the
+        # confirmation, so both key reads say "withheld" while the process holds them.
+        stale, fresh = _PlacedRuntime(pid=1), _PlacedRuntime(pid=2)
+        stale._child_env_names = frozenset({"CODER_AGENT_TOKEN"})
+        spawn = spawner(stale, fresh)
+        ok = confirming(("gen-1", "acct-A", "auto", False, True))
+
+        async def scenario():
+            p = make_placement()
+            p._read_confirmation = ok
+            return await p.place(spawn)
+
+        assert asyncio.run(scenario()) is fresh
+        assert stale.kills == ["chat runtime sharing: placement moved before confirm"]
+
     def test_an_input_still_moving_founds_an_unjoinable_process(self, fresh_table):
         runtimes = [_PlacedRuntime(pid=p) for p in range(1, 5)]
         spawn = spawner(*runtimes)

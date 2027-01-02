@@ -12,6 +12,7 @@ import asyncio
 import functools
 import itertools
 import json
+import os
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -75,6 +76,7 @@ class _Host:
         self.masked: set[str] = set()
         self.work_dir = work_dir
         self.launch: Any = None
+        self.launched_with: Callable[[], frozenset[str]] = frozenset
         self._pids = itertools.count(UNALLOCATABLE_PID + 1)
         folder = kiro_agents_dir()
         folder.mkdir(parents=True, exist_ok=True)
@@ -128,6 +130,8 @@ class _Host:
         # A server Kiro Crew cannot declare itself, so the engine starts it.
         monkeypatch.setattr("kiro_crew.acp.kas_file_servers_fabric._entries", lambda *_a: None)
         monkeypatch.delenv("ASBX_KIRO_MANDATORY_MCPS", raising=False)
+        for name in [n for n in os.environ if n.startswith("CODER_AGENT_")]:
+            monkeypatch.delenv(name)
         monkeypatch.setattr(chat_share_fabric, "kas_chat_sharing_ready", lambda *_a: True)
         monkeypatch.setattr(chat_share_fabric, "member_scope_of", lambda _key: ("", ""))
 
@@ -166,7 +170,9 @@ class _Host:
     async def spawn(self) -> _Engine:
         if self.launch is not None:
             await self.launch()
-        return _Engine(next(self._pids))
+        engine = _Engine(next(self._pids))
+        engine._child_env_names = self.launched_with()
+        return engine
 
     def provider(self, n: int) -> SessionPlacementProvider:
         """The start of chat *n* as the session layer hands it over: the account is read."""
@@ -412,6 +418,34 @@ def test_another_account_counts_however_short_it_all_was(host, when):
         return share
 
     assert _run(scenario()).key.spawn_identity == "acct-B"
+
+
+@pytest.mark.parametrize("allowed", [True, False], ids=["allowed", "withdrawn"])
+@pytest.mark.parametrize("when", ["before the reading", "after it"])
+def test_the_owners_change_about_the_coder_variables_counts(host, monkeypatch, when, allowed):
+    """An engine keeps the variables of a Coder workspace it was launched with, so the next
+    chat goes to another one, however short it all was, and the chats after it join that."""
+    monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
+    grant = SimpleNamespace(held=not allowed)
+    monkeypatch.setattr(
+        "kiro_crew.ssh_auth_sock_consent.coder_agent_env_granted", lambda: grant.held
+    )
+    host.launched_with = lambda: frozenset({"CODER_AGENT_TOKEN"} if grant.held else ())
+
+    async def scenario():
+        _first, before = await host.start(1)
+        prepared = host.provider(2)
+        if when == "before the reading":
+            grant.held = allowed
+        share = await host.read(prepared)
+        assert ("coder_agent_env" in share.key.sandbox_mode) is grant.held
+        grant.held = allowed
+        engine = await share.place(host.spawn)
+        _third, same = await host.start(3)
+        assert engine is not before and same is engine
+        return share
+
+    assert ("coder_agent_env" in _run(scenario()).key.sandbox_mode) is allowed
 
 
 @pytest.mark.parametrize("by", ["the session layer", "the placement"])

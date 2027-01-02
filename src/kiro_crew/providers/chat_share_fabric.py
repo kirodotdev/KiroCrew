@@ -73,6 +73,7 @@ from kiro_crew.metrics.chat_runtime_share import record_placed, record_refused
 from kiro_crew.providers.chat_share import (
     _PLACEMENT_ATTEMPTS,
     _UNIQUE_GENERATION_PREFIXES,
+    _coder_env_mark,
     _codex_external_sandbox_for,
     _kas_telemetry_for,
     _kill_stranded,
@@ -82,6 +83,7 @@ from kiro_crew.providers.chat_share import (
 )
 from kiro_crew.runtime_ownership import CHAT_RUNTIME_CAP, Acquisition
 from kiro_crew.runtime_ownership_leases_fabric import FabricRuntimeOwnership
+from kiro_crew.ssh_auth_sock_consent import coder_agent_env_present, coder_env_outdated
 
 if TYPE_CHECKING:
     from kiro_crew.acp.runtime import AcpRuntime
@@ -353,6 +355,7 @@ class ChatSharePlacement:
             era = self._raw_era
         forward = await asyncio.to_thread(_forward_ssh_auth_sock, self._sandbox_mode, ())
         tier = await asyncio.to_thread(effective_sandbox_mode, self._sandbox_mode)
+        tier += await asyncio.to_thread(_coder_env_mark)
         telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
         return generation, era, tier, forward, telemetry, codex_sandbox
 
@@ -512,6 +515,12 @@ class ChatSharePlacement:
                         self._read_again, generation
                     )
                     turn_timing.lap("place", "_read_again")
+                # Read last. It is a file, and so a worker's, in a Coder workspace alone.
+                coder_moved = (
+                    await asyncio.to_thread(coder_env_outdated, placed.runtime)
+                    if coder_agent_env_present()
+                    else coder_env_outdated(placed.runtime, False)
+                )
             except BaseException:
                 await _kill_stranded(
                     await _settle_release(placed.lease),
@@ -555,6 +564,7 @@ class ChatSharePlacement:
                 and forward == self._forward_ssh
                 and telemetry == self._kas_telemetry
                 and codex_sandbox == self._codex_external_sandbox
+                and not coder_moved
             ):
                 if native or refusal:
                     # The spec changed after the admission read in a way that
@@ -579,13 +589,14 @@ class ChatSharePlacement:
             logger.info(
                 "chat runtime sharing: a keyed input moved during placement "
                 "(spec=%s era=%s tier=%s forward=%s telemetry=%s codex_sandbox=%s "
-                "masks=%s folder=%s); retrying on the fresh key",
+                "coder_env=%s masks=%s folder=%s); retrying on the fresh key",
                 not generation_holds,
                 not era_holds,
                 tier != self._sandbox_tier,
                 forward != self._forward_ssh,
                 telemetry != self._kas_telemetry,
                 codex_sandbox != self._codex_external_sandbox,
+                coder_moved,
                 not masks_hold,
                 not folder_holds,
             )
@@ -1312,7 +1323,7 @@ async def resolve_chat_share(
                 if pinned or "spec_generation" not in per_session
                 else ""
             ),
-            effective_sandbox_mode(sandbox_mode),
+            effective_sandbox_mode(sandbox_mode) + _coder_env_mark(),
             _forward_ssh_auth_sock(sandbox_mode, ()),
             configured_env,
             telemetry,

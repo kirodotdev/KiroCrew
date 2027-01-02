@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -790,6 +791,24 @@ async def test_the_background_session_recycles_after_its_next_turn():
     await mgr.close_all()
 
 
+@pytest.mark.asyncio
+async def test_the_background_session_recycles_after_the_coder_grant_changes(monkeypatch):
+    from kiro_crew.session import BACKGROUND_KEY
+
+    mgr, _, _ = _manager("auto")
+    first, _, _ = await mgr.get_or_create(BACKGROUND_KEY)
+    mgr.release(BACKGROUND_KEY)
+    first.context_usage_pct.return_value = 5.0
+    first.client = SimpleNamespace(runtime=SimpleNamespace(_child_env_names=frozenset()))
+    monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
+    with patch("kiro_crew.ssh_auth_sock_consent.coder_agent_env_granted", return_value=True):
+        await mgr.recycle_background()
+
+    assert mgr._sessions[BACKGROUND_KEY].provider is not first
+    first.shutdown.assert_awaited_once()
+    await mgr.close_all()
+
+
 class _BgRuntime:
     """The shared ``_bg`` runtime, reduced to what ``get_bg_session`` reads."""
 
@@ -851,6 +870,70 @@ async def test_the_shared_background_runtime_is_parked_on_a_tightening(spawned, 
         assert handle is old and mgr._draining_bg_runtimes == []
     mgr._bg_runtime = None
     mgr._draining_bg_runtimes.clear()
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("allowed", [True, False])
+async def test_the_shared_background_runtime_is_parked_once_the_coder_grant_changes(
+    allowed, monkeypatch
+):
+    """A new background session never joins a process from before the change."""
+    monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
+    mgr = _bg_manager("auto")
+    old = _BgRuntime("auto", mgr._configured_bg_backend_raw() or "")
+    old._child_env_names = frozenset({"PATH"} if allowed else {"PATH", "CODER_AGENT_TOKEN"})
+    mgr._bg_runtime = old
+    consent = "kiro_crew.ssh_auth_sock_consent.coder_agent_env_granted"
+
+    with patch("kiro_crew.session._load_bg_runtime_types", return_value=(_BgRuntime, OSError)):
+        with patch(consent, return_value=not allowed):
+            kept = await asyncio.wait_for(mgr.get_bg_session(), _LOST_RUN_SECS)
+        with patch(consent, return_value=allowed):
+            handle = await asyncio.wait_for(mgr.get_bg_session(), _LOST_RUN_SECS)
+
+    assert kept is old
+    assert old in mgr._draining_bg_runtimes
+    old.kill.assert_not_awaited()
+    assert handle is mgr._bg_runtime and handle is not old
+    mgr._bg_runtime = None
+    mgr._draining_bg_runtimes.clear()
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_pooled_process_from_before_the_coder_grant_changed_is_not_claimed(monkeypatch):
+    monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
+    mgr, _, _ = _manager("auto")
+
+    def pooled(*names: str) -> MagicMock:
+        provider = MagicMock()
+        provider.client = SimpleNamespace(_child_env_names=frozenset(names))
+        provider.is_process_alive.return_value = True
+        return provider
+
+    old, fresh = pooled("PATH", "CODER_AGENT_TOKEN"), pooled("PATH")
+    claims = iter([(old, time.monotonic()), (fresh, time.monotonic())])
+    steps: list[str] = []
+
+    async def read_grant(fn, *args):
+        steps.append("read")
+        return fn(*args)
+
+    def claim(agent):
+        steps.append("claim")
+        return next(claims)
+
+    mgr._claim_from_pool = MagicMock(side_effect=claim)  # type: ignore[method-assign]
+    mgr._discard_pool_provider = AsyncMock()  # type: ignore[method-assign]
+    consent = "kiro_crew.ssh_auth_sock_consent.coder_agent_env_granted"
+
+    with patch(consent, return_value=False), patch("asyncio.to_thread", read_grant):
+        assert await mgr._drain_and_claim(None) is fresh
+    # Read anew before each claim, never while only the claim holds the process.
+    assert steps == ["read", "claim"] * 2
+
+    assert [c.args[0] for c in mgr._discard_pool_provider.await_args_list] == [old]
     await mgr.close_all()
 
 
@@ -1051,6 +1134,26 @@ async def test_the_provider_backed_background_turn_runs_under_the_stricter_tier(
 
     assert texts == ["new"], "the turn streamed on the process spawned under the looser tier"
     assert mgr._sessions[BACKGROUND_KEY].provider.sandbox_mode == "strict"
+    first.shutdown.assert_awaited_once()
+    await mgr.close_all()
+
+
+@pytest.mark.asyncio
+async def test_a_provider_backed_background_session_replaces_a_withdrawn_coder_grant(monkeypatch):
+    from kiro_crew.session import BACKGROUND_KEY
+
+    mgr, _, _ = _manager("auto")
+    first, _, _ = await mgr.get_or_create(BACKGROUND_KEY)
+    mgr.release(BACKGROUND_KEY)
+    first.client = SimpleNamespace(_child_env_names=frozenset({"CODER_AGENT_TOKEN"}))
+    first.context_usage_pct.return_value = 5.0
+    monkeypatch.setenv("CODER_AGENT_TOKEN", "made-up-token")
+    with (
+        patch.object(mgr, "_bg_backend_supports_runtime", return_value=False),
+        patch("kiro_crew.ssh_auth_sock_consent.coder_agent_env_granted", return_value=False),
+    ):
+        handle = await mgr.get_bg_session()
+    assert handle.provider is not first
     first.shutdown.assert_awaited_once()
     await mgr.close_all()
 

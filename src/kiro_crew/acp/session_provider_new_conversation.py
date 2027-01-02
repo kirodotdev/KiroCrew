@@ -89,6 +89,9 @@ async def new_conversation(
             "warm conversation reuse would accumulate resident sessions -- "
             "use the hard-reset path instead"
         )
+    from kiro_crew.ssh_auth_sock_consent import refuse_outdated_coder_env
+
+    await refuse_outdated_coder_env(self._runtime)
     if self.close_leaves_mcp_servers:
         # Every caller turns this refusal into a kill and respawn, which ends
         # the closed sessions' MCP servers with the process.
