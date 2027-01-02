@@ -185,6 +185,10 @@ class MemoryFallWatch:
         #: :meth:`fall_goes_on` last read: float swaps; see CONFIRM_WAKE_SECS.
         self._woke_at = float("-inf")
         self._confirmed_at = float("-inf")
+        #: Whether a confirm since the last accepted signal found the fall slowed:
+        #: a bool swap, written by :meth:`step`, :meth:`rearm` and
+        #: :meth:`fall_goes_on`, read by :meth:`fall_goes_on`.
+        self._slowed = False
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
 
@@ -208,6 +212,7 @@ class MemoryFallWatch:
         """
         self._confirmed_at = self._woke_at = float("-inf")
         self._last_fall = float("-inf")
+        self._slowed = False
 
     def fall_goes_on(self) -> bool | None:
         """The guard's confirm: read free memory now and judge the fall since the signal.
@@ -220,7 +225,9 @@ class MemoryFallWatch:
 
         True: the fall goes on, so the guard stops the growing tree; also when there
         is no such reading or the read fails, as the guard would act without the
-        check. False: it slowed, and a retry may still find it falling. None: give
+        check. Once a confirm since the signal found the fall slowed, a retry that
+        cannot measure keeps that answer, so only a read stops the tree after a
+        slowdown. False: it slowed, and a retry may still find it falling. None: give
         up now and stop nothing, since the guard is off (``critical_gb <= 0``),
         free memory rose more than :data:`CONFIRM_RISE_GB` above the base (a retry
         could only measure a new fall from a reading it already left behind), or it
@@ -238,7 +245,7 @@ class MemoryFallWatch:
             return None
         gb = self._read()
         if gb is None:
-            return True
+            return not self._slowed
         now = self._clock()
         self._confirmed_at = now
         old = [r for r in self._since_fall_snapshot if now - r[0] >= CONFIRM_SECS]
@@ -246,11 +253,15 @@ class MemoryFallWatch:
             base: tuple[float, float] | None = min(old, key=lambda r: (r[1], -r[0]))
         else:
             base = next((r for r in reversed(self._snapshot) if now - r[0] >= CONFIRM_SECS), None)
+        if base is None and self._slowed:
+            return False
         if base is None or fall_goes_on(base, (now, gb), critical_gb):
             self._confirmed_at = self._woke_at = float("-inf")
+            self._slowed = False
             return True
         if gb > base[1] + CONFIRM_RISE_GB or gb <= critical_gb:
             return None
+        self._slowed = True
         return False
 
     def _pass_ended(self, now: float) -> bool:
@@ -288,6 +299,7 @@ class MemoryFallWatch:
                     found = None
                 else:
                     self._last_fall = now
+                    self._slowed = False
                     if self._pass_ended(now):
                         self._woke_at = now
                         self._since_fall.clear()

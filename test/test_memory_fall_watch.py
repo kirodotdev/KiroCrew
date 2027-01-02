@@ -374,6 +374,35 @@ def test_the_confirm_goes_on_when_it_shows_nothing() -> None:
     assert mfw.fall_goes_on((1.0, 40.0), (1.0, 20.0), 6.15)
 
 
+def test_a_retry_that_cannot_read_after_a_slowdown_stops_nothing() -> None:
+    # The first confirm reads a slowdown; every retry after it fails to read, or
+    # reads with the watch's readings cleared by a failed reading: only a read that
+    # measures may stop the tree, so the pass ends with nothing stopped.
+    watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
+    feed.values, feed.t = [55.0], 5.2
+    assert watch.fall_goes_on() is False
+    feed.values, feed.t = [None, None], 6.2
+    assert watch.fall_goes_on() is False
+    watch.step()  # a failed reading clears the readings the confirm measures from
+    feed.values, feed.t = [54.0], 7.2
+    assert watch.fall_goes_on() is False
+    # The next accepted signal's first confirm acts as without the check again,
+    # whether the pass re-armed the watch or was cancelled before it could.
+    watch.rearm()
+    feed.values, feed.t = [None], 8.0
+    assert watch.fall_goes_on() is True
+    watch, feed, _fell = _watch_over([60.0, 60.0, 72.0, 64.0, 56.0, 55.0])
+    feed.values, feed.t = [55.0], 5.2
+    assert watch.fall_goes_on() is False  # then cancelled: no rearm
+    falls = [(float(t), 55.0 - 5.0 * (t - 5)) for t in range(12, 16)]
+    for t, gb in falls:
+        feed.values, feed.t = [gb], t
+        watch.step()
+    assert _fell[-1] >= 12.0
+    feed.values, feed.t = [None], 15.2
+    assert watch.fall_goes_on() is True
+
+
 def test_an_unreadable_reading_clears_the_window() -> None:
     feed = _Feed([60.0, 55.0, None, 50.0])
     watch = MemoryFallWatch(lambda *_a: None, read_free_gb=feed.read, clock=feed.clock)

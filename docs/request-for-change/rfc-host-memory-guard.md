@@ -467,8 +467,12 @@ when free memory rose more than 0.5 GB above the reading it measures from (a
 retry could only measure a new fall from a reading it already left behind; less is
 the jitter of a paused runaway, which keeps its retries), or when free memory is
 at or under the critical line, where the `critical` trigger stops the largest tree
-as before; that stop is unchanged. With no reading that old, a failed read or no
-watch the answer is yes, so a stale watch never lets a runaway go.
+as before; that stop is unchanged. With no watch the answer is always yes; with
+no reading that old or a failed read the first answer is yes, so a stale watch
+never lets a runaway go. Once a
+read found the fall slowed, a retry that cannot measure keeps that answer: only a
+read stops the tree after a slowdown, and a pass with no readable retry stops
+nothing and re-arms the watch.
 
 Known limit. A build whose memory falls fast enough to signal, then rises, then
 runs away within a few seconds: the pass measures from the low before the rise, so
