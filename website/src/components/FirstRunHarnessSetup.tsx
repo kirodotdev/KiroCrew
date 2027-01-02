@@ -517,6 +517,8 @@ export default function FirstRunHarnessSetup({ status, onDone, onAnswer }: {
                 sandboxOff={sandboxOffFor(status, b)}
               />
             ),
+            // Read out with the radio, whose own name says nothing of the version.
+            describedBy: !reason && b.required_version && id === pick ? `first-run-harness-${id}` : undefined,
             // Only a blocking state or an unreadable release gets a detail; the harness's
             // own sign-in sentence waits for the ready screen, where it is the next step.
             detail: reason ? <><AgentNotReadyDetail reason={reason} name={list.nameOf(id)} probe={b} sandboxRemedy={status?.sandbox_remedy} wslDistro={status?.wsl_distro_name} sandboxFixCommand={status?.sandbox_fix_command} />{checkAgain}</>

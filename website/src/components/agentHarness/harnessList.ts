@@ -296,6 +296,8 @@ export function harnessList({ backends, selectable, current }: {
         }),
         named: true,
       }
+    // Installed on a release that can't be read: why the badge is not green, before the descriptor lines.
+    if (row?.required_version) return { text: agentInstalledLine(nameOf(value), row), named: true }
     if (value === DEFAULT_ACP_BACKEND) return { text: i18nT('pages.developer.agentBackendTab.default_harness') }
     if (stable(value))
       return row?.installed === 'installed'
