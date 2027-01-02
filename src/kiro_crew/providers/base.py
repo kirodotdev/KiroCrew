@@ -1277,6 +1277,15 @@ class LLMProvider(ABC):
         """
         return False
 
+    def mcp_signing_in(self, server_name: str) -> bool:
+        """Whether the engine's mid-session sign-in of *server_name* is still open here.
+
+        A connected server that answers 401 waits for that sign-in while a status
+        snapshot can still list it connected, so its report reads ready before the
+        owner signed in. A provider that receives no such sign-in answers False.
+        """
+        return False
+
     def starts_mcp_sign_in_when_named(self) -> bool:
         """Whether a user message naming a server that waits for a sign-in starts it.
 

@@ -22,7 +22,7 @@ from contextlib import aclosing
 from pathlib import Path
 from typing import Any, cast
 
-from kiro_crew.acp import kas_mcp_apps
+from kiro_crew.acp import kas_mcp_apps, kas_mcp_lazy_sign_in
 from kiro_crew.acp import session_handle_lifecycle as _handle_lifecycle
 from kiro_crew.acp import session_provider_agent_turns as _sp_agent_turns
 from kiro_crew.acp import session_provider_cancel as _sp_cancel
@@ -605,6 +605,12 @@ class AcpSessionProvider(LLMProvider):
         """
         return self._runtime.reattempts_mcp_servers and not self._runtime.mcp_sign_in_holds(
             self._handle.session_id, server_name
+        )
+
+    def mcp_signing_in(self, server_name: str) -> bool:
+        """See LLMProvider. ``kas_mcp_lazy_sign_in.flow_open`` for this session, by report name."""
+        return kas_mcp_lazy_sign_in.flow_open_by_report_name(
+            self._runtime, self._handle.session_id, server_name
         )
 
     def starts_mcp_sign_in_when_named(self) -> bool:

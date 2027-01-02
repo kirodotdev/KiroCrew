@@ -19,12 +19,12 @@ Instance fields read: ``_announced_children``, ``_fold_mcp_frame``, ``_mcp_conse
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import logging
 from collections import OrderedDict
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kiro_crew.acp.mcp_session_report import NAME_CAP, sanitize_sink_text
+from kiro_crew.acp.mcp_sign_in_attempts import DURING_EXPLICIT_SIGN_IN, LINK_DIGEST, link_digest
 from kiro_crew.acp.types import (
     METHOD_MCP_OAUTH_REQUEST,
     METHOD_MCP_SERVER_INIT_FAILURE,
@@ -87,6 +87,20 @@ def flow_open(self: AcpRuntime, session_id: str, server_name: str) -> bool:
     queue = self._session_queues.get(session_id)
     return queue is not None and any(
         flow.queue is queue and flow.server_name == server_name for flow in _flows(self).values()
+    )
+
+
+def flow_open_by_report_name(self: AcpRuntime, session_id: str, report_name: str) -> bool:
+    """:func:`flow_open` for a server named as the session's MCP report names it.
+
+    The report sanitizes a name (``sanitize_sink_text``), a flow keeps the one the
+    engine sent, so both are compared sanitized.
+    """
+    queue = self._session_queues.get(session_id)
+    key = sanitize_sink_text(report_name, NAME_CAP)
+    return queue is not None and any(
+        flow.queue is queue and sanitize_sink_text(flow.server_name, NAME_CAP) == key
+        for flow in _flows(self).values()
     )
 
 
@@ -197,7 +211,7 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
     flow_id = _flow_id(params)
     # A link without an id is keyed by its owner, which no engine id can equal.
     key = flow_id or f"\0{session_id}\0{server_name}"
-    digest = hashlib.sha256(url.encode("utf-8", "surrogatepass")).hexdigest()
+    digest = link_digest(url)
     flow = LazySignInFlow(session_id, server_name, digest, queue, bool(flow_id))
     known = flows.get(key)
     if known == flow:
@@ -225,6 +239,9 @@ async def deliver_mid_session_consent(self: AcpRuntime, params: dict[str, Any], 
     # a new flow's link keeps the handle's rule: it keeps whichever link came first.
     if known is not None or _slot_session(self, server_name) != session_id:
         consent_params[REPLACES_LINK] = True
+    else:
+        # During this session's explicit sign-in: its attempt is that sign-in's kind.
+        consent_params[DURING_EXPLICIT_SIGN_IN] = True
     consent = JsonRpcMessage(method=METHOD_MCP_OAUTH_REQUEST, params=consent_params)
     # Made here, so the reader never saw it: folded as the reader folds one.
     self._fold_mcp_frame(session_id, consent)
@@ -285,6 +302,8 @@ async def settle_mid_session_sign_in(self: AcpRuntime, params: Any) -> None:
         return
     frame_params = {"sessionId": flow.session_id, "serverName": flow.server_name}
     if params.get("success") is True:
+        # Names the link it settles, so a newer link's card stays open.
+        frame_params[LINK_DIGEST] = flow.url_digest
         frame = JsonRpcMessage(method=METHOD_MCP_SERVER_INITIALIZED, params=frame_params)
         self._fold_mcp_frame(flow.session_id, frame)
     else:

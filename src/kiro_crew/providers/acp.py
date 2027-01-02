@@ -1338,6 +1338,11 @@ class AcpProvider(LLMProvider):
             server_name
         )
 
+    def mcp_signing_in(self, server_name: str) -> bool:
+        return isinstance(self._client, AcpSessionProvider) and self._client.mcp_signing_in(
+            server_name
+        )
+
     def starts_mcp_sign_in_when_named(self) -> bool:
         return (
             isinstance(self._client, AcpSessionProvider)

@@ -17,8 +17,8 @@ Writes: ``_app``, ``_approve_for_me_missed_restarts``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
 ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
-``_mcp_banner_shown``, ``_mcp_report``, ``_mcp_report_panel``,
-``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
+``_mcp_banner_shown``, ``_mcp_report``, ``_mcp_report_panel``, ``_mcp_report_session_id``,
+``_mcp_sign_in_attempts``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``,
 ``_model_pick_lock``, ``_model_withheld``, ``_nest_minted``, ``_nest_parent``,
 ``_model_withheld_for``, ``_origin``, ``_pending_discard_conversation_key``,
 ``_pending_discard_from_wake``, ``_pending_discard_drops_plan``,
@@ -426,6 +426,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     self._mcp_banner_shown = {}
     self._hidden_scratch_notice_shown = False
     self._mcp_sign_in_notice_shown = False
+    self._mcp_sign_in_attempts = ("", {}, set())
     self._telemetry_notice_shown = ""
     self._project_hook_files_notice_shown = ""
     self._session_notice_marks = []

@@ -62,6 +62,7 @@ from kiro_crew.acp.mcp_reattempt import (
     sandbox_refusal_hint,
 )
 from kiro_crew.acp.mcp_report_bound import keep, read_status_snapshot
+from kiro_crew.acp.mcp_sign_in_attempts import SignInAttempts
 from kiro_crew.acp.types import (
     EVENT_MCP_OAUTH_REQUEST,
     EVENT_MCP_SERVER_INIT_FAILURE,
@@ -849,6 +850,8 @@ class McpSessionReport:
     #: (``set_mcp_report_changed_hook``); never cleared by :meth:`begin_session`,
     #: because the reader outlives a session attempt.
     on_change: Callable[[], None] | None = None
+    #: Each server's sign-in attempt, read by the chat's Authorize cards.
+    sign_in_attempts: SignInAttempts = field(default_factory=SignInAttempts)
     _ready: list[str] = field(default_factory=list)
     _failed: list[str] = field(default_factory=list)
     _awaiting_auth: list[str] = field(default_factory=list)
@@ -962,15 +965,12 @@ class McpSessionReport:
     def begin_session(self, servers: Any) -> None:
         """Start a report for a new session attempt, discarding any prior one.
 
-        Named for what it does rather than for the roster it takes, because the
-        discard is the load-bearing half. A ``session/load`` that fails still
-        drains notifications first, so its frames land here; the client then
-        falls back to ``session/new``, and without this the failed attempt's
-        servers — INCLUDING ready ones — would be published as the replacement
-        session's own. That is a false all-clear, the exact reading this view
-        exists to remove, so a report must never span two attempts. Every caller
-        is a session-establishment point, which is why the clear belongs here and
-        not at any one of them.
+        The discard is the load-bearing half. A ``session/load`` that fails still
+        drains notifications first, so its frames land here; the client then falls
+        back to ``session/new``, and without this the failed attempt's servers,
+        ready ones included, would read as the replacement session's own: a false
+        all-clear. Every caller is a session-establishment point, which is why the
+        clear belongs here.
         """
         self.began_at = time.monotonic()
         self.settled_at = {}
@@ -1004,6 +1004,8 @@ class McpSessionReport:
         self._ready.clear()
         self._failed.clear()
         self._awaiting_auth.clear()
+        self.sign_in_attempts.clear()
+        self.sign_in_attempts.note_roster(servers)
         self._sign_in_suspected.clear()
         self._failures.clear()
         self._blocked = {}
@@ -1630,12 +1632,13 @@ class McpSessionReport:
                     changed = self._failures.pop(name, None) is not None or changed
                     self._mark_reported(name)
                     continue
-                changed = self._record(action, name, error, explain=True) or changed
+                changed = self._note(action, name, error, explain=True) or changed
                 self._mark_reported(name)
                 if action != _ACTION_OAUTH and name in self._reported:
                     self.settled_at.setdefault(name, msg.received_at)
             # A name the snapshot dropped from the host's sets keeps no mark.
             tracked = self._tracked()
+            self.sign_in_attempts.keep(tracked)
             for name in [name for name in self._reported if name not in tracked]:
                 del self._reported[name]
                 self.settled_at.pop(name, None)
@@ -1662,11 +1665,23 @@ class McpSessionReport:
             params = msg.params if isinstance(msg.params, dict) else {}
             error = sanitize_sink_text(str(params.get("error") or ""), _ERROR_CAP)
         self._heard = True
-        changed = self._record(action, name, error, explain=True)
+        changed = self._note(
+            action, name, error, msg.params if isinstance(msg.params, dict) else {}, explain=True
+        )
         self._mark_reported(name)
         if action != _ACTION_OAUTH and name in self._reported:
             self.settled_at.setdefault(name, msg.received_at)
         return changed
+
+    def _note(
+        self, action: str, name: str, error: str, params: object = None, explain: bool = False
+    ) -> bool:
+        """:meth:`_record` one folded action, then its sign-in attempt (``mcp_sign_in_attempts``)."""
+        waited, changed = name not in self._ready, self._record(action, name, error, explain)
+        moved = self.sign_in_attempts.note_frame(
+            action, name, waited, self._ready, self._awaiting_auth, self._tracked(), params
+        )
+        return moved or changed
 
     def record_event(
         self,
@@ -1679,16 +1694,13 @@ class McpSessionReport:
     ) -> bool:
         """Fold in a registration signal that arrived as an ``AcpEvent``.
 
-        The init drain consumes the raw frames, so the ones that come later —
-        a server finishing init after its OAuth callback, or failing mid-session
-        — only ever reach the dashboard as events. Both transports emit the same
-        events, so recording them here keeps the live path single even though
-        init capture has to sit in each transport's own drain.
-
-        ``fanout_no_owner`` carries the same provenance ``record_frame`` reads off
-        the frame: set it from ``AcpEvent.runtime_global``. ``from_host=False`` is
-        for a record Kiro Crew makes itself (a governed drop): it is no evidence
-        that the host reports its servers (:attr:`_heard`).
+        The init drain consumes the raw frames, so a later one (a server finishing
+        init after its OAuth callback, or failing mid-session) reaches the
+        dashboard only as an event; both transports emit the same events.
+        ``fanout_no_owner`` is ``AcpEvent.runtime_global``, the provenance
+        ``record_frame`` reads off a frame. ``from_host=False`` is a record Kiro
+        Crew makes itself (a governed drop), no evidence that the host reports its
+        servers (:attr:`_heard`).
         """
         action = _EVENT_ACTIONS.get(kind)
         if action is None:
@@ -1736,16 +1748,11 @@ class McpSessionReport:
         }[action]
         before = (tuple(self._ready), tuple(self._failed), tuple(self._awaiting_auth))
         prior_error = self._failures.get(name, "")
-        # Whether ``name`` is already tracked decides what a full target bucket
-        # means. A NEW name past the cap is dropped whole — the cap exists to
-        # bound spam, and letting an unbounded stream of fresh names displace
-        # tracked servers would defeat it. But a TRACKED server transitioning
-        # into a full bucket must still move: removing it from its old bucket
-        # and then refusing it at the full one would erase a server the report
-        # was already describing (the worst direction — a real server silently
-        # vanishing). For that case the oldest entry in the target is evicted
-        # instead; the evicted server degrades to "no report", which is an
-        # absent claim rather than the wrong one.
+        # A NEW name past a full target bucket is dropped whole: the cap bounds
+        # spam. A TRACKED server moving into a full bucket still moves, or the
+        # report would erase a server it was describing; the oldest entry of the
+        # target is evicted instead and degrades to "no report", an absent claim
+        # rather than a wrong one.
         tracked = any(name in bucket for bucket in (self._ready, self._failed, self._awaiting_auth))
         if not tracked and name not in target and len(target) >= _STATUS_CAP:
             return self._refuse_report(name)
@@ -1763,17 +1770,10 @@ class McpSessionReport:
                     self.settled_at.pop(evicted, None)
             target.append(name)
         if action == _ACTION_INIT_FAILURE:
-            # A name that reaches this point always landed in the bucket: the
-            # over-cap drop for new names happens at the early return above, and
-            # a tracked transition evicts to make room. So the reason dict stays
-            # bounded by the buckets it describes.
-            #
-            # An empty error CLEARS the stored reason rather than leaving the
-            # previous one standing. A retry that fails again without saying why
-            # is still the current state of that server, so keeping the earlier
-            # text would present a reason this failure never gave — the same
-            # stale-evidence defect, one layer in, that this view exists to
-            # remove.
+            # A name here always landed in the bucket (new names past the cap
+            # returned above), so the reasons stay bounded by the buckets. An
+            # empty error CLEARS the stored reason: a retry that fails without
+            # saying why must not show a reason this failure never gave.
             if error:
                 self._failures[name] = error
             else:
