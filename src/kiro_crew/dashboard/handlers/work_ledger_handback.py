@@ -37,12 +37,17 @@ class SendHandback:
     re-reads the item under the board lock and writes only when that identity is
     unchanged, so a NEW report the worker files while the
     message is in flight is never marked answered by the message that preceded it.
+
+    ``decided_at`` is the item's last ``decide`` when it was read. A held item still
+    takes the stamp, so the stamp also checks this value: a hold the conductor
+    records while the message is in flight is never replaced by that message.
     """
 
     conductor_key: str
     worker_key: str
     item_id: str
     report: tuple[Any, ...]
+    decided_at: str | None = None
 
 
 # The audit name of the hand-back stamp: its skips and writes are bookkeeping
@@ -94,7 +99,9 @@ def _awaits_answer(item: Any, worker_key: str, *, ask_current: bool = True) -> b
         )
         # One answer per report: a follow-up ("any update?") to an item already
         # handed back must not replace the recorded decision or restart the window.
-        and work_ledger._decided_after_report(item) is None
+        # A hold keeps the move with the conductor, so a message to a held worker
+        # resumes it: the send stamps the hand-back, which ends the hold.
+        and (work_ledger._decided_after_report(item) is None or work_ledger._is_held(item))
     )
 
 
@@ -132,7 +139,8 @@ async def read_send_handback(caller_key: str, target_key: str) -> SendHandback |
     (folded like every key that reaches the store), the CALLER must be the
     conductor that binding resolves to (a bystander messaging the worker hands
     nothing back), and the item must still be WAITING on that conductor and not
-    yet answered since its last report. Never raises: a send must not fail over
+    yet answered since its last report, or answered with a hold
+    (``work_ledger._is_held``). Never raises: a send must not fail over
     bookkeeping.
     """
     conductor_key = session_ledger.ledger_key(caller_key)
@@ -147,7 +155,13 @@ async def read_send_handback(caller_key: str, target_key: str) -> SendHandback |
     if found is None:
         return None
     item_id, item = found
-    return SendHandback(conductor_key, worker_key, item_id, _report_identity(item))
+    return SendHandback(
+        conductor_key,
+        worker_key,
+        item_id,
+        _report_identity(item),
+        getattr(item, "decided_at", None),
+    )
 
 
 def _handback_decision(message: str) -> str | None:
@@ -222,6 +236,10 @@ async def stamp_send_handback(
             or _report_identity(current[1]) != handback.report
         ):
             return _refuse_400("handback_report_changed", "the answered report changed")
+        if getattr(current[1], "decided_at", None) != handback.decided_at:
+            # A hold still awaits an answer, so only this check stops a hold
+            # recorded while the message was in flight from being replaced.
+            return _refuse_400("handback_decision_changed", "the conductor decided meanwhile")
         return None
 
     try:
