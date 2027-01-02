@@ -52,18 +52,20 @@ async def _find(state: Any, chat: str, grant: str = "") -> tuple[dict[str, Any],
     """The sidebar row, live slot and chat list context of the listed chat *chat*; of the
     chat *grant* made (``crew_api_app_chats``) when *grant* is given."""
     from kiro_crew.dashboard.crew_api_chats import _Context
-    from kiro_crew.dashboard.slot_list_pass import shared_slot_list
 
     owner_id = str(getattr(state, "owner_id", "") or "")
     ctx = await asyncio.to_thread(_Context, grant or None, owner_id, door=bool(grant))
-    rows = await shared_slot_list(state, include_check_status=False, dashboard_user=False)
-    for row in rows:
-        slot = state._slots.get(str(row.get("key") or ""))
+    # Minimal rows judge who may reach each chat; only the matched chat is
+    # serialized, for the full sidebar row callers read.
+    for row, slot in crew_api_chat_rows.live_minimal_rows(state):
         if not _shown(row, slot, ctx):
             continue
         made = crew_api_chat_rows.chat_id(ctx.key, row["history_key"])
         if hmac.compare_digest(made.encode(), chat.encode()):
-            return row, slot, ctx
+            full = state.serialize_slot(slot)
+            if full.get("history_key") == row["history_key"] and _shown(full, slot, ctx):
+                return full, slot, ctx
+            return None
     return None
 
 
@@ -73,7 +75,7 @@ def _still_listed(state: Any, record: _Turn, ctx: Any) -> bool:
     if slot is None:
         # A close took the chat out and has yet to end this stream: keep it for that.
         return record.closing > 0
-    row = state.serialize_slot(slot)
+    row = crew_api_chat_rows.minimal_row(state, slot)
     return _shown(row, slot, ctx) and row.get("history_key") == record.history_key
 
 

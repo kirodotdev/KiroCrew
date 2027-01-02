@@ -388,3 +388,131 @@ def test_redacted_title_never_cuts_through_a_flag():
 
 def test_redacted_title_is_none_when_the_first_cluster_is_too_long():
     assert rows_mod.redacted_title("e" + "\u0301" * 100) is None
+
+
+def _live_slot(key: str, **fields: Any) -> SimpleNamespace:
+    return _slot(key=key, memory_mode="persistent", _app="", **fields)
+
+
+def _live_state(slots: dict[str, Any], **fields: Any) -> SimpleNamespace:
+    calls: list[str] = []
+
+    def _serialize_slots(**_kw: Any) -> list[dict]:
+        calls.append("serialize_slots")
+        return []
+
+    def _serialize_slot(_slot: Any, **_kw: Any) -> dict:
+        calls.append("serialize_slot")
+        return {}
+
+    return SimpleNamespace(
+        _slots=slots,
+        _slots_under_construction=set(),
+        _ready_workers={},
+        serialize_slots=_serialize_slots,
+        serialize_slot=_serialize_slot,
+        calls=calls,
+        **fields,
+    )
+
+
+def test_minimal_rows_serialize_nothing_and_match_the_sidebar_fields() -> None:
+    """Finding one chat must not build every chat's sidebar row (#64034)."""
+    slots = {f"chat-{n}": _live_slot(f"chat-{n}") for n in range(50)}
+    state = _live_state(slots)
+    rows = list(rows_mod.live_minimal_rows(state))
+    assert state.calls == []
+    assert [row for row, _slot in rows] == [
+        {
+            "key": f"chat-{n}",
+            "history_key": f"dashboard:chat-{n}",
+            "memory_mode": "persistent",
+            "app": "",
+        }
+        for n in range(50)
+    ]
+    assert all(
+        rows_mod.listed(row, slot, _is_owner, shared=False) for row, slot in rows
+    )
+
+
+@pytest.mark.parametrize(
+    "slot_fields",
+    [
+        {"memory_mode": "incognito"},
+        {"memory_mode": "temporary"},
+        {"_pending_memory_mode": "incognito"},
+        {"_app": "some-app"},
+        {"channel_origin": True},
+        {"linked_session_key": "slack:1700000000.000100"},
+        {"_dashboard_card_exempt": True},
+        # A workflow result tab borrowing another chat's transcript.
+        {"linked_session_key": "dashboard:chat-1"},
+    ],
+)
+def test_a_minimal_row_refuses_what_a_sidebar_row_refuses(slot_fields: dict) -> None:
+    key = "workflow-1" if "dashboard:chat-1" in slot_fields.values() else "chat-1"
+    slot = _live_slot(key, **slot_fields)
+    state = _live_state({key: slot})
+    (row, live), = list(rows_mod.live_minimal_rows(state))
+    assert live is slot
+    assert not rows_mod.listed(row, slot, _is_owner, shared=False)
+
+
+def test_a_slack_born_minimal_row_carries_its_origin_and_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The origin only the link projection knows still refuses the chat."""
+    from kiro_crew.dashboard.state_parts import slots_frame
+
+    monkeypatch.setattr(
+        slots_frame,
+        "_slot_link_projection",
+        lambda _state, _slot: ([], False, "", "", ("C1", "1700000000.000100")),
+    )
+    slot = _live_slot(
+        "slack_1700000000.000100",
+        channel_origin=True,
+        linked_session_key="slack:1700000000.000100",
+    )
+    row = rows_mod.minimal_row(_live_state({slot.key: slot}), slot)
+    assert row["slack_origin_channel"] == "C1"
+    assert row["slack_origin_thread_ts"] == "1700000000.000100"
+    assert not rows_mod.listed(row, slot, _is_owner, shared=False)
+
+
+def test_minimal_rows_leave_out_what_a_slot_list_pass_leaves_out() -> None:
+    shown = _live_slot("chat-1")
+    building = _live_slot("chat-2")
+    ready = _live_slot("chat-3")
+    state = _live_state(
+        {"chat-1": shown, "chat-2": building, "chat-3": ready},
+        _slots_under_construction={"chat-2"},
+        _ready_workers={"conductor": SimpleNamespace(key="chat-3", before=set())},
+    )
+    assert [row["key"] for row, _slot in rows_mod.live_minimal_rows(state)] == ["chat-1"]
+
+
+def test_a_minimal_row_judges_the_creator_like_a_sidebar_row() -> None:
+    theirs = _live_slot("chat-1", _attribution=_recorded(TEAMMATE))
+    mine = _live_slot("chat-2", _attribution=_recorded(OWNER))
+    state = _live_state({"chat-1": theirs, "chat-2": mine})
+    rows = list(rows_mod.live_minimal_rows(state))
+    assert [
+        rows_mod.listed(row, slot, _is_owner, shared=False) for row, slot in rows
+    ] == [False, True]
+    assert [
+        rows_mod.listed(row, slot, _is_owner, shared=True) for row, slot in rows
+    ] == [False, True]
+
+
+def test_a_minimal_row_judges_a_grants_own_chat_like_a_sidebar_row() -> None:
+    from kiro_crew.dashboard.crew_api_app_chats import own_chat
+    from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+
+    grant = "grt_" + "a" * 16
+    slot = _live_slot("grant_chat_1", _app=LOCAL_GRANT_APP_PREFIX + grant)
+    row = rows_mod.minimal_row(_live_state({slot.key: slot}), slot)
+    assert own_chat(row, slot, grant)
+    assert not own_chat(row, slot, "grt_" + "b" * 16)
+    assert not own_chat(row, slot, "")

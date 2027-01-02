@@ -207,6 +207,68 @@ def listed(
     return not (value is not None and is_person(value.creator) and not is_owner(value.creator))
 
 
+def minimal_row(state: Any, slot: Any) -> dict[str, Any]:
+    """The fields of *slot*'s sidebar row that :func:`listed` and
+    ``crew_api_app_chats.own_chat`` judge, built without serializing the slot.
+
+    ``key``, ``history_key``, ``memory_mode`` and ``app`` are read the way the
+    sidebar projection reads them (``slot_projection``: ``slot_history_key`` is
+    the one rule for the transcript key). The Slack origin fields are the one
+    part only the link projection knows, and it reports an origin only for a
+    Slack-born session (``state_parts.slots_frame._slot_link_projection``), so
+    only a slot whose session key is in the Slack namespace pays for that
+    projection; every other slot's origin is empty, as its sidebar row's is.
+    A slot this cannot judge gets a row :func:`listed` refuses, never one it
+    might wrongly list.
+    """
+    from kiro_crew.dashboard.chat_utils_slots import effective_session_key, slot_history_key
+    from kiro_crew.messaging.link import SLACK_NAMESPACE, channel_namespace_of
+
+    try:
+        history_key = str(slot_history_key(slot) or "")
+    except (AttributeError, TypeError):
+        history_key = ""
+    row: dict[str, Any] = {
+        "key": getattr(slot, "key", ""),
+        "history_key": history_key,
+        "memory_mode": getattr(slot, "memory_mode", None),
+        "app": getattr(slot, "_app", ""),
+    }
+    try:
+        session_key = effective_session_key(slot)
+    except (AttributeError, TypeError):
+        row["slack_origin_channel"] = "unknown"
+        return row
+    if channel_namespace_of(session_key) == SLACK_NAMESPACE:
+        from kiro_crew.dashboard.state_parts.slots_frame import _slot_link_projection
+
+        origin_channel, origin_thread_ts = _slot_link_projection(state, slot)[4]
+        if origin_channel or origin_thread_ts:
+            row["slack_origin_channel"] = origin_channel
+            row["slack_origin_thread_ts"] = origin_thread_ts
+    return row
+
+
+def live_minimal_rows(state: Any) -> Iterable[tuple[dict[str, Any], Any]]:
+    """Each live slot of *state* with its :func:`minimal_row`, in slot order.
+
+    The slots a slot-list pass leaves out are left out here too: one still
+    under construction, a ready worker not taken yet, and one no longer
+    registered under its key. Building a row serializes nothing, so finding
+    one chat costs the live slots' identities, not every chat's sidebar row.
+    """
+    from kiro_crew.dashboard.ready_worker import unlisted as unlisted_ready_workers
+
+    slots = getattr(state, "_slots", None) or {}
+    under_construction = getattr(state, "_slots_under_construction", None) or ()
+    ready = unlisted_ready_workers(state)
+    for slot in list(slots.values()):
+        key = getattr(slot, "key", "")
+        if key in under_construction or key in ready or slots.get(key) is not slot:
+            continue
+        yield minimal_row(state, slot), slot
+
+
 def build(
     rows: Iterable[Mapping[str, Any]],
     slots: Mapping[str, Any],
