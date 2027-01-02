@@ -4026,7 +4026,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "id": "notifications.logitech-mouse-haptics",
     "label": "Logitech mouse haptics",
     "labelKey": "pages.settings.notificationsPanel.mouse_haptics",
-    "hint": "Buzzes the mouse whenever a notification sound plays. The buzz ignores the volume, so at 0% you feel alerts without hearing them.",
     "tab": "notifications",
     "type": "toggle",
     "occurrence": 1,

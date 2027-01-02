@@ -18927,7 +18927,6 @@
         "channel_crew_api": "Apps via la Crew API",
         "channel_tip_crew_api": "Quand une app que tu as connectée à ce {{productName}} t'envoie une notification. Chacune affiche le nom de l'app.",
         "mouse_haptics": "Retour haptique de la souris Logitech",
-        "mouse_haptics_description": "Fait vibrer la souris à chaque son de notification. La vibration ne dépend pas du volume : à 0 %, tu sens les alertes sans les entendre.",
         "mouse_haptics_requirement": "Nécessite une souris Logitech {{mouseModel}} et le plug-in {{productName}} pour Logi Options+. Tant qu’aucun plug-in empaqueté n’est publié, tu dois le compiler depuis les sources.",
         "mouse_haptics_needs_sound": "Active « Jouer un son pour les nouvelles notifications » pour utiliser le retour haptique de la souris.",
         "mouse_haptics_checking": "Recherche du plug-in {{productName}}…",

@@ -10999,7 +10999,6 @@
         "channel_crew_api": "Apps through the Crew API",
         "channel_tip_crew_api": "When an app you connected to this {{productName}} sends you a notification. Each one shows the app's name.",
         "mouse_haptics": "Logitech mouse haptics",
-        "mouse_haptics_description": "Buzzes the mouse whenever a notification sound plays. The buzz ignores the volume, so at 0% you feel alerts without hearing them.",
         "mouse_haptics_requirement": "Needs a Logitech {{mouseModel}} and the {{productName}} plugin for Logi Options+. Until a packed plugin ships, you build the plugin from source.",
         "mouse_haptics_needs_sound": "Turn on “Play sound on new notifications” to use mouse haptics.",
         "mouse_haptics_checking": "Looking for the {{productName}} plugin…",

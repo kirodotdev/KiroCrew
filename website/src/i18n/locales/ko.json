@@ -18033,7 +18033,6 @@
         "channel_crew_api": "Crew API를 통한 앱",
         "channel_tip_crew_api": "이 {{productName}}에 연결한 앱이 알림을 보낼 때. 각 알림에 앱 이름이 표시됩니다.",
         "mouse_haptics": "Logitech 마우스 햅틱",
-        "mouse_haptics_description": "알림음이 울릴 때마다 마우스를 진동시킵니다. 진동은 음량과 관계없으므로 음량이 0%여도 소리 없이 알림을 느낄 수 있습니다.",
         "mouse_haptics_requirement": "Logitech {{mouseModel}} 마우스와 Logi Options+용 {{productName}} 플러그인이 필요합니다. 패키지된 플러그인이 나오기 전까지는 플러그인을 소스에서 빌드해야 합니다.",
         "mouse_haptics_needs_sound": "마우스 햅틱을 사용하려면 ‘새 알림에 소리 재생’을 켜세요.",
         "mouse_haptics_checking": "{{productName}} 플러그인을 찾는 중…",

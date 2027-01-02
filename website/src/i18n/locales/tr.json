@@ -20279,7 +20279,6 @@
         "channel_crew_api": "Crew API üzerinden uygulamalar",
         "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir.",
         "mouse_haptics": "Logitech fare dokunsal geri bildirimi",
-        "mouse_haptics_description": "Bir bildirim sesi her çaldığında fareyi titreştirir. Titreşim ses düzeyinden bağımsızdır; %0'da uyarıları duymadan hissedersiniz.",
         "mouse_haptics_requirement": "Bir Logitech {{mouseModel}} ve Logi Options+ için {{productName}} eklentisi gerekir. Paketlenmiş bir eklenti yayımlanana kadar eklentiyi kaynak koddan derlersiniz.",
         "mouse_haptics_needs_sound": "Fare dokunsal geri bildirimini kullanmak için “Yeni bildirimlerde ses çal” seçeneğini açın.",
         "mouse_haptics_checking": "{{productName}} eklentisi aranıyor…",

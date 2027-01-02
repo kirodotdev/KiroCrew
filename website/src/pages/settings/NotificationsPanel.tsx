@@ -1202,7 +1202,6 @@ export function NotificationsPanel({ basePath }: { basePath?: string } = {}) {
           <SettingsToggle
             /* no-config-key: browser-local preference */
             label={i18nT('pages.settings.notificationsPanel.mouse_haptics')}
-            hint={i18nT('pages.settings.notificationsPanel.mouse_haptics_description')}
             description={(
               <>
                 <div>{i18nT('pages.settings.notificationsPanel.mouse_haptics_requirement', { mouseModel: HAPTICS_MOUSE_MODEL })}</div>

@@ -18467,7 +18467,6 @@
         "channel_crew_api": "Apps über die Crew API",
         "channel_tip_crew_api": "Wenn eine App, die du mit diesem {{productName}} verbunden hast, dir eine Benachrichtigung schickt. Jede zeigt den Namen der App.",
         "mouse_haptics": "Logitech-Maus-Haptik",
-        "mouse_haptics_description": "Lässt die Maus bei jedem Benachrichtigungston vibrieren. Die Vibration hängt nicht von der Lautstärke ab: Bei 0 % spürst du Hinweise, ohne sie zu hören.",
         "mouse_haptics_requirement": "Benötigt eine Logitech {{mouseModel}} und das {{productName}}-Plug-in für Logi Options+. Bis ein paketiertes Plug-in erscheint, baust du es aus dem Quellcode.",
         "mouse_haptics_needs_sound": "Schalte „Ton bei neuen Benachrichtigungen abspielen“ ein, um die Maus-Haptik zu nutzen.",
         "mouse_haptics_checking": "Suche nach dem {{productName}}-Plug-in…",

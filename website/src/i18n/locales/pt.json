@@ -18927,7 +18927,6 @@
         "channel_crew_api": "Apps pela Crew API",
         "channel_tip_crew_api": "Quando um app que você conectou a este {{productName}} envia uma notificação. Cada uma mostra o nome do app.",
         "mouse_haptics": "Háptica do mouse Logitech",
-        "mouse_haptics_description": "Faz o mouse vibrar a cada som de notificação. A vibração não depende do volume: em 0%, você sente os alertas sem ouvi-los.",
         "mouse_haptics_requirement": "Requer um mouse Logitech {{mouseModel}} e o plug-in do {{productName}} para o Logi Options+. Até que um plug-in empacotado seja lançado, você precisa compilá-lo a partir do código-fonte.",
         "mouse_haptics_needs_sound": "Ative “Tocar som em novas notificações” para usar a háptica do mouse.",
         "mouse_haptics_checking": "Procurando o plug-in do {{productName}}…",

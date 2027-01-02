@@ -38,7 +38,6 @@ function installPlugin(): { requests: () => number } {
 
 const HAPTICS_LABEL = 'Logitech mouse haptics'
 const REQUIREMENT_LINE = 'Needs a Logitech MX Master 4 and the Kiro Crew plugin for Logi Options+. Until a packed plugin ships, you build the plugin from source.' // wokeignore:rule=master
-const TIP_TEXT = 'Buzzes the mouse whenever a notification sound plays. The buzz ignores the volume, so at 0% you feel alerts without hearing them.'
 const NEEDS_SOUND_LINE = 'Turn on “Play sound on new notifications” to use mouse haptics.'
 const PLUGIN_UNREACHABLE = 'The plugin could not be reached on this computer. Logi Options+ may be closed, or the plugin may not be installed yet.'
 const LOOKING_FOR_PLUGIN = /Looking for the .+ plugin/
@@ -462,10 +461,10 @@ describe('NotificationsPanel mouse haptics', () => {
     await flushEffects()
   })
 
-  it('keeps the plugin requirement out of the tip, which says what the switch does', () => {
+  it('shows no info tip on the row, since the guide explains the switch', () => {
     renderSoundPage()
     const row = hapticsSwitch().closest('[data-setting-label]')
-    expect(row?.querySelector('[data-settings-hint] button')?.getAttribute('title')).toBe(TIP_TEXT)
+    expect(row?.querySelector('[data-settings-hint]')).toBeNull()
   })
 
   it('tells a bridge waiting out a failed probe to look again after every successful status fetch', async () => {

@@ -915,8 +915,8 @@ and on macOS it would also cover every process the desktop app starts.
   Logitech MX Master 4 and the Kiro Crew plugin for Logi Options+. Until a <!-- wokeignore:rule=master -->
   packed plugin ships, you build the plugin from source." The model name
   reaches that string as the `{{mouseModel}}` value, so every language keeps
-  it verbatim. The info tip says only what the switch does and that the buzz
-  ignores the volume. The switch is disabled while
+  it verbatim. The row has no info tip: what the switch does is in the guide,
+  `src/kiro_crew/docs/dashboard.md`, "Mouse haptics". The switch is disabled while
   notification sound is off, and the row then also shows why: "Turn on “Play sound on
   new notifications” to use mouse haptics." Under it, a status line probes the
   plugin with the same check the bridge uses and reports one of: connected, not
@@ -961,7 +961,7 @@ the request options, an alert dropped when the switch
 or its sound goes off before the probe answers,
 the debounce, one buzz across windows, and the loopback-only mount.
 `NotificationsPanel.mouseHaptics.test.tsx` pins the label, the requirement
-the row always shows and the tip that leaves it out, the switch's
+the row always shows and the absence of an info tip, the switch's
 off-by-default start and persistence, following another window's change or
 localStorage clear, the notice and journal entry a refused
 save produces and their clearing, the reason the row shows and associates

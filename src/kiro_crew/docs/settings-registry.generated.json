@@ -3012,7 +3012,6 @@
       "label": "Logitech mouse haptics",
       "tab": "notifications",
       "route": "/settings/notifications/sound?highlight=notifications.logitech-mouse-haptics",
-      "hint": "Buzzes the mouse whenever a notification sound plays. The buzz ignores the volume, so at 0% you feel alerts without hearing them.",
       "searchWords": "mouse vibration, vibrate the mouse, buzz my mouse on alerts, haptic feedback, logi options plugin, feel alerts without sound",
       "guidable": true
     },
