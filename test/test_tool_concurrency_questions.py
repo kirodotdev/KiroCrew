@@ -13,7 +13,6 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from source_corpus import repo_root
 
-from kiro_crew.mcp_tools.learn import ASKED_TWICE
 from kiro_crew.memory_schema import CREW_SCHEMA_SQL, KIND_DIRECTIVE
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -122,7 +121,8 @@ def test_a_recall_counts_a_first_try_timeout_however_it_ended(agent):
     assert agent.recall_first_try_timeout(_answer(json.dumps({**answered, "asked_twice": True})))
     assert agent.recall_first_try_timeout(_answer(json.dumps({"error": "timed out twice: busy"})))
     assert agent.recall_first_try_timeout(_answer("Error: Memory recall timed out twice.\nTook"))
-    assert agent.recall_first_try_timeout(_answer(f"No stored memory.\nTook 9.4 s.\n{ASKED_TWICE}"))
+    twice = agent.ASKED_TWICE
+    assert agent.recall_first_try_timeout(_answer(f"No stored memory.\nTook 9.4 s.\n{twice}"))
     assert not agent.recall_first_try_timeout(_answer("No stored memory.\nTook 0.4 s."))
     assert agent.recall_first_try_timeout(
         _answer(json.dumps({"error": "Memory recall timed out."}))
@@ -130,7 +130,12 @@ def test_a_recall_counts_a_first_try_timeout_however_it_ended(agent):
     assert not agent.recall_first_try_timeout(_answer(json.dumps(answered)))
     assert not agent.recall_first_try_timeout(_answer(json.dumps({"error": "reads are off"})))
     assert not agent.recall_first_try_timeout(None)
-    assert agent.ASKED_TWICE == ASKED_TWICE
+
+
+def test_the_bench_reads_the_line_the_tool_writes(agent):
+    from kiro_crew.mcp_tools import learn
+
+    assert agent.ASKED_TWICE == getattr(learn, "ASKED_TWICE", None)
 
 
 def test_a_write_names_its_round_and_a_search_keeps_its_question(bench):
