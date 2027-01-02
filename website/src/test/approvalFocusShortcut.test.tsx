@@ -13,6 +13,7 @@ import { markCrewWindowShown } from '../pages/chat/crew-window/crewWindowStore'
 import { setActiveId } from '../store/instancesSlice'
 import type { RootState } from '../store'
 import { reduceMotion } from './approvalCardFixtures'
+import { STEP_REPLY_BOX } from '../components/otherConversationBox'
 
 vi.mock('../api/client', () => {
   class MockApiError extends Error {
@@ -191,14 +192,14 @@ describe('rejectPendingApproval', () => {
     expect(hits).toEqual([])
   })
 
-  it('sends nothing while the side chat composer has focus', () => {
-    // The side chat has no approval row of its own, so the lookup would fall
+  it.each([['the side chat composer', 'data-side-chat-input'], ["a workflow step's reply box", STEP_REPLY_BOX]])('sends nothing while %s has focus', (_, mark) => {
+    // Neither has an approval row of its own, so the lookup would fall
     // back to the main conversation's prompt and refuse it from another chat.
     const main = buildPane('focused', [{ text: 'main allow' }])
     const hits: string[] = []
     main.querySelector('[data-approval-actions]')!.addEventListener(REJECT_APPROVAL_EVENT, () => hits.push('main'))
     const side = document.createElement('div')
-    side.setAttribute('data-side-chat-input', '')
+    side.setAttribute(mark, '')
     const sideComposer = document.createElement('textarea')
     side.appendChild(sideComposer)
     document.body.appendChild(side)

@@ -24,7 +24,7 @@ import type { AgentToolGrant } from '../components/appstore/agentTools'
 import type { StagedGrantRows } from '../components/appstore/types'
 import { ownBotsAskAgainHow } from './AppDetailOwnBotNames'
 // The App page's Crew API rows use the trust prompt's plain scope lines.
-export { crewApiScopeLine, runsToolsUnasked } from '../components/appstore/crewApiScopes'
+export { crewApiScopeLine, makesOwnBots, runsToolsUnasked } from '../components/appstore/crewApiScopes'
 
 export { browserVerbLine, knownBrowserVerbs, knownDesktopCapabilities }
 export { default as AppDetailAgentTools } from './AppDetailAgentTools'

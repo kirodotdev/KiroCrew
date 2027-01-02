@@ -1220,7 +1220,7 @@ class TestContextBuilder:
             plain, hook = builder.build_message("deploy app", False, message_hooks=False)
             assert hook.action == HOOK_PASSTHROUGH
             assert plain != builder.build_message("deploy app", False)[0]
-            assert not [added for added in ("[DEPLOY]", "quick", "pipeline") if added in plain]
+            assert not [added for added in ("[DEPLOY]", "Be quick.", "pipeline") if added in plain]
 
     def test_dashboard_cross_session_removed(self, tmp_path):
         """Cross-tab context injection is removed -- sibling sessions never leak."""

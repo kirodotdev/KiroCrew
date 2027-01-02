@@ -6,7 +6,8 @@ import { renderWithProviders } from './helpers'
 import { ApiError } from '../api/apiError'
 import { LocalOverlayRoot } from '../components/overlayRoot'
 import { noteEscapeStoppedSpeech } from '../utils/speechStopKey'
-import WebPreviewPanel, { normalizeUrl, setSessionPreviewUrl, setSessionPreviewPending, isolatePreviewHost, isDashboardOrigin, withCacheBuster, httpEmbedRefusal, isPotentiallyTrustworthyHost } from '../components/WebPreviewPanel'
+import WebPreviewPanel from '../components/WebPreviewPanelView'
+import { normalizeUrl, setSessionPreviewUrl, setSessionPreviewPending, isolatePreviewHost, isDashboardOrigin, withCacheBuster, httpEmbedRefusal, isPotentiallyTrustworthyHost } from '../components/WebPreviewPanel'
 
 // The crop button is gated on snip support (getDisplayMedia). Force it on so
 // the button renders under happy-dom (which has no mediaDevices.getDisplayMedia).

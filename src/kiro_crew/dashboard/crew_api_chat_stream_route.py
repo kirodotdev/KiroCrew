@@ -161,7 +161,7 @@ async def _serve(
 ) -> web.StreamResponse:
     resp = crew_api_event_sse.stream_response(request)
     clock = crew_api_event_sse.clock
-    builder = _Builder(record, chat)
+    builder = _Builder(record, chat, app=bool(ctx.door_grant))
     let_goes = record.let_goes
     checked_at = clock()
 

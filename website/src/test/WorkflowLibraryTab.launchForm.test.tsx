@@ -8,11 +8,12 @@ import { useLocation, useNavigate } from 'react-router-dom'
 import { api, type KasRecipe } from '../api/client'
 import { NavigationLeaveGuardProvider, useGuardedLeave, useNavigationStakeNow } from '../components/NavigationLeaveGuard'
 import SidePanelLayout from '../components/SidePanelLayout'
-import KasTaskRunnerSection from '../components/workflows/kas/KasTaskRunnerSection'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from '../components/workflows/kas/KasTaskRunnerSection'
 import { KAS_PROJECT_STORAGE_KEY } from '../components/workflows/kas/KasWorkflowsPanel'
 import { i18nT } from '../i18n/t'
 import WorkflowLibraryTab from '../pages/overview/WorkflowLibraryTab'
 import ProjectsPage from '../pages/ProjectsPage'
+import { setActiveSlot } from '../store/chatSlice'
 import type { ProjectRun } from '../types'
 import { renderWithProviders } from './helpers'
 import { kasRow } from './kasFixtures'
@@ -77,6 +78,12 @@ function AppShell() {
 function Page({ at, children }: { at: string; children: ReactNode }) {
   return useLocation().pathname === at ? children : null
 }
+/** Run, and choose another chat before the launch answers, so the run's chat does not take the page away. */
+const launchAndStay = async ({ store, queryClient }: Pick<Awaited<ReturnType<typeof openCustomize>>, 'store' | 'queryClient'>) => {
+  fireEvent.click(launchButton())
+  act(() => { store.dispatch(setActiveSlot('chat-other')) })
+  await waitFor(() => expect(queryClient.getMutationCache().getAll().at(-1)?.state.status).toBe('success'))
+}
 const backAsks = () => {
   const probe = screen.getByRole('button', { name: 'back asks' })
   fireEvent.click(probe)
@@ -84,7 +91,7 @@ const backAsks = () => {
 }
 
 async function openCustomize() {
-  renderWithProviders(
+  const view = renderWithProviders(
     <NavigationLeaveGuardProvider>
       <AppShell />
       <Page at="/capabilities">
@@ -103,9 +110,15 @@ async function openCustomize() {
     { route: '/capabilities?tab=workflows' },
   )
   await screen.findByTestId('kas-launch-form')
+  return view
 }
 
-async function openTaskRunner(page = <KasTaskRunnerSection />) {
+/** The Task Runner page's Workflows tab, with its state from the page's hook. */
+function TaskRunnerTab() {
+  return <KasTaskRunnerWorkflowsTab workflows={useKasTaskRunnerWorkflows()} />
+}
+
+async function openTaskRunner(page = <TaskRunnerTab />) {
   renderWithProviders(
     <NavigationLeaveGuardProvider>
       <AppShell />
@@ -151,7 +164,7 @@ const WAYS_OUT: [string, () => void, () => void | Promise<unknown>][] = [
   ['a link of the app', () => fireEvent.click(screen.getByRole('button', { name: 'app link' })), () => waitFor(() => expect(where()).toBe('/schedule'))],
   [
     "a step of a run below, which opens the run's chat",
-    () => fireEvent.click(within(screen.getByTestId('kas-run-card')).getByRole('button', { name: /Plan planner/ })),
+    () => fireEvent.click(within(screen.getByTestId('kas-run-card')).getByRole('button', { name: /Plan/ })),
     () => waitFor(() => expect(where()).toBe('/chat')),
   ],
 ]
@@ -318,34 +331,32 @@ describe('the launch form while the list under it is read again', () => {
 
   it('stays on the launched workflow when another one comes first', async () => {
     // Given: the workflow that opened by itself, launched
-    await openCustomize()
+    const view = await openCustomize()
     fill('fix the login page')
     await readAgain([recipe('Audit'), REVIEW, DEPLOY])
-    fireEvent.click(launchButton())
-    // Then: its form stays, with the way to the run's chat
-    expect(await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })).toBeInTheDocument()
+    await launchAndStay(view)
+    // Then: its form stays
+    await waitFor(() => expect(reloadIsStopped()).toBe(false))
     expect(screen.getByRole('button', { name: /^Review/ })).toHaveAttribute('aria-pressed', 'true')
+    expect(task()).toHaveValue('fix the login page')
   })
 
   it('stays on a workflow launched with nothing typed when another one comes first', async () => {
     const plain = { ...REVIEW, inputs: [] }
     vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [plain, DEPLOY] })
-    await openCustomize()
-    fireEvent.click(launchButton())
-    await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })
+    await launchAndStay(await openCustomize())
     await readAgain([recipe('Audit'), plain, DEPLOY])
     expect(await screen.findByRole('button', { name: /^Audit/ })).toHaveAttribute('aria-pressed', 'false')
-    expect(screen.getByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /^Review/ })).toHaveAttribute('aria-pressed', 'true')
   })
 
   it('does not ask about launched text when the file lists its inputs in another order', async () => {
     const branch = { name: 'branch', type: 'string' }
     vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [{ ...REVIEW, inputs: [...REVIEW.inputs, branch] }] })
-    await openCustomize()
+    const view = await openCustomize()
     fill('fix the login page')
     fireEvent.change(within(form()).getByRole('textbox', { name: /branch/i }), { target: { value: 'main' } })
-    fireEvent.click(launchButton())
-    await screen.findByRole('button', { name: i18nT('apps.workflows.kas.open_chat') })
+    await launchAndStay(view)
     await readAgain([{ ...REVIEW, inputs: [branch, ...REVIEW.inputs] }])
     await waitFor(() => expect(within(form()).getAllByRole('textbox')[0]).toHaveValue('main'))
     fireEvent.click(engine('crew_scripts'))
@@ -385,9 +396,9 @@ describe('the launch form while the list under it is read again', () => {
 
 describe('the launch form around a launch', () => {
   it('no longer asks about text a run has taken, and asks again once it is changed', async () => {
-    await openCustomize()
+    const view = await openCustomize()
     fill('fix the login page')
-    fireEvent.click(launchButton())
+    await launchAndStay(view)
     await waitFor(() => expect(reloadIsStopped()).toBe(false))
     expect(task()).toHaveValue('fix the login page')
     fill('fix the logout page')
@@ -452,6 +463,7 @@ describe('the launch form in the Task Runner', () => {
       original_input: 'idea', source: 'text',
     } as unknown as ProjectRun
     vi.spyOn(api, 'taskRunnerStatus').mockResolvedValue({ running: false, available: true, runs: [planned] } as never)
+    sessionStorage.setItem('tr-mode', 'workflows')
     await openTaskRunner(<ProjectsPage />)
     const run = await screen.findByRole('button', { name: i18nT('pages.projectsPage.open_project', { name: 'Tidy docs' }) })
     fill('fix the login page')
@@ -463,5 +475,28 @@ describe('the launch form in the Task Runner', () => {
     await answer(DISCARD_BUTTON)
     await waitFor(() => expect(screen.queryByTestId('kas-launch-form')).toBeNull())
     noDialog()
+  })
+
+  it.each([
+    ['another tab of the Task Runner', () => screen.getByRole('radio', { name: i18nT('pages.projectsPage.compose') })],
+    ['New Task', () => screen.getByRole('button', { name: i18nT('pages.projectsPage.new_task') })],
+  ])('asks before %s, stays on Cancel, and goes there on Discard', async (_way, control) => {
+    // Given: the Task Runner on its Workflows tab, with an input typed in the launch form
+    vi.spyOn(api, 'taskRunnerStatus').mockResolvedValue({ running: false, available: true, runs: [] } as never)
+    sessionStorage.setItem('tr-mode', 'workflows')
+    await openTaskRunner(<ProjectsPage />)
+    fill('fix the login page')
+    // When: the person goes there, and cancels
+    fireEvent.click(control())
+    await answer(CANCEL)
+    // Then: the form is still there with their text
+    expect(task()).toHaveValue('fix the login page')
+    await waitFor(noDialog)
+    // When: they go there again, and discard
+    fireEvent.click(control())
+    await answer(DISCARD_BUTTON)
+    // Then: Compose is open
+    await waitFor(() => expect(screen.getByRole('radio', { name: i18nT('pages.projectsPage.compose') })).toBeChecked())
+    expect(screen.queryByTestId('kas-launch-form')).toBeNull()
   })
 })

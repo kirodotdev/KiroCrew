@@ -171,7 +171,7 @@ def test_the_route_is_one_row_in_every_table() -> None:
     assert names.SCOPE in la.SCOPES
     op = _PUBLIC["paths"][PATH]["get"]
     assert op["operationId"] == names.OPERATION_ID
-    assert op["x-crew-scope"] == names.SCOPE
+    assert op["x-crew-scope"] == [names.SCOPE, "chats:write"]
     assert names.SCOPE in _PUBLIC["x-crew-scopes"]
 
 

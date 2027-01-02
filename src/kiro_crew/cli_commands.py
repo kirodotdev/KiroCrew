@@ -265,6 +265,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _leave_attached_hosts,
         _print_file_only_app_result,
         _print_git_update_hint,
+        _print_not_given,
         _print_pointer_cleanup,
         _refuse_sandboxed_app_cron_write,
         _refuse_session_approval_from_cli,
@@ -277,6 +278,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _run_app_mcp_server,
         _set_app_config_value,
         _set_folded_app_switch,
+        _source_manifest,
         _warn_backend_not_stopped,
         _warn_hooks_need_restart,
     )

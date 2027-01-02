@@ -11,6 +11,7 @@ one that did not leaves it the app's. While a steer is sent no call is approved 
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -507,3 +508,161 @@ async def test_while_a_steer_is_sent_the_app_stops_nothing_and_after_its_refusal
     )
     assert took["status"] == ("cancelling" if call == "cancel" else "started")
     await crew.settle(slot)
+
+
+class _Watched(dict):
+    """A row's meta that records, at each write, whether it held the output unmarked."""
+
+    unmarked: list[bool]
+
+    def _saw(self) -> None:
+        key = crew_api_app_chats.OUTPUT_AFTER_STEER_META_KEY
+        self.unmarked.append("output" in self and key not in self)
+
+    def __setitem__(self, name: str, value: Any) -> None:
+        super().__setitem__(name, value)
+        self._saw()
+
+    def update(self, *args: Any, **kwargs: Any) -> None:
+        super().update(*args, **kwargs)
+        self._saw()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "when",
+    [
+        "while_given",
+        "while_refused",
+        "after_given",
+        "after_refused",
+        "opened_then_refused",
+        "left_out_then_refused",
+        "streamed_while_refused",
+    ],
+)
+async def test_an_answer_given_while_a_steer_is_sent_or_after_it_is_not_the_apps(
+    crew, when, monkeypatch  # noqa: F811
+) -> None:
+    # after_refused: the call was open when the steer was sent, and its answer lands once
+    # the steer is refused, as an answer given during the send can. opened_then_refused:
+    # the question opens while the steer is sent, and its answer lands once it is refused.
+    # left_out_then_refused: so too, but the stream record is full and leaves the call out.
+    left_out = when == "left_out_then_refused"
+    opened = ("opened_then_refused", "left_out_then_refused")
+    refused = ("while_refused", "after_refused", *opened, "streamed_while_refused")
+    delivered = when not in refused
+    late = when in opened
+    if left_out:
+        monkeypatch.setattr(stream, "MAX_PARTS", 1)
+    # Streamed: the output comes in a mid-stream frame while the steer is sent, and the
+    # final frame, with no output of its own, once the steer is refused.
+    streamed = when == "streamed_while_refused"
+    from kiro_crew.acp import types as acp
+
+    asked, answered, finish = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    open_question = asyncio.Event()
+    if not streamed:
+        finish.set()
+
+    async def asks(message: Any):
+        crew.engine.prompts.append(str(message))
+        if not late:
+            yield acp.AcpEvent(kind=acp.EVENT_TOOL_CALL, tool_call_id="q1", title="ask_question")
+        yield acp.AcpEvent(kind=acp.EVENT_TOOL_CALL, tool_call_id="b1", title="read notes")
+        yield acp.AcpEvent(
+            kind=acp.EVENT_TOOL_RESULT, tool_call_id="b1", tool_output="B OUT", tool_final=True
+        )
+        asked.set()
+        if late:
+            await open_question.wait()
+            yield acp.AcpEvent(kind=acp.EVENT_TOOL_CALL, tool_call_id="q1", title="ask_question")
+        await answered.wait()
+        yield acp.AcpEvent(
+            kind=acp.EVENT_TOOL_RESULT,
+            tool_call_id="q1",
+            tool_output="OWNER ANSWER",
+            tool_final=not streamed,
+            tool_status="in_progress" if streamed else "completed",
+        )
+        await finish.wait()
+        if streamed:
+            yield acp.AcpEvent(
+                kind=acp.EVENT_TOOL_RESULT,
+                tool_call_id="q1",
+                tool_output="",
+                tool_final=True,
+                tool_status="completed",
+            )
+        # A closing reply, so no empty-turn retry runs the engine again.
+        yield acp.AcpEvent(kind=acp.EVENT_TEXT_CHUNK, text="done")
+        yield acp.AcpEvent(kind=acp.EVENT_COMPLETE, stop_reason="")
+
+    from kiro_crew.dashboard import crew_api_chat_events
+
+    def broadcast(kind: str, payload: Any = None, *_a: Any, **_k: Any) -> int:
+        crew_api_chat_events.on_frame(crew.state, kind, payload)  # as the real one does
+        return 0
+
+    crew.state.broadcast_ws = MagicMock(side_effect=broadcast)
+    crew.state.sessions.get_or_create.return_value[0].stream = asks
+    slot, chat = await _made(crew)
+    await _app_sends(crew, chat, "app asks")
+    await asyncio.wait_for(asked.wait(), default_timeout())
+    record = stream.running(crew.state, slot.key)
+    assert record is not None and record.starter == GRANT
+
+    def q1_rows() -> list[dict[str, Any]]:
+        return [m for m in slot.messages if (m.get("meta") or {}).get("tool_call_id") == "q1"]
+
+    watched = _Watched()
+    watched.unmarked = []
+
+    def watch() -> None:
+        (row,) = q1_rows()
+        watched.update(row["meta"])
+        row["meta"] = watched
+        watched.unmarked.clear()
+
+    if not late:
+        watch()
+    resp = await crew.http.get(_at(stream_route.PATH, chat), headers=AS_APP)
+    assert resp.status == 200
+    # The owner steers; the steer hangs on stdin while the owner answers the card, or the
+    # owner answers once it went in.
+    let_go = _stalled_steers(slot, delivered)
+    sending = asyncio.ensure_future(steer_into_running_turn(crew.state, slot, STEER, admission={}))
+    await async_wait_until(lambda: record.steering == 1)
+    if late:
+        open_question.set()
+        await async_wait_until(
+            lambda: bool(q1_rows()) and (record.omitted if left_out else "q1" in record.calls)
+        )
+        assert "q1" not in record.calls if left_out else "q1" in record.past_app
+        watch()
+    if when in ("after_given", "after_refused", *opened):
+        let_go.set()
+        await asyncio.wait_for(asyncio.shield(sending), default_timeout())
+    answered.set()
+    await async_wait_until(lambda: watched.get("output") == "OWNER ANSWER")
+    let_go.set()
+    returns = await asyncio.wait_for(sending, default_timeout())
+    assert returns == (STEER_STEERED if delivered else STEER_UNAVAILABLE)
+    finish.set()
+    events = await _stream_events(resp)
+    await crew.settle(slot)
+    # Given or refused, a steer was being sent or in when the answer landed: the app is given
+    # the question without it, in its items and its stream alike.
+    shown = await crew.http.get(_at(ITEMS_PATH, chat), headers=AS_APP)
+    body = await shown.json()
+    assert shown.status == 200, body
+    calls = {i["name"]: i.get("output") for i in body["data"] if i["type"] == "mcp_call"}
+    assert "B OUT" in json.dumps(events)
+    leaks = {
+        "items": "OWNER ANSWER" in json.dumps(body),
+        "stream": "OWNER ANSWER" in json.dumps(events),
+    }
+    assert leaks == {"items": False, "stream": False}
+    assert calls == {"ask_question": None, "read notes": "B OUT"}
+    # The output and its mark are written at once: no reader sees the output unmarked.
+    assert watched.unmarked and not any(watched.unmarked)

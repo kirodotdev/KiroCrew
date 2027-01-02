@@ -25,6 +25,7 @@ from kiro_crew.decisions.points import message_steer as steer_mod
 from kiro_crew.decisions.points import model_route as route_mod
 from kiro_crew.decisions.points import nudge_wake as wake_mod
 from kiro_crew.decisions.points import skills_select as skills_mod
+from kiro_crew.decisions.points import work_size as size_mod
 from kiro_crew.probes import gh_pr
 from kiro_crew.security.redaction import _credential_redaction_plan
 
@@ -86,6 +87,11 @@ def test_message_steer_hands_the_gate_the_unclipped_message(captured):
     assert _refused(captured)
 
 
+def test_work_size_hands_the_gate_the_unclipped_message(captured):
+    asyncio.run(size_mod.ask(_MESSAGE))
+    assert _refused(captured)
+
+
 #: A key the history budget below cuts ten characters into, as a prior turn.
 _TURN = "w " * 20 + "sk-" + "a" * 32
 _BUDGET = 50
@@ -125,6 +131,15 @@ def test_model_route_sends_the_prior_turn_its_budget_cuts_without_the_key(captur
     asyncio.run(
         route_mod.routed_model(
             "now", history_source=lambda: [{"role": "user", "content": _TURN}], track=False
+        )
+    )
+    assert _sent_turn(captured) == "w " * 20 + "\u2026"
+
+
+def test_work_size_sends_the_prior_turn_its_budget_cuts_without_the_key(captured):
+    asyncio.run(
+        size_mod.ask(
+            "now", history=[{"role": "user", "content": _TURN}], history_budget_chars=_BUDGET
         )
     )
     assert _sent_turn(captured) == "w " * 20 + "\u2026"

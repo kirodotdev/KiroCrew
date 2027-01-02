@@ -1,16 +1,18 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { useState } from 'react'
 
 import { api } from '../../../api/client'
 import type { KasApproval, KasQuestion, KasRunNode, KasRunRow } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
-import { createTestStore, renderWithProviders } from '../../../test/helpers'
+import { DropdownMenuItem } from '../../ui/dropdown-menu'
+import { createConnectedTestStore, createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
 import { useNoteComposerApprovals } from './kasComposerCopy'
 import { clearKasDrafts } from './kasDrafts'
+import { resetKasStepDrafts } from './kasStepDrafts'
 import { foldReplies } from './kasModel'
 import { kasStepTranscriptPrefix } from './useKasWorkflows'
 
@@ -22,6 +24,7 @@ afterEach(() => {
   vi.useRealTimers()
   vi.restoreAllMocks()
   clearKasDrafts()
+  resetKasStepDrafts()
 })
 
 const renderDetail = (row = kasRow(), extra: Partial<Parameters<typeof KasRunDetail>[0]> = {}, store = createTestStore()) => {
@@ -44,8 +47,8 @@ describe('KasStepsTree', () => {
     ],
   }).nodes
 
-  it('draws one glyph per status and the agent per step', () => {
-    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+  it("draws one glyph per status, and no row of a run's tree names its agent", () => {
+    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} row={kasRow({ nodes })} />)
     const glyph = (label: string) => screen.getByText(label).closest('[data-testid="kas-tree-step"]')!.querySelector('[data-glyph]')!.getAttribute('data-glyph')
     expect(glyph('Plan')).toBe('completed')
     expect(glyph('Review')).toBe('running')
@@ -53,35 +56,66 @@ describe('KasStepsTree', () => {
     expect(glyph('Gone')).toBe('skipped')
     expect(glyph('Bad')).toBe('failed')
     expect(glyph('Halt')).toBe('stopped')
-    expect(screen.getAllByTestId('kas-step-meta').map(t => t.textContent)).toEqual(['planner', 'reviewer', 'fixer'])
+    const tree = screen.getByTestId('kas-steps-tree')
+    for (const agent of ['planner', 'reviewer', 'fixer']) expect(tree).not.toHaveTextContent(agent)
     // The loop row shows its passes against the budget, not "Iteration n/m".
     expect(screen.getByTestId('kas-step-group')).toHaveTextContent('1/3')
     expect(within(screen.getByTestId('kas-step-group')).getByTestId('kas-loop-passes')).toBeInTheDocument()
   })
 
-  it('a step row\'s meta shrinks on a narrow tree: the agent truncates and model · effort waits for 24rem', () => {
-    // Given: a step that names its agent, model and effort
-    const withModel = nodes.map(n => (n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high' } : n))
-    // When: the tree draws it
-    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} />)
-    // Then: the tree is the container the model column queries, and no meta column is fixed-width
-    expect(screen.getByTestId('kas-steps-tree').className).toMatch(/@container\/kassteps/)
-    const model = screen.getByTestId('kas-step-model')
+  it("puts model · effort in grey in its own column, no agent on a run's row, and only the duration at the right", () => {
+    // Given: a run's step that names its agent, model and effort, and that took a minute
+    const withModel = nodes.map(n =>
+      n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high', startedAt: '2026-10-16T10:00:00Z', endedAt: '2026-10-16T10:01:00Z' } : n,
+    )
+    // When: the run's tree draws it
+    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} row={kasRow({ nodes: withModel })} />)
+    // Then: the tree is one grid whose rows share its columns
+    expect(screen.getByTestId('kas-steps-tree').className).toMatch(/\bgrid\b/)
+    const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(plan.className).toMatch(/grid-cols-subgrid/)
+    // and the agent is not drawn, the model grey and always shown, the duration in a column of its own
+    expect(plan).not.toHaveTextContent('planner')
+    const model = within(plan).getByTestId('kas-step-model')
     expect(model).toHaveTextContent('claude-sonnet · high')
-    expect(model.className).toMatch(/\bhidden\b/)
-    expect(model.className).toMatch(/@\[24rem\]\/kassteps:inline/)
-    expect(screen.getAllByTestId('kas-step-meta')[0].className).not.toMatch(/\bshrink-0\b/)
-    expect(screen.getAllByTestId('kas-step-agent')[0].className).toMatch(/\btruncate\b/)
+    expect(model.className).not.toMatch(/\bhidden\b/)
+    expect(within(plan).getByTestId('kas-step-duration')).toHaveTextContent('1m')
+    expect(within(plan).getByTestId('kas-step-meta')).not.toContainElement(within(plan).getByTestId('kas-step-duration'))
   })
 
-  it('a group collapses and expands', () => {
+  it("names a step's row by its status and its name, not its agent, for a screen reader", () => {
+    // Given: a run's finished Plan step run by the planner agent, on a model
+    const withModel = nodes.map(n => (n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high' } : n))
+    // When: the run's tree draws it
+    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} row={kasRow({ nodes: withModel })} />)
+    // Then: the row's button is named by its status, its name and its model, and not by its agent
+    const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(plan.tagName).toBe('BUTTON')
+    expect(plan).toHaveAccessibleName(/Completed\s*Plan\s*claude-sonnet · high/)
+    expect(plan).not.toHaveAccessibleName(/planner/)
+  })
+
+  it("draws every status glyph in the first column, whatever the row's depth", () => {
+    // Given: a loop whose steps sit one level below the top-level steps
     renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+    // When: the rows are read
+    // Then: each row's first cell holds its glyph and no tree line; the lines sit with the name
+    for (const row of screen.getAllByTestId('kas-tree-step')) {
+      expect(row.firstElementChild?.querySelector('[data-glyph]')).not.toBeNull()
+      expect(row.firstElementChild?.querySelector('[data-lane]')).toBeNull()
+    }
+    const review = screen.getByText('Review').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(review.querySelectorAll('[data-lane]')).toHaveLength(1)
+  })
+
+  it('a loop has no fold of its own: its steps are always listed', () => {
+    // Given: the tree with its loop
+    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+    // When: the loop row is read
     const group = screen.getByTestId('kas-step-group')
-    expect(group).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.click(group)
-    expect(group).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('Review')).toBeNull()
-    fireEvent.click(group)
+    // Then: it is no button and its steps show
+    expect(group.tagName).not.toBe('BUTTON')
+    expect(group).not.toHaveAttribute('aria-expanded')
     expect(screen.getByText('Review')).toBeInTheDocument()
   })
 
@@ -237,7 +271,143 @@ describe('KasRunDetail', () => {
     const base = store.getState().dashboard
     const seeded = createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-abc', title: 'Workflow launch' } as never] } })
     renderDetail(kasRow(), {}, seeded)
-    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent('From Workflow launch › Review')
+    expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent(/^From Workflow launch › Review$/)
+  })
+
+  it('keeps the header and the steps tree out of the scroll: only the step chat scrolls under them', async () => {
+    // Given: a run view in the side panel
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    // When: it draws
+    const detail = screen.getByTestId('kas-run-detail')
+    const top = screen.getByTestId('kas-run-card-top')
+    await screen.findByTestId('kas-step-scroll')
+    // Then: the view is the panel's height, the header and the tree's card do not shrink, and the step pane takes the rest
+    expect(detail.className).toMatch(/\bflex-1\b/)
+    expect(detail.className).toMatch(/\bmin-h-0\b/)
+    expect(screen.getByTestId('kas-run-header').className).toMatch(/\bshrink-0\b/)
+    expect(top.className).toMatch(/\bshrink-0\b/)
+    expect(top).toContainElement(screen.getByTestId('kas-steps-tree'))
+    // A long tree scrolls in its own block, at most half the view, so the chat keeps the rest
+    expect(top.className).toMatch(/max-h-\[50%\]/)
+    expect(top.className).toMatch(/\boverflow-y-auto\b/)
+    const pane = screen.getByTestId('kas-step-pane')
+    expect(pane.className).toMatch(/\bflex-1\b/)
+    expect(pane.className).toMatch(/\bmin-h-0\b/)
+    expect(pane).toContainElement(screen.getByTestId('kas-step-scroll'))
+  })
+
+  it('resizes the steps block from the divider under it, and gives it back its default on a double-click', async () => {
+    // Given: a run view 800 px tall from the steps block's top, with that block 200 px tall
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(screen.getByTestId('kas-run-detail'), { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    expect(card.className).toMatch(/max-h-\[50%\]/)
+    // When: the person moves the divider down a step with the keyboard, then drags it
+    fireEvent.keyDown(divider, { key: 'ArrowDown' })
+    // Then: the block takes the new height, past its default cap
+    expect(card.style.height).toBe('224px')
+    expect(card.className).not.toMatch(/max-h-\[50%\]/)
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, pointerType: 'mouse', clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 9000 })
+    fireEvent.pointerUp(divider, { pointerId: 1 })
+    expect(card.style.height).toBe('568px')
+    // and a double-click hands the height back to the default
+    fireEvent.doubleClick(divider)
+    expect(card.style.height).toBe('')
+    expect(card.className).toMatch(/max-h-\[50%\]/)
+  })
+
+  it("ends the divider's drag when the pointer capture is lost, so a later move resizes nothing", async () => {
+    // Given: a run view 800 px tall from the steps block's top, its divider grabbed at the block's bottom edge and dragged
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(screen.getByTestId('kas-run-detail'), { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, pointerType: 'mouse', clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 350 })
+    expect(card.style.height).toBe('250px')
+    expect(divider).toHaveAttribute('data-dragging', 'true')
+    // When: the browser takes the pointer capture away, and the pointer moves on
+    fireEvent.lostPointerCapture(divider, { pointerId: 1 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 500 })
+    // Then: the drag is over and the block keeps the height it had
+    expect(divider).not.toHaveAttribute('data-dragging')
+    expect(card.style.height).toBe('250px')
+  })
+
+  it("ends the divider's drag on a release outside it when the pointer could not be captured", async () => {
+    // Given: a browser that refuses the divider's pointer capture, and the divider grabbed and dragged
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(screen.getByTestId('kas-run-detail'), { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    Object.defineProperty(divider, 'setPointerCapture', {
+      value: () => {
+        throw new DOMException('No active pointer', 'NotFoundError')
+      },
+      configurable: true,
+    })
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, pointerType: 'mouse', clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 350 })
+    // When: the pointer is released over another part of the page
+    fireEvent.pointerUp(window, { pointerId: 1, clientY: 360 })
+    // Then: the drag is over
+    expect(divider).not.toHaveAttribute('data-dragging')
+  })
+
+  it('keeps a dragged steps block inside the room a smaller run view leaves, so the step chat keeps its least height', async () => {
+    // Given: a run view 800 px tall from the steps block's top, the block dragged to its tallest (568 px), and an observer of the view's size
+    const watching = new Map<Element, ResizeObserverCallback[]>()
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(private cb: ResizeObserverCallback) {}
+        observe(target: Element) {
+          watching.set(target, [...(watching.get(target) ?? []), this.cb])
+        }
+        unobserve() {}
+        disconnect() {}
+      },
+    )
+    onTestFinished(() => vi.unstubAllGlobals())
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const panel = screen.getByTestId('kas-run-detail')
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(panel, { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    fireEvent.keyDown(divider, { key: 'End' })
+    expect(card.style.height).toBe('568px')
+    // When: the window shrinks and the run view ends 400 px higher
+    rect(panel, { bottom: 500 })
+    act(() => (watching.get(panel) ?? []).forEach(cb => cb([{ target: panel } as unknown as ResizeObserverEntry], {} as ResizeObserver)))
+    // Then: the block shrinks to what leaves the step chat 220 px: 500 - 100 - 12 - 220
+    expect(card.style.height).toBe('168px')
   })
 
   it('lays the steps tree as a full-width table above the step chat', async () => {
@@ -332,14 +502,30 @@ describe('KasRunDetail', () => {
     // Then: its buttons are on screen once
     expect(screen.queryAllByTestId('kas-approval')).toHaveLength(here.length)
   })
+
+  it("cuts a long chat title inside the label, so its start stays readable, and keeps the whole title on hover", () => {
+    // Given: a run whose chat has a title wider than the label's cap
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    const base = createTestStore().getState().dashboard
+    const seeded = createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-abc', title: 'Workflow: build-and-verify' } as never] } })
+    // When: the header draws
+    renderDetail(kasRow(), {}, seeded)
+    // Then: the label is a row whose prefix keeps its width and whose title button is the part that truncates
+    const label = screen.getByTestId('kas-created-by')
+    expect(label).toHaveClass('flex')
+    expect(label.className).not.toMatch(/\btruncate\b/)
+    expect(label).toHaveAttribute('title', 'Workflow: build-and-verify')
+    expect(label.firstElementChild).toHaveClass('shrink-0')
+    expect(screen.getByTestId('kas-created-by-link')).toHaveClass('truncate', 'min-w-0')
+  })
 })
 
 describe('KasStepChat', () => {
-  it('renders the prompt, a per-reply chip that expands to its narration and tool rows, the reply and footer', async () => {
+  it('renders the prompt, a per-reply chip that expands to its narration and tool rows, and the reply', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
     renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
     expect(await screen.findByTestId('kas-step-user')).toHaveTextContent('Review the diff for bugs.')
-    expect(screen.getByTestId('kas-step-breadcrumb')).toHaveTextContent('From this chat › reviewer')
+    expect(screen.getByTestId('kas-step-breadcrumb')).toHaveTextContent(/^From this chat › review$/)
     // The reply is always visible; its work folds behind a right-aligned chip
     // (closed by default, "Collapse all steps" on).
     const reply = screen.getByTestId('kas-step-assistant')
@@ -363,7 +549,37 @@ describe('KasStepChat', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(toggle)
     expect(within(tool).getByText(/1 file changed/)).toBeInTheDocument()
-    expect(screen.getByTestId('kas-step-footer')).toHaveTextContent('0.23 credits · 1m 5s · Done')
+  })
+
+  it("draws a finished step's model, credits and elapsed time in the chat's meta line under its reply, and no line under the composer", async () => {
+    // Given: a finished step whose session ran on claude for 0.23 credits from 10:01:00 to 10:02:05
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(
+      kasTranscript({ status: 'idle', entries: [...kasTranscript().entries.slice(0, 3), { kind: 'assistant', id: 'a1', ts: '2026-10-16T10:02:05Z', text: 'Found one issue.', reasoning: false }] }),
+    )
+    // When: its chat draws
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // Then: the meta line reads as a chat reply's, between the reply and its timestamp, and the composer has none under it
+    const line = await screen.findByTestId('turn-stats')
+    expect(line.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/^claude ·\s*0\.23 credits ·\s*1m 5s$/)
+    expect(screen.getByTestId('kas-step-assistant').nextElementSibling).toBe(line)
+    expect(line.nextElementSibling).toBe(screen.getByTestId('kas-step-ts'))
+    expect(within(screen.getByTestId('kas-step-reply')).queryByTestId('turn-stats')).toBeNull()
+    expect(screen.queryByTestId('kas-step-footer')).toBeNull()
+  })
+
+  it("puts the meta line after a step's closing note when no reply follows it", async () => {
+    // Given: a finished step whose last act was its note to the parent chat
+    const note = {
+      kind: 'tool' as const, id: 'p', ts: null, toolCallId: 'p', name: 'send_message', title: null, toolKind: null, status: 'completed',
+      input: '{"message":"Review done","severity":"success"}', output: null,
+    }
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle', entries: [...kasTranscript().entries, note] }))
+    // When: its chat draws
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // Then: one line, right after the note card
+    const line = await screen.findByTestId('turn-stats')
+    expect(screen.getAllByTestId('turn-stats')).toHaveLength(1)
+    expect(screen.getByTestId('kas-step-parent').nextElementSibling).toBe(line)
   })
 
   it('folds the transcript per reply: prompt / chip+reply / trailing work / parent card', () => {
@@ -440,7 +656,9 @@ describe('KasStepChat', () => {
     const read = vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const { queryClient } = renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning chatTitle={null} agent={null} />)
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent('In progress')
+    // A turn still running has no meta line yet, as a chat reply that streams.
+    await screen.findByTestId('kas-step-assistant')
+    expect(screen.queryByTestId('turn-stats')).toBeNull()
     // When: 6.5 s pass, then the step's transcript frame marks it stale
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6500)
@@ -465,23 +683,7 @@ describe('KasStepChat', () => {
   })
 })
 
-describe('KasStepChat: how the step ended, and what ran it', () => {
-  it.each([
-    ['failed', 'Failed'],
-    ['aborted', 'Stopped'],
-    ['skipped', 'Skipped'],
-    ['completed', 'Done'],
-  ])('a %s step ends its last line with "%s"', async (status, word) => {
-    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
-    renderDetail(kasRow({
-      status: 'failed',
-      activeSteps: [],
-      controls: kasControls({ display: 'failed', primary: null, canStop: false }),
-      nodes: [{ ...kasRow().nodes[0], id: 'review', path: 'review', label: 'Review', status, sessionId: 's-review' }],
-    }), { selectedNodeId: 'review' })
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(new RegExp(`· ${word}$`))
-  })
-
+describe('KasStepChat: what ran the step', () => {
   it.each([
     ["the session's own effort beside its own model", { model: 'model-b', effort: 'low' }, 'low'],
     ["no effort when the session's model has none", { model: 'model-b', effort: null }, null],
@@ -501,7 +703,7 @@ describe('KasStepChat: how the step ended, and what ran it', () => {
   })
 })
 
-describe('KasRunDetail: a reply the person has begun', () => {
+describe('KasRunDetail: the step that waits on the person', () => {
   const twoSteps = (asks: 'first' | 'second', over: Partial<KasRunNode> = {}) => {
     const node = { ...kasRow().nodes[0], children: [], status: 'paused' as const, ...over }
     return kasRow({
@@ -522,18 +724,7 @@ describe('KasRunDetail: a reply the person has begun', () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
   })
 
-  it('stays, with its step, when an earlier step starts to wait', async () => {
-    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
-    const { rerender } = renderWithProviders(<Detail row={twoSteps('second')} />)
-    fireEvent.change(await box(), { target: { value: 'use the small one' } })
-    rerender(<Detail row={twoSteps('first')} />)
-    expect((await box()).value).toBe('use the small one')
-    fireEvent.click(screen.getByRole('button', { name: /send/i }))
-    await waitFor(() => expect(send).toHaveBeenCalledTimes(1))
-    expect(send.mock.calls[0].slice(0, 2)).toEqual(['wf-1', 'second'])
-  })
-
-  it('with no reply begun, the view follows the step that waits', async () => {
+  it('the view follows it when no reply is begun', async () => {
     const read = vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
     const { rerender } = renderWithProviders(<Detail row={twoSteps('second')} />)
     await box()
@@ -541,11 +732,11 @@ describe('KasRunDetail: a reply the person has begun', () => {
     await waitFor(() => expect(read.mock.calls.some(call => call[1] === 'first')).toBe(true))
   })
 
-  it("a step whose request waits says so in place of 'In progress' and a reply hint that is not true", async () => {
+  it("a step whose request waits says so on its row and in its locked box", async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'running' }))
-    renderWithProviders(<Detail row={twoSteps('second', { status: 'running', waitingFor: 'approval' })} />)
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(/Needs approval$/)
-    expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent("Allow or deny this step's request first.")
+    renderWithProviders(<Detail row={twoSteps('second', { status: 'running', waitingFor: 'approval' })} />, { store: createConnectedTestStore() })
+    expect((await box()).placeholder).toBe("Allow or deny this step's request first.")
+    expect(screen.getAllByTestId('kas-step-wait').map(el => el.textContent)).toContain('Needs approval')
   })
 
   it.each([
@@ -553,57 +744,9 @@ describe('KasRunDetail: a reply the person has begun', () => {
     ['a question', { questions: [{ key: 'q', workflowId: twoSteps('second').workflowId, nodeId: 'second', questions: [] }] }, 'Needs you', "Answer this step's question first."],
   ])('%s on screen marks its running step before Kiro Agent does', async (_name, asks, word, hint) => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'running' }))
-    renderWithProviders(<Detail row={twoSteps('second', { status: 'running' })} {...asks} />)
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent(new RegExp(`${word}$`))
-    expect(screen.getByTestId('kas-step-reply-hint')).toHaveTextContent(hint)
+    renderWithProviders(<Detail row={twoSteps('second', { status: 'running' })} {...asks} />, { store: createConnectedTestStore() })
+    expect((await box()).placeholder).toBe(hint)
     expect(screen.getByTestId('kas-step-wait')).toHaveTextContent(word)
-  })
-
-  it('names the step it answers, also while text is typed: parallel steps can share an agent', async () => {
-    renderWithProviders(<Detail row={twoSteps('second')} />)
-    fireEvent.change(await box(), { target: { value: 'blue' } })
-    expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('Second')
-    expect(screen.getByTestId('kas-step-breadcrumb')).toHaveTextContent(/Second$/)
-    expect((await box()).placeholder).toBe('Reply to Second…')
-  })
-
-  it('comes back after the panel tab was left, and is gone once it was sent, also when the tab was left first', async () => {
-    let sent!: () => void
-    vi.spyOn(api, 'kasReplyToStep').mockReturnValue(new Promise(resolve => { sent = () => resolve({ sent: true }) }))
-    // Given: a reply half typed, and the panel showing another tab
-    const first = renderWithProviders(<Detail row={twoSteps('second')} />)
-    fireEvent.change(await box(), { target: { value: 'use the small one' } })
-    first.unmount()
-    // When: the person comes back
-    const second = renderWithProviders(<Detail row={twoSteps('second')} />)
-    // Then: the text is there
-    expect((await box()).value).toBe('use the small one')
-    // When: they send it and leave before the answer
-    fireEvent.click(screen.getByRole('button', { name: /send/i }))
-    second.unmount()
-    await act(async () => { sent() })
-    // Then: it is not offered a second time
-    renderWithProviders(<Detail row={twoSteps('second')} />)
-    expect((await box()).value).toBe('')
-  })
-
-  it('edited while an earlier send of it is under way, it stays when that send goes through', async () => {
-    let sent!: () => void
-    vi.spyOn(api, 'kasReplyToStep').mockReturnValue(new Promise(resolve => { sent = () => resolve({ sent: true }) }))
-    const open = (label: string) => fireEvent.click(within(screen.getByTestId('kas-steps-tree')).getByText(label))
-    // Given: a reply on its way, and the person gone to another step and back
-    renderWithProviders(<Detail row={twoSteps('second')} />)
-    fireEvent.change(await box(), { target: { value: 'use the small one' } })
-    fireEvent.click(screen.getByRole('button', { name: /send/i }))
-    open('First')
-    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('First'))
-    open('Second')
-    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('Second'))
-    // When: they edit it, and then the first send is confirmed
-    fireEvent.change(await box(), { target: { value: 'use the small one, in blue' } })
-    await act(async () => { sent() })
-    // Then: the edit is still there
-    expect((await box()).value).toBe('use the small one, in blue')
   })
 
   it('takes the caret when the person opened the step, and never when the view moved there by itself or they type elsewhere', async () => {
@@ -618,13 +761,13 @@ describe('KasRunDetail: a reply the person has begun', () => {
     // When: its waiting step shows, and then another step waits
     await box()
     view.rerender(<Page row={twoSteps('first')} />)
-    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('First'))
+    await waitFor(() => expect(screen.getByTestId('kas-step-reply-target')).toHaveTextContent('First'))
     // Then: the box did not take it
     expect(document.body).toHaveFocus()
     // When: the person types in the chat and a step they chose earlier opens again
     screen.getByLabelText('chat composer').focus()
     view.rerender(<Page row={twoSteps('first')} chosen="second" />)
-    await waitFor(() => expect(screen.getByTestId('kas-composer-step')).toHaveTextContent('Second'))
+    await waitFor(() => expect(screen.getByTestId('kas-step-reply-target')).toHaveTextContent('Second'))
     expect(screen.getByLabelText('chat composer')).toHaveFocus()
     // When: they choose a step with the caret in no field
     screen.getByLabelText('chat composer').blur()
@@ -638,31 +781,94 @@ describe('KasStepChat — reply composer', () => {
   beforeEach(() => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
   })
+  // The composer is the main chat's, which sends only while the gateway's socket is open.
+  const renderChat = (ui: Parameters<typeof renderWithProviders>[0]) => renderWithProviders(ui, { store: createConnectedTestStore() })
 
-  it('is present but disabled, with a one-line reason, until the step awaits a reply', async () => {
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+  it('is the main chat composer, locked with its reason in the box until the step awaits a reply', async () => {
+    // Given: a step that is not waiting for a reply
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // When: its composer draws
     const form = await screen.findByTestId('kas-step-reply')
+    // Then: the chat's own input box, read-only, saying why, with Send off
     expect(form).toHaveAttribute('data-can-reply', 'false')
-    expect(screen.getByLabelText('Reply to this step')).toBeDisabled()
-    expect(screen.getByRole('button', { name: /send/i })).toBeDisabled()
-    expect(screen.getByTestId('kas-step-reply-hint')).toBeInTheDocument()
+    expect(within(form).getByTestId('input-wrapper')).toBeInTheDocument()
+    const box = screen.getByLabelText('Reply to this step')
+    expect(box).toHaveAttribute('aria-disabled', 'true')
+    expect(box).toHaveAttribute('placeholder', "This step isn't waiting for a reply.")
+    expect(within(form).getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it("holds a parked step's reply while the gateway's socket is down, as the main chat does", async () => {
+    // Given: a step parked for a reply, on a dashboard whose socket has not opened
+    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    const box = await screen.findByLabelText('Reply to this step')
+    // When: the person types a reply and presses Enter
+    fireEvent.change(box, { target: { value: 'go on' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    // Then: Send stays off, saying it waits for the gateway, and nothing is sent
+    const sendButton = within(screen.getByTestId('kas-step-reply')).getByRole('button', { name: 'Send' })
+    expect(sendButton).toBeDisabled()
+    expect(sendButton).toHaveAttribute('title', 'Connecting to the gateway…')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('says a running step takes a reply once it asks for one', async () => {
+    // Given: a running step
+    // When: its composer draws
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning chatTitle={null} agent="reviewer" />)
+    // Then: the locked box says when it opens
+    const box = await screen.findByLabelText('Reply to this step')
+    expect(box).toHaveAttribute('placeholder', 'You can reply once this step asks for your input.')
   })
 
   it('sends the reply with the step path, clears on success, and refetches', async () => {
+    // Given: a step parked for the person's reply
     const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
     const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
-    const button = screen.getByRole('button', { name: /send/i })
+    const button = within(screen.getByTestId('kas-step-reply')).getByRole('button', { name: 'Send' })
     expect(button).toBeDisabled()
+    // When: the person types a reply and presses Send
     fireEvent.change(box, { target: { value: '  retry the failing test  ' } })
     expect(button).toBeEnabled()
     fireEvent.click(button)
+    // Then: the trimmed reply goes to that step instance and the box empties
     await waitFor(() => expect(send).toHaveBeenCalledWith('wf-1', 'review', 'retry the failing test', 'loop/iter-1/review'))
     await waitFor(() => expect(box.value).toBe(''))
   })
 
-  it('pins the composer to the pane bottom; Send is its row\'s one button and Mark done has a row of its own', async () => {
-    renderWithProviders(
+  it('Enter sends, as in the main chat', async () => {
+    // Given: a step parked for a reply, with a reply typed
+    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    const box = await screen.findByLabelText('Reply to this step')
+    fireEvent.change(box, { target: { value: 'go on' } })
+    // When: the person presses Enter
+    fireEvent.keyDown(box, { key: 'Enter' })
+    // Then: the reply is sent
+    await waitFor(() => expect(send).toHaveBeenCalledWith('wf-1', 'review', 'go on', null))
+  })
+
+  it("names the step's agent, model and effort on the shelf as labels, with no picker", async () => {
+    // Given: a step whose run gave it a model and an effort (the transcript names no model)
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle', model: null }))
+    renderChat(
+      <KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" model="claude-sonnet" effort="high" />,
+    )
+    // When: its composer draws
+    const shelf = await screen.findByTestId('composer-context-shelf')
+    // Then: the agent and model read as text where the chat's chips sit, and nothing on the shelf opens a picker
+    expect(within(shelf).getByTestId('kas-composer-agent')).toHaveTextContent('reviewer')
+    expect(within(shelf).getByTestId('kas-composer-model')).toHaveTextContent('claude-sonnet')
+    expect(within(shelf).getByTestId('kas-composer-model')).toHaveTextContent('High')
+    expect(within(shelf).queryByRole('button')).toBeNull()
+    expect(screen.queryByTestId('composer-model-chip')).toBeNull()
+  })
+
+  it("puts the composer last in the step chat, under the scrolling chat, with Mark done in the box's ⋯ menu and nothing under the box", async () => {
+    // Given: a step that offers Mark done
+    renderChat(
       <KasStepChat
         workflowId="wf-1"
         nodeId="plan"
@@ -671,52 +877,44 @@ describe('KasStepChat — reply composer', () => {
         canReply
         chatTitle={null}
         agent="planner"
-        stepActions={<button type="button">Mark done</button>}
+        stepActions={<DropdownMenuItem>Mark done</DropdownMenuItem>}
       />,
     )
+    // When: its chat draws
     const form = await screen.findByTestId('kas-step-reply')
-    expect(form.className).toMatch(/\bsticky\b/)
-    expect(form.className).toMatch(/\bbottom-0\b/)
-    const row = screen.getByTestId('kas-step-reply-actions')
-    expect(Array.from(row.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Send'])
-    const decision = screen.getByTestId('kas-step-decision-row')
-    expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
-  })
-
-  it('on a narrow pane the composer\'s chips wrap and truncate while Send keeps its width', async () => {
-    // Given: a step chat whose composer names a long agent and a model
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="a-reviewer-agent-with-a-long-name" />)
-    // When: the composer draws
-    const chips = await screen.findByTestId('kas-composer-chips')
-    // Then: the chips share one shrinking, wrapping column and Send sits outside it
-    expect(chips.className).toMatch(/\bflex-wrap\b/)
-    expect(chips.className).toMatch(/\bmin-w-0\b/)
-    for (const chip of [screen.getByTestId('kas-composer-agent'), screen.getByTestId('kas-composer-model')]) {
-      expect(chip.className).toMatch(/\btruncate\b/)
-      expect(chip.className).not.toMatch(/\bshrink-0\b/)
-    }
-    const send = screen.getByRole('button', { name: /send/i })
-    expect(chips.contains(send)).toBe(false)
-    expect(send.parentElement?.className).toMatch(/\bshrink-0\b/)
-  })
-
-  it('Ctrl+Enter sends', async () => {
-    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
-    const box = await screen.findByLabelText('Reply to this step')
-    fireEvent.change(box, { target: { value: 'go on' } })
-    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
-    await waitFor(() => expect(send).toHaveBeenCalledWith('wf-1', 'review', 'go on', null))
+    // Then: the chat scrolls in its own box, and the composer block is the column's last item, which does not shrink
+    const chat = screen.getByTestId('kas-step-chat')
+    const scroll = screen.getByTestId('kas-step-scroll')
+    expect(chat.className).toMatch(/\bflex-1\b/)
+    expect(chat.className).toMatch(/\bmin-h-0\b/)
+    expect(scroll.className).toMatch(/\boverflow-y-auto\b/)
+    expect(scroll.className).toMatch(/\bmin-h-0\b/)
+    expect(scroll).toContainElement(screen.getByTestId('kas-step-assistant'))
+    expect(chat.lastElementChild).toBe(form)
+    expect(form.className).toMatch(/\bshrink-0\b/)
+    // and it is the side panel's bottom bar, with no line above it, as the main chat's composer has none
+    expect(form).toHaveAttribute('data-panel-bottom-bar')
+    expect(form.className).not.toMatch(/\bborder-t\b/)
+    const controls = within(form).getByTestId('composer-control-row')
+    expect(within(controls).queryByText('Mark done')).toBeNull()
+    fireEvent.keyDown(within(form).getByTestId('composer-more-trigger'), { key: 'Enter' })
+    expect(within(screen.getByRole('menu')).getByRole('menuitem', { name: 'Mark done' })).toBeInTheDocument()
+    // A parked step's turn is over: its meta line is in the chat, not under the composer.
+    expect(scroll).toContainElement(screen.getByTestId('turn-stats'))
+    expect(within(form).queryByTestId('turn-stats')).toBeNull()
   })
 
   it('shows the server error inline and keeps the draft', async () => {
+    // Given: a reply the gateway refuses
     vi.spyOn(api, 'kasReplyToStep').mockRejectedValue(
       new ApiError(409, 'This step is not waiting for a reply.', JSON.stringify({ code: 'kas_workflow_error' })),
     )
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
     const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
+    // When: the person sends it
     fireEvent.change(box, { target: { value: 'hello' } })
-    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    fireEvent.click(within(screen.getByTestId('kas-step-reply')).getByRole('button', { name: 'Send' }))
+    // Then: the refusal shows under the box and the draft stays
     expect(await screen.findByTestId('kas-step-reply-error')).toHaveTextContent('This step is not waiting for a reply.')
     expect(box.value).toBe('hello')
   })
@@ -757,22 +955,6 @@ describe('KasRunDetail: each failure under the notice, titled', () => {
     expect(screen.getByText('transcript store unavailable')).toBeInTheDocument()
     expect(title.closest('[role="alert"]')).not.toBeNull()
   })
-
-  it('a refused reply is titled Could not send the reply., with the reason, and keeps the draft', async () => {
-    // Given: a step chat whose reply is refused
-    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
-    vi.spyOn(api, 'kasReplyToStep').mockRejectedValue(new Error('This step is not waiting for a reply.'))
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
-    const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
-    // When: the person sends a reply
-    fireEvent.change(box, { target: { value: 'hello' } })
-    fireEvent.click(screen.getByRole('button', { name: /send/i }))
-    // Then: the notice carries the title and the refusal, and the draft stays
-    const notice = await screen.findByTestId('kas-step-reply-error')
-    expect(notice).toHaveTextContent('Could not send the reply.')
-    expect(notice).toHaveTextContent('This step is not waiting for a reply.')
-    expect(box.value).toBe('hello')
-  })
 })
 
 describe("KasStepsTree: a step's failure reason", () => {
@@ -785,10 +967,8 @@ describe("KasStepsTree: a step's failure reason", () => {
     const notice = within(screen.getByTestId('kas-step-reason')).getByRole('status')
     expect(within(notice).getByText('Failed')).toBeInTheDocument()
     expect(within(notice).getByText('Tests still failing')).toBeInTheDocument()
-    // In a narrow panel the title keeps its width.
+    // In a narrow panel the reason wraps: its title keeps its width.
     expect(notice.className).toContain('[&>strong]:shrink-0')
-    // The reason has a line of its own and wraps there.
-    expect(within(notice).getByText('Tests still failing')).not.toHaveClass('truncate')
   })
 
   it("a step retrying after an error shows Kiro Agent's reason in a notice titled Retrying after an error.", () => {

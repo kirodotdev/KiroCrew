@@ -17,10 +17,11 @@ import OnboardingChapterShell, { OnboardingShellContext } from './OnboardingChap
 import { apiErrorCode, CONFIG_UNREADABLE_CODE, configUnreadableAnswersMessage, saveFailureText } from '../api/apiError'
 import { api, type KasBundleStatus } from '../api/client'
 import { capRoleOther, clampRoleOther } from '../lib/userProfile'
-import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
 import {
-  safeGetItem, safeGetSessionItem, safeRemoveItem, safeRemoveSessionItem, safeSetItem, safeSetSessionItem,
-} from '../utils/safeStorage'
+  PROFILE_DRAFT_KEY, TOUR_STEP_KEY, alreadyOnboarded, clearTourProgress, readProfileDraft, type ProfileDraft,
+} from './onboardingTourProgress'
+import { ROLE_SLUGS, TECH_SLUGS } from '../lib/profileOptions'
+import { safeGetItem, safeGetSessionItem, safeRemoveSessionItem, safeSetItem, safeSetSessionItem } from '../utils/safeStorage'
 
 import { i18nT } from '../i18n/t'
 import { joinSentences } from '../i18n/format'
@@ -138,65 +139,11 @@ const MODE_LABEL_KEYS: Record<Exclude<ModePreference, 'schedule'>, string> = {
 // so it shows "Done", drops its Skip, and finishes the flow.
 const LAST_STEP = 5
 
-/**
- * The step a first-run tour has reached, kept in the browser so a reload
- * resumes it. `mc-onboarded` is written only when the tour ends, so without
- * this a reload anywhere in steps 2-5 reopened the flow at step 1 and the user
- * met "Pick your look" again on every reload until they reached "Done".
- * Kept twice: in sessionStorage, so a reload returns to this tab's own step
- * whatever another tab does, and in localStorage for a tab that has none yet.
- * Removed when the flow ends and whenever the user becomes onboarded by any
- * path; ignored once `mc-onboarded` is set, so a
- * `/onboarding` replay never resumes a stale step.
- */
-const TOUR_STEP_KEY = 'mc-onboarding-step'
-
-function alreadyOnboarded(): boolean {
-  return safeGetItem('mc-onboarded') !== null
-}
-
+/** The step a first-run tour resumes at on this load (see `TOUR_STEP_KEY`). */
 function resumedStep(): number {
   if (alreadyOnboarded()) return 1
   const saved = Number(safeGetSessionItem(TOUR_STEP_KEY) ?? safeGetItem(TOUR_STEP_KEY))
   return Number.isInteger(saved) && saved >= 1 && saved <= LAST_STEP ? saved : 1
-}
-
-/**
- * The step-2 answers picked on first run but not saved to config yet, kept so a
- * reload that resumes step 2 also brings back what was selected there. In
- * sessionStorage: a reload keeps it, and no other tab can overwrite or remove
- * this tab's answers. Holds only the fields the user changed, so the saved
- * config still fills the others. Removed once the answers are saved and
- * wherever the step is.
- */
-const PROFILE_DRAFT_KEY = 'mc-onboarding-profile'
-
-interface ProfileDraft { role?: string; other?: string; tech?: string }
-
-function readProfileDraft(): ProfileDraft {
-  if (alreadyOnboarded()) return {}
-  try {
-    const saved = JSON.parse(safeGetSessionItem(PROFILE_DRAFT_KEY) ?? '{}') as Record<string, unknown> | null
-    const draft: ProfileDraft = {}
-    const role = ROLE_SLUGS.find(slug => slug === saved?.role)
-    const tech = TECH_SLUGS.find(slug => slug === saved?.tech)
-    if (role) draft.role = role
-    if (tech) draft.tech = tech
-    if (typeof saved?.other === 'string') draft.other = capRoleOther(saved.other)
-    return draft
-  } catch {
-    return {}
-  }
-}
-
-/** Whether this tab holds step-2 answers that were not saved yet: finishing first run would drop them. */
-export const hasUnsavedProfile = () => Object.keys(readProfileDraft()).length > 0
-
-/** Forget where the first run was: its step and its unsaved answers. */
-function clearTourProgress(): void {
-  safeRemoveItem(TOUR_STEP_KEY)
-  safeRemoveSessionItem(TOUR_STEP_KEY)
-  safeRemoveSessionItem(PROFILE_DRAFT_KEY)
 }
 
 // Step-2 profile options. Values are the slugs accepted by the

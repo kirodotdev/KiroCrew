@@ -244,11 +244,14 @@ def sha256_bytes(data: bytes) -> str:
 
 def bundle_spawn_argv(installed: InstalledKasBundle) -> list[str]:
     """The exact argv the harness spawns for *installed*, for diagnostics."""
+    from kiro_crew.acp.kas_engine_output import preload_path
+    from kiro_crew.acp.kas_key_preload import with_preload
     from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 
-    return build_kas_bundle_argv(
+    argv = build_kas_bundle_argv(
         str(installed.node_bin), str(installed.acp_server), environ=os.environ
     )
+    return with_preload(argv, str(preload_path()))
 
 
 def key_preload_path() -> str:

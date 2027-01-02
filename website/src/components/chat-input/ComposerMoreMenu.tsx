@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { createContext, useContext, type ReactNode } from 'react'
 import { MoreHorizontal, Sparkles } from 'lucide-react'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../ui/dropdown-menu'
 import { PromptStashMenuItems } from '../PromptStashBadge'
@@ -6,28 +6,23 @@ import type { PromptStashState } from '../../hooks/usePromptStash'
 import type { useMenuOpensDialog } from '../../hooks/useMenuOpensDialog'
 import { i18nT } from '../../i18n/t'
 
-/** The composer's ⋯ overflow, on a host with no "+": the collapse, Optimize
- *  and the prompt-stash rows. The caller decides whether it mounts. */
-export function ComposerMoreMenu({
-  stashInOverflow, moreMenuLayer,
-  collapseMenuRow, optimizeOffered, optimizeBlocked, optimizeUnlessLocked, optimizeRowLabel, optimizeRowTitle,
-  promptStash, promptStashChord, touch, appActionItems,
-}: {
-  stashInOverflow: boolean
-  moreMenuLayer: ReturnType<typeof useMenuOpensDialog>
-  collapseMenuRow?: ReactNode
-  /** Optimize lives here, not in "+" (the caller's `optimizeInOverflow`). */
-  optimizeOffered: boolean
-  optimizeBlocked: boolean
-  optimizeUnlessLocked: () => void
-  optimizeRowLabel: ReactNode
-  optimizeRowTitle?: string
-  promptStash: PromptStashState
-  promptStashChord: string
-  touch: boolean
-  /** App composer actions (`ComposerActionMenuItems`), after the host's own rows. */
-  appActionItems?: ReactNode
-}) {
+type MenuLayer = ReturnType<typeof useMenuOpensDialog>
+
+const MoreMenuLayer = createContext<MenuLayer | null>(null)
+
+/** The focus helper (`useMenuOpensDialog`) of the ⋯ menu a row is drawn in,
+ *  for a host's row (`moreMenuRows`) that opens a dialog: its `onSelect` calls
+ *  `openLayer`. Throws outside the menu, as a Radix menu item does. */
+export function useComposerMoreMenuLayer(): MenuLayer {
+  const layer = useContext(MoreMenuLayer)
+  if (!layer) throw new Error('useComposerMoreMenuLayer is read outside a composer ⋯ menu')
+  return layer
+}
+
+/** The ⋯ trigger and its menu around `children`: the composer's overflow, and
+ *  a host's own rows where it draws no composer. `layer` is the menu's focus
+ *  helper; the rows read it with `useComposerMoreMenuLayer`. */
+export function ComposerMoreMenuShell({ layer, children }: { layer: MenuLayer; children: ReactNode }) {
   return (
       /* The repo's own overflow mechanism, not a second spelling of it.
          `max-two-buttons-per-row` names the two files to copy for exactly
@@ -46,6 +41,12 @@ export function ComposerMoreMenu({
             // Opens offline too: its rows are local (collapse, the prompt
             // stash), and Optimize is disabled without the gateway.
             data-offline-local=""
+            // The opener a dialog a row opens hands focus back to
+            // (`useMenuOpensDialog`): the menu's own restore is skipped for
+            // such a row.
+            onPointerDown={layer.rememberOpener}
+            onKeyDown={layer.rememberOpener}
+            onClick={layer.rememberOpener}
             className="w-8 h-8 rounded-lg flex items-center justify-center cursor-pointer transition-all bg-transparent border-none shrink-0 text-muted hover:text-text hover:bg-bg-hover data-[state=open]:text-text data-[state=open]:bg-bg-hover"
             aria-label={i18nT('components.chatInput.more_actions')}
             title={i18nT('components.chatInput.more_actions')}
@@ -53,18 +54,53 @@ export function ComposerMoreMenu({
             <MoreHorizontal size={17} />
           </button>
         </DropdownMenuTrigger>
-        <DropdownMenuContent side="top" align="start" onCloseAutoFocus={moreMenuLayer.onCloseAutoFocus}>
+        <DropdownMenuContent side="top" align="start" onCloseAutoFocus={layer.onCloseAutoFocus}>
           {/* `DropdownMenuContent` takes no classes (shadcn/no-restyle), so the
               menu's width and extra inset sit on this plain wrapper. With the
               content's own `p-1` and border, the menu is 260px wide with the
               same 8px inset as before. */}
           <div className="w-[min(250px,calc(100vw-26px))] p-1">
+            <MoreMenuLayer.Provider value={layer}>{children}</MoreMenuLayer.Provider>
+          </div>
+        </DropdownMenuContent>
+      </DropdownMenu>
+  )
+}
+
+/** The composer's ⋯ overflow, on a host with no "+": the collapse, Optimize
+ *  and the prompt-stash rows; and on any host that adds rows of its own. The
+ *  caller decides whether it mounts. */
+export function ComposerMoreMenu({
+  stashInOverflow, moreMenuLayer,
+  collapseMenuRow, optimizeOffered, optimizeBlocked, optimizeUnlessLocked, optimizeRowLabel, optimizeRowTitle,
+  promptStash, promptStashChord, touch, appActionItems, moreMenuRows,
+}: {
+  stashInOverflow: boolean
+  moreMenuLayer: MenuLayer
+  collapseMenuRow?: ReactNode
+  /** Optimize lives here, not in "+" (the caller's `optimizeInOverflow`). */
+  optimizeOffered: boolean
+  optimizeBlocked: boolean
+  optimizeUnlessLocked: () => void
+  optimizeRowLabel: ReactNode
+  optimizeRowTitle?: string
+  promptStash: PromptStashState
+  promptStashChord: string
+  touch: boolean
+  /** App composer actions (`ComposerActionMenuItems`), after the host's own rows. */
+  appActionItems?: ReactNode
+  /** Rows the page mounting the composer adds (`ChatInput`'s `moreMenuRows`), after the app rows. */
+  moreMenuRows?: ReactNode
+}) {
+  return (
+      <ComposerMoreMenuShell layer={moreMenuLayer}>
           {collapseMenuRow && (
             <DropdownMenuItem asChild>
               {collapseMenuRow}
             </DropdownMenuItem>
           )}
           {appActionItems}
+          {moreMenuRows}
           {/* Optimize, as in the "+" menu (`plusOptimizeRow`). */}
           {optimizeOffered && (
             <DropdownMenuItem asChild disabled={optimizeBlocked} onSelect={() => optimizeUnlessLocked()}>
@@ -81,15 +117,12 @@ export function ComposerMoreMenu({
             <PromptStashMenuItems
               host="dropdown"
               touch={touch}
-              divider={!!collapseMenuRow || optimizeOffered}
+              divider={!!collapseMenuRow || !!moreMenuRows || optimizeOffered}
               stash={promptStash}
               chordLabel={promptStashChord}
               onPicked={() => {}}
             />
           )}
-          </div>
-        </DropdownMenuContent>
-      </DropdownMenu>
-    
+      </ComposerMoreMenuShell>
   )
 }

@@ -109,10 +109,10 @@ class TestTheBriefFieldsAreListed:
     @pytest.mark.parametrize(
         ("tool", "fields"),
         [
-            ("spawn_run", {"task", "tasks[]", "tasks[].task"}),
+            ("spawn_run", {"task", "tasks[]", "tasks[].task", "shared_brief"}),
             ("spawn_continue", {"task"}),
             ("spawn_steer", {"message"}),
-            ("spawn_sub_agents", {"agents[].prompt"}),
+            ("spawn_sub_agents", {"agents[].prompt", "shared_brief"}),
         ],
     )
     def test_core_spawn_tools_name_their_brief(self, tool: str, fields: set[str]) -> None:
@@ -158,6 +158,10 @@ class TestTheBriefIsNotACommandLine:
             ("spawn_continue", {"conversation": "c-1", "task": _BRIEF}),
             ("spawn_steer", {"agent_id": "a-1", "message": _BRIEF}),
             ("spawn_sub_agents", {"agents": [{"agent_or_mode": "dev", "prompt": _BRIEF}]}),
+            ("spawn_run", {"tasks": ["a", "b"], "shared_brief": _BRIEF}),
+            ("spawn_sub_agents", {"agents": [{"prompt": "a"}], "shared_brief": _BRIEF}),
+            # Longer than a command line may be.
+            ("spawn_run", {"task": "a", "shared_brief": "Read the plan first. " * 1_500}),
         ],
     )
     async def test_a_brief_describing_a_denied_step_is_allowed(
@@ -226,8 +230,9 @@ class TestEverythingElseKeepsTheFullScan:
         assert approved is False
 
     @pytest.mark.asyncio
-    async def test_a_credential_path_as_the_brief_is_denied(self) -> None:
-        approved, rows = await _resolve(_event({"task": "~/.aws/credentials"}))
+    @pytest.mark.parametrize("field", ["task", "shared_brief"])
+    async def test_a_credential_path_as_the_brief_is_denied(self, field: str) -> None:
+        approved, rows = await _resolve(_event({"task": "ok", field: "~/.aws/credentials"}))
         assert approved is False
         assert "sensitive path" in _error(rows)
 

@@ -5403,6 +5403,29 @@ recall records each step it enters after that (`store_open`, `admission`, `searc
 to wait records `store_lock` for the wait and then resumes the step it interrupted.
 On expiry the owner logs one WARNING naming the step the recall was in and the
 seconds spent in each. Work no owner seeded records nothing.
+The MCP `memory_recall` tool (`mcp_tools/learn._timed_recall`) asks a recall that
+answered `memory_recall_timeout` once more after a random pause of
+`RETRY_PAUSE_SECS` (0.5-2 s), for every mode. A repeat counts once: a timed-out
+recall commits nothing (its uses, receipts and `memory.recall` decision are kept
+only with an answer, and the keep hook appends to the route's pending list rather
+than recording). Whatever the second ask answers, an error included, carries `asked_twice: true` in `auto`
+mode and the `ASKED_TWICE` line after `Took` in a text reply (a mode, `open`); a
+second timeout answers `RECALL_BUSY`, which says search is busy or slow and that
+this does not mean there is no memory. The client's own read timeout
+(`mcp_core._get` answering `timed out` with no `code`) is not asked again, since the
+request may still run at the route: it answers `RECALL_SLOW`, the same words for one
+ask. Twenty first searches at once right after a restart can still fail: the
+store's first load is the slow part, and the second ask meets the same queue. The
+tool call that times out twice takes about twice
+the route's deadline, about 20 s. Each harness's per-call MCP limit covers that:
+kiro-cli 120 s and KAS at least 120 s (`KIRO_CLI_MCP_TIMEOUT_MS`, the `timeout` Crew
+writes on each server); Codex 300 s (Crew sets no `tool_timeout_sec`, so codex-rs's
+`DEFAULT_TOOL_TIMEOUT` in the Codex that codex-acp 2 bundles); Claude Code gets no
+limit from Crew, and its own outlasts the `wait` tool's longest call. Crew's own
+per-call silence bound for a stdio server is `mcp_stdio_silence_secs` (30 min). The
+route's deadline, seats, children and lock are unchanged. The
+concurrency bench counts each recall whose first ask timed out
+(`first_try_timeouts`), and its red line reads that count, not the final answers.
 The deadline's work also sets `stop_scans`: the V2 fact and episode scans call
 `stop_if_abandoned` before they read and every `SCAN_CHECK_ROWS` rows after, and
 raise `ScanAbandoned` once that work expired or was cancelled, so a recall nobody
@@ -13316,6 +13339,8 @@ importable from `kiro_crew.context`:
 | `turn_message.py` | `ContextBuilder.build_message`: what one turn sends and in which order, the request boundary |
 | `turn_message_skills.py` | The turn's trigger-matched skill bodies and pointer lines, their dedup and delivery audit (`append_triggered_skills`, called from `build_message`) |
 | `agent_spec.py` | the agent prompt (`_resolve_agent_prompt`, `_load_agent_prompt`, `_read_prompt_file`), its templates and the per-session readings they resolve to (`_session_reading`), and the agent-spec reads (`_read_include_crew_context`, `_read_include_cross_session_context`, `_load_steering_resources`, `steering_target_admissible`) |
+| `session_tools.py` | Whether a session's agent mounts one of some MCP tools, read from its spec, no on any doubt (`session_mounts_tool`); `aws_access.py` and `sizing.py` ask |
+| `sizing.py` | How a turn sizes its request: the size paragraph it carries (`SIZE_FIRST_GUIDANCE`, `SIZE_FIRST_UNATTENDED`), none when it can hand nothing out or would wait for a person who is not there (`size_rule`), the words of the message somebody wrote as the request (`request_words`), and the line the `work.size` decision point makes of them and of the transcript tail `turn_message_skills.prior_turns_reader` reads (`size_line`); all three called from `build_message` |
 | `delivery_records.py` | per-session records of what a session was already sent: the shown-lesson record's upkeep and the sent skill bodies with their per-turn undo (`rollback_skill_bodies`, `commit_skill_bodies`), and the read of the dashboard-tab sub-agent notices a channel turn's build carries, whose settle call goes to the list that turn owns (`_read_tab_notices`); and the per-session, per-sender record of the `[SLACK SENDER]` block a Slack-driven turn was sent (`slack_sender_due`), settled by the same two calls |
 | `member_gates.py` | the member desk and dispatch gates (`_desk_withheld`, `_member_dispatch_held`) and the builder's entry points into `member.py` (`_build_member_section`, `_build_v2_essentials`); `_build_v2_essentials` opens the build's one managed root table scope and one `build_reuse.one_build` block ([providers](providers.md) "Managed-source root checks") |
 

@@ -107,6 +107,18 @@ def test_a_delivered_run_with_recorded_usage_keeps_it(agent_root):
     ), f"the card says the run took {record['elapsed']:.0f}s; its tombstone says 300s"
 
 
+def test_a_run_whose_answer_waits_for_its_parent_shows_its_own_runtime(agent_root):
+    """No tombstone yet: the span ends at the answer's write, not at a later state write."""
+    folder, started = _started_ago(agent_root, "und111", 900.0)
+    write_finished_result("und111", "The whole answer.")  # stamps the state now, at 900 s
+    wrote = started + 300.0
+    os.utime(folder / "result.txt", (wrote, wrote))
+    (record,) = panel(keep=10, max_age_secs=DAY)
+    assert record["outcome"] == "completed"
+    # The tolerance covers only the file system's mtime resolution.
+    assert record["elapsed"] == pytest.approx(300.0, abs=0.01)
+
+
 @pytest.mark.parametrize("recorded", [{}, {"elapsed": 0}])
 def test_a_tombstone_recording_no_runtime_keeps_the_derived_span(agent_root, recorded):
     """A restart's tombstone records no ``elapsed``: the span to the last write stands."""

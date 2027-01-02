@@ -22,6 +22,8 @@ vi.mock('../i18n/t', () => ({
 import TrustAppModal, { callsChat, callsHostsAttach, hasOneSegmentWildcard, hostApiPaths, listedGrantsConsent, type TrustAppTarget } from '../components/appstore/TrustAppModal'
 import { trustGrants } from '../components/appstore/trustGrants'
 import { useAppActions } from '../pages/apps/useAppActions'
+import { openLocalSourceSwitch } from '../pages/appDetailPageLocalSwitch'
+import { crewApiGivenOf } from '../components/appstore/crewApiScopes'
 
 const K = 'components.appstore.trustAppModal'
 
@@ -63,7 +65,7 @@ describe('listedGrantsConsent', () => {
   it('sends back the pods flag and the api entries the dialog lists, an exact own entry included', () => {
     expect(listedGrantsConsent('crew-app', {
       pods: true, api: ['=/api/apps/crew-app/relay', '/api/apps/crew-app/read', '/api/chat'],
-    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [], crewApi: [], ownerActions: [] })
+    })).toEqual({ pods: ['pinnedCheckouts', 'detachedLifecycle'], api: ['=/api/apps/crew-app/relay', '/api/chat'], hosts: [], crewApi: [], crewApiBoxes: [], ownerActions: [] })
   })
 
   it('sends back the hosts entry only when the dialog shows the hosts box', () => {
@@ -72,8 +74,8 @@ describe('listedGrantsConsent', () => {
   })
 
   it('sends back nothing for a flag that is not true or no permissions', () => {
-    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [], crewApi: [], ownerActions: [] })
-    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [], crewApi: [], ownerActions: [] })
+    expect(listedGrantsConsent('crew-app', { pods: 'yes' })).toEqual({ pods: [], api: [], hosts: [], crewApi: [], crewApiBoxes: [], ownerActions: [] })
+    expect(listedGrantsConsent('crew-app', undefined)).toEqual({ pods: [], api: [], hosts: [], crewApi: [], crewApiBoxes: [], ownerActions: [] })
   })
 
   it('sends back the entry of each owner action the dialog lists', () => {
@@ -91,6 +93,18 @@ describe('listedGrantsConsent', () => {
     expect(listedGrantsConsent('crew-app', { crewApi, members: true }).crewApi)
       .toEqual([...crewApi, 'turns.unattended.bots:fs_read'])
     expect(listedGrantsConsent('crew-app', { crewApi: 'responses:write' }).crewApi).toEqual([])
+  })
+
+  it('names each box the dialog showed, so an unticked one is sent as a decision', () => {
+    const crewApi = ['bots:chat', 'chats:write']
+    const unticked = listedGrantsConsent('crew-app', { crewApi }, undefined, [])
+    expect(unticked.crewApi).toEqual(['bots:chat'])
+    expect(unticked.crewApiBoxes).toEqual(['chats:write'])
+    expect(listedGrantsConsent('crew-app', { crewApi }, undefined, ['chats:write']).crewApi).toEqual(crewApi)
+    // No dialog choices: no box was shown, so none is named.
+    expect(listedGrantsConsent('crew-app', { crewApi }).crewApiBoxes).toEqual([])
+    // Without bots:chat the dialog offers no box for it.
+    expect(listedGrantsConsent('crew-app', { crewApi: ['chats:write'] }, undefined, []).crewApiBoxes).toEqual([])
   })
 
   it('travels with every install that a trust card precedes', () => {
@@ -249,5 +263,69 @@ describe('useAppActions trust target', () => {
       manifest: { permissions: { api: ['/api/source/pull-request'] } },
     }
     expect(target([installed], []).api).toEqual(['/api/source/pull-request'])
+  })
+})
+
+describe('the enable window with chats:write the owner did not tick', () => {
+  const ASKED = trustGrants({ crewApi: ['bots:chat', 'chats:write'] })
+
+  it('lists it as not given, and never as granted', () => {
+    const dialog = renderModal({ ...BASE, ...ASKED, crewApiGiven: ['bots:chat'] })
+    const rows = within(dialog.getByTestId('trust-crew-api-scopes')).getAllByRole('listitem')
+    expect(rows[0].textContent).not.toContain(`${K}.crew_api_not_given`)
+    expect(rows[1].textContent).toContain(`${K}.crew_api_not_given`)
+  })
+
+  it('lists it as any other row once it was given', () => {
+    const dialog = renderModal({ ...BASE, ...ASKED, crewApiGiven: ['bots:chat', 'chats:write'] })
+    expect(dialog.getByTestId('trust-crew-api-scopes').textContent).not.toContain(`${K}.crew_api_not_given`)
+  })
+
+  it('lists nothing as not given when the dialog was not told what was given', () => {
+    const dialog = renderModal({ ...BASE, ...ASKED })
+    expect(dialog.getByTestId('trust-crew-api-scopes').textContent).not.toContain(`${K}.crew_api_not_given`)
+  })
+})
+
+describe('what the owner already gave, in each installed App\'s dialog', () => {
+  const GRANT = { crewApiGrant: { approved: ['responses:write', 'chats:write'], staged: [] } }
+  const PERMISSIONS = { crewApi: ['responses:write', 'chats:write'] }
+
+  it('travels from the Library and Discover target of an installed App', () => {
+    const { result, unmount } = renderHook(
+      () => useAppActions({
+        apps: [{ name: 'crew-app', displayName: 'Crew App', origin: 'registry', manifest: { permissions: PERMISSIONS }, ...GRANT }] as never,
+        browseApps: [], appsError: null, registryError: null, announceAppsChanged: () => {}, sources: [], registriesUnknown: false,
+      }),
+      { wrapper: ({ children }: { children: ReactNode }) => <QueryClientProvider client={new QueryClient()}><MemoryRouter>{children}</MemoryRouter></QueryClientProvider> },
+    )
+    expect(result.current.trustTarget('crew-app').crewApiGiven).toEqual(['responses:write', 'chats:write'])
+    unmount()
+  })
+
+  it('travels from the detail page\'s switch to the repository copy', () => {
+    const openTrust = vi.fn()
+    openLocalSourceSwitch({ name: 'crew-app', manifest: { permissions: PERMISSIONS }, ...GRANT } as never, 'https://git.example.test/org/crew-app', {
+      openTrust, askAdded: async () => true, settle: async () => {}, setBackendRefusedMsg: () => {}, showSuccess: () => {},
+    })
+    expect(openTrust.mock.calls[0][0].crewApiGiven).toEqual(['responses:write', 'chats:write'])
+  })
+
+  it('is not known while the approval cannot be read', () => {
+    expect(crewApiGivenOf({ approved: [], unknown: true })).toBeUndefined()
+    expect(crewApiGivenOf(undefined)).toBeUndefined()
+    expect(crewApiGivenOf({ approved: ['chats:write'] })).toEqual(['chats:write'])
+  })
+})
+
+describe('the install dialog\'s chats:write box while confirm is on its way', () => {
+  it('cannot change until the confirm settles', () => {
+    const ticks = { ticked: ['chats:write'], onTick: vi.fn() }
+    const app = { ...BASE, ...trustGrants({ crewApi: ['bots:chat', 'chats:write'] }) }
+    const { rerender } = render(<TrustAppModal app={app} pending failed={false} granted={false} onCancel={() => {}} onConfirm={() => {}} crewApiTicks={ticks} />)
+    const box = () => within(screen.getByTestId('trust-crew-api-scopes-tick-chats:write')).getByRole('checkbox')
+    expect(box()).toBeDisabled()
+    rerender(<TrustAppModal app={app} pending={false} failed={false} granted={false} onCancel={() => {}} onConfirm={() => {}} crewApiTicks={ticks} />)
+    expect(box()).not.toBeDisabled()
   })
 })

@@ -126,7 +126,8 @@ export function showReconnect(row: Pick<KasRunRow, 'status' | 'driven' | 'slotKe
 }
 
 /** A run control a surface can draw (`runControlIds`). `pausing` is the inert
- *  placeholder of a Pause just pressed; it takes the primary's place. */
+ *  placeholder of a Pause just pressed; it takes the primary's place.
+ *  `open-run` is a surface's own Open run (`onOpenRun` of `useKasRunControls`). */
 export type KasRunControlId =
   | 'pause'
   | 'resume'
@@ -138,6 +139,7 @@ export type KasRunControlId =
   | 'restart'
   | 'open-chat'
   | 'delete'
+  | 'open-run'
 
 /** The controls a surface offers beside the run's own pause, resume, reconnect and stop. */
 export interface KasRunControlOffer {
@@ -315,7 +317,7 @@ export function planStepLines(plan: Record<string, unknown> | null | undefined):
       const node = asRecord(raw)
       if (!node) return
       const id = str(node.id) ?? String(index)
-      const label = str(node.label) ?? str(node.name) ?? str(node.agent) ?? str(node.prompt) ?? id
+      const label = str(node.label) ?? str(node.name) ?? id
       const key = `${path}/${id}`
       out.push({ key, label, depth })
       for (const childKey of PLAN_CHILD_KEYS) walk(node[childKey], depth + 1, key)
@@ -340,14 +342,6 @@ export function orderRuns(rows: readonly KasRunRow[]): KasRunRow[] {
   const live = rows.filter(r => !isTerminalRun(r)).sort(by(r => r.createdAt ?? ''))
   const done = rows.filter(r => isTerminalRun(r)).sort(by(r => r.endedAt ?? r.updatedAt ?? r.createdAt ?? ''))
   return [...live, ...done]
-}
-
-/** The live and finished runs of a list, each in {@link orderRuns} order. */
-export function splitRuns(rows: readonly KasRunRow[]): { live: KasRunRow[]; done: KasRunRow[] } {
-  return {
-    live: orderRuns(rows).filter(r => !isTerminalRun(r)),
-    done: orderRuns(rows).filter(r => isTerminalRun(r)),
-  }
 }
 
 /** A run's heading: its own name, else its workflow's, else its id. */
@@ -563,15 +557,6 @@ export function runBadge(row: Pick<KasRunRow, 'controls' | 'blocking' | 'status'
   return displayBadge(row.controls.display)
 }
 
-/** How many finished runs the side panel lists beneath the live ones. */
-export const RECENT_FINISHED_RUNS = 10
-
-/** The panel's run list: every live run, then the newest `limit` finished ones. */
-export function windowRuns(rows: readonly KasRunRow[], limit = RECENT_FINISHED_RUNS): KasRunRow[] {
-  const { live, done } = splitRuns(rows)
-  return [...live, ...done.slice(0, limit)]
-}
-
 /** How many finished runs a list grouped by status shows before its "Show more". */
 export const COMPLETED_PREVIEW_RUNS = 5
 
@@ -581,7 +566,7 @@ export type KasRunSectionKey = 'needs-you' | 'in-progress' | 'paused' | 'waiting
 export const RUN_SECTION_ORDER: readonly KasRunSectionKey[] = ['needs-you', 'in-progress', 'paused', 'waiting', 'completed']
 
 /**
- * The section `row` is listed under: a finished run under Completed, a live run
+ * The section `row` is listed under: a finished run under Finished, a live run
  * that needs the person under Needs you, a paused one under Paused, a running
  * one whose running nodes are all watches under Waiting, every other live run
  * under In progress.
@@ -1106,7 +1091,7 @@ export function planTreeNodes(plan: { nodes?: unknown } | null | undefined): Kas
         path: nodePath,
         type: str(node.type) ?? (children.length > 0 ? 'sequence' : 'step'),
         agent: str(node.agent),
-        label: str(node.label) ?? str(node.name) ?? str(node.agent) ?? id,
+        label: str(node.label) ?? str(node.name) ?? id,
         maxIterations: typeof node.maxIterations === 'number' ? node.maxIterations : null,
         status: str(node.status) ?? 'pending',
         sessionId: null,
@@ -1180,22 +1165,6 @@ export function nodeWaitLabel(node: Pick<KasRunNode, 'waitingFor'>): string | nu
   if (node.waitingFor === 'approval') return i18nT('apps.workflows.kas.needs_approval')
   if (node.waitingFor === 'input') return i18nT('apps.workflows.kas.state_needs_you')
   return null
-}
-
-/** A collapsed group's one-line summary of what it contains (gap 23). */
-export function groupSummary(node: Pick<KasRunNode, 'children' | 'iterations' | 'type'>): string | null {
-  const kids =
-    node.type === 'repeat' && node.iterations && node.iterations.length > 0
-      ? node.iterations.flatMap(it => it.children)
-      : node.children
-  const steps = kids.filter(k => k.type === 'step')
-  if (steps.length === 0) return null
-  const needInput = steps.filter(s => s.waitingFor === 'input' || s.waitingFor === 'approval').length
-  if (needInput > 0) return i18nT('apps.workflows.kas.group_summary_input', { count: needInput })
-  const failed = steps.filter(s => s.status === 'failed').length
-  if (failed > 0) return i18nT('apps.workflows.kas.group_summary_failed', { count: failed })
-  if (steps.every(s => s.status === 'completed')) return i18nT('apps.workflows.kas.group_summary_completed')
-  return i18nT('apps.workflows.kas.group_summary_steps', { count: steps.length })
 }
 
 

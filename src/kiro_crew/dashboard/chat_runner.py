@@ -658,6 +658,7 @@ from kiro_crew.slack.code_channels.binding import (
 from kiro_crew.slack.code_channels.worker_approvals import finish as finish_worker_approval
 from kiro_crew.slack.code_channels.worker_approvals import start as start_worker_approval_relay
 from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
+from kiro_crew.start_lane import started, starting
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
@@ -1412,6 +1413,9 @@ async def _run_chat(
     _turn_notes = ExitStack()
     _request_limit_binding = None
     try:
+        if turn._turn_priority is StartPriority.BACKGROUND:
+            # A background start, such as a worker's: its steps take turns.
+            _turn_notes.enter_context(starting())
         if _recorded:
             turn_timing.mark("admit_start")
         _flow = await _turn_admit(turn)
@@ -1516,6 +1520,7 @@ async def _run_chat(
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
         prompt_handed_off(slot)
+        started()
         # The request limit gate reads the turn's priority and hold row from this
         # task's context, undone in ``finally``: a person's own send goes first.
         # The ``finally`` also settles a hold row that a Stop left pending.

@@ -104,12 +104,15 @@ def _installed_only(app_served: Collection[Route]) -> set[Route]:
 
 
 def _grant_reachable(app_served: Collection[Route]) -> set[Route]:
-    """The app-served routes some grant can reach. A row that only ``chats:write`` opens,
-    which no consent and no installed App gives yet, serves the owner alone: every app is
-    refused it by tier (``crew_api_scopes.refusal_for``)."""
+    """The app-served routes some grant can reach. A row that only ``chats:write`` opens
+    serves the owner alone while no consent gives that scope: only an installed App's
+    grant can hold it (``crew_api_grant.INSTALLED_SCOPES``)."""
+    from kiro_crew.apps.crew_api_grant import INSTALLED_SCOPES
     from kiro_crew.dashboard.crew_api_app_chats import SCOPE
     from kiro_crew.dashboard.crew_api_scopes import ROUTES
 
+    if SCOPE in INSTALLED_SCOPES:
+        return set(app_served)
     return {
         route
         for route in app_served

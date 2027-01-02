@@ -267,7 +267,8 @@ export function createAppsEndpoints({ get, post, put, del, j, jApps, jfetch: fet
       onLog: (line: string) => void,
       signal?: AbortSignal,
       agentToolsConsent?: string[],
-      // The `pods`, `api`, `hosts` and `ownerActions` entries the same card listed (`listedGrantsConsent`).
+      // The `pods`, `api`, `hosts`, `crewApi` and `ownerActions` entries the same card listed,
+      // and the `crewApiBoxes` it showed a box for (`listedGrantsConsent`).
       grantsConsent?: Record<string, string[]>,
       permissionsConsent?: string,
     ): Promise<InstallStreamResult> => {

@@ -28,6 +28,7 @@ from kiro_crew.acp import kas_target_hooks as kth
 from kiro_crew.acp import kas_wire
 from kiro_crew.acp.kas_target_hooks import declared_hooks
 from kiro_crew.agent_discovery_parts import dir_revision
+from kiro_crew.agent_sdk import spec_hooks
 from kiro_crew.agent_sdk.spec_hooks import _convert, _user_dir_origin, crew_fired_spec_hooks
 from kiro_crew.agent_sdk.turn_pre_tool_block import _joined
 from kiro_crew.config import paths
@@ -463,8 +464,21 @@ def test_a_spec_linked_in_under_any_case_keeps_its_hooks_from_widening(
     assert _user_dir_origin(agents) == "user"
     # A stubbed link status, so the test needs no host privilege to make a symlink.
     (agents / name).write_text("{}")
-    is_symlink = Path.is_symlink
-    monkeypatch.setattr(Path, "is_symlink", lambda p: p.name == name or is_symlink(p))
+    scandir = os.scandir
+
+    @contextlib.contextmanager
+    def linked(path):
+        with scandir(path) as entries:
+            yield [
+                SimpleNamespace(
+                    name=e.name, is_symlink=lambda e=e: e.name == name or e.is_symlink()
+                )
+                for e in entries
+            ]
+
+    monkeypatch.setattr(
+        spec_hooks.os, "scandir", lambda path: (linked if path == agents else scandir)(path)
+    )
     _task({"enabled": True})
     assert heg_mod.deciding_agents(_AGENT, "user") == (_AGENT,)
     origin = _user_dir_origin(agents)

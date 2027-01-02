@@ -10,7 +10,8 @@
  * gateway also keeps the person's pick as the value new chats start on; nothing here
  * stores it.
  */
-import { useMutation, useQuery, useQueryClient, type Query } from '@tanstack/react-query'
+import { useEffect } from 'react'
+import { useMutation, useMutationState, useQuery, useQueryClient, type Query } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { SlotWorkflowLaunch } from '../../../api/client/chatSlotSettings'
@@ -40,9 +41,16 @@ export interface KasWorkflowLaunch {
   /** What to tell the person about a refused pick, which leaves the chat's value as it was. */
   errorMessage: string | null
   /** The chat took and keeps the last pick, but the gateway could not save it as the
-   *  value new chats start on. No refusal: `errorMessage` stays `null`. */
+   *  value new chats start on, and none was saved since. No refusal: `errorMessage`
+   *  stays `null`. False while the next pick is on its way. */
   notSaved: boolean
 }
+
+/** One pick: the chat it is for and the value. */
+interface LaunchPick { slot: string; value: string }
+
+/** Names every pick's write in the mutation cache. */
+const LAUNCH_WRITE_KEY = ['kas-workflow-launch'] as const
 
 /** The "Use workflows" setting of chat `slot` (`null` reads nothing), and its write. */
 export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
@@ -57,7 +65,9 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
   })
   // The pick names its chat: the surface can move to another chat before the answer.
   const write = useMutation({
-    mutationFn: (pick: { slot: string; value: string }) => api.chatSlotWorkflowLaunch(pick.slot, pick.value),
+    mutationKey: LAUNCH_WRITE_KEY,
+    gcTime: Infinity, // an unsaved pick stays unsaved for as long as the page is open
+    mutationFn: (pick: LaunchPick) => api.chatSlotWorkflowLaunch(pick.slot, pick.value),
     onSuccess: async (answer, pick) => {
       const queryKey = selectionCapabilitiesKey(pick.slot)
       // A read that started before the write must not land on top of the read-back.
@@ -82,14 +92,37 @@ export function useKasWorkflowLaunch(slot: string | null): KasWorkflowLaunch {
       void queryClient.invalidateQueries(others)
     },
   })
+  // The "+" menu unmounts this hook when it closes, which can be before the answer, so
+  // the picks are read from the cache, oldest first, and not from this mount.
+  const picks = useMutationState({
+    filters: { mutationKey: LAUNCH_WRITE_KEY },
+    select: m => ({
+      ...(m.state.variables as LaunchPick | undefined),
+      status: m.state.status,
+      error: m.state.error,
+      notSaved: (m.state.data as { not_saved?: boolean } | undefined)?.not_saved === true,
+    }),
+  })
+  // A refusal was on screen while the menu was open, so it goes with it.
+  useEffect(() => () => {
+    const cache = queryClient.getMutationCache()
+    for (const m of cache.findAll({ mutationKey: LAUNCH_WRITE_KEY, status: 'error' })) {
+      if ((m.state.variables as LaunchPick | undefined)?.slot === slot) cache.remove(m)
+    }
+  }, [queryClient, slot])
   const setting = read.data?.workflow_launch ?? null
-  const own = write.variables?.slot === slot
+  const last = picks.findLast(pick => pick.slot === slot)
+  const pending = last?.status === 'pending'
   return {
     setting,
-    shownValue: own && write.isPending ? write.variables.value : (setting?.value ?? null),
+    shownValue: (pending && last.value) || (setting?.value ?? null),
     choose: value => { if (slot) write.mutate({ slot, value }) },
-    pending: own && write.isPending,
-    errorMessage: own && write.isError ? agentSwitchFailureMessage(write.error) : null,
-    notSaved: own && write.data?.not_saved === true,
+    pending,
+    errorMessage: last?.status === 'error' ? agentSwitchFailureMessage(last.error) : null,
+    // A refused pick after it changed nothing. A pick that was saved after it, in any
+    // chat, is what new chats start on, as after every saved pick.
+    notSaved: !pending
+      && picks.findLastIndex(pick => pick.slot === slot && pick.status === 'success')
+        > picks.findLastIndex(pick => pick.status === 'success' && !pick.notSaved),
   }
 }

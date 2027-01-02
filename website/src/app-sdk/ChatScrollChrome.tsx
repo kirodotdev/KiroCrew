@@ -20,6 +20,7 @@ import { useLayoutEffect, useRef } from 'react'
 import { ArrowDown } from 'lucide-react'
 import { i18nT } from '../i18n/t'
 import { Glass } from '../components/Glass'
+import { OTHER_CONVERSATION_BOX } from '../components/otherConversationBox'
 
 export function EdgeFade({ side, anchor = 'overlay' }: {
   side: 'top' | 'bottom'
@@ -57,22 +58,20 @@ export function JumpToBottomButton({ visible, onClick, unreadCount = 0 }: {
  *  cannot land in a draft the person did not choose. */
 const COMPOSER_FIELD_SELECTOR = '[data-composer-input], [data-composer-editor]'
 
-/** A chat surface edge the walk below never climbs past: a grid pane, or the
- *  side chat, each with a composer of its own. */
-const SURFACE_EDGE_SELECTOR = '[data-chat-pane], [data-side-chat-input]'
-/** The side conversation's composer (`composerFocus.queryComposer` skips it). */
-const SIDE_CHAT_SELECTOR = '[data-side-chat-input]'
+/** A chat surface edge the walk below never climbs past: a grid pane, the side
+ *  chat or a workflow step's reply box, each with a composer of its own. */
+const SURFACE_EDGE_SELECTOR = '[data-chat-pane], [data-side-chat-input], [data-step-reply-input]'
 
 /** The composer field nearest the pill: in the wrapper it floats in, else in
  *  the closest ancestor that holds one (the embed wraps the pill in its own
- *  box). The walk stops at the surface edge, and outside the side chat it
- *  skips the side chat's composer, so focus never lands in another
+ *  box). The walk stops at the surface edge, and outside another conversation's
+ *  box (`OTHER_CONVERSATION_BOX`) it skips those, so focus never lands in another
  *  conversation; a collapsed composer means no match, and nothing moves. */
 function nearestComposerField(wrapper: Element | null): HTMLElement | null {
-  const inSideChat = !!wrapper?.closest(SIDE_CHAT_SELECTOR)
+  const inOther = !!wrapper?.closest(OTHER_CONVERSATION_BOX)
   for (let el = wrapper; el; el = el.parentElement) {
     for (const field of el.querySelectorAll<HTMLElement>(COMPOSER_FIELD_SELECTOR)) {
-      if (inSideChat || !field.closest(SIDE_CHAT_SELECTOR)) return field
+      if (inOther || !field.closest(OTHER_CONVERSATION_BOX)) return field
     }
     if (el.matches(SURFACE_EDGE_SELECTOR)) return null
   }
