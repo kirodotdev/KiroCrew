@@ -16,6 +16,7 @@ every existing patch site.
 
 from __future__ import annotations
 
+import functools
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -34,28 +35,51 @@ from kiro_crew.validation import (
 )
 
 
-def _caller_scope(db: Any) -> knowledge_audience.Scope:
+class _SharedTurnRefused(Exception):
+    """The gateway refused this shared turn the knowledge routes; carries its sentence."""
+
+
+def _refusal_of(payload: Any) -> str | None:
+    """The gateway's shared-turn refusal sentence when *payload* is that 403, else None."""
+    from kiro_crew.slack.turn_requester import SHARED_TURN_REFUSAL, SHARED_TURN_REFUSED_CODE
+
+    if isinstance(payload, dict) and payload.get("code") == SHARED_TURN_REFUSED_CODE:
+        return str(payload.get("error") or SHARED_TURN_REFUSAL)
+    return None
+
+
+_SCOPE_UNREADABLE = (
+    "Knowledge is not available to this turn: the gateway could not tell who is asking."
+)
+
+
+def _caller_scope() -> knowledge_audience.Scope:
     """What this caller may not read: every leg of its search, and its counts.
 
     The gateway names the calling bot from the session it can vouch for
-    (``GET /api/knowledge/agent-scope``), never from an argument. A library
-    where no source is for one bot yet does not ask: the caller reads Global
-    only, which is all such a library holds, and a source made for any bot a
-    moment later is then hidden from it too. When the gateway cannot answer, the
-    caller reads Global only. Each statement of the search reads the hidden
-    sources itself (``knowledge/audience.py``).
+    (``GET /api/knowledge/agent-scope``), never from an argument. It always
+    asks, even of a library with no bot's source: a shared turn is refused
+    there too, and owner knowledge (Global included) is never read on its
+    behalf. It fails CLOSED: a shared-turn 403, and every reply that is not a
+    clean answer naming a member (a timeout, a connection error, a non-2xx, a
+    body that is not JSON or lacks the field), raise ``_SharedTurnRefused``,
+    which the tool answers as its result. Call it BEFORE opening the store.
+    Each statement of the search reads the hidden sources itself
+    (``knowledge/audience.py``).
     """
-    if not knowledge_audience.any_bot_source(db):
-        return knowledge_audience.scope_for(knowledge_audience.GLOBAL_ONLY)
-    member = None
     try:
         payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
     except Exception:
-        payload = None
-    if isinstance(payload, dict) and not payload.get("error"):
-        named = payload.get("member")
-        member = named if isinstance(named, str) and named else None
-    return knowledge_audience.scope_for(knowledge_audience.for_member(member))
+        raise _SharedTurnRefused(_SCOPE_UNREADABLE) from None
+    refusal = _refusal_of(payload)
+    if refusal is not None:
+        raise _SharedTurnRefused(refusal)
+    if not isinstance(payload, dict) or payload.get("error") or "member" not in payload:
+        raise _SharedTurnRefused(_SCOPE_UNREADABLE)
+    named = payload["member"]
+    if named is not None and not isinstance(named, str):
+        raise _SharedTurnRefused(_SCOPE_UNREADABLE)
+    return knowledge_audience.scope_for(knowledge_audience.for_member(named or None))
 
 
 def _caller_may_change() -> bool:
@@ -66,6 +90,9 @@ def _caller_may_change() -> bool:
         payload = mcp_core._get("/api/knowledge/agent-scope", timeout=10.0)
     except Exception:
         return False
+    refusal = _refusal_of(payload)
+    if refusal is not None:
+        raise _SharedTurnRefused(refusal)
     return isinstance(payload, dict) and payload.get("may_change") is True
 
 
@@ -86,22 +113,29 @@ _ADD_DOCUMENT_TIMEOUT_SECS = 180.0
 _SEARCH_TIMEOUT_SECS = 60.0
 
 
+def _refused_as_text(handler: Callable[[str, dict[str, Any]], str]):
+    """Answer a shared turn's refusal as the tool's result: no row was read.
+
+    ``Error:`` is what ``call_tool_with_logging`` records as a failed call.
+    """
+
+    @functools.wraps(handler)
+    def wrapped(name: str, args: dict[str, Any]) -> str:
+        try:
+            return handler(name, args)
+        except _SharedTurnRefused as refused:
+            return f"Error: {refused}"
+
+    return wrapped
+
+
+@_refused_as_text
 def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, LOCAL_KNOWLEDGE_SEARCH_SCHEMA)
     query = args["query"]
     limit = args.get("limit", 3)
     source_id = args.get("source_id") or None
     namespace = args.get("namespace") or None
-
-    db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
-    if not db_path.exists():
-        mcp_core.sel().log_tool_invocation(
-            session_key=mcp_core._resolve_session_key(),
-            source="mcp",
-            tool_name="local_knowledge_search",
-            outcome="not_configured",
-        )
-        return "Knowledge Library is not configured. Ingest documents via the dashboard first."
 
     # The search runs in the gateway, on its one embedding model
     # (``POST /api/knowledge/agent-search``); this process loads none. Who reads
@@ -114,6 +148,20 @@ def local_knowledge_search(name: str, args: dict[str, Any]) -> str:
         )
     except Exception as exc:
         resp = {"error": str(exc) or exc.__class__.__name__}
+    refusal = _refusal_of(resp)
+    if refusal is not None:
+        raise _SharedTurnRefused(refusal)
+    # Only after a clean answer: a caller the gateway has not let through must
+    # not learn from this file whether the owner has a library.
+    db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
+    if isinstance(resp, dict) and not resp.get("error") and not db_path.exists():
+        mcp_core.sel().log_tool_invocation(
+            session_key=mcp_core._resolve_session_key(),
+            source="mcp",
+            tool_name="local_knowledge_search",
+            outcome="not_configured",
+        )
+        return "Knowledge Library is not configured. Ingest documents via the dashboard first."
     return _render(resp, query, source_id)
 
 
@@ -311,9 +359,12 @@ def knowledge_add_document(name: str, args: dict[str, Any]) -> str:
     return added + (_partial_note(resp) or " It is now searchable via local_knowledge_search.")
 
 
+@_refused_as_text
 def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
     args = validate_tool_args(args, KNOWLEDGE_DEDUP_SCHEMA)
     apply = bool(args.get("apply", False))
+    # Before anything reads the library: a refused caller opens no store.
+    scope = _caller_scope()
     db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
     if not db_path.exists():
         mcp_core.sel().log_tool_invocation(
@@ -340,7 +391,7 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
     try:
         # Only documents this caller may read are paired, so a bot neither
         # names nor deletes another bot's documents.
-        results = mcp_core.dedup_sweep(store, apply=apply, scope=_caller_scope(store.db))
+        results = mcp_core.dedup_sweep(store, apply=apply, scope=scope)
     finally:
         store.close()
     mcp_core.sel().log_tool_invocation(
@@ -384,8 +435,11 @@ _SOURCE_COUNTS_SQL = (
 )
 
 
+@_refused_as_text
 def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
     validate_tool_args(args, KNOWLEDGE_LIST_SOURCES_SCHEMA)
+    # Before anything reads the library: a refused caller opens no store.
+    scope = _caller_scope()
     db_path = Path(mcp_core.config_dir()) / "workspace" / "knowledge" / "knowledge.db"
     if not db_path.exists():
         mcp_core.sel().log_tool_invocation(
@@ -408,7 +462,6 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
         # (source_locations, for items surviving a cross-source dedup collapse).
         rows = store.db.execute(_SOURCE_COUNTS_SQL).fetchall()
         stats = store.aggregate_stats()
-        scope = _caller_scope(store.db)
         hidden = scope.source_ids(store.db)
         readable = knowledge_audience.readable_totals(store.db, scope) if hidden else None
         audiences = knowledge_audience.source_audiences(store.db)

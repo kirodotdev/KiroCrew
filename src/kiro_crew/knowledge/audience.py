@@ -239,21 +239,6 @@ def source_audiences(db: sqlite3.Connection) -> dict[str, str | None]:
     return {row[0]: normalize_audience(row[1]) for row in rows}
 
 
-def any_bot_source(db: sqlite3.Connection) -> bool:
-    """Whether any source is for one bot; False before migration."""
-    try:
-        return (
-            db.execute(
-                "SELECT 1 FROM sources WHERE audience IS NOT NULL AND audience != '' LIMIT 1"
-            ).fetchone()
-            is not None
-        )
-    except sqlite3.OperationalError as exc:
-        if "no such column" in str(exc):
-            return False
-        raise
-
-
 def hidden_item_sql(alias: str, scope: Scope) -> tuple[str, list[Any]]:
     """A SQL condition true for an item of *alias* that every holder hides.
 

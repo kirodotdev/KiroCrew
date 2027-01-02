@@ -392,13 +392,17 @@ def shared_session_marked_in_memory(session_key: str) -> bool:
         _marks_lock.release()
 
 
-def any_session_marked() -> bool:
-    """Whether any session is marked (every one is, while the record is unreadable)."""
-    with _marks_lock:
-        marks = _loaded_marks()
-        marked = marks is None or bool(marks)
-    _write_if_due()
-    return marked
+def marked_sessions_in_memory() -> frozenset[str] | None:
+    """:func:`marked_sessions` for the event loop: never reads the record or waits.
+
+    ``None`` until the record was read, and while another thread holds it.
+    """
+    if not _marks_lock.acquire(blocking=False):
+        return None
+    try:
+        return None if _shared_sessions is None else frozenset(_shared_sessions)
+    finally:
+        _marks_lock.release()
 
 
 def marked_sessions() -> frozenset[str]:

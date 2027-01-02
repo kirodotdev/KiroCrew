@@ -118,6 +118,7 @@ shared user drives
 | `list_sessions`, `search_chat_history`, `get_chat_session` (the whole tools) | The owner's other conversations |
 | `memory_recall`, `learn_add`, `learn_remove`, `learn_update`, `learn_list` | Saved memory and lessons; a lesson added there reaches the owner's later sessions |
 | Every `artifact_*` tool and `deploy_artifact`, every `workflow_*` and `spawn_*` tool, `task_run`, every cron tool | Artifacts, runs and schedules; a schedule set up there could keep running as the owner after the person is removed |
+| `local_knowledge_search`, `knowledge_add_document`, `knowledge_dedup`, `knowledge_list_sources`, `knowledge_remove_source` (every `/api/knowledge` route) | The owner's Knowledge Base; `knowledge_list_sources` and `knowledge_dedup` answer the refusal and read no rows, never a Global-only view |
 
 A refused call gets one plain sentence the agent can relay, and the refusal is
 written to the security event log. A session counts as driven by a shared user

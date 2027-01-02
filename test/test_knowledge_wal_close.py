@@ -59,20 +59,22 @@ def run(case):
     if case["driver"] == "without-setconfig":
         sqlite_wal.keep_wal_on_close = lambda conn: False
     mcp_core.sel = _Audit
-    failed = []
+    # No gateway here: answer the scope question as it answers the owner's own chat,
+    # or the tool refuses before it opens the library.
+    mcp_core._get = lambda *_a, **_k: {"member": None, "may_change": True}
+    replies = []
 
     def call():
-        try:
-            knowledge.knowledge_dedup("knowledge_dedup", {})
-        except BaseException as exc:
-            failed.append(exc)
-            raise
+        replies.append(knowledge.knowledge_dedup("knowledge_dedup", {}))
 
     thread = threading.Thread(target=call)
     thread.start()
     thread.join()
     gc.collect()
-    return 1 if failed else 0
+    if replies != ["No cross-source duplicate documents found."]:
+        print(f"no preview: {replies!r}", file=sys.stderr)
+        return 1
+    return 0
 
 
 for line in sys.stdin:

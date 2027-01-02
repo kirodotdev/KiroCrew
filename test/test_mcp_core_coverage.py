@@ -1323,6 +1323,11 @@ class TestReadSlackProfile:
 
 
 class TestKnowledgeDedup:
+    @pytest.fixture(autouse=True)
+    def _owner_scope(self, _floor_monkeypatch: pytest.MonkeyPatch) -> None:
+        # The tool asks the gateway who is asking first, and refuses when it cannot say.
+        _floor_monkeypatch.setattr(mcp_core, "_get", lambda *_a, **_k: {"member": None})
+
     def _db(self) -> Any:
         db = mcp_core.config_dir() / "workspace" / "knowledge" / "knowledge.db"
         db.parent.mkdir(parents=True, exist_ok=True)

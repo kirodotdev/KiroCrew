@@ -431,6 +431,12 @@ class TestKnowledgeSearchRemoteLegScope:
 
 
 class TestKnowledgeListSources:
+    @pytest.fixture(autouse=True)
+    def _owner_scope(self):
+        # The tool asks the gateway who is asking first, and refuses when it cannot say.
+        with patch("kiro_crew.mcp_core._get", return_value={"member": None}):
+            yield
+
     @patch("kiro_crew.mcp_core.config_dir")
     def test_returns_not_configured_when_db_missing(self, mock_config_dir, tmp_path):
         mock_config_dir.return_value = tmp_path  # no knowledge.db here
