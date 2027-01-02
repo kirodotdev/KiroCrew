@@ -18,10 +18,11 @@ Everything else in the 2026-12-03 entry stands: who sees the menu and when, **Pa
 ## Why
 
 - The maintainer's statement, 2027-01-02: "My decision for the Bots page: the Bot list has two modes. Floating: it shows when you hover the chip, over the chat, and it is compact: search, all Bots, New bot and Import from file. Pinned: it stays open at full height, and it is the full list, with teams, filters, the count and Pause or resume. One sidebar button at the top left switches between them. This replaces the hover list from #56391."
-- The place of the menu is the maintainer's own pick among two layouts for the pinned list.
+- In the same statement: "'Pause or resume bots' moves from the count line to a dots menu in the header of the pinned list. This changes only that point of docs/decisions/2026-12-03-several-bots-are-paused-or-resumed-at-once-from-the-bots-page-list.md; the rest of that entry stands."
 
 ## Evidence
 
-- https://github.com/kirodotdev/KiroCrew/issues/63803#issuecomment-8295908211 -- the maintainer's decision on the two modes. It does not name the dots menu; the maintainer restates the decision with that point on the pull request that adds this entry.
-- https://github.com/kirodotdev/KiroCrew/issues/63803 -- the issue.
+- https://github.com/kirodotdev/KiroCrew/pull/63918#pullrequestreview-6587416745 -- the maintainer's statement, on the pull request that adds this entry.
+- https://github.com/kirodotdev/KiroCrew/issues/63803#issuecomment-8296426486 -- the same statement on the issue. An agent posted this record from the maintainer's account and says so in it.
+- https://github.com/kirodotdev/KiroCrew/issues/63803#issuecomment-8295908211 -- the maintainer's first statement, on the two modes alone.
 - https://github.com/kirodotdev/KiroCrew/pull/56391 -- the hover list it replaces.
