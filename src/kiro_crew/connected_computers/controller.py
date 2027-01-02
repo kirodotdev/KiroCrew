@@ -161,6 +161,9 @@ class LocalController:
         #: True once this process ran the local Off (:meth:`off`) since it last
         #: read the switch on; cleared then, so the next Off runs it again.
         self._off_fenced = False
+        #: True while an Off this process ran is unsaved (its revoke write
+        #: failed): reconcile retries it and starts no grant until it saves.
+        self._off_owed = False
 
     # -- status -------------------------------------------------------------------
     def status(self) -> list[dict[str, Any]]:
@@ -170,7 +173,10 @@ class LocalController:
             if not grant.active:
                 row["state"] = "revoked"
             elif self._elsewhere:
+                # Before an owed Off: that process read no Off, so its connector runs.
                 row["state"] = ELSEWHERE_STATE
+            elif self._off_owed:
+                row["state"] = "turned off (not yet saved)"
             elif grant.grant_id in self._unsaved:
                 row["state"] = f"{self._unsaved[grant.grant_id]} (not yet saved)"
             else:
@@ -225,12 +231,17 @@ class LocalController:
                 async with self._off_reconcile_lock:
                     live = await asyncio.to_thread(self.store.active)
                     if not self._off_fenced or live:
-                        await self.off()
+                        await self._off_or_due_forgets()
             await self.stop_all()
             # A revoke queued while the remote was unreachable still owes the
             # remote its forget; the preview being off is no reason to drop it.
             await self._drain_due_forgets()
             return
+        if self._off_owed:
+            # The switch is on again, but an Off seen here was never saved.
+            async with self._off_reconcile_lock:
+                if self._off_owed:
+                    await self._off_or_due_forgets()
         self._off_fenced = False
         if self._lock is not None and not await asyncio.to_thread(self._lock.acquire):
             # The other host of this computer's controller runs its connectors.
@@ -248,6 +259,9 @@ class LocalController:
                     # Revoked or replaced: a new consent is a new grant id.
                     del cache[grant_id]
         await self._save_ended()
+        if self._off_owed:
+            # An Off failed while this reconcile awaited a read or a write.
+            return
         for grant_id, grant in active.items():
             if grant.ended:
                 # Ended for good in this or an earlier process.
@@ -258,6 +272,19 @@ class LocalController:
             if task is None or task.done():
                 self._tasks[grant_id] = asyncio.ensure_future(self._run_grant(grant))
         await self._drain_due_forgets()
+
+    async def _off_or_due_forgets(self) -> None:
+        """A reconcile's Off; when its write fails, the due revokes are still sent."""
+        try:
+            await self.off()
+        except Exception:
+            # Telling a remote needs only a queue read, so a vault that cannot
+            # be written must not hold back a revoke that is due.
+            try:
+                await self._drain_due_forgets()
+            except Exception:  # noqa: BLE001 -- the write error is the one raised
+                logger.warning("connected computers: due revokes not read", exc_info=True)
+            raise
 
     async def _drain_due_forgets(self) -> None:
         now = self._clock()
@@ -313,8 +340,16 @@ class LocalController:
         native dialog still open or an SSH enrollment still running, in this
         process or another, writes no grant. The remote revokes run in the
         background after the stop.
+
+        A failed write still stops every connector, and leaves the Off owed.
         """
-        ended = await asyncio.to_thread(self.store.revoke_all)
+        try:
+            ended = await asyncio.to_thread(self.store.revoke_all)
+        except BaseException:
+            self._off_owed = True
+            await self.stop_all()
+            raise
+        self._off_owed = False
         # Any Off moved the generation; a reconcile reading the same Off need not again.
         self._off_fenced = True
         await self.stop_all()
@@ -339,8 +374,8 @@ class LocalController:
 
     # -- one grant ----------------------------------------------------------------
     def _still_active(self, grant_id: str) -> bool:
-        """The switch and the grant, read from their stores: blocking, so off the loop."""
-        if not self._enabled():
+        """No owed Off, then the switch and the grant from their stores: blocking."""
+        if self._off_owed or not self._enabled():
             return False
         grant = self.store.get(grant_id)
         return grant is not None and grant.active
