@@ -34,7 +34,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write, text_bytes
+from kiro_crew.atomic_write import atomic_write, fsync_dir, on_event_loop, text_bytes
 from kiro_crew.computer_use.types import (
     STATE_FILE_NAME,
     STATE_KEY_DESKTOP_AGENT_SCREENSHOTS,
@@ -324,7 +324,12 @@ def save_state(state: dict, *, resolving_pending: bool = False) -> None:
         with loosening_provenance.endorsing(
             loosening_provenance.LEAF_COMPUTER_USE, text, resolving_pending=resolving_pending
         ):
-            atomic_write(path, text, mode=_STATE_FILE_MODE)
+            # Synced, folder included, before the save's in-flight note is removed: a
+            # rename lost in a crash would bring back the older state beside no note.
+            durable = not on_event_loop()
+            atomic_write(path, text, fsync=durable, mode=_STATE_FILE_MODE)
+            if durable:
+                fsync_dir(path.parent, best_effort=True)
     with _save_listeners_lock:
         listeners = list(_save_listeners)
     for listener in listeners:

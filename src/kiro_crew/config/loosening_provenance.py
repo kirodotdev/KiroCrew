@@ -92,7 +92,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew import pinned_fs, sandbox_launch_mark
-from kiro_crew.atomic_write import atomic_write, atomic_write_at, on_event_loop
+from kiro_crew.atomic_write import atomic_write, atomic_write_at, fsync_dir, on_event_loop
 from kiro_crew.config.paths import config_dir, peek_data_home
 from kiro_crew.user_json import strict_json_equal, strip_utf8_bom
 
@@ -333,11 +333,14 @@ def record(leaf: str, content: bytes, *, strict: bool = False) -> None:
         # the umask default, which test_owner_only_boot refuses.
         (config_dir() / RECORD_DIR_LEAF).mkdir(mode=_DIR_MODE, exist_ok=True)
         _endorsed_dir().mkdir(mode=_DIR_MODE, exist_ok=True)
-        # Contents synced: after a crash an empty copy would be served over the intact leaf.
-        # The folder is not, so this rename is never forced to the disk ahead of the leaf's own.
+        # Contents and folder synced: after a crash an empty copy would be served over the
+        # intact leaf, and an older copy over a newer leaf. A copy that lands ahead of its
+        # leaf is recovered from the in-flight note, which is synced before it.
         # shortcut: left unsynced on the loop thread until every load reaching here is off it.
         durable = not on_event_loop()
         atomic_write(_endorsed_path(leaf), content, fsync=durable, mode=_FILE_MODE)
+        if durable:
+            fsync_dir(_endorsed_dir(), best_effort=True)
         _unrestored.pop(str(_endorsed_path(leaf)), None)
     except Exception:
         if strict:
@@ -731,14 +734,23 @@ def _mark_inflight(leaf: str, prior: bytes | None) -> None:
             note = _UNENDORSED_NOTE + _signature_of(_disk_bytes_or_raise(leaf))
         else:
             note = disk_signature(prior)
-        atomic_write(path, f"{note}\n".encode("ascii"), mode=_FILE_MODE)
+        # Synced, folder included, before the copy it guards is written: a note lost in a
+        # crash would leave a copy that landed ahead of its leaf unrecovered.
+        durable = not on_event_loop()
+        atomic_write(path, f"{note}\n".encode("ascii"), fsync=durable, mode=_FILE_MODE)
+        if durable:
+            fsync_dir(path.parent, best_effort=True)
     except Exception:
         logger.debug("loosening provenance: could not note %s's save", leaf, exc_info=True)
 
 
 def _clear_inflight(leaf: str) -> None:
     with contextlib.suppress(OSError):
-        _inflight_path(leaf).unlink(missing_ok=True)
+        path = _inflight_path(leaf)
+        path.unlink(missing_ok=True)
+        # A removal undone by a crash would bring the note back beside the newer leaf.
+        if not on_event_loop():
+            fsync_dir(path.parent, best_effort=True)
 
 
 #: Starts the note of a save that found no endorsed copy.
