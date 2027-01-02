@@ -13778,7 +13778,7 @@
         "decisions_desktop_app_text_to_local": "Dieser Text geht an das oben gewählte Entscheidungsmodell: {{model}}, auf dem Computer, auf dem {{productName}} läuft.",
         "decisions_desktop_app_text_to_server": "Dein eigener Server unter {{model}} bekommt diesen Text.",
         "decisions_provider_download_note": "Beim ersten Mal lädt {{productName}} {{size}} Modelldateien und etwa 1 GB Software herunter und startet dann das Modell für dich.",
-        "decisions_provider_memory_cost": "{{name}} belegt beim Laden bis zu {{peak}} Arbeitsspeicher, zwischen den Entscheidungen weniger. Wird der Speicher knapp, startet {{productName}} weniger Subagenten gleichzeitig, und andere Software auf diesem Rechner kann langsamer werden. Wähle Kein Modell, um ihn freizugeben.",
+        "decisions_provider_memory_cost": "{{name}} belegt beim Starten bis zu {{peak}} Arbeitsspeicher. Wird der Speicher knapp, startet {{productName}} weniger Subagenten gleichzeitig, und andere Software auf diesem Rechner kann langsamer werden. Wähle Kein Modell, um ihn freizugeben.",
         "decisions_provider_ready": "Heruntergeladen. {{productName}} startet es, wenn du auf die Schaltfläche unten klickst.",
         "decisions_provider_downloaded": "Heruntergeladen.",
         "decisions_provider_remove": "Download von {{name}} entfernen ({{size}})",

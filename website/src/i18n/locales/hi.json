@@ -13778,7 +13778,7 @@
         "decisions_desktop_app_text_to_local": "यह टेक्स्ट ऊपर चुने गए निर्णय मॉडल को जाता है: {{model}}, उसी कंप्यूटर पर जिस पर {{productName}} चलता है।",
         "decisions_desktop_app_text_to_server": "{{model}} पर तुम्हारा अपना सर्वर यह टेक्स्ट पाता है।",
         "decisions_provider_download_note": "पहली बार {{productName}} {{size}} की मॉडल फ़ाइलें और लगभग 1 GB सॉफ़्टवेयर डाउनलोड करता है, फिर तुम्हारे लिए मॉडल शुरू कर देता है।",
-        "decisions_provider_memory_cost": "लोड होते समय {{name}} ज़्यादा से ज़्यादा {{peak}} मेमोरी लेता है, फ़ैसलों के बीच इससे कम। मेमोरी कम पड़ने पर {{productName}} एक साथ कम सबएजेंट चलाता है और इस मशीन का दूसरा सॉफ़्टवेयर धीमा हो सकता है। इसे खाली करने के लिए कोई मॉडल नहीं चुनो।",
+        "decisions_provider_memory_cost": "लोड होते समय {{name}} ज़्यादा से ज़्यादा {{peak}} मेमोरी लेता है। मेमोरी कम पड़ने पर {{productName}} एक साथ कम सबएजेंट चलाता है और इस मशीन का दूसरा सॉफ़्टवेयर धीमा हो सकता है। इसे खाली करने के लिए कोई मॉडल नहीं चुनो।",
         "decisions_provider_ready": "डाउनलोड हो चुका है। नीचे वाला बटन दबाने पर {{productName}} इसे शुरू कर देगा।",
         "decisions_provider_downloaded": "डाउनलोड हो चुका है।",
         "decisions_provider_remove": "{{name}} का डाउनलोड हटाओ ({{size}})",

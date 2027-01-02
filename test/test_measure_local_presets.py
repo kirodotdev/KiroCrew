@@ -4,6 +4,7 @@ import http.server
 import importlib.util
 import io
 import socket
+import socketserver
 import subprocess
 import sys
 import threading
@@ -70,6 +71,12 @@ def test_a_run_off_linux_stops_before_it_starts_a_server(
 _NONCE = "nonce-of-this-launch"
 
 
+class _Server(http.server.ThreadingHTTPServer):
+    def server_bind(self) -> None:
+        socketserver.TCPServer.server_bind(self)
+        self.server_name, self.server_port = self.server_address[:2]
+
+
 class _Answer(http.server.BaseHTTPRequestHandler):
     def _reply(self) -> None:
         body = _NONCE.encode() if self.path == "/kirocrew-attest" else b'{"ok": true}'
@@ -91,7 +98,7 @@ class _Answer(http.server.BaseHTTPRequestHandler):
 
 @pytest.fixture
 def launcher_port() -> Iterator[int]:
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Answer)
+    server = _Server(("127.0.0.1", 0), _Answer)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:

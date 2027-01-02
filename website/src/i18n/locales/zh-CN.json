@@ -13425,7 +13425,7 @@
         "decisions_desktop_app_text_to_local": "这些文字会发送给上方选定的决策模型：{{productName}} 所在电脑上的 {{model}}。",
         "decisions_desktop_app_text_to_server": "你自己的服务器 {{model}} 会收到这些文字。",
         "decisions_provider_download_note": "第一次使用时，{{productName}} 会下载 {{size}} 的模型文件和约 1 GB 的软件，然后替你启动模型。",
-        "decisions_provider_memory_cost": "{{name}} 加载时最多占用 {{peak}} 内存，两次判断之间占用更少。内存紧张时，{{productName}} 同时运行的子代理会变少，本机其他软件也可能变慢。要释放这部分内存，请选“不使用模型”。",
+        "decisions_provider_memory_cost": "{{name}} 加载时最多占用 {{peak}} 内存。内存紧张时，{{productName}} 同时运行的子代理会变少，本机其他软件也可能变慢。要释放这部分内存，请选“不使用模型”。",
         "decisions_provider_ready": "已下载。点击下方按钮后，{{productName}} 会启动它。",
         "decisions_provider_downloaded": "已下载。",
         "decisions_provider_remove": "删除 {{name}} 的下载（{{size}}）",

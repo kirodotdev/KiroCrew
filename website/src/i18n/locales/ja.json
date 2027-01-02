@@ -13425,7 +13425,7 @@
         "decisions_desktop_app_text_to_local": "このテキストは、上で選択中の判断モデルに送信されます：{{productName}} が動いているコンピューター上の {{model}}。",
         "decisions_desktop_app_text_to_server": "{{model}} にあるあなた自身のサーバーが、このテキストを受け取ります。",
         "decisions_provider_download_note": "初回は {{productName}} が {{size}} のモデルファイルと約 1 GB のソフトウェアをダウンロードし、モデルを起動します。",
-        "decisions_provider_memory_cost": "{{name}} は読み込み中に最大 {{peak}} のメモリを使い、判断と判断の合間はそれより少なくなります。メモリが足りなくなると {{productName}} が同時に動かすサブエージェントは減り、このマシンのほかのソフトウェアも遅くなることがあります。解放するには「モデルなし」を選んでください。",
+        "decisions_provider_memory_cost": "{{name}} は読み込み中に最大 {{peak}} のメモリを使います。メモリが足りなくなると {{productName}} が同時に動かすサブエージェントは減り、このマシンのほかのソフトウェアも遅くなることがあります。解放するには「モデルなし」を選んでください。",
         "decisions_provider_ready": "ダウンロード済みです。下のボタンを押すと {{productName}} が起動します。",
         "decisions_provider_downloaded": "ダウンロード済みです。",
         "decisions_provider_remove": "{{name}} のダウンロードを削除（{{size}}）",
