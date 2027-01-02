@@ -890,8 +890,7 @@ class BackgroundSessionRuntime:
             if runtime is None or not runtime.is_alive():
                 return False
             try:
-                if runtime.has_active_or_initializing_sessions():
-                    note_in_use(self)
+                if note_in_use(self, runtime.has_active_or_initializing_sessions()):
                     return False
             except Exception:
                 # Fail toward preserving work: a probe that cannot answer must
@@ -1248,8 +1247,7 @@ class BackgroundSessionRuntime:
                         self.state.inherited_scratch = live_tree
                 # Pinned under the lock: use the selected object even if a later
                 # displacement changes the shared slot.
-                selected = self._bg_runtime if runtime_capable else None
-                note_in_use(self)
+                selected = note_in_use(self, self._bg_runtime if runtime_capable else None)
             if selected is None:
                 await self._owner._retire_stale_backend_bg_runtime()
                 return await self._owner._provider_backed_bg_session(start_priority)
