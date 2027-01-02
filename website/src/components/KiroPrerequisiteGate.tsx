@@ -907,6 +907,7 @@ function OtherCodingAgents({
                         />
                       }
                       detailId={detailId}
+                      describedBy={selected && !shownReason && b.required_version ? `${detailId}-installed` : undefined}
                       detailTestId="other-agent-detail"
                     >
                       {selected && shown && (
@@ -914,7 +915,7 @@ function OtherCodingAgents({
                           {shownReason ? (
                             <AgentNotReadyDetail reason={shownReason} name={name} probe={shown} workloadPodNoSandbox={!podHint && workloadPodNoSandbox(status, shown.id)} sandboxRemedy={status.sandbox_remedy} wslDistro={status.wsl_distro_name} sandboxFixCommand={status.sandbox_fix_command} />
                           ) : (
-                            <p className="text-[13px] leading-relaxed text-text">
+                            <p id={`${detailId}-installed`} className="text-[13px] leading-relaxed text-text">
                               {agentInstalledLine(name, shown)}
                             </p>
                           )}

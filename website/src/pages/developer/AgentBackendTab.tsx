@@ -1549,13 +1549,14 @@ export function AgentBackendTab() {
         <div className="sr-only">
           {rows.map(value => {
             const { text, named } = status(value)
-            let line = installedLead(value) && value !== DEFAULT_ACP_BACKEND && !stable(value)
-              ? fmtList([i18nT('components.kiroPrerequisiteGate.agent_installed'), text]) : text
+            const experimental = installedLead(value) && value !== DEFAULT_ACP_BACKEND && !stable(value)
+            let line = experimental && !named ? fmtList([i18nT('components.kiroPrerequisiteGate.agent_installed'), text]) : text
             if (value === current)
               line = line
                 ? i18nT('pages.developer.agentBackendTab.default_status', { status: line })
                 : i18nT('pages.developer.agentBackendTab.row_default')
-            const described = <span id={rowStatusId(value)}>{line}</span>
+            // A whole sentence leaves the badge's word out, so that word comes after it.
+            const described = <span id={rowStatusId(value)}>{line}{experimental && named && ` ${i18nT('pages.developer.agentBackendTab.experimental')}`}</span>
             return (
               <p key={value}>
                 {line && !named ? (

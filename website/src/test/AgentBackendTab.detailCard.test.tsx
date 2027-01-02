@@ -958,11 +958,9 @@ describe('AgentBackendTab standing caveats', () => {
     wrap()
     await waitFor(() => expect(row('OpenCode')).toBeInTheDocument())
     highlight('OpenCode')
-    await waitFor(() =>
-      expect(detail().textContent).toContain(
-        "OpenCode is installed, but Kiro Crew can't read its version here. Kiro Crew works only with version 1.x. With another one, the first message is refused.",
-      ),
-    )
+    const says = "OpenCode is installed, but Kiro Crew can't read its version. If it isn't version 1.x, Kiro Crew refuses every message to OpenCode."
+    await waitFor(() => expect(detail().textContent).toContain(says))
+    expect(row('OpenCode')).toHaveAccessibleDescription(`${says} Experimental`)
     expect(detail().textContent).not.toContain('ready to use')
     openDefaultMenu()
     expect(screen.getByRole('menuitemradio', { name: /^OpenCode/ })).toBeInTheDocument()
