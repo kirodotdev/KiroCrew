@@ -3559,7 +3559,11 @@ kiro-cli 3.2.0 to 3.3.0 bundle, drop it: their elements still connect and keep o
 listener each, as without the pin. Anything short of a grant keeps the stubs, and an
 answer with no `served` list (an older daemon) converts the control plane only. A start
 that finds no gatewayd, or one whose front is not up yet, asks again for up to 10 s
-(`http_session._start_grant`). A stub that finds no gatewayd runs its server under the
+(`http_session._start_grant`). At the gateway's boot gatewayd is up while the agent files
+are still rewritten, and a start that asks before its list of servers is there waits in
+gatewayd for that list
+([daemon lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md#with-the-runtime-fabric-on-the-daemon-starts-beside-the-boots-rewrite)).
+A stub that finds no gatewayd runs its server under the
 engine, and an engine that holds several chats leaves Kiro Crew's own servers no way to
 tell which chat calls, so they refuse every call. The starts after one that waited in vain
 do not wait until a daemon is spawned again, and none waits when no daemon follows the one

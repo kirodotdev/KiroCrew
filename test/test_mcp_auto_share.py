@@ -502,6 +502,8 @@ def test_the_boot_pass_applies_new_stubs_live(tmp_path, toggle_home):
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
         _watch_mcp_declarations=_no_watch,
+        # Up already: with the Runtime Fabric on, the boot starts no daemon of its own ahead.
+        _mcp_gateway_manager=object(),
         _mcp_gateway_pending=None,
     )
 
@@ -540,6 +542,7 @@ def test_a_failed_share_pass_still_starts_the_configured_broker(tmp_path, toggle
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
         _watch_mcp_declarations=_watch,
+        _mcp_gateway_manager=object(),
         _mcp_gateway_pending=None,
     )
 
@@ -570,6 +573,7 @@ def test_a_start_with_sharing_off_still_watches(tmp_path, toggle_home):
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
         _watch_mcp_declarations=_watch,
+        _mcp_gateway_manager=object(),
         _mcp_gateway_pending=None,
         _schedule_paused_share_note=lambda: calls.append("note"),
     )
@@ -602,6 +606,7 @@ def test_a_failed_boot_pass_is_handed_to_the_watch(tmp_path, toggle_home):
         _cfg=KiroCrewConfig.load(),
         _apply_mcp_stub=_apply,
         _watch_mcp_declarations=_watch,
+        _mcp_gateway_manager=object(),
         _mcp_gateway_pending=None,
     )
 
@@ -1131,6 +1136,7 @@ def test_a_launch_edit_during_the_boot_apply_is_applied_by_the_first_poll(tmp_pa
             raise _StopWatch
 
     orch._apply_mcp_stub = _boot_apply
+    orch._mcp_gateway_manager = object()  # no daemon is started ahead of the boot's apply
     orch._schedule_paused_share_note = lambda: None
     orch._watch_mcp_declarations = lambda **kw: gw.GatewayOrchestrator._watch_mcp_declarations(
         orch, poll_secs=0, wait=_wait, **kw

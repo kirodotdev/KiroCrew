@@ -164,6 +164,7 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
     pass itself (``mcp_gateway.auto_share``): a failure keeps the configured
     stub set.
     """
+    from kiro_crew.edition_locks import runtime_fabric_on
     from kiro_crew.mcp_gateway.auto_share import (
         declaration_files_stat,
         declared_launches,
@@ -174,6 +175,10 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
 
     try:
+        if runtime_fabric_on():
+            from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
+
+            mcp_broker_early_fabric.begin(self)
         # Last run's overlays, moved aside before the bind.
         await asyncio.to_thread(
             reclaim_set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
@@ -217,6 +222,10 @@ async def _auto_share_mcp_servers(self: GatewayOrchestrator) -> None:
         # start that is retrying or a cancel lets the held chats start at once,
         # on their own servers.
         release_boot_apply_hold()
+        if runtime_fabric_on():
+            from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
+
+            await mcp_broker_early_fabric.drop(self)
     await self._watch_mcp_declarations(pending=pending, baseline=baseline)
 
 
@@ -675,6 +684,12 @@ async def _init_mcp_gateway(
     bound_port = getattr(self.dashboard_state, "_listener_bound_port", 0)
     if type(bound_port) is int and bound_port > 0:
         manager.set_owner_port(bound_port)
+    from kiro_crew.edition_locks import runtime_fabric_on
+
+    if runtime_fabric_on():
+        from kiro_crew.slack import mcp_broker_early_fabric  # noqa: PLC0415 -- on only
+
+        manager = await mcp_broker_early_fabric.take(self, manager, approvals, stubs)
     # Pre-resolve npm-launcher targets in the background. An npx spec asks the
     # registry what it means on every launch; once resolved, the daemon execs
     # the installed tree instead, so session start does no resolution and

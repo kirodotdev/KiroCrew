@@ -1,7 +1,8 @@
 """The runtime fabric's half of :mod:`kiro_crew.mcp_gateway.gatewayd`.
 
-The loopback HTTP MCP front's start, drain and stop, and the per-chat copies'
-scope stops at a clean shutdown. Loaded only with the runtime fabric on;
+The loopback HTTP MCP front's start, drain and stop, the wait for a list of servers
+that comes after the start, and the per-chat copies' scope stops at a clean
+shutdown. Loaded only with the runtime fabric on;
 ``gatewayd`` reads the switch and keeps main's lines when it is off.
 """
 
@@ -11,6 +12,7 @@ import asyncio
 import base64
 import contextlib
 import logging
+import os
 import socket
 from collections.abc import Awaitable, Callable, Mapping
 from contextvars import ContextVar
@@ -41,6 +43,12 @@ logger = logging.getLogger(__name__)
 
 #: What starts the front once a listener comes, while this daemon has none (one or none).
 _AWAITS_LISTENER: list[Callable[[socket.socket], Awaitable[None]]] = []
+#: What a request waits on while this daemon's list of servers is still to come (one or
+#: none): True once the list is here, False once it did not come in time.
+_SERVERS_TO_COME: list[asyncio.Future[bool]] = []
+#: How long such a request waits at most: as long as a chat's start waits for a gatewayd
+#: (``http_session._DAEMON_WAIT_SECS``).
+_SERVERS_WAIT_SECS = 10.0
 
 #: Every agent's env file by the hash of its env, while one grant asks about its servers.
 SIDECARS_READ: ContextVar[Optional[dict[str, list[dict[str, str]]]]] = ContextVar(
@@ -51,6 +59,45 @@ SIDECARS_READ: ContextVar[Optional[dict[str, list[dict[str, str]]]]] = ContextVa
 def calls_in_flight() -> int:
     """5. A loopback HTTP call whose answer the front has not handed back yet."""
     return http_front.calls_in_flight()
+
+
+def _expect_servers() -> None:
+    """Note whether the gateway spawned this daemon before it knew the daemon's servers.
+
+    The mark leaves the environment here, so no server inherits it."""
+    _SERVERS_TO_COME.clear()
+    if os.environ.pop(http_listener.SERVERS_LATER_ENV, None):
+        _SERVERS_TO_COME.append(asyncio.get_running_loop().create_future())
+        logger.info("gatewayd: the gateway sends the list of servers later; requests wait for it")
+
+
+async def servers_known(*, warm_up: bool = False) -> bool:
+    """Whether this daemon has its list of servers, waiting while it is still to come.
+
+    Asked before a target is looked up and before the approvals are read for it, so no
+    request is answered from an empty list and no server starts ahead of the list. False
+    when the list did not come in time: the chat then runs the server itself. Only the
+    first chat waits that long; every later one is answered at once, until the list comes
+    after all. A *warm_up* decides nothing for the chats: it begins with the daemon, so its
+    time is over first. A daemon that stops meanwhile leaves who waits to the next one.
+    """
+    if not _SERVERS_TO_COME:
+        return True
+    coming = _SERVERS_TO_COME[0]
+    await asyncio.wait({coming}, timeout=_SERVERS_WAIT_SECS)
+    if not coming.done():
+        if warm_up:
+            return False
+        coming.set_result(False)
+    return coming.result()
+
+
+def servers_came() -> None:
+    """This daemon's servers are in its environment now (``control._apply_replace_targets``)."""
+    if _SERVERS_TO_COME:
+        coming = _SERVERS_TO_COME.pop()
+        if not coming.done():
+            coming.set_result(True)
 
 
 async def start_front(
@@ -69,6 +116,7 @@ async def start_front(
     after its exit, for anyone to bind. A copy the front starts writes the record
     before the first heartbeat.
     """
+    _expect_servers()  # before the first await: no connection is handled ahead of it
 
     from kiro_crew.mcp_gateway.connection_fabric import observed_retreat  # noqa: PLC0415
 

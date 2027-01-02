@@ -53,6 +53,9 @@ logger = logging.getLogger(__name__)
 SUPPORTED: bool = IS_LINUX or IS_MACOS or IS_WINDOWS
 #: The argv flag that names the handed socket's descriptor in gatewayd.
 FD_FLAG = "--http-listen-fd"
+#: Set in the environment of a gatewayd spawned before the gateway knows which servers it
+#: serves: they come in a ``replace-targets`` frame (``gatewayd_fabric.servers_known``).
+SERVERS_LATER_ENV = "KIROCREW_MCP_SERVERS_LATER"
 LOOPBACK = "127.0.0.1"
 #: Handshakes the kernel holds while no daemon accepts (capped by somaxconn).
 BACKLOG = 4096

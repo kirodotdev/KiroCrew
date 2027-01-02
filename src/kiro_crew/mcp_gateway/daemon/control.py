@@ -1151,6 +1151,10 @@ async def _apply_replace_targets(
     pool.dropped_servers = (pool.dropped_servers | {mcp_server_alias(s) for s in swap.dropped}) - {
         mcp_server_alias(s) for s in swap.added
     }
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        gatewayd_fabric.servers_came()
     holders = close_holders(swap.dropped)
     evicted = draining = 0
     for server in servers:

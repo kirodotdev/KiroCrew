@@ -1125,6 +1125,11 @@ async def _resolve_target_off_loop(
     approvals: Optional[launch_approval.LaunchApprovals] = None,
 ) -> Optional[tuple[str, list[str], dict[str, str], str]]:
     """Resolve one backend target without blocking the gateway event loop."""
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if not await gatewayd_fabric.servers_known():
+            return None
     snapshot = approvals
     if snapshot is None:
         snapshot = await asyncio.to_thread(launch_approval.load_approvals)

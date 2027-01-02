@@ -155,6 +155,11 @@ async def _acquire_backend(
     :class:`_RunsPerChat`, so that chat runs its own copy, unless a declaration
     holds ``secret://``, which only the gateway resolves.
     """
+    if runtime_fabric_on():
+        from kiro_crew.mcp_gateway import gatewayd_fabric  # noqa: PLC0415 -- on only
+
+        if not await gatewayd_fabric.servers_known(warm_up=prewarm):
+            raise _RunsPerChat("the gateway has not said yet which servers this daemon runs")
     await _await_owner_port(
         pool_key, admission=admission, deadline=wait_deadline, on_queued=on_queued
     )
