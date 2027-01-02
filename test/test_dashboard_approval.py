@@ -12,7 +12,7 @@ import asyncio
 import importlib
 import json
 from pathlib import Path
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from dashboard_approval_helpers import (
@@ -547,7 +547,7 @@ class TestPendingProjectReset:
             await _run_chat(state, slot, "hello")
 
         state.sessions.reset.assert_any_await(
-            "dashboard:chat-1-test", skip_if_busy=True, forget_unused_start=True
+            "dashboard:chat-1-test", skip_if_busy=True, forget_unused_start=True, refuse_if=ANY
         )
         assert slot._pending_reset_history_key is None
 
