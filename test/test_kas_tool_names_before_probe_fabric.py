@@ -5,9 +5,9 @@ answered, and the start's own round lets a person's first word go first. What a 
 of them as it starts holds for its life, so with the fabric on two of those reads go on to
 the list each server's last probe gave: the grants Crew's gate answers for a hook, and the
 tools the engine keeps loaded. The agent's file tools can write that list, so no name in it
-narrows what a hook holds or grants what the owner did not. A start with a hook that holds
-back less once the servers answered waits for them, and so does one with a harness that mounts
-a server by its last check.
+narrows what a hook holds or grants what the owner did not. A start with a hook or a deny rule
+that holds back less once the servers answered waits for them, and so does one with a harness
+that mounts a server by its last check.
 """
 
 from __future__ import annotations
@@ -19,22 +19,26 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from kas_agents_helpers import _spec
 from test_kas_hook_reach import _answered, _hooked, _judge, _mcp_request
 from test_kas_user_hook_files import _point_hooks_dir, _write_user_hook
 
 from kiro_crew import agent_discovery
 from kiro_crew import hooks as hooks_mod
 from kiro_crew import mcp_discovery_probe_state, mcp_discovery_sse, mcp_tool_names_store
-from kiro_crew.acp import kas_permissions, kas_secret_storage, runtime_spawn_launch
+from kiro_crew.acp import kas_hook_mcp, kas_permissions, kas_secret_storage, runtime_spawn_launch
 from kiro_crew.acp.batch_guard import _auto_approved
-from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
+from kiro_crew.acp.fabric_kas_hook_coverage import a_rule_reads_tool_lists
 from kiro_crew.acp.harness._common import MANDATORY_MCPS_ENV
+from kiro_crew.acp.kas_agents import to_client_custom_agent
 from kiro_crew.acp.kas_hook_coverage import hook_held_grants, withhold_hook_gated_auto_approval
 from kiro_crew.acp.mcp_relay_launch import relay_elements
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY, ACP_BACKEND_CODEX
 from kiro_crew.agent_sdk.tool_search import ToolSearchSettings
+from kiro_crew.config import live
+from kiro_crew.config.loader import config_path
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_AUTO_APPROVE, ScriptHookStore
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
@@ -92,7 +96,8 @@ class _Names:
 @pytest.fixture
 def names(monkeypatch) -> _Names:
     names = _Names()
-    monkeypatch.setattr(kas_permissions, "cached_mcp_tool_names", lambda s: names.answered.get(s))
+    for reader in (kas_permissions, kas_hook_mcp):
+        monkeypatch.setattr(reader, "cached_mcp_tool_names", lambda s: names.answered.get(s))
     return names
 
 
@@ -211,17 +216,17 @@ class _Hooks:
         _write_user_hook(self._home, "guard.json", [self._document(matcher)])
 
     def in_an_agent_file(self, matcher: str, event: str = "preToolUse") -> None:
-        self._agent({event: [{"matcher": matcher, "command": "true"}]})
+        self.agent(hooks={event: [{"matcher": matcher, "command": "true"}]})
 
     def in_an_agent_file_as_a_document(self, matcher: str) -> None:
-        self._agent([self._document(matcher)])
+        self.agent(hooks=[self._document(matcher)])
 
     def _document(self, matcher: str) -> dict:
         action = {"type": "command", "command": "true"}
         return {"name": "guard", "trigger": "PreToolUse", "matcher": matcher, "action": action}
 
-    def _agent(self, hooks: object) -> None:
-        text = json.dumps({"name": "guarded", "prompt": "p", "hooks": hooks})
+    def agent(self, **fields: object) -> None:
+        text = json.dumps({"name": "guarded", "prompt": "p", **fields})
         (self._agents / "guarded.json").write_text(text, encoding="utf-8")
 
 
@@ -247,7 +252,7 @@ def test_a_start_waits_for_the_answers_exactly_where_they_change_what_a_hook_hol
     after = [_held(policy, matcher)[0] for policy in POLICIES]
     names.stored(TOOLS)
     hooks.on_the_hooks_page(matcher)
-    assert a_hook_reads_tool_lists() is (before != after)
+    assert a_rule_reads_tool_lists() is (before != after)
 
 
 @pytest.mark.parametrize(
@@ -256,9 +261,9 @@ def test_a_start_waits_for_the_answers_exactly_where_they_change_what_a_hook_hol
 )
 def test_a_start_waits_wherever_such_a_hook_is_written(names, hooks, where):
     names.stored(TOOLS)
-    assert not a_hook_reads_tool_lists()
+    assert not a_rule_reads_tool_lists()
     getattr(hooks, where)("@git/push")
-    assert a_hook_reads_tool_lists()
+    assert a_rule_reads_tool_lists()
 
 
 def test_a_hook_that_holds_no_call_back_keeps_no_start_waiting(names, hooks):
@@ -266,7 +271,28 @@ def test_a_hook_that_holds_no_call_back_keeps_no_start_waiting(names, hooks):
     hooks.on_the_hooks_page("@git/push", event="PostToolUse")
     hooks.on_the_hooks_page("@git/commit", enabled=False)
     hooks.in_an_agent_file("@git/push", event="postToolUse")
-    assert not a_hook_reads_tool_lists()
+    assert not a_rule_reads_tool_lists()
+
+
+@pytest.mark.parametrize("granted", [["@git"], ["*"], ["@git/status", "@time/now"], ["fs_read"]])
+@pytest.mark.parametrize(
+    "pattern", ["@git/push", "PUSH", "@git/st*", "@time/zone", "@nobody/push", "*rm -rf*"]
+)
+def test_a_start_waits_for_the_answers_exactly_where_they_change_what_a_deny_rule_leaves(
+    names, hooks, monkeypatch, pattern, granted
+):
+    """Beside such a rule an agent's grant of the whole server becomes one grant for each other
+    tool the server has listed: a chat begun before that asks for every one of them."""
+    monkeypatch.setattr(live, "snapshot", lambda: None)
+    config_path().write_text(json.dumps({"hooks": {"auto_deny_tools": [pattern]}}), "utf-8")
+    servers = {server: {"command": "x"} for server in TOOLS}
+    spec = _spec(mcpServers=servers, allowedTools=granted)
+    before = to_client_custom_agent("a", spec, "p").get("permissions")
+    names.answered = dict(TOOLS)
+    after = to_client_custom_agent("a", spec, "p").get("permissions")
+    names.stored(TOOLS)
+    hooks.agent(mcpServers=servers, allowedTools=granted)
+    assert a_rule_reads_tool_lists() is (before != after)
 
 
 def test_a_start_that_cannot_read_the_hooks_waits(names, hooks, monkeypatch):
@@ -274,7 +300,7 @@ def test_a_start_that_cannot_read_the_hooks_waits(names, hooks, monkeypatch):
         raise OSError("no such device")
 
     monkeypatch.setattr(agent_discovery, "parsed_agent_specs", _fails)
-    assert a_hook_reads_tool_lists()
+    assert a_rule_reads_tool_lists()
 
 
 @pytest.mark.usefixtures("runtime_fabric_off")

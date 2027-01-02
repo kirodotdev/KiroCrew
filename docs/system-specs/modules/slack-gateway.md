@@ -136,12 +136,16 @@ lack something for its life (`chats_need_the_answers`):
   on the whole server, or on every tool when it gives the tool's bare name, and a chat keeps the
   rules it began with. In a dashboard chat the owner's grants still answer that ask
   ([security](security.md), "Batch-guard grant"); a channel chat would show a card for each call.
+- A `hooks.auto_deny_tools` rule is on one tool of a server that an agent file grants whole. The
+  server's other tools keep a grant of their own only once it has listed them
+  (`operator_deny_grants.sibling_tool_grants`, [governance](governance.md)), so a chat would show
+  a card for each call to them.
 
-`acp/fabric_kas_hook_coverage.a_hook_reads_tool_lists` decides the last one over the hooks of the
-Hooks page, of the user's hook files and of every agent file. It does not see a hook on a server
-no start has heard from, nor one in a project folder's own `.kiro/hooks`: a channel chat that
-works in such a folder can still begin too early. The grants a hook holds back and the tools a
-chat keeps loaded need no wait: until a server has answered, they come from its stored names
+`acp/fabric_kas_hook_coverage.a_rule_reads_tool_lists` decides the last two over the hooks of the
+Hooks page and of the user's hook files and over every agent file. It does not see a hook on a
+server no start has heard from, nor one in a project folder's own `.kiro/hooks`: a channel chat
+that works in such a folder can still begin too early. The grants a hook holds back and the tools
+a chat keeps loaded need no wait: until a server has answered, they come from its stored names
 (`known_tool_names`).
 `test_cautious_boot_person_first_fabric.py`, `test_gateway_start_mcp_round_fabric.py` and
 `test_kas_tool_names_before_probe_fabric.py` pin this.

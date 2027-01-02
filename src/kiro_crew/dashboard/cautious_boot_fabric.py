@@ -105,14 +105,14 @@ class _Round:
 def chats_need_the_answers() -> bool:
     """Whether a chat begun before the round is over can lack something for its life. BLOCKING.
 
-    On Kiro Agent a hook on one tool can do that. Another harness may mount a server by what
-    its last check since this start said (``acp.mcp_relay_launch``), so with one in any role the
-    start waits as it does with the switch off.
+    On Kiro Agent a hook or a deny rule on one tool can do that. Another harness may mount a
+    server by what its last check since this start said (``acp.mcp_relay_launch``), so with one
+    in any role the start waits as it does with the switch off.
     """
-    from kiro_crew.acp.fabric_kas_hook_coverage import a_hook_reads_tool_lists
+    from kiro_crew.acp.fabric_kas_hook_coverage import a_rule_reads_tool_lists
     from kiro_crew.agent_sdk.kas_bundle import kas_selected_for_every_role
 
-    return not kas_selected_for_every_role() or a_hook_reads_tool_lists()
+    return not kas_selected_for_every_role() or a_rule_reads_tool_lists()
 
 
 async def person_goes_first(

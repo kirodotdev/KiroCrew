@@ -1386,7 +1386,7 @@ _EXPECTED_PARSED_SPECS_CALL_SITE_LABELS: dict[str, list[tuple[str, str]]] = {
     # Which declared names two or more specs claim, so their view's source is the
     # declared-name resolver's answer with ``agent.spec_pins`` applied.
     "kiro_crew/acp/skill_projection_parts/preparation.py": [("native_skill_projection", "acp")],
-    # A start with the Runtime Fabric on: whether an agent's own hook needs the tool lists.
+    # A start with the Runtime Fabric on: whether an agent's hook or grant needs the tool lists.
     "kiro_crew/acp/fabric_kas_hook_coverage.py": [("hook_tool_lists", "unknown")],
     "kiro_crew/agent_discovery_parts/skill_scope.py": [("agent_skill_globs", "unknown")],
     "kiro_crew/agent_discovery_parts/agent_roster.py": [("agent_welcome_message", "unknown")],
