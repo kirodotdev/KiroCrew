@@ -463,8 +463,8 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   )
   // The file peek (`markdown/filePeek.tsx`): a link the probe confirmed as a
   // local FILE, carrying a line reference, shows the lines around that line
-  // when the pointer rests on it or keyboard focus lands on it, behind the
-  // `link_peeks` feature preview. A path has no address for the bubble to
+  // when the pointer rests on it or keyboard focus lands on it, unless
+  // `dashboard.feature_previews.link_peeks` is off. A path has no address for the bubble to
   // show, so the two never meet on one link; the peek's handlers replace the
   // bubble's below all the same, so one link has one pop-up. The click is
   // `onPathClick`, unchanged.

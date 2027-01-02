@@ -22,7 +22,6 @@ import { asFrontRead } from '../../api/readGate'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import type { ChatState } from './state'
 import { fetchSlotDetail, isUnsafeKey, normalizeSlotDetail, safeKey, type SlotQueueItem } from './wire'
-import { publishCrewItems } from './crewApiItems'
 import { deduplicateByMid, endsInRunningCall, finalizePageStreaming, floorForGen, isDurableRow, olderHeadAbovePage, pageAnswersLocalPrompt, pageRegressesSupersededSteer, rowIdentities, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, sameTranscript, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, unconfirmedSendOf } from './transcript'
 import { abortActiveOlderFetch, pagingCursorAfterKeptHead, slotCoverageShortfall, slotSwitchFetchLimit } from './paging'
 import { mergePreservedThinking, reinsertThinkingOrphans, type ThinkingAnchor } from './thinking'
@@ -412,7 +411,7 @@ export const switchSlot = createAsyncThunk<
       // Inside `asFrontRead`: the person is waiting on this page, so it takes the
       // next free place among the reads (api/readGate).
       const identity = typeof arg === 'object' && arg !== null ? arg.identity : undefined
-      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { crewApi: true, ...(reading ? { signal: reading.signal } : {}), ...(identity ? { identity } : {}) }))
+      const first = await asFrontRead(() => fetchSlotDetail(key, limit, { ...(reading ? { signal: reading.signal } : {}), ...(identity ? { identity } : {}) }))
       endBootChat()
       // Coverage, MEASURED from the rows the window returned against the rows this
       // tab already holds. The older count-based check had to assume a hole whenever
@@ -606,7 +605,6 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // Picking the chat on screen takes back a closed one still opening over it
       // (`selectOpeningSession`): its answer then only lists that session.
       if (target === state.activeSlot && typeof action.meta.arg === 'object' && (action.meta.arg?.gesture === true || action.meta.arg?.pick === true)) state.lastResumeRequestId = null
-      delete state.crewItemsOverlay
       // Must precede the reassignment below: true while the active slot's own
       // switch is in flight, i.e. while `slotHasMore` is still the old chat's.
       const viewIsProvisional = state.slotSwitchRequestId !== null && state.slotSwitchTarget === state.activeSlot
@@ -1041,7 +1039,6 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // Switching back to an already-loaded slot re-fetches a history that is
       // usually identical; skipping the write keeps every existing reference.
       if (!sameTranscript(existing, next)) state.messages = next
-      publishCrewItems(state, action.payload.crewItems, reportedRunning)
       // Update cache and clear loading state. This is the active view, so the
       // marker is slotHasMore -- writing the array alone left a stale flag.
       writeSlotPage(state, key, state.messages, hasMore, undefined,

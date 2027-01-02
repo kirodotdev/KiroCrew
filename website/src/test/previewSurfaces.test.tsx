@@ -51,14 +51,8 @@ import {
   PREVIEW_FLAG_PREFIX,
   PREVIEW_INSTANCE_SESSIONS,
   PREVIEW_REMOTE_CREW_CHAT,
-  PREVIEW_VISUAL_REFRESH,
-  PREVIEW_CREW_REPLY_STATUS,
-  PREVIEW_CREW_API_DATA,
-  PREVIEW_FIRST_RUN_CARDS,
   PREVIEW_ARTIFACT_DEPLOY,
   PREVIEW_BRIDGE_APPROVALS,
-  PREVIEW_APP_BROWSER_SDK,
-  PREVIEW_WIDGETS,
   readPreviewFlag,
   setPreviewFlag,
 } from '../utils/previewFlags'
@@ -670,68 +664,10 @@ describe('Settings > Developer > Feature Previews', () => {
     expect(screen.queryByRole('switch', { name: /^worker guidance for conductor chats$/i })).toBeNull()
   })
 
-  it('offers the app browser access switch, off by default', async () => {
+  it('offers no switch for app browser access or the installed-Apps Crew API, which sit in Security', () => {
     renderTab()
-    const browser = screen.getByRole('switch', { name: /^app browser access$/i })
-    expect(browser.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { browser.click() })
-    expect(localStorage.getItem(PREVIEW_APP_BROWSER_SDK)).toBe('1')
-  })
-
-  it('offers the phone widgets switch, off by default', async () => {
-    renderTab()
-    const widgets = screen.getByRole('switch', { name: /^phone widgets$/i })
-    expect(widgets.getAttribute('aria-checked')).toBe('false')
-    await act(async () => { widgets.click() })
-    expect(localStorage.getItem(PREVIEW_WIDGETS)).toBe('1')
-  })
-
-  it('has a Visual refresh switch that starts off and writes only its own key', async () => {
-    expect(readPreviewFlag(PREVIEW_VISUAL_REFRESH)).toBe(false)
-    renderTab()
-    const toggle = () => screen.getByRole('switch', { name: /^visual refresh$/i })
-    expect(toggle().getAttribute('aria-checked')).toBe('false')
-    await act(async () => { toggle().click() })
-    expect(toggle().getAttribute('aria-checked')).toBe('true')
-    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
-      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
-    expect(written).toEqual([PREVIEW_VISUAL_REFRESH])
-  })
-
-  it('has a Worker status under the reply switch that starts off and writes only its own key', async () => {
-    expect(readPreviewFlag(PREVIEW_CREW_REPLY_STATUS)).toBe(false)
-    renderTab()
-    const toggle = () => screen.getByRole('switch', { name: /^worker status under the reply$/i })
-    expect(toggle().getAttribute('aria-checked')).toBe('false')
-    await act(async () => { toggle().click() })
-    expect(toggle().getAttribute('aria-checked')).toBe('true')
-    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
-      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
-    expect(written).toEqual([PREVIEW_CREW_REPLY_STATUS])
-  })
-
-  it('has a first-run cards switch that starts off and writes only its own key', async () => {
-    expect(readPreviewFlag(PREVIEW_FIRST_RUN_CARDS)).toBe(false)
-    renderTab()
-    const toggle = () => screen.getByRole('switch', { name: /^three starter cards on a new chat$/i })
-    expect(toggle().getAttribute('aria-checked')).toBe('false')
-    await act(async () => { toggle().click() })
-    expect(toggle().getAttribute('aria-checked')).toBe('true')
-    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
-      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
-    expect(written).toEqual([PREVIEW_FIRST_RUN_CARDS])
-  })
-
-  it('has an Artifacts via Crew API switch that starts off and writes only its own key', async () => {
-    expect(readPreviewFlag(PREVIEW_CREW_API_DATA)).toBe(false)
-    renderTab()
-    const toggle = () => screen.getByRole('switch', { name: /^artifacts via crew api$/i })
-    expect(toggle().getAttribute('aria-checked')).toBe('false')
-    await act(async () => { toggle().click() })
-    expect(toggle().getAttribute('aria-checked')).toBe('true')
-    const written = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '')
-      .filter(k => k.startsWith(PREVIEW_FLAG_PREFIX))
-    expect(written).toEqual([PREVIEW_CREW_API_DATA])
+    expect(screen.queryByRole('switch', { name: /^app browser access$/i })).toBeNull()
+    expect(screen.queryByRole('switch', { name: /^let installed apps chat with your bots$/i })).toBeNull()
   })
 
   it('reads the retired instance-sessions key as on, and clears it when turned off', async () => {

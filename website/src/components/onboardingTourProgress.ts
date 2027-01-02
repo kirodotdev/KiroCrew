@@ -53,9 +53,6 @@ export function readProfileDraft(): ProfileDraft {
   }
 }
 
-/** Whether this tab holds step-2 answers that were not saved yet: finishing first run would drop them. */
-export const hasUnsavedProfile = () => Object.keys(readProfileDraft()).length > 0
-
 /** Forget where the first run was: its step and its unsaved answers. */
 export function clearTourProgress(): void {
   safeRemoveItem(TOUR_STEP_KEY)

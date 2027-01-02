@@ -491,12 +491,12 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
     // With the agent name off, the rest of the first line moves beside the title
     // only when nothing on it must keep its full width: a runs-elsewhere chip, the
     // Members-page chip, the code-channel badge and fold button, the conductor-lane
-    // counts, the folder-conductor tag. A row whose status line shows its
+    // counts. A row whose status line shows its
     // linked-items count keeps its three lines too, so the hover actions anchored
     // to the row's top stay clear of it.
     const agentLineInline = memberTitle === null && !crewRoot && !cardLines.agent && !renamingHere && !compactSessionCards
       && !((peerId || s.executor === 'remote') && !inCrewGroup) && !(!peerId && onOpenElsewhere)
-      && !s.code_channel && !conductorMeta && !view.folderConductor
+      && !s.code_channel && !conductorMeta
       && !(!s.source_links_off && s.source_links?.length)
 
     // Flat view shares the tree's layoutId namespace so Framer Motion treats a
@@ -1625,34 +1625,6 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               )}
               {/* Shared Crew creator, then the App that opened the chat: inline after the agent name, never a new line. */}
               <SessionCreatorByline attribution={s.attribution} participants={s.participants} participantsDropped={s.participants_dropped} /><SessionAppMark app={s.app} label={s.app_label} />
-              {/* WHY this card is sitting above its folder's other rows, in a
-                *  word, beside the agent name that is the card's own first line.
-                *  The accent bar down its left edge groups the card with the
-                *  folder row; on its own that bar is a decoration a reader has to
-                *  guess at, and the agent name says which AGENT is running, never
-                *  what the session is to the folder.
-                *
-                *  Same shape and the same accent tokens as every other marker on
-                *  this line (the peer-crew chip, the Members-page chip): nothing
-                *  here is a new colour, and the tag is the accent the bar already
-                *  is. Not a title attribute -- the menu item one row up carries
-                *  the sentence, and a hover-only gloss is unreachable on a touch
-                *  screen.
-                *
-                *  No size, line-height or weight of its own: it INHERITS the
-                *  agent-name line's `ROW_META_CLS` and `font-semibold`, which is
-                *  the one place that type scale is spelled. Restating those two
-                *  utilities here instead is the drift
-                *  `test/listShellParity.test.ts` exists to stop -- that pin
-                *  reddened on exactly this span, and it reads the whole FILE as
-                *  text, so the literal must not appear in a comment either. */}
-              {view.folderConductor && (
-                <span
-                  className="shrink-0 inline-flex items-center px-1 rounded bg-accent-subtle text-accent"
-                  data-testid={`folder-conductor-tag-${rowIdentity}`}>
-                  {i18nT('pages.chatSidebar.conductor_tag')}
-                </span>
-              )}
               {/* Peer-OWNERSHIP badge: this session belongs to another machine.
                 *  The SAME component the `RemoteCrewChip` further down this row
                 *  uses, which says a LOCAL session dispatches its turns to a peer.

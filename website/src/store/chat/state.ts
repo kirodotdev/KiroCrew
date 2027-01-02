@@ -292,8 +292,6 @@ export interface ChatState {
    *  shows the fork as running until the request settles. */
   forkingSources?: string[]
   messages: ChatMessage[]
-  /** Replacements for the current pane only. Slot caches keep the original rows. */
-  crewItemsOverlay?: import('./crewApiItems').CrewItemsOverlay
   slotRunning: boolean
   slotStopping: boolean
   slotState: SlotState

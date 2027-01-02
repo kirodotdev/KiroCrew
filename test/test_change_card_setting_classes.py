@@ -163,3 +163,12 @@ def test_a_card_saved_under_an_older_risk_still_loads_with_the_new_one(tmp_path)
     again = CardStore(path)
     asyncio.run(again.warm())
     assert again.get(rec["id"])["risk"] == "widen"
+
+
+@pytest.mark.parametrize("name", ["app_browser_sdk", "installed_app_crew_api"])
+@pytest.mark.parametrize("before,after,risk", [(False, True, "widen"), (True, False, "tighten")])
+def test_turning_app_access_back_on_widens(name, before, after, risk):
+    path = f"dashboard.feature_previews.{name}"
+    assert [cls for cls, members in _CLASSES.items() if path in members] == ["_SETTING_ORDER"]
+    p = {"path": path, "value": after}
+    assert catalog.build_preview("setting.change", p, {"value": before}, {})["risk"] == risk

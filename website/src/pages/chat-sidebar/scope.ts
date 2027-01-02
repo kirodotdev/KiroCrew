@@ -6,7 +6,6 @@ import type { useImeGuard } from '../../hooks/useImeGuard'
 import type { CrewGroup } from '../../hooks/useInstanceSessions'
 import type { useIsMobile } from '../../hooks/useIsMobile'
 import type { useLaneScrollMemory } from '../../hooks/useLaneScrollMemory'
-import type { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import type { ScrollEdges } from '../../hooks/useScrollEdges'
 import type { RootState, useAppDispatch } from '../../store'
 import type { ChatFolder } from '../../types'
@@ -523,9 +522,6 @@ export interface SidebarScope {
   hoverPinRef: ReturnType<typeof useHoverHold>['hoverPinRef']
   heldDisplacedRef: ReturnType<typeof useHoverHold>['heldDisplacedRef']
   heldLane: ReturnType<typeof useHoverHold>['heldLane']
-
-  // From `usePreviewFlag`
-  folderConductorPin: ReturnType<typeof usePreviewFlag>
 
   // From `useSessionRowWindowRoot`
   laneRowWindow: ReturnType<typeof useSessionRowWindowRoot>

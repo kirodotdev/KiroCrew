@@ -501,14 +501,14 @@ def test_an_installed_apps_grant_is_shown_with_its_kind_and_no_expiry(
 #: What the owner reads about an installed App after a revoke, and before one is asked.
 BOARD_REVOKED = (
     "Revoking does not turn the App on or off. The App gets a new grant the next time it "
-    'is enabled while the feature preview "Let installed Apps chat with your Bots" is on: '
+    'is enabled while "Let installed Apps chat with your Bots" is on in Settings > Security: '
     "press Enable on the App's page in the dashboard (Disable first if the App is on), "
     "or run: kirocrew app enable board"
 )
 #: What the owner reads about a grant its App's disable paused.
 BOARD_APP_OFF = (
     "This grant is paused because its App was turned off. It resumes when the App is "
-    'enabled while the feature preview "Let installed Apps chat with your Bots" is on.'
+    'enabled while "Let installed Apps chat with your Bots" is on in Settings > Security.'
 )
 #: Every state an installed grant's row can be in. The row says neither whether the App
 #: is on nor whether the feature preview is on, so one row stands for each of those.

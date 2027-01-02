@@ -18078,9 +18078,9 @@ internal caller), which removes only that entry (`browser_recipes.withdraw_watch
 under the app's record lock; the recipe stays approved, the app stays on, and a running
 watch stops at its next tick); `browserRecipesGrant`
 carries `watchOn` and `watchOff`. An enable that carries `browserRecipeWatch` entries starts the watch again on the app's open tabs (`browser_media_watch.watch_app_tabs`), since a watch with nothing to run has ended. `app_browser_recipes(app)` (on demand) and `app_watch_recipes(app)` (the watch;
-both approvals) are the run-path readers, fresh on every run, empty unless the
-`app_browser_sdk` Feature Preview is on (`browser_sdk.preview_on`), the app is enabled
-and `third_party_ceiling_closed` admits it. With the preview off an approval stays
+both approvals) are the run-path readers, fresh on every run, empty unless App
+browser access is on (`browser_sdk.preview_on`), the app is enabled
+and `third_party_ceiling_closed` admits it. With the switch off an approval stays
 stored and inert, and `browserRecipesGrant.preview` is false so the page and the trust
 prompt say so. The design is Amendment A of `rfc-app-sdk-browser.md` (proposed). A step
 finds its element with the walker's `recipeTarget` (isolated world, top document, first
@@ -18112,10 +18112,10 @@ is judged again after each click (`redirect_refused`, blanked). A failure names 
 one through `POST /api/browser/media` `{"session_key", "action": "recipe", "recipe":
 <name>}` (`useBrowserMedia().runRecipe`), under every gate of that route (owner only, no
 internal secret, the app's own slot with approved sites, no takeover, the op lock and
-fence); with the preview off it is 403 `preview_off` (`browser_sdk.PREVIEW_OFF_TEXT`); a
+fence); with the switch off it is 403 `preview_off` (`browser_sdk.PREVIEW_OFF_TEXT`); a
 name that is not an approved recipe is 403 `recipe_not_approved`, and success
 is `{"ok": true, "session_key", "recipe", "steps"}`. After acquiring the lock and
-inside the takeover fence, the route re-reads the preview, the slot's sites and the named
+inside the takeover fence, the route re-reads the switch, the slot's sites and the named
 approved recipe. Withdrawal during the wait returns an `ok: false` result with
 `preview_off`, `not_app_browser` or `recipe_not_approved` and sends no input. The audit row is `browser_recipe`.
 A `watch` recipe runs from the media watch above: an app with one is watched even
@@ -18159,34 +18159,46 @@ a verb holds that verb back and keeps the approved ones
 detail page reads for its box and its approval notice; the trust prompt and the CLI
 install summary list each declared verb and say install approves none.
 
-All of it is behind the default-off `dashboard.feature_previews.app_browser_sdk`
-("App browser access"). `browser_sdk.preview_on` reads it through
-`edition_locks.feature_previews`, so an LTS build reads it as off. `ctx.browser` is `None` unless the manifest declares the field and the preview is
+All of it is behind **App browser access** (`dashboard.feature_previews.app_browser_sdk`, Settings >
+Security > Third-party apps), on by default and the owner's alone (`OWNER_RULES`). The
+switch approves nothing: with no approved verb or recipe, an app gets none whichever way
+it is set. [The two app access switches](#the-two-app-access-switches) says how it is
+read. `ctx.browser` is `None` unless the manifest declares the field and the switch is
 on: `context.build_app_context` keeps a `browser_sdk.BrowserSDK` on the context when
-the field is declared, and the `AppContext.browser` property reads the preview at each
-access, so turning the preview on or off needs no restart. Its `verbs()` re-reads the
-preview, whether the app is on, the live manifest and the approved set at each call, so
+the field is declared, and the `AppContext.browser` property reads the switch at each
+access, so turning it on or off needs no restart. Its `verbs()` re-reads the
+switch, whether the app is on, the live manifest and the approved set at each call, so
 a verb approved or withdrawn applies to an already built context. Turning the app off
 keeps the approved set and holds every verb back until the app is on again; the trust
 prompt says so. `BrowserSDK.page(slot, *, state)` hands out a
 `browser_page_port.PagePort` for one of the app's own live slots (key prefix AND
 `_app` stamp, else `BrowserRefused` `not_your_slot`; no state at hand is `no_state`),
 built with a `verb_gate` that runs `browser_sdk.verb_refusal` off the loop at every
-call: `preview_off`, then `permission_denied` for a verb not held now (which covers an
+call: `preview_off` (the switch is off), then `permission_denied` for a verb not held now (which covers an
 app turned off). Its read and act methods then go through `run_browser_op`
 (`browser.md`). The example app `docs/app-kit/examples/browser-reader` calls it.
 
 Writers: `apps/browser_sdk.py`, `apps/manifest_sections.py` (`Permissions.browser`),
 `apps/point_grants.py`, `apps/manager_records.py`, `apps/manager_lookup.py`,
 `apps/context.py`, `apps/permissions.py`, `apps/official_catalog.py`,
-`config/sections_dashboard.py`, `website/src/utils/previewFlags.ts`,
-`website/src/pages/settings/FeaturePreviewsSection.tsx`,
+`config/sections_dashboard.py`, `edition_locks.py`,
+`website/src/pages/settings/SecurityPanelAppAccess.tsx`,
+`website/src/utils/previewFlags.ts`,
 `website/src/components/appstore/browserVerbs.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/AppDetailPage.tsx`.
 Tests: `test/test_app_browser_sdk.py`, `website/src/test/AppDetailPageCoverage.test.tsx`,
 `website/src/test/TrustAppModalWorkerAutoApprove.test.tsx`,
-`website/src/test/previewSurfaces.test.tsx`.
+`website/src/pages/settings/SecurityPanelAppAccess.test.tsx`.
+
+### The two app access switches
+
+**App browser access** and **Let installed Apps chat with your Bots** are in Settings >
+Security > Third-party apps. Both keep their `dashboard.feature_previews` keys,
+`app_browser_sdk` and `installed_app_crew_api`. Only the owner can change either.
+With no value saved, both are on. A saved `false`, an unreadable config layer or an
+LTS build keeps them off (`edition_locks.preview_on`). Enabling either switch gives
+an app no permissions beyond the grants approved on its page.
 
 ## 47. An app calls the Kiro operations the owner approved, as the person (seam level 12)
 
@@ -18533,7 +18545,7 @@ row before the spawn and its outcome row after, both with that source and with t
 id and the pinned host as the resource (`audit_source`, `audit_target`):
 never an argument value, a path, a query or the input.
 
-**From the Crew API** (behind the `installed_app_crew_api` preview).
+**From the Crew API** (behind the `dashboard.feature_previews.installed_app_crew_api` switch).
 `POST /v1/crew/github/commands/{command_id}` (`dashboard/crew_api_github_commands.py`) runs
 the same `GithubCliSDK.run` for an installed App's Crew API credential, held to the one
 command the path names (`command_id`: one the App does not declare is
@@ -19821,7 +19833,7 @@ turns failed review:
   approve it. So neither the name the app gave its Bot nor the agent it runs can loosen a
   profile bound to the other.
 - *The App's own unattended list (level 118).* When the App's live installed grant holds
-  `turns.unattended` and the `installed_app_crew_api` preview is on, the turn reads that
+  `turns.unattended` and the `dashboard.feature_previews.installed_app_crew_api` switch is on, the turn reads that
   grant's list through the same steps a Crew API turn of the grant runs
   (`apps/app_member_unattended.py` calls `crew_api_unattended.audited_listed_call` and
   `still_approvable`, the one owner of them), once the owner approved the tool for that
@@ -20967,23 +20979,16 @@ An App is a Crew API client like a program outside the gateway (the Crew API RFC
 gateway makes the grant and the token, and judges the token with the same code as a
 delegated credential.
 
-**The feature preview.** All of it sits behind one feature preview,
-`installed_app_crew_api` (Settings > Developer > Feature previews > **Let installed Apps
-chat with your Bots**), on by default (`config.sections_dashboard.FEATURE_PREVIEW_DEFAULT_ON`:
-absent reads as on, the owner's saved `false` turns it off, and an LTS build reads it as off;
-so does a config layer that exists in any form, a dangling link included, but cannot be read
-cleanly, which the loader records off the event loop (`_base_unreadable` /
-`_overlay_unreadable`, and `_config_layer_unread` for a name that reads as absent such
-as a dangling link: only a layer `lstat` does not find is absent) and
-`edition_locks._previews_unread` reads; every other setting is unaffected by the last)
-and read on each call
-(`edition_locks.preview_on(crew_api_grant.PREVIEW_NAME)`). While it is
+**The switch.** All of it sits behind one switch, `dashboard.feature_previews.installed_app_crew_api` (Settings >
+Security > Third-party apps > **Let installed Apps chat with your Bots**), on by default
+and read on each call (`edition_locks.preview_on(crew_api_grant.PREVIEW_NAME)`,
+[the two app access switches](#the-two-app-access-switches)). While it is
 off nothing is made, resumed or widened (`after_enable` does nothing), a pause and a revoke still happen, the token exchange reads no body and answers the App
 Kit token exactly as before, whatever the body says (no new read or wait before it mints),
 `ctx.crew_api_token()` returns `""`, and `LocalAuthorization.verify` answers an existing
 grant's token as paused. `permissions.crewApi` is still parsed, staged and shown. No App
-Kit path reads the preview, so turning it off leaves every App as it was before it
-existed. Later Crew API slices for installed Apps sit behind the same preview.
+Kit path reads the switch, so turning it off leaves every App's own App Kit paths as they
+are. Later Crew API slices for installed Apps sit behind the same switch.
 
 **The declaration and the grant.** `permissions.crewApi` is a list of Crew API scopes. A
 scope an installed App's grant may not hold is dropped, so a malformed value grants less:

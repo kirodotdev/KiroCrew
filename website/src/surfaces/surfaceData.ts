@@ -12,7 +12,6 @@
  * `configSwitch`, `configSwitchDefault`, `formerApp`) means exactly what
  * `registry.ts` says it means.
  */
-import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
 
 /** Sidebar group bucket; `registry.ts` re-exports it as `SurfaceGroup`. */
 export type SurfaceGroup = 'Main' | 'Apps' | 'Platform' | 'Bottom'
@@ -114,7 +113,7 @@ export const CAPABILITY_SUB_ITEM_NAV: readonly { tab: string; labelKey: string; 
   { tab: 'steering', labelKey: 'pages.capabilitiesPage.steering_label', label: surfaceMachineValue('Steering files') },
   { tab: 'hooks', labelKey: 'pages.capabilitiesPage.hooks_label', label: surfaceMachineValue('Hooks') },
   { tab: 'workflows', labelKey: 'pages.capabilitiesPage.workflows_label', label: surfaceMachineValue('Workflows') },
-  { tab: 'automations', labelKey: 'pages.capabilitiesPage.automations_label', label: surfaceMachineValue('Automations'), previewFlag: PREVIEW_AUTOMATIONS },
+  { tab: 'automations', labelKey: 'pages.capabilitiesPage.automations_label', label: surfaceMachineValue('Automations') },
 ]
 
 /** The pinnable surface for one Customize tab, as `builtins.tsx` registers it. */

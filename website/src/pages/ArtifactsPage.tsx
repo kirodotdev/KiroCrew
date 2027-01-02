@@ -1,7 +1,7 @@
 import { useOwnerOnlyAction } from '../hooks/sharedCrew/useOwnerOnlyAction'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
-import { useState, useMemo, useEffect, useId, useRef, useCallback } from 'react'
-import { matchPath, useNavigate, useSearchParams } from 'react-router-dom'
+import { useState, useMemo, useEffect, useRef, useCallback } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, Bookmark, Globe, X, Loader2, LayoutDashboard, Table as TableIcon, Folder as FolderIcon, FolderPlus, ChevronDown, Star, FileText, FilePlus, Shapes } from 'lucide-react'
 import { useCollapseOnScroll, CHROME_ATTR } from '../hooks/useCollapseOnScroll'
@@ -35,9 +35,6 @@ import ArtifactScopeChips, { type ArtifactChatScopeParam } from '../components/l
 import type { SortKey, SortState, LibraryDrag, FolderActions } from '../components/library/LibraryTable'
 import { useColumnCount } from '../hooks/useColumnCount'
 import { useConfirm } from '../components/ConfirmDialog'
-import PageIntro from '../components/PageIntro'
-import { usePageIntro } from '../hooks/usePageIntro'
-import { appPathname } from '../lib/basePath'
 
 import { i18nT } from '../i18n/t'
 import { LiveSitesNotice } from '../components/library/LiveSiteLink'
@@ -174,26 +171,13 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   }, [])
 
   const invalidateFolders = useInvalidateArtifactFolders()
-  // The folder saves that run, and why one was refused since `stay` was last asked. A refusal goes when its mutation
-  // saves again, as that one's own error does. `keptBy` has the refusals that keep the user here, for the banner: a
-  // mutation knows the error of its latest save alone. They go the same way.
-  const runningSaves = useRef(new Set<Promise<unknown>>())
-  const saveRefused = useRef<{ create?: unknown; update?: unknown }>({})
-  const [keptBy, setKeptBy] = useState<{ create?: unknown; update?: unknown }>({})
-  const untilSaved = <T,>(by: 'create' | 'update', save: Promise<T>) => {
-    delete saveRefused.current[by]
-    setKeptBy(kept => ({ ...kept, [by]: undefined }))
-    const over = save.catch(e => { saveRefused.current[by] = e; seenErrors.current.push(e) }).finally(() => { runningSaves.current.delete(over) })
-    runningSaves.current.add(over)
-    return save
-  }
   const createFolderMut = useMutation({
-    mutationFn: (body: { name: string; parent_id?: string }) => untilSaved('create', api.createArtifactFolder(body)),
+    mutationFn: (body: { name: string; parent_id?: string }) => api.createArtifactFolder(body),
     onSuccess: invalidateFolders,
   })
   const updateFolderMut = useMutation({
     mutationFn: ({ id, body }: { id: string; body: { name?: string; parent_id?: string; order?: number; icon?: string; color?: string }; onCommitted?: () => void }) =>
-      untilSaved('update', api.updateArtifactFolder(id, body)),
+      api.updateArtifactFolder(id, body),
     // Optimistic, mirroring ChatSidebar's folder mutation: the drag-move undo
     // offer (useMoveUndo) requires its `apply` to make the destination visible
     // at once — an armed offer is DROPPED the moment live state stops matching
@@ -821,36 +805,10 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
     deleteMut.reset(); addArtifactMut.reset(); newArtifactMut.reset(); newCanvasMut.reset(); materializeMut.reset()
     pinMut.reset(); createFolderMut.reset(); updateFolderMut.reset(); deleteFolderMut.reset()
     setAddError(null)
-    saveRefused.current = {}
-    setKeptBy({})
   }
-  // The errors that stand, in the order they came. While `keptBy` has one of them, the banner shows the latest.
-  const errors: unknown[] = [error, ...[deleteMut, addArtifactMut, newArtifactMut, newCanvasMut, materializeMut, pinMut, createFolderMut, updateFolderMut, deleteFolderMut].map(m => m.error), addError, ...Object.values(saveRefused.current), ...Object.values(keptBy)].filter(Boolean)
-  const seenErrors = useRef<unknown[]>([])
-  const byArrival = [...seenErrors.current.filter(e => errors.includes(e)), ...errors.filter(e => !seenErrors.current.includes(e))]
-  useEffect(() => { seenErrors.current = byArrival })
   // The inline folder-name inputs (new folder, rename) are the only unsaved
   // drafts on this page; the filter box is a query, not content.
   const handoffSafe = !creatingFolder && !renamingFolderId
-  // For a chat that the page guide asked for, read when it is ready: with a folder name
-  // open, or this visit over, the user stays where they are.
-  const staysHere = useRef(false)
-  useEffect(() => {
-    staysHere.current = !handoffSafe
-    return () => { staysHere.current = true }
-  }, [handoffSafe])
-  // A press on the guide's button saves an open folder name, and only this page shows a refusal. So the
-  // page is left when no save runs any more, and a refusal keeps the user here, for one press.
-  const stay = async () => {
-    while (runningSaves.current.size) await Promise.all(runningSaves.current)
-    const refused = saveRefused.current
-    saveRefused.current = {}
-    setKeptBy(refused)
-    return Object.keys(refused).length > 0 || staysHere.current || !matchPath('/artifacts', appPathname()) || undefined
-  }
-  const intro = usePageIntro('artifacts')
-  const introVisit = useId()
-
   // Hooks must run before the `isLoading` early return below, so the scroll
   // wiring lives here rather than beside the JSX it feeds.
   //
@@ -865,10 +823,8 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
   // Use provider capability, not asynchronously loaded rows, so pending, empty,
   // filtered, and failed remote reads all keep the same scroll ownership.
   // A desktop draws the card grid in page flow, never the virtualized masonry.
-  // While the page guide shows, the page scrolls too: above a height-locked gallery
-  // it would leave a low window no room for the cards.
   const galleryOwnsScroll = !sideNav && view === 'grid' && gridEntries.length >= VIRTUALIZE_AT && cols > 1
-    && discoveryProviders.length === 0 && !intro.shown
+    && discoveryProviders.length === 0
   // Hide-on-scroll for the page's own chrome. At 390x844 the title, subtitle,
   // heading row and filter rows pin 317px — 38% of the viewport — above a 527px
   // gallery. This is only reachable when the masonry owns the axis (so, several
@@ -988,19 +944,16 @@ export default function ArtifactsPage() {  const navigate = useNavigate()
           </CollapsibleChrome>
         </div>
       <div
-        ref={intro.contentRef}
-        tabIndex={intro.focusable ? -1 : undefined}
-        className={`px-4 md:px-6 ${intro.focusable ? 'outline-none' : ''} ${
+        className={`px-4 md:px-6 ${
           galleryOwnsScroll ? 'flex flex-col flex-1 min-h-0' : 'pb-8'
         }`}
       >
-        {intro.shown && <PageIntro page="artifacts" className="pl-rail-offset-0 pr-rail-offset-0" visit={introVisit} stay={stay} onClose={intro.close} onTurnOff={intro.turnOff} />}
         {/* No hand-off while a folder-name input (new folder / rename) is
             open — its text is unsaved and the hand-off unmounts this page.
             Otherwise every failure here is a read or an action on persisted
             artifacts, so nothing is lost. */}
         <ErrorNotice
-          message={Object.values(keptBy).some(Boolean) ? asMessage(byArrival.at(-1)) : errMessage || mutErr || addError}
+          message={errMessage || mutErr || addError}
           onDismiss={resetMutErrors}
           askAgent={handoffSafe}
           className="mb-4 animate-rise"

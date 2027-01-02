@@ -154,7 +154,9 @@ async def test_a_slow_regeneration_after_a_language_switch_never_blocks_a_reques
 
 
 @pytest.mark.asyncio
-async def test_the_answer_names_its_language_before_during_and_after_a_change(monkeypatch) -> None:
+async def test_the_answer_flags_a_set_for_another_language_until_it_is_replaced(
+    monkeypatch,
+) -> None:
     release = asyncio.Event()
 
     async def _held_oneliner(_sessions, _prompt, **_kw):
@@ -170,23 +172,23 @@ async def test_the_answer_names_its_language_before_during_and_after_a_change(mo
         # Before: the set was written for the language that is set.
         _configure(monkeypatch, "en")
         body = await asyncio.wait_for(_get(state), timeout=30)
-        assert (body["language"], body["language_changed"]) == ("en", False)
+        assert body["language_changed"] is False
 
-        # During: the old set is still served, and the answer says whose it is.
+        # During: the old set is still served, and the answer says it is outdated.
         _configure(monkeypatch, "de")
         body = await asyncio.wait_for(_get(state), timeout=30)
         assert body["suggestions"] == [{"text": "Keep going", "kind": "code"}]
-        assert (body["language"], body["language_changed"], body["stale"]) == ("en", True, True)
+        assert (body["language_changed"], body["stale"]) == (True, True)
         assert cache._task is not None
     finally:
         release.set()
         if cache._task is not None:
             await asyncio.wait_for(cache._task, timeout=30)
 
-    # After: the new set carries the new tag.
+    # After: the new set is served and is current.
     body = await asyncio.wait_for(_get(state), timeout=30)
     assert body["suggestions"] == [{"text": "Weiter", "kind": "code"}]
-    assert (body["language"], body["language_changed"], body["stale"]) == ("de", False, False)
+    assert (body["language_changed"], body["stale"]) == (False, False)
 
 
 @pytest.mark.asyncio
@@ -218,7 +220,7 @@ async def test_a_first_choice_and_taking_the_language_away_count_as_a_change(
         if cache._task is not None:
             await asyncio.wait_for(cache._task, timeout=30)
 
-    assert (body["language"], body["language_changed"]) == (written_for, changed)
+    assert body["language_changed"] is changed
 
 
 @pytest.mark.asyncio
@@ -235,11 +237,11 @@ async def test_the_language_is_read_after_the_wait_for_a_first_generation(monkey
 
     assert body["suggestions"] == [{"text": "Keep going", "kind": "code"}]
     # Both flags go by the same reading: the set just written is stale already.
-    assert (body["language"], body["language_changed"], body["stale"]) == ("en", True, True)
+    assert (body["language_changed"], body["stale"]) == (True, True)
 
 
 @pytest.mark.asyncio
-async def test_a_set_never_written_is_for_the_language_set_now(monkeypatch) -> None:
+async def test_a_set_never_written_is_not_flagged_for_its_language(monkeypatch) -> None:
     async def _generation_raises(_state, **_kw):
         raise RuntimeError("no set written")
 
@@ -249,7 +251,7 @@ async def test_a_set_never_written_is_for_the_language_set_now(monkeypatch) -> N
     body = await asyncio.wait_for(_get(_state()), timeout=30)
 
     assert (body["suggestions"], body["generated_at"]) == ([], 0)
-    assert (body["language"], body["language_changed"]) == ("de", False)
+    assert body["language_changed"] is False
 
 
 # All a new install has to offer: no memory and no sessions, so the context is a

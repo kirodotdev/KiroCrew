@@ -7,11 +7,10 @@ import { renderWithProviders } from './helpers'
 import AutomationsTab, { kindLabel, openLabel, stateChip, storeFix } from '../pages/overview/AutomationsTab'
 import { getAdvertisedSurfaces } from '../surfaces/registry'
 import '../surfaces/builtins'
-import { PREVIEW_AUTOMATIONS } from '../utils/previewFlags'
 import type { AutomationRow, AutomationsResponse } from '../api/client'
 
 /**
- * The Automations tab of Customize (Feature Preview `automations`): every trigger store's
+ * The Automations tab of Customize: every trigger store's
  * rows, read-only, under three sub-tabs (Time, Watches, Events) with counts, as list
  * rows that open in place to their details. The open sub-tab is kept in this browser.
  */
@@ -211,10 +210,8 @@ describe('Automations state chip and kind words', () => {
 describe('Automations palette and pin entry', () => {
   afterEach(() => localStorage.clear())
 
-  it('is advertised only while the preview is on, and stays off the rail until pinned', () => {
+  it('is advertised with no switch, and stays off the rail until pinned', () => {
     const entry = () => getAdvertisedSurfaces().find(s => s.navId === 'capabilities-automations')
-    expect(entry()).toBeUndefined()
-    localStorage.setItem(PREVIEW_AUTOMATIONS, '1')
     expect(entry()?.route).toBe('/capabilities?tab=automations')
     expect(entry()?.pinnable).toBe(true)
   })

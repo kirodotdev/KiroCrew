@@ -4,8 +4,7 @@ Each route wraps the dashboard's own Goals-tab route the way ``GET /v1/crew/owne
 wraps ``GET /api/members``: it serves the SAME handler as its ``/api/members/{slug}/goals``
 twin, under the same path parameters, so a success body is the twin's body byte for byte
 (the goal record with its key results and their readings). ``member`` stays where the
-twin reads it, in the query or the JSON body. The dashboard's Goals tab calls these
-behind the ``crew_api_data`` feature preview.
+twin reads it, in the query or the JSON body.
 
 The twins are bound by the binder the ``/api`` routes use (``mcp_routes._deferred``), so
 the goal handlers still load on first use, not at gateway boot.

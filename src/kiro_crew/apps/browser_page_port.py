@@ -2,7 +2,7 @@
 
 An app's handle on its own slot's page, handed out by ``ctx.browser.page(slot)``
 (``apps/browser_sdk.py``), behind the ``permissions.browser`` grant and the
-``app_browser_sdk`` preview, both re-read at every call. RFC
+App browser access switch, both re-read at every call. RFC
 ``rfc-app-sdk-browser.md`` sections 2 and 4.
 
 One door. Every page operation goes through

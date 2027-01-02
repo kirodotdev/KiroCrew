@@ -365,8 +365,8 @@ choice under `channel_servers.webhook_inbox` and is in force only while that one
 the first decides whether a waiting message survives a restart, this one where it waits.
 With both on, a message to a chat or a Bot goes through the chat's own inbox, the one its
 schedules wake it through, instead of `webhooks/inbox.db`. Only the owner can turn it on,
-and an LTS build cannot. Settings draws it nested under the first, and it takes an "on"
-only while the first is on and a chat inbox runs on this computer. With both on, every
+and an LTS build cannot. It has no switch in Settings > Developer; set it with
+`kirocrew config set`. It works only while a chat inbox runs on this computer. With both on, every
 message to a chat or Bot is written to disk before the answer, whether the chat is idle or
 busy, with the same cancel, Stop, closed-chat and connection rules as above. Its text is
 kept in the hidden webhooks folder; the inbox itself holds only the message's id. A

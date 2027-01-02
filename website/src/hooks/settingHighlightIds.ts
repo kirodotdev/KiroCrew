@@ -96,10 +96,16 @@ export const LEGACY_ID_EXACT: Record<string, string> = {
   // The pin toggle's label moved from "prompt" to "turn" vocabulary, shifting
   // the derived id with it.
   'chat.pin-the-latest-prompt': 'chat.pin-the-latest-turn',
-  // The reply-threads switch sits under the same page title and moved with it.
-  'developer.reply-threads-on-crewmate-chat-messages': 'developer.reply-threads-on-bot-chat-messages',
-  // "Mate" was renamed "Bot", shifting both derived ids again.
-  'developer.reply-threads-on-mate-chat-messages': 'developer.reply-threads-on-bot-chat-messages',
+  // Reply threads left Developer > Feature previews for Chat > Transcript. The two
+  // older ids carry the names a Bot had before.
+  'developer.reply-threads-on-crewmate-chat-messages': 'chat.reply-threads-on-bot-chat-messages',
+  'developer.reply-threads-on-mate-chat-messages': 'chat.reply-threads-on-bot-chat-messages',
+  'developer.reply-threads-on-bot-chat-messages': 'chat.reply-threads-on-bot-chat-messages',
+  // Link peeks moved with it.
+  'developer.link-peeks': 'chat.link-peeks',
+  // The app access switches left it for Security > Third-party apps.
+  'developer.app-browser-access': 'security.app-browser-access',
+  'developer.let-installed-apps-chat-with-your-bots': 'security.let-installed-apps-chat-with-your-bots',
   'developer.agent-harness-per-mate': 'developer.agent-harness-per-bot',
   // The peer-session card ("Remote instance sessions", then "Remote crew
   // sessions") folded into "Chat on a crew": one switch now holds both halves.
@@ -161,8 +167,6 @@ export const LEGACY_ID_EXACT: Record<string, string> = {
   'display.default-for-new-sessions': 'chat.default-for-new-sessions',
   'display.show-unread-dot-on-session-cards': 'chat.show-unread-dot-on-session-cards',
   'display.show-linked-items-expanded-on-session-cards': 'chat.show-linked-items-expanded-on-session-cards',
-  // The crew_api_data preview's label now names what it covers.
-  'developer.pages-read-through-the-crew-api': 'developer.artifacts-via-crew-api',
   // The engine previews name the engine Kiro Agent, not KAS (#55499).
   // Background jobs left Feature previews; their Auto background switch is in
   // Chat > Advanced now.

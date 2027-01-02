@@ -400,9 +400,6 @@
       "mocks.kirocrewConfig",
       "mocks.patchConfig"
     ],
-    "src/pages/settings/ReplyThreadsRow.test.tsx": [
-      "api.kirocrewConfig"
-    ],
     "src/pages/settings/ReportProblemCard.test.tsx": [
       "api.collectDiagnostics"
     ],

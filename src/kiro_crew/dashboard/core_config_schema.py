@@ -581,7 +581,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "dashboard.warm_task_brief": {"type": "bool"},
     # Reply threads on crewmate chat messages. Read live by
     # ``dashboard/chat_threads.py`` (routes) and ``dashboard/ws.py`` (the
-    # thread frame); off by default, and the Settings toggle under Crewmates is
+    # thread frame); on by default, and the Settings > Chat > Transcript toggle is
     # the only dashboard door to it.
     "dashboard.crewmate_threads": {"type": "bool"},
     "dashboard.dynamic_dashboard_cards": {"type": "bool"},

@@ -3386,8 +3386,10 @@ Security properties:
   app's own agent's tab, which holds the owner's logins for those sites, when the app's
   page asks (`POST /api/browser/media`, owner only, no internal secret) or, for a
   `watch` recipe the owner gave a second, separate yes (`browserRecipeWatch`), by itself
-  during the media watch. All of it sits behind the default-off `app_browser_sdk`
-  Feature Preview. The bound is threefold: the page
+  during the media watch. All of it sits behind App browser access
+  (`dashboard.feature_previews.app_browser_sdk`), on by default and the owner's to turn off. The switch
+  approves nothing: an app runs no recipe and holds no browser verb the owner did not
+  approve on its page (app-kit-platform, "The two app access switches"). The bound is threefold: the page
   must match the app's approved `browserSites` (else it is blanked) and the recipe's own
   `site`, judged again right before each click; only the selectors the owner approved run
   (the grant entry is the whole recipe, so a changed selector waits for approval again);

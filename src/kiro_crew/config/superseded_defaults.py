@@ -897,6 +897,18 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "admits findings and activity into a new session"
         ),
     ),
+    # Reply threads on Bot chat messages went from off to on. Whole-document saves, the
+    # first start included, wrote the false, so an upgraded install keeps them off.
+    #
+    # REPORT-ONLY: false is the Settings switch's off, so a stored false may be the
+    # owner's choice, and holding it only hides the Reply in thread control.
+    SupersededDefault(
+        dotted_key="dashboard.crewmate_threads",
+        old_default=False,
+        new_default=True,
+        changed_in="#64103",
+        note="false hides Reply in thread; the switch is in Settings > Chat > Transcript",
+    ),
 )
 
 

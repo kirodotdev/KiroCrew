@@ -39,6 +39,9 @@ Multi-session parallel chat with full Markdown rendering, syntax-highlighted cod
 - **Fork session**: fork a session into a new tab with full context carried over. On a sidebar row, choose **Fork chat** from its `⋮` menu or its right-click menu, or click the fork button that shows when you hover the row. The original session shows a "Forked into" line under the message the fork was made at, linking to the new session. When the session runs on this computer and its project folder is the top folder of a git repository, a reply's **More** menu also offers **Fork into a new folder**: the new session opens in a fresh copy of the project, a git worktree in a new folder next to it, on a new branch made from the last commit, so the project needs at least one commit. Changes not yet committed stay in the original folder, and deleting the fork keeps the copy; remove it with `git worktree remove <folder>` when you are done.
 - **Show or hide the side panel from the list**: on a desktop layout, clicking the row of the chat that is already open shows or hides its side panel, the same as ⌘\ (macOS) or Ctrl+\. A double-click on the title still renames the chat, and in Split View the click does nothing extra.
 - **Regenerate replies**: regenerate assistant replies with variant history navigation.
+- **Worker status under the reply**: one line under a conductor's latest finished reply says
+  whether its workers run, wait or need you. Click it to open Workers. A Bot's chat does not show
+  it, and an LTS build has no conductor mode.
 - **Mark one reply as unread**: a finished agent reply's More menu and right-click menu have **Mark unread from here**, right after **Pin message**. It puts an Unread mark under that reply and lights the chat's unread dot. When you come back to the chat from another chat, it opens at the marked reply and clears the mark. The mark stays in this browser tab, as its **Only in this tab** tip says; nothing is sent to the gateway.
 - **Search selected text with Google**: select text in a message and right-click it. When Kiro Crew's own message menu opens (a reply that offers **Quote**), it adds **Search with Google**, which opens a Google search for the selection in a new tab. The item is hidden when nothing in the message is selected. Where Kiro Crew's menu does not open (a streaming reply, or a finished one with no Quote), the browser's own menu opens instead: whether it has a web search depends on the browser, and the desktop app's menu has none (it offers Copy and, on macOS, Look Up). Touch devices never show this menu.
 - **Prompt history**: in an empty composer, ↑/↓ arrow keys navigate through previous prompts. Once the composer holds a draft (text or a paste chip), ↑ only moves the caret. To keep the arrow keys for moving the cursor only, turn off **Recall Sent Messages with Arrow Keys** under Settings → Chat → Composer.
@@ -272,6 +275,12 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   tables, suggested replies and the message input. The Compact content width grows to match.
   Sidebar, session list and the rest of the interface are unaffected.
 - **Minimap location**: When located on the right edge, the minimap replaces the scroll bar.
+- **Link peeks**: On by default outside LTS. In a finished reply of a chat on this Crew, a link to a local
+  text file with a line reference shows those lines when the pointer rests on it. Kiro Crew reads
+  them on the gateway host.
+- **Reply threads on bot chat messages**: On by default. A message in a bot's chat can carry its
+  own reply thread, opened in the side panel. Off, the Reply in thread control is not offered and
+  existing threads are hidden, not deleted.
 - **Show Thinking Inline**: Show the steps of a turn one by one instead of folded into one
   group. Reasoning is one row at the top of the turn.
 - **Show section markers**: Draw a labelled divider where the agent marks the end of one unit of
@@ -585,6 +594,14 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   that you do not trust cannot, unless you trust all of them.
 - **Trust every third-party app**: Off by default. When on, every third-party app you install can
   run its own code without asking you to trust it first.
+- **App browser access**: On by default. Approve each part on the app's page: showing, reading, or
+  clicking and typing in its own chats' browser tabs. While this is off, no app gets this access,
+  even an app you approved. It is under **Third-party apps** and covers every app. The LTS edition
+  keeps it off.
+- **Let installed Apps chat with your Bots**: On by default. Through the Crew API, an installed App
+  can use only the Bots you tick on its page, and Bots it made if you let it make Bots. Turn this
+  switch off to pause installed Apps' Crew API grants. It is under **Third-party apps** too, and
+  the LTS edition keeps it off.
 - **Registries trusted with your Git credentials**: If you trust a registry you added, Kiro Crew
   can use your Git credentials for the repositories it lists. It can then show the pictures of
   apps in private repositories and install them, where your Git account has access.
@@ -627,18 +644,6 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Chat on a crew**: Connect another machine under Settings → Remote Crew. The create menu then
   has “New chat on crew”, which starts a chat on that machine. A crew's sessions get their own
   group in the Sessions list.
-- **Folder conductor**: Moves the chat that started most of a folder's other chats, itself or
-  through the chats it started, to the top of that folder, with a conductor tag.
-- **Worker status under the reply**: One line under a conductor's latest finished reply says
-  whether its workers run, wait or need you. Click it to open Workers. A Bot's chat does not show
-  it.
-- **Artifacts via Crew API**: Loads the Artifacts list, an artifact's list of versions and its
-  comments through the Crew API, and uses it for recent finished replies and tool calls in the
-  open chat. Turn this off if artifacts fail to load.
-- **Automations tab**: Adds an Automations tab to Customize. It lists what starts work on its own,
-  read-only, with links to where you control it.
-- **Three starter cards on a new chat**: A click on a prompt card sends its text at once. Some
-  pages also show a page guide, which says what the page is for.
 - **Decision cards**: A Bot can ask you to choose between up to four answers. The card waits for
   up to 7 days: in a tray at the bottom of the dashboard, or behind a count near the top on a
   phone. The tray also shows a tool call that waits for your yes, with the same choices as in
@@ -666,18 +671,6 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   card in the dashboard, sends a note to the chat apps your notification bridge is set to use. On
   Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply to the note with
   approve, deny or the number of an answer. Answer anything else in the dashboard.
-- **App browser access**: Approve each part on the app's page: showing, reading, or clicking and
-  typing in its own chats' browser tabs. While this is off, no app gets this access, even an app
-  you approved.
-- **Let installed Apps chat with your Bots**: Through the Crew API, an installed App can use only
-  the Bots you tick on its page, and Bots it made if you let it make Bots. Turn this switch off to
-  pause installed Apps' Crew API grants.
-- **Phone widgets**: Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app
-  can't show them yet.
-- **Visual refresh**: A new look for the dashboard. Nothing is restyled yet.
-- **Link peeks**: In a finished reply of a chat on this Crew, a link to a local text file with a
-  line reference shows those lines when the pointer rests on it. Kiro Crew reads them on the
-  gateway host.
 - **MCP events**: Events from MCP servers can wake Bots whose harness cannot listen for events
   itself. Each event can start a Bot turn, which uses credits.
 - **Agent Harness for worker chats**: A main chat can start a worker chat on a different Agent
@@ -717,9 +710,6 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own
   sign-in keep signing in on their own. The company sign-in of Kiro Managed Environments is not
   shared.
-- **Reply threads on bot chat messages**: A message in a bot's chat can carry its own reply
-  thread, opened in the side panel. Off, the Reply in thread control is not offered and existing
-  threads are hidden, not deleted.
 - **Remote dispatch**: Your Conductor chat can run tasks on machines you connected in Settings →
   Remote Crew.
 - **Automatic cards for all sessions**: Writes the recent work and next steps of your chats for
@@ -754,12 +744,6 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Messages from other programs wait safely for a busy chat**: A webhook message is one another
   program, such as a build server, sends to Kiro Crew. On, one that waits for a busy chat or Bot
   survives a restart. Off, a restart loses it. A change takes effect after a restart.
-  - **Keep waiting messages with the chat's scheduled wake-ups** (under it, the owner's only): a
-    choice of where those messages wait. On, with the switch above on too, they wait in the same
-    inbox as the chat's schedules instead of a separate store; a restart keeps the same messages
-    either way. It needs a chat inbox on this computer, and the row says when one is missing.
-    With either switch off, nothing new waits there, and what already does still runs. A change
-    takes effect after a restart.
 - **Keep a chat's loops running through a restart**: A loop is the check-in Start loop in the
   Loop popover sets: the chat waking itself when quiet. A change takes effect after a restart.
   Running loops can switch then. Only plain loops switch, not PR, gated, judged, work-ledger,
@@ -787,7 +771,7 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 
 ### Customize (`/capabilities`)
 
-Tabbed management for Bots, custom agents, MCP connections, skills, the knowledge library, steering, hooks, prompts, and workflow libraries. `/agents`, `/connections` and `/knowledge` redirect here.
+Tabbed management for Bots, custom agents, MCP connections, skills, the knowledge library, steering, hooks, prompts, and workflow libraries. `/agents`, `/connections` and `/knowledge` redirect here. The **Automations** tab lists what starts work on its own, read-only, with links to where you control it.
 
 ### Schedule (`/schedule`)
 

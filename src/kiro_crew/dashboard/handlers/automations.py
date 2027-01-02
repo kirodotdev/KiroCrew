@@ -1,6 +1,6 @@
 """GET /api/automations: every trigger store's rows, read-only.
 
-The Automations tab of Customize (Feature Preview ``automations``) reads this one route.
+The Automations tab of Customize reads this one route.
 It answers what :func:`kiro_crew.automations_inventory.collect` reads, off the event
 loop, and writes nothing: the page's Open links go to the pages that already
 control each row. Owner-only, like ``GET /api/webhooks``, because it names every
@@ -16,9 +16,6 @@ from typing import Any
 from aiohttp import web
 
 logger = logging.getLogger(__name__)
-
-#: The Feature Preview the page and this route sit behind, default off.
-PREVIEW = "automations"
 
 
 def _bot_names() -> dict[str, str]:
@@ -152,7 +149,6 @@ def _snapshot(live: dict[str, Any]) -> dict:
 async def api_automations(request: web.Request) -> web.Response:
     """GET /api/automations -- the rows, each store's state, and their total."""
     from kiro_crew.dashboard.handlers._shared import require_owner_dashboard_request
-    from kiro_crew.edition_locks import preview_on
     from kiro_crew.sel import sel
 
     # The strict owner gate: an app token, even one granted this path, is not
@@ -160,11 +156,6 @@ async def api_automations(request: web.Request) -> web.Response:
     denied = await require_owner_dashboard_request(request, "automations.read")
     if denied is not None:
         return denied
-    if not await asyncio.to_thread(preview_on, PREVIEW):
-        return web.json_response(
-            {"error": "The Automations preview is off.", "code": "preview_off"},
-            status=404,
-        )
     from kiro_crew import autonudge
 
     state = request.app.get("state")

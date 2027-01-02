@@ -1051,7 +1051,7 @@ A Bot's goal record (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. The owner's own program, with a remote owner credential that holds `owner:read`. |
 
-Proposed amendment, 2026-12-16. The whole goal record of one Bot: its goals, its key results with their readings, its check-in switches and reports, and the credits its work used. It returns the same body as GET /api/members/{slug}/goals, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The Public GET /v1/crew/bots/{bot_id}/goals is the cut-down view apps get. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with owner:read.
+Proposed amendment, 2026-12-16. The whole goal record of one Bot: its goals, its key results with their readings, its check-in switches and reports, and the credits its work used. It returns the same body as GET /api/members/{slug}/goals, from the same handler, with the same query and body. The Public GET /v1/crew/bots/{bot_id}/goals is the cut-down view apps get. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written. Accepted amendment, 2026-12-22: a remote owner credential (RFC, "Remote owner credential") is served too, with owner:read.
 
 Path parameters:
 
@@ -1122,7 +1122,7 @@ Add or change one of a Bot's goals (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. Adds a goal (no goal_id) or replaces the text of goal goal_id (an empty text removes it); expected makes it a compare-and-set, 409 changed_meanwhile when the shown text is no longer the stored one. It returns the same body as PUT /api/members/{slug}/goals/long-term, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Proposed amendment, 2026-12-16. Adds a goal (no goal_id) or replaces the text of goal goal_id (an empty text removes it); expected makes it a compare-and-set, 409 changed_meanwhile when the shown text is no longer the stored one. It returns the same body as PUT /api/members/{slug}/goals/long-term, from the same handler, with the same query and body. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 
 Path parameters:
 
@@ -1198,7 +1198,7 @@ Remove one of a Bot's goals (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. Removes one goal and keeps it for one undo. It returns the same body as DELETE /api/members/{slug}/goals/items/{goal_id}, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Proposed amendment, 2026-12-16. Removes one goal and keeps it for one undo. It returns the same body as DELETE /api/members/{slug}/goals/items/{goal_id}, from the same handler, with the same query and body. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 
 Path parameters:
 
@@ -1270,7 +1270,7 @@ Put back the goal removed last (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. Puts back the goal removed last, with its key-result links. It returns the same body as POST /api/members/{slug}/goals/items/{goal_id}/restore, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Proposed amendment, 2026-12-16. Puts back the goal removed last, with its key-result links. It returns the same body as POST /api/members/{slug}/goals/items/{goal_id}/restore, from the same handler, with the same query and body. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 
 Path parameters:
 
@@ -1343,7 +1343,7 @@ Replace a Bot's key results (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. Replaces the whole set of key results; an item may carry a reading (current) and name the goals it serves (goal_ids); expected makes it a compare-and-set. It returns the same body as PUT /api/members/{slug}/goals/key-results, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Proposed amendment, 2026-12-16. Replaces the whole set of key results; an item may carry a reading (current) and name the goals it serves (goal_ids); expected makes it a compare-and-set. It returns the same body as PUT /api/members/{slug}/goals/key-results, from the same handler, with the same query and body. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 
 Path parameters:
 
@@ -1417,7 +1417,7 @@ Remove one of a Bot's key results (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. Removes one key result and keeps it, with its readings, for one undo. It returns the same body as DELETE /api/members/{slug}/goals/key-results/{kr_id}, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Proposed amendment, 2026-12-16. Removes one key result and keeps it, with its readings, for one undo. It returns the same body as DELETE /api/members/{slug}/goals/key-results/{kr_id}, from the same handler, with the same query and body. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 
 Path parameters:
 
@@ -1489,7 +1489,7 @@ Put back the key result removed last (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-16. Puts back the key result removed last, with its readings. It returns the same body as POST /api/members/{slug}/goals/key-results/{kr_id}/restore, from the same handler, with the same query and body; the dashboard's Goals tab calls it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
+Proposed amendment, 2026-12-16. Puts back the key result removed last, with its readings. It returns the same body as POST /api/members/{slug}/goals/key-results/{kr_id}/restore, from the same handler, with the same query and body. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only, before anything is read or written.
 
 Path parameters:
 

@@ -20,6 +20,9 @@ superseded-by: []
 the sidebar guesses which session in a folder opened the others and offers a way
 to it. This RFC replaces the guess with a conductor that belongs to the folder.
 Verified at `88914fd0d1`.
+Since then the `folder_conductor` Feature Preview, its pinned card and its
+`mc-preview-folder-conductor` flag, described below, have been removed; the chat
+button and the menu action remain.
 
 ## Summary
 

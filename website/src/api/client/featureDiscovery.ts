@@ -141,9 +141,8 @@ export function createFeatureDiscoveryEndpoints({ get, post, j, jfetch: fetch, j
 
   const suggestions = {
     // Items are a bare string (legacy / cached payloads) or `{ text, kind }`.
-    // `language` is the tag the set was written for ('' or absent: none was set);
-    // `language_changed` says the gateway has another one set now.
-    suggestions: (force?: boolean) => fetch(`/api/suggestions${force ? '?force=1' : ''}`).then(j) as Promise<{ suggestions: SuggestionItem[]; generated_at: number; stale: boolean; language?: string; language_changed?: boolean; github_signed_in?: boolean }>,
+    // `language_changed` says the set was written for another UI language than the one set now.
+    suggestions: (force?: boolean) => fetch(`/api/suggestions${force ? '?force=1' : ''}`).then(j) as Promise<{ suggestions: SuggestionItem[]; generated_at: number; stale: boolean; language_changed?: boolean }>,
   }
 
   const featureVideos = {

@@ -13,7 +13,6 @@ import { createTestStore } from '../../test/helpers'
 import chatReducer from '../../store/chatSlice'
 import dashboardReducer from '../../store/dashboardSlice'
 import type { ChatMessage, ChatSlot } from '../../types'
-import { PREVIEW_CREW_REPLY_STATUS } from '../../utils/previewFlags'
 
 const list = vi.hoisted(() => ({ workers: [] as unknown[], calls: 0, fail: false }))
 vi.mock('../../api/client', () => ({
@@ -58,21 +57,11 @@ function renderReplies(opts: { slot?: Partial<ChatSlot>; messages?: ChatMessage[
 
 describe('CrewReplyStatus', () => {
   beforeEach(() => {
-    localStorage.setItem(PREVIEW_CREW_REPLY_STATUS, '1')
     list.workers = [worker('w1', 'working', 'running'), worker('w2', 'approval', 'needs_approval'), worker('w3', 'waiting')]
     list.calls = 0
     list.fail = false
   })
   afterEach(() => { localStorage.clear() })
-
-  it('draws nothing and reads no worker list with the preview off', async () => {
-    localStorage.removeItem(PREVIEW_CREW_REPLY_STATUS)
-    const { qc } = renderReplies()
-    // The gates are synchronous: off, no row reads the worker list at all.
-    expect(qc.getQueryState(['crew-workers', 'root'])).toBeUndefined()
-    expect(list.calls).toBe(0)
-    expect(screen.queryByTestId('crew-reply-status')).toBeNull()
-  })
 
   it('draws only under the newest reply, never an older one', async () => {
     renderReplies()

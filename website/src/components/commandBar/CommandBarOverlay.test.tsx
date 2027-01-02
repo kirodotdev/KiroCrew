@@ -10,7 +10,6 @@ import { settingsSubtitle, settingsTabLabel } from '../../components/commandPale
 import CommandBarOverlay from './CommandBarOverlay'
 import '../../surfaces/builtins'
 import { getPinnableSurfaces, surfaceLabel } from '../../surfaces/registry'
-import { PREVIEW_AUTOMATIONS, setPreviewFlag } from '../../utils/previewFlags'
 import { pressMouse } from '../../test/mousePress'
 
 /**
@@ -338,15 +337,10 @@ describe('CommandBarOverlay rows', () => {
     }
   })
 
-  it('finds the Automations tab once its preview is switched on', () => {
+  it('finds the Automations tab with no switch', () => {
     mount()
-    act(() => { setPreviewFlag(PREVIEW_AUTOMATIONS, true) })
     fireEvent.change(screen.getByRole('combobox'), { target: { value: 'automations' } })
     expect(screen.getAllByRole('option').map(o => o.textContent)).toContain('AutomationsCustomize')
-    // Another tab clears the storage, the switch with it: the row goes.
-    localStorage.clear()
-    act(() => { window.dispatchEvent(new StorageEvent('storage', { key: null })) })
-    expect(screen.getAllByRole('option').map(o => o.textContent)).not.toContain('AutomationsCustomize')
   })
 
   it('Escape leaves a scope before it closes the bar', async () => {

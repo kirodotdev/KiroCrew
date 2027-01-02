@@ -241,24 +241,8 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
                     "`view` and a `theme`, and all three are saved together"
                 )
             page[key] = part
-        # Optional fourth: forwarded only when sent, so a save without it keeps the
-        # stored widgets exactly as it did before widgets existed. A null is not
-        # sent: an MCP client fills an unset optional argument with it.
-        if (widgets := args.get("widgets")) is not None:
-            from kiro_crew.widgets_preview import mcp_refusal
-
-            # Behind the `widgets` feature preview: refused before the gateway is
-            # called, so nothing is saved.
-            refusal = mcp_refusal(args)
-            if refusal is not None:
-                return refusal
-            if not isinstance(widgets, list):
-                return (
-                    "Error: `widgets` must be a list of widgets -- leave it out to "
-                    "keep the stored ones, or pass [] to remove them"
-                )
-            page["widgets"] = widgets
-        # Optional too, with the same keep-when-absent rule: the page's refresh scripts.
+        # Optional: the page's refresh scripts, forwarded only when sent, so a save
+        # without them keeps the stored ones.
         refresh = args.get("refresh")
         if refresh is not None:
             if not isinstance(refresh, list):

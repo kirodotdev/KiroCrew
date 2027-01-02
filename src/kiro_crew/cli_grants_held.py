@@ -57,8 +57,8 @@ _FINAL: Final = "This cannot be undone."
 #: Who paused an installed App's grant when its App was turned off (``pause.by``).
 _APP_OFF: Final = "app_off"
 _LOCAL_AFTER_REVOKE: Final = "This cannot be undone; the app has to ask again."
-#: The feature preview an installed App's grant sits behind, by its name in Settings.
-_PREVIEW: Final = '"Let installed Apps chat with your Bots"'
+#: The switch an installed App's grant sits behind, by its name in Settings.
+_SWITCH: Final = '"Let installed Apps chat with your Bots"'
 
 
 def _grant_path(grant_id: str) -> str:
@@ -201,7 +201,7 @@ def _installed_note(verb: str, row: dict[str, Any] | None) -> str:
         if isinstance(pause, dict) and pause.get("by") == _APP_OFF:
             return (
                 "This grant is paused because its App was turned off. It resumes when "
-                f"the App is enabled while the feature preview {_PREVIEW} is on."
+                f"the App is enabled while {_SWITCH} is on in Settings > Security."
             )
         return ""
     if verb == "pause":
@@ -216,7 +216,7 @@ def _installed_note(verb: str, row: dict[str, Any] | None) -> str:
     cli = f", or run: kirocrew app enable {app}" if app else "."
     return (
         "Revoking does not turn the App on or off. The App gets a new grant the next "
-        f"time it is enabled while the feature preview {_PREVIEW} is on: press Enable "
+        f"time it is enabled while {_SWITCH} is on in Settings > Security: press Enable "
         f"on the App's page in the dashboard (Disable first if the App is on){cli}"
     )
 

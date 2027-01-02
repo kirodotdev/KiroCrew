@@ -1,6 +1,6 @@
 /**
  * The hover peek on a chat link to a local file (`markdown/filePeek.tsx`):
- * behind the `link_peeks` feature preview, a link the probe confirmed as a
+ * unless `dashboard.feature_previews.link_peeks` is off, a link the probe confirmed as a
  * file, carrying a line reference, shows the lines around that line once the
  * pointer rests on it or keyboard focus lands on it. The read is the gateway's
  * own `/api/file-read` with the line window from #40480, asked for the lines
@@ -19,7 +19,6 @@ import {
 } from '../components/markdown/filePeekRead'
 import { queryClient } from '../api/queryClient'
 import { isRelayedPane } from '../lib/basePath'
-import { cachePreviewFlag, PREVIEW_LINK_PEEKS } from '../utils/previewFlags'
 import { __resetPathKindCache } from '../hooks/usePathKind'
 import SubagentCompletionCard from '../pages/chat/SubagentCompletionCard'
 import WorkflowCompletionCard from '../pages/chat/WorkflowCompletionCard'
@@ -117,6 +116,17 @@ function stubGateway({ status = 200, headers = true, binary = false, cutAfter, c
   return reads
 }
 
+/** The `dashboard.feature_previews.link_peeks` switch as the shared config query answers it. */
+function setLinkPeeks(on: boolean) {
+  act(() => { queryClient.setQueryData(['kirocrewConfig'], { dashboard: { feature_previews: { link_peeks: on } } }) })
+}
+
+/** Forget every cached peek read; the switch shares the client, so put it back. */
+function clearPeekCache() {
+  queryClient.clear()
+  setLinkPeeks(true)
+}
+
 /** Rest the mouse on `el` for the peek's pause. */
 function rest(el: Element, ms = FILE_PEEK_OPEN_MS) {
   fireEvent.pointerOver(el, mouse)
@@ -160,15 +170,13 @@ function PeekProbe() {
 beforeEach(() => {
   vi.mocked(isRelayedPane).mockReset().mockReturnValue(false)
   vi.useFakeTimers()
-  cachePreviewFlag(PREVIEW_LINK_PEEKS, true)
+  setLinkPeeks(true)
 })
 afterEach(() => {
-  // Unmount first: turning the preview off fires its change event into a mounted link.
   cleanup()
   globalThis.fetch = realFetch
   __resetPathKindCache()
   queryClient.clear()
-  cachePreviewFlag(PREVIEW_LINK_PEEKS, false)
   vi.useRealTimers()
 })
 
@@ -425,7 +433,7 @@ describe('file peek in a message', () => {
     expect(screen.getByTestId('file-peek-title')).toHaveTextContent('app.ts:12')
 
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
     const fileLiteral = `${FILE}:13`
     renderLink(fileLiteral)
     await flush()
@@ -552,7 +560,7 @@ describe('file peek in a message', () => {
 
     await exercise('single')
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
     await exercise('range')
   })
 
@@ -621,7 +629,7 @@ describe('file peek in a message', () => {
 
     expect(await exercise(25)).toHaveLength(1)
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
     expect(await exercise(30)).toHaveLength(2)
   })
 
@@ -649,7 +657,7 @@ describe('file peek in a message', () => {
 
     await exercise('line 5')
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
     await exercise('line 1')
   })
 
@@ -714,7 +722,7 @@ describe('file peek in a message', () => {
     expect(ranges(reads)).toEqual([['1', '12']])
     expect(screen.queryByTestId('file-peek-panel')).toBeNull()
     unmount()
-    queryClient.clear()
+    clearPeekCache()
 
     // A range longer than the usual window is asked for exactly.
     const exact = stubGateway({ cutAfter: 5 })
@@ -937,7 +945,7 @@ describe('file peek in a message', () => {
       expect(dialog).toHaveBeenCalledTimes(1)
       act(() => { link.blur() })
       cleanup()
-      queryClient.clear()
+      clearPeekCache()
 
       // With a panel on screen the first Escape closes only the peek.
       stubGateway()
@@ -986,7 +994,7 @@ describe('file peek in a message', () => {
     expect(reads).toHaveLength(1)
     expect(reads[0].searchParams.get('slot')).toBe('chat-7')
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
 
     const workflow = [
       '[Workflow completion event]', 'Workflow `kirocrew-bug-deep-dive` (wf_000001) → **finished**', '',
@@ -1105,7 +1113,7 @@ describe('file peek in a message', () => {
     await flush()
     expect(screen.queryByTestId('file-peek-panel')).toBeNull()
     unmount()
-    queryClient.clear()
+    clearPeekCache()
 
     stubGateway({ headers: false })
     renderLink()
@@ -1125,9 +1133,20 @@ describe('file peek in a message', () => {
     expect(reads).toHaveLength(0)
   })
 
-  it('shows nothing with the preview flag off, while a web link keeps its address bubble', async () => {
+  it('reads nothing until the config says link peeks are on', async () => {
     const reads = stubGateway()
-    cachePreviewFlag(PREVIEW_LINK_PEEKS, false)
+    queryClient.clear()
+    renderLink()
+    await flush()
+    rest(screen.getByRole('link', { name: 'app.ts' }))
+    await flush()
+    expect(screen.queryByTestId('file-peek-panel')).toBeNull()
+    expect(reads).toHaveLength(0)
+  })
+
+  it('shows nothing with link peeks switched off, while a web link keeps its address bubble', async () => {
+    const reads = stubGateway()
+    setLinkPeeks(false)
     render(<MarkdownRenderer content={`Read [app.ts](${FILE}:20) and [the docs](https://example.com/docs).`} onFileOpen={vi.fn()} slotKey="chat-1" />)
     await flush()
     rest(screen.getByRole('link', { name: 'app.ts' }))
@@ -1831,7 +1850,7 @@ describe('the chat a peek reads for, per host', () => {
     expect(reads).toHaveLength(0)
 
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
     vi.mocked(isRelayedPane).mockReturnValue(false)
     renderLink()
     await flush()
@@ -1861,7 +1880,7 @@ describe('the chat a peek reads for, per host', () => {
     expect(screen.getByTestId('blocked-link-card')).toBeInTheDocument()
     expect(screen.queryByTestId('blocked-link-allow')).toBeNull()
     cleanup()
-    queryClient.clear()
+    clearPeekCache()
 
     renderRow(WORKFLOW, renderers)
     fireEvent.click(screen.getByText('Show result'))

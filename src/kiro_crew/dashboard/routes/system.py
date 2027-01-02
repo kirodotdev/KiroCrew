@@ -89,7 +89,7 @@ async def _voice_provider_put(request: web.Request) -> web.StreamResponse:
 
 def register(app: web.Application) -> None:
     """Register the system routes on *app*."""
-    # Every trigger store, for the Automations tab (Feature Preview ``automations``).
+    # Every trigger store, for the Automations tab of Customize.
     automations_handlers.register(app)
     # Blocked link cards: allowed hosts (Settings -> Security).
     app.router.add_get(

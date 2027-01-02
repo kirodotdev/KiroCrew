@@ -141,7 +141,6 @@ function FolderBlockRig({
     listNarrowed: false,
     searchRanked: false,
     hideEmptyFolderBody: false,
-    folderConductorPin: false,
     folderDragWithheld: true,
     folderReorderable: false,
     activeDrag: null,

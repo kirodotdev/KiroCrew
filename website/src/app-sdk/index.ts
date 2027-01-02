@@ -749,7 +749,7 @@ export type { BrowserMedia, BrowserMediaState, BrowserRecipeResult } from './bro
 export { useBrowserSites } from './browserSites'
 export type { BrowserSite, BrowserSiteResult, BrowserSites } from './browserSites'
 // The live view of an app's own slot, with take over and hand back, behind the
-// `app_browser_sdk` preview (RFC app-sdk-browser, section 5).
+// App browser access switch (RFC app-sdk-browser, section 5).
 export { default as BrowserView } from './BrowserView'
 export type { BrowserViewProps, BrowserViewMark } from './BrowserView'
 export { useBrowserView, useBrowserCoords } from './browserViewHooks'

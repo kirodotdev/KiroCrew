@@ -222,6 +222,10 @@ _CONFIG_PATH_RE = re.compile(r"^[a-z][a-z0-9_]*(\.[A-Za-z0-9_-]+)+$")
 _SETTING_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 _CRON_EXPR_RE = re.compile(r"^[0-9*/,\- A-Za-z?#LW]{1,100}$")
 
+#: The two previews that let an app act on the owner's approval. Every other one is in
+#: ``_CANNOT_WIDEN_SETTINGS``.
+_APP_ACCESS_PREVIEWS = ("app_browser_sdk", "installed_app_crew_api")
+
 #: Settings whose change can widen what the agent may do without asking. Each
 #: entry orders the values from tightest to widest, so a move toward the end is
 #: ``widen`` and a move toward the start is ``tighten``.
@@ -233,6 +237,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, an agent that mounts the kirocrew-dashboard server may open, read,
     # message, stop and close the person's other sessions.
     "agent.session_control": (False, True),
+    # On, an app may use what the owner approved on its page: the browser verbs, and a
+    # Crew API grant with its scopes. The approval itself stays the owner's own click.
+    **{f"dashboard.feature_previews.{_name}": (False, True) for _name in _APP_ACCESS_PREVIEWS},
     # ``on`` installs new versions of installed apps without a click. Only from
     # the repository each app is already trusted for and never with an added
     # permission, but it is still code that starts running unasked, so a card
@@ -396,7 +403,11 @@ _CANNOT_WIDEN_SETTINGS: frozenset[str] = frozenset(
         # A feature preview only decides whether the dashboard OFFERS an
         # unreleased page or menu entry; the feature's own routes and checks
         # are the same either way.
-        *(f"dashboard.feature_previews.{_name}" for _name in FEATURE_PREVIEW_FLAGS),
+        *(
+            f"dashboard.feature_previews.{_name}"
+            for _name in FEATURE_PREVIEW_FLAGS
+            if _name not in _APP_ACCESS_PREVIEWS
+        ),
         "dashboard.folder_sort",
         "dashboard.mcp_probe_timeout_secs",
         # Only whether a Bot's notes offer answers and follow learned rules: a rule

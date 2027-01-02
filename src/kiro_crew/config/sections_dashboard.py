@@ -87,7 +87,11 @@ FEATURE_PREVIEW_REQUIRES: dict[str, tuple[str, ...]] = {
 #: from the config, so it has no copy of this list. ``installed_app_crew_api`` is
 #: on by the owner's decision in docs/decisions (an App that declares no
 #: ``permissions.crewApi`` gets no grant, so it changes nothing for one).
-FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = ("installed_app_crew_api",)
+FEATURE_PREVIEW_DEFAULT_ON: tuple[str, ...] = (
+    "app_browser_sdk",
+    "installed_app_crew_api",
+    "link_peeks",
+)
 
 #: Feature previews that read as off while a config layer cannot be read, since it may
 #: hold the owner's ``false`` (``edition_locks.effective_previews``): each default-on one,
@@ -148,23 +152,18 @@ REMOTE_EDITOR_HOST_PATTERN = (
     r"(?:\.[A-Za-z0-9_](?:[A-Za-z0-9_-]*[A-Za-z0-9_])?)*)?$"
 )
 
-# The dashboard's feature-preview switches (Settings > Developer > Feature
-# previews) stored under ``dashboard.feature_previews``, by name. Each name is a
+# The dashboard stores these switches under ``dashboard.feature_previews``, including
+# the three default-on rows now drawn in Chat and Security. Each name is a
 # ``mc-preview-<name>`` key in ``website/src/utils/previewFlags.ts`` with its
 # hyphens written as underscores (config paths are snake_case); that file keeps
 # the browser's copy as a cache of this section, and
 # test_feature_previews_config.py pins the two lists equal.
 FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
-    # Has server behavior: kiro_crew.apps.browser_sdk.preview_on gates ctx.browser
-    # and every permissions.browser verb.
     "app_browser_sdk",
     "artifact_deploy",
     # Has server behavior: dashboard.handlers.computer_use_desktop_agent refuses a new
     # ask while it is off, and its State tells the desktop app whether to offer the panel.
     "ask_kiro_crew",
-    # Has server behavior: dashboard.handlers.automations answers GET /api/automations
-    # (the read-only Automations tab of Customize) only while it is on.
-    "automations",
     # Has server behavior: dashboard.handlers.bot_channels lets a connection's save
     # list no sender (it then hears nobody) only while it is on. The rest is the
     # Bot card's Channels tab (website/src/pages/members/BotChannelsTab.tsx).
@@ -178,30 +177,19 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.connected_computers.flag gates enrollment,
     # the connector socket, the chat choice and every start on it.
     "connected_computers",
-    "crew_api_data",
     # Has server behavior: kiro_crew.auth.login.endpoints asks the edition for its
     # IAM Identity Center sign-in profiles only while it is on.
     "crew_client",
     "crew_oauth",
-    "crew_reply_status",
     # Has server behavior: kiro_crew.dashboard.decision_cards.enabled gates the
     # decision-card routes, the decision_card answer origin, the settle task and
     # every read and write of decision_cards.json.
     "decision_cards",
     "explore",
-    # Has server behavior: kiro_crew.suggestions answers GET /api/suggestions with an
-    # empty list, and asks no model, while it is on and no message was sent yet.
-    "first_run_cards",
-    "folder_conductor",
-    # Has server behavior: edition_locks.preview_on(crew_api_grant.PREVIEW_NAME) gates an
-    # installed App's Crew API grant: making it, its token exchange and every use of its
-    # token.
     "installed_app_crew_api",
     # Has server behavior: kiro_crew.acp.kas_engine_subagents.kas_subagents_preview_on
     # mounts the engine's sub-agent tool on a KAS chat's default agent.
     "kas_subagents",
-    # Browser-only: a chat link to a local file peeks at the lines around its
-    # line reference on hover (website/src/components/markdown/filePeek.tsx).
     "link_peeks",
     # Has server behavior: the base of every native MCP integration. At gateway
     # start, kiro_crew.channel_host.auto_boot runs an events shim for a Bot whose
@@ -217,14 +205,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: kiro_crew.channel_host.boot starts the Slack v2 servers
     # (channel_servers.servers) at gateway start only while it and mcp_events are on.
     "slack_v2",
-    "visual_refresh",
     # Has server behavior: kiro_crew.channel_host.app_previews starts the WeCom
     # channel servers (channel_servers.servers) at gateway start only while it and
     # mcp_events are on.
     "wecom_v2",
-    # Has server behavior: kiro_crew.widgets_preview gates `widgets` on
-    # dashboard_save (schema, tool and save route) and the guide agents read.
-    "widgets",
 )
 
 
@@ -487,12 +471,12 @@ class DashboardConfig:
         ),
     )
     crewmate_threads: bool = field(
-        default=False,
+        default=True,
         metadata=_meta(
             "Reply threads on Bot chat messages",
             "Let any message in a Bot's chat carry its own reply thread, "
-            "opened in the side panel while the main chat stays visible. Off by "
-            "default: the thread routes answer not-found, no thread frame is sent, "
+            "opened in the side panel while the main chat stays visible. On by "
+            "default. Off: the thread routes answer not-found, no thread frame is sent, "
             "and the dashboard draws no Reply in thread control. Takes effect on "
             "the next request; no restart.",
         ),
@@ -514,11 +498,11 @@ class DashboardConfig:
         default_factory=lambda: dict.fromkeys(FEATURE_PREVIEW_DEFAULT_ON, True),
         metadata=_meta(
             "Feature previews",
-            "Which unreleased dashboard features are turned on under Settings > "
-            "Developer > Feature previews, by name, each true or false. Kept here "
+            "Dashboard feature switches, by name, each true or false. Kept here "
             "so a switch stays as set on every browser, device and dashboard "
             "address of this gateway. A name that is absent reads as off, except "
-            "installed_app_crew_api, which reads as on until set false. "
+            "app_browser_sdk, installed_app_crew_api and link_peeks, which read as on "
+            "until set false. "
             "The dashboard reads a change on its next read; a preview the "
             "gateway reads at start (bot_messaging, slack_v2, mcp_events, "
             "channel_servers) starts or stops only after a gateway restart.",

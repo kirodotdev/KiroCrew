@@ -12,7 +12,6 @@ import type { KnowledgeEnvelopeMark } from '../../utils/knowledgeEnvelope'
 import { secureRandomId } from '../../utils/secureId'
 import { queueEntryAuthor } from '../../api/sharedCrewUi'
 import type { PublicPrincipal } from '../../api/sharedCrew'
-import { CREW_ITEMS_GRACE_MS, crewItemsWithin, startCrewItemsRead, type CrewItemsResult } from './crewApiItems'
 
 const SKIP_ROLES = new Set(['chunk', 'done'])
 export const filterMessages = (msgs: ChatMessage[]) => msgs.filter(m => !SKIP_ROLES.has(m.role))
@@ -224,8 +223,8 @@ export type SlotQueueItem = { sendId?: string; content: string; queueId: string;
  *  "[object Object]" in the chat, which is worse than the field being absent. */
 export const workflowText = (value: unknown): string => (typeof value === 'string' ? value : '')
 
-export async function fetchSlotDetail(key: string, limit?: number, opts?: { crewApi?: boolean; identity?: string; signal?: AbortSignal }): Promise<
-  ReturnType<typeof normalizeSlotDetail> & { readStartedAt: number; crewItems?: CrewItemsResult }
+export async function fetchSlotDetail(key: string, limit?: number, opts?: { identity?: string; signal?: AbortSignal }): Promise<
+  ReturnType<typeof normalizeSlotDetail> & { readStartedAt: number }
 > {
   // A limit takes the handler's most-recent-N slice. `undefined` is the
   // handler's read-everything shape; none of `refreshSlot`, `switchSlot` and
@@ -237,20 +236,8 @@ export async function fetchSlotDetail(key: string, limit?: number, opts?: { crew
   // A tool-log entry made after this instant is a call the page may not
   // describe (see `settleToolLogFromRows`).
   const readStartedAt = Date.now()
-  // Only switches and active refreshes read items, and only with the preview on.
-  const read = opts?.crewApi ? startCrewItemsRead(key) : null
-  let d: Awaited<ReturnType<typeof api.chatSlotDetail>>
-  try {
-    d = await (limit === undefined ? api.chatSlotDetail(key) : opts?.identity ? api.chatSlotDetail(key, limit, undefined, opts.signal, opts.identity) : opts?.signal ? api.chatSlotDetail(key, limit, undefined, opts.signal) : api.chatSlotDetail(key, limit))
-  } catch (err) {
-    read?.abort()
-    throw err
-  }
-  const page = { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
-  if (!read) return page
-  // Carry items beside the raw page so a history walk can splice raw rows first.
-  const items = await crewItemsWithin(read, CREW_ITEMS_GRACE_MS)
-  return items ? { ...page, crewItems: { items, generation: read.generation } } : page
+  const d = await (limit === undefined ? api.chatSlotDetail(key) : opts?.identity ? api.chatSlotDetail(key, limit, undefined, opts.signal, opts.identity) : opts?.signal ? api.chatSlotDetail(key, limit, undefined, opts.signal) : api.chatSlotDetail(key, limit))
+  return { ...normalizeSlotDetail(key, d, limit !== undefined), readStartedAt }
 }
 
 /** One slot-detail response in the store's shape. Shared by `fetchSlotDetail`

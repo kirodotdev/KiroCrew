@@ -369,12 +369,13 @@ def _register_config_watch(
         task.add_done_callback(state._background_tasks.discard)
 
     def _push_feature_previews(change: ConfigChange) -> None:
-        # The Feature previews switches are read from the shared config query,
+        # Feature previews and the Chat reply-threads row read the shared config query,
         # which never goes stale on its own; a refresh frame is what makes every
         # other open dashboard re-read it, so a switch flipped on one surface
         # reaches the others without a reload.
-        if change.touched("dashboard.feature_previews"):
+        if change.touched("dashboard.feature_previews", "dashboard.crewmate_threads"):
             state.push_refresh("config")
+        if change.touched("dashboard.feature_previews"):
             # Connected computers has server behavior: switching it off ends its
             # live sockets and local grants (scheduled off this cycle). A no-op
             # while it stays off.
@@ -732,6 +733,7 @@ def _register_config_watch(
         ),
         live.subscribe(
             "dashboard.feature_previews",
+            "dashboard.crewmate_threads",
             callback=_push_feature_previews,
             name="dashboard.feature_previews",
         ),

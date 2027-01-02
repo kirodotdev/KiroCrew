@@ -46,13 +46,12 @@ def all_on(tmp_path):
 
 
 def _readers() -> dict[str, bool]:
-    from kiro_crew import session_harness_preview, widgets_preview
+    from kiro_crew import session_harness_preview
     from kiro_crew.connections import crew_oauth
 
     return {
         "crew_oauth": crew_oauth.enabled(),
         "session_harness": session_harness_preview.session_harness_enabled(),
-        "widgets": widgets_preview.widgets_enabled(),
     }
 
 

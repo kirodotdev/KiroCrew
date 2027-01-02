@@ -16,7 +16,7 @@ The family is registered explicit-only (``point_grants``): a stored set written 
 this host knew the key approves no verb.
 
 All of it sits behind the ``app_browser_sdk`` feature preview (:data:`PREVIEW_NAME`),
-default off. With the preview off ``ctx.browser`` is absent and an approved verb has
+on by default. With the switch off ``ctx.browser`` is absent and an approved verb has
 no effect; the manifest still installs and the trust prompt says the feature is off.
 
 This module holds the grant family, the preview check and ``ctx.browser``
@@ -89,28 +89,10 @@ def _approved(app: str, declared: list[str]) -> list[str]:
 
 
 def preview_on(cfg: Any = None) -> bool:
-    """Whether the edition permits the preview and its stored value is exactly ``True``.
+    """App browser access as the gateway reports it, off when a layer is unreadable."""
+    from kiro_crew.edition_locks import preview_on as enabled  # noqa: PLC0415
 
-    Reads *cfg*, else the live configuration, else the config file. Unreadable is off.
-    """
-    try:
-        if cfg is None:
-            from kiro_crew.config import live  # noqa: PLC0415
-
-            cfg = live.snapshot()
-            if cfg is None:
-                from kiro_crew.config.loader import KiroCrewConfig  # noqa: PLC0415
-
-                cfg = KiroCrewConfig.load()
-        from kiro_crew.edition_locks import feature_previews  # noqa: PLC0415
-
-        previews = feature_previews(
-            getattr(getattr(cfg, "dashboard", None), "feature_previews", None)
-        )
-    except Exception:  # noqa: BLE001 - unread means off
-        logger.debug("app browser sdk: config unreadable; treating as off", exc_info=True)
-        return False
-    return isinstance(previews, Mapping) and previews.get(PREVIEW_NAME) is True
+    return enabled(PREVIEW_NAME, cfg)
 
 
 def app_browser_verbs(app: str) -> tuple[str, ...]:
@@ -156,9 +138,7 @@ def browser_grant_row(name: str, manifest: Any) -> dict[str, Any]:
 
 
 #: The ``preview_off`` refusal's text, also the browser-recipe route's (``browser_media``).
-PREVIEW_OFF_TEXT = (
-    "the owner has not turned on App browser access (Settings > Developer > Feature previews)"
-)
+PREVIEW_OFF_TEXT = "App browser access is off (Settings > Security > Third-party apps)"
 
 
 class BrowserRefused(PermissionError):

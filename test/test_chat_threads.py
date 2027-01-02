@@ -165,15 +165,15 @@ def _prime_threads_flag(enabled: bool) -> None:
 
 @pytest.fixture(autouse=True)
 def _threads_on():
-    """The feature is off by default; every test here is about what it does when
-    it is on. ``test_threads_off_*`` flips it back."""
+    """Every test here is about what the feature does when it is on.
+    ``test_threads_off_*`` flips it off."""
     _prime_threads_flag(True)
     yield
 
 
 @pytest.mark.asyncio
 async def test_threads_off_hides_the_routes_and_sends_no_frame(tmp_path, monkeypatch):
-    """``dashboard.crewmate_threads`` is off by default. Off, the three routes
+    """With ``dashboard.crewmate_threads`` off, the three routes
     answer the anti-enumeration 404 (the app-refusal's shape, so the feature's
     presence is not discoverable), nothing is stored, and the thread frame is
     never sent -- also for a turn that was already running when the flag went
@@ -214,18 +214,14 @@ async def test_threads_off_hides_the_routes_and_sends_no_frame(tmp_path, monkeyp
     assert [e[0] for e in events] == [ws.THREAD_REPLY_EVENT]
 
 
-def test_the_flag_is_off_by_default_and_editable_from_the_dashboard():
+def test_the_flag_is_on_by_default_and_editable_from_the_dashboard():
     from kiro_crew.config import loader
     from kiro_crew.dashboard.handlers import core
 
-    assert KiroCrewConfig().dashboard.crewmate_threads is False
-    # Only a real bool turns it on: the string "false" (a hand edit) stays off.
+    assert KiroCrewConfig().dashboard.crewmate_threads is True
+    assert loader._build_dashboard_config(set(), {}).crewmate_threads is True
     assert (
-        loader._build_dashboard_config(set(), {"crewmate_threads": "false"}).crewmate_threads
-        is False
-    )
-    assert (
-        loader._build_dashboard_config(set(), {"crewmate_threads": True}).crewmate_threads is True
+        loader._build_dashboard_config(set(), {"crewmate_threads": False}).crewmate_threads is False
     )
     assert core._EDITABLE_CONFIG["dashboard.crewmate_threads"] == {"type": "bool"}
 

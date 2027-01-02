@@ -1,16 +1,10 @@
 import { useCallback, useContext, useEffect, useRef, useState, useSyncExternalStore } from 'react'
-import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api } from '../../api/client'
-import { saveFailureText } from '../../api/apiError'
-import { clearTourProgress, hasUnsavedProfile } from '../../components/onboardingTourProgress'
-import { useFirstRunStart } from '../../components/FirstRunSignInHold'
+import { clearTourProgress } from '../../components/onboardingTourProgress'
 import { SetupUndecidedContext } from '../../components/KiroPrerequisiteHomeInUse'
 import { LeftForSettingsContext } from '../../components/KiroPrerequisiteSettingsExit'
 import { lazyRetry } from '../../components/lazyRetry'
 import { i18nT } from '../../i18n/t'
 import { freshChunkImport } from '../../lib/freshChunkImport'
-import { useAppDispatch } from '../../store'
-import { setAgentSwitchNotice } from '../../store/chatSlice'
 import { safeGetItem } from '../../utils/safeStorage'
 
 // The `/onboarding` address asks for the same replay as the slash command. On a
@@ -64,8 +58,6 @@ interface FirstRunFlags {
   /** Read again whichever of the two failed. */
   retryHeld?: () => void
   markOnboarded: () => void
-  /** The `first_run_cards` preview is on: first run ends without its screens. A replay still plays them. */
-  noScreens?: boolean
 }
 
 /**
@@ -73,12 +65,7 @@ interface FirstRunFlags {
  * Derived from the completion flags on every change, so the hand-offs below and
  * the derive effect cannot disagree.
  */
-export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, hostStateUnread = false, ownerCheckFailed = false, bootReadFailed = false, retryHeld, markOnboarded, noScreens: previewOn = false }: FirstRunFlags) {
-  // Whoever left the setup step with its Skip still gets the chapters: the tour's last card names the sign-in that is left to do.
-  // So does a tab with tour answers that are not saved yet: after a reload its tour goes on.
-  const start = useFirstRunStart()
-  const [unsavedAnswers] = useState(hasUnsavedProfile)
-  const noScreens = previewOn && start !== 'skipped' && !unsavedAnswers
+export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady, hostStateUnread = false, ownerCheckFailed = false, bootReadFailed = false, retryHeld, markOnboarded }: FirstRunFlags) {
   // The E2E Playwright suite depends on this onboarding gate: playwright/auth.setup.ts
   // seeds localStorage['mc-onboarded']='1' so the first-run "Choose your look" modal
   // never overlays the shell and intercepts every spec's interactions. If this flag is
@@ -97,24 +84,8 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   // Never seeded while the host's state is unread, this tab is not yet confirmed
   // as the owner or setup is undecided: the derive below opens it once all answer.
   const [showOnboarding, setShowOnboarding] = useState(
-    () => themeBootReady && !noScreens && !leftForSettings && !setupUndecided && !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
+    () => themeBootReady && !leftForSettings && !setupUndecided && !hostStateUnread && locallyImportOnboarded && !safeGetItem('mc-onboarded'),
   )
-  const dispatch = useAppDispatch()
-  const queryClient = useQueryClient()
-  // Both flags in one write. The page takes the flags alone from its answer: a look picked while the write was out is newer than the one in there.
-  // After a refusal they stay unset, and the next page load tries again. A browser that is offline still reaches a gateway on its own computer.
-  // A flag that config.local.json holds at false is no refusal: it asks for first run on each load, and this one has no screens.
-  const notSaved = (error?: unknown) => dispatch(setAgentSwitchNotice({ message: saveFailureText(error, i18nT('components.onboardingChapterShell.end_not_saved')), error: true }))
-  const { mutate: saveEnd } = useMutation({
-    networkMode: 'always',
-    mutationFn: () => api.updateThemeConfig({ onboarded: true, import_onboarded: true }),
-    onSuccess: saved => {
-      queryClient.setQueryData(['theme-boot'], { onboarded: saved.onboarded, import_onboarded: saved.import_onboarded, first_run_cards: saved.first_run_cards })
-    },
-    onError: notSaved,
-  })
-  const endsNow = noScreens && start === 'passed' && !leftForSettings && themeBootReady && !(importOnboarded && onboarded)
-  useEffect(() => { if (endsNow) saveEnd() }, [endsNow, saveEnd])
   // Read by the derive effect without being one of its inputs: closing the
   // importer must not re-run the derive (its onComplete/onSkipAll already set
   // the next chapter, and a re-derive would close a tour `/onboarding` asked
@@ -154,7 +125,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   // every flag change (not just boot) so the hand-offs below and this effect
   // can never disagree about what should be on screen.
   useEffect(() => {
-    if (!themeBootReady || leftForSettings || setupUndecided || noScreens) return
+    if (!themeBootReady || leftForSettings || setupUndecided) return
     // OPEN-ONLY for the import chapter. Deriving `false` here is what made the
     // page close itself: Import is the one chapter with a manual entry point
     // (the `mc-start-import` event below), and for a user who already finished
@@ -172,7 +143,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
     if (agentImportOpen.current) return
     const tourOwed = importOnboarded && !onboarded
     if (tourOwed || !tourHandedOff.current) setShowOnboarding(tourOwed)
-  }, [importOnboarded, onboarded, themeBootReady, leftForSettings, setupUndecided, noScreens])
+  }, [importOnboarded, onboarded, themeBootReady, leftForSettings, setupUndecided])
   useEffect(() => {
     const replay = (event: Event) => {
       continueTourAfterImport.current =
@@ -200,7 +171,7 @@ export function useFirstRunChapters({ onboarded, importOnboarded, themeBootReady
   return {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
-    ownerCheckFailed, bootReadFailed, retryHeld, importOnboarded, noScreens,
+    ownerCheckFailed, bootReadFailed, retryHeld, importOnboarded,
   }
 }
 

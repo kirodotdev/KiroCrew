@@ -1,26 +1,14 @@
 /**
- * A folder's conductor: the menu item that is always on, and the pinned card
- * that ships behind a Feature Previews flag, default off.
+ * A folder's conductor: the menu item and the folder row's chat button.
  *
- * The menu item is released. A folder whose sessions were all opened by one of
- * them offers that chat at the top of the folder's actions menu, and choosing it
- * opens that conversation. It is a menu item rather than a button beside the
- * row's other two because a row of actions is capped at two controls, and it
- * NAMES the chat: a label reading only "conductor" left a first-time reader
- * unable to say what the click opens, with two other chat affordances on the
- * same row.
+ * A folder whose sessions were all opened by one of them offers that chat at the
+ * top of the folder's actions menu and on the row itself, and choosing either
+ * opens that conversation. The action NAMES the folder: a label reading only
+ * "conductor" left a first-time reader unable to say what the click opens, with
+ * two other chat affordances on the same row.
  *
- * The pinned card is held. With the flag off, the lane is the lane on `main` --
- * the hover group holds exactly its two controls, a conducted folder draws the
- * folder glyph, counts what it counted, draws a card for every session filed in
- * it, and that card sits where recency puts it. Tens of thousands of people read
- * this list, so that is the contract asserted hardest here.
- *
- * With the flag on, the conductor's card is lifted to the top of its folder and
- * marked, INSIDE the folder body. Drawing it outside the body outdented its text
- * off the column that
- * docs/decisions/2026-10-09-folder-glyph-sits-on-its-connector-line.md fixes,
- * and the alignment case below is the pin on that.
+ * Neither moves a card: every session filed in the folder stays where the lane's
+ * order puts it, the conductor included.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, fireEvent } from '@testing-library/react'
@@ -98,17 +86,13 @@ Object.defineProperty(window, 'matchMedia', {
   })),
 })
 
-import ChatSidebar, { FOLDER_BODY_CLS } from '../pages/ChatSidebar'
+import ChatSidebar from '../pages/ChatSidebar'
 
 const LANE = 'folder-lane'
 const PLAIN = 'folder-plain'
-const SUB = 'folder-sub'
 const LEAD = 'k-lead'
 const W1 = 'k-worker-1'
 const W2 = 'k-worker-2'
-const SUB_LEAD = 'k-sub-lead'
-const SUB_W1 = 'k-sub-worker-1'
-const SUB_W2 = 'k-sub-worker-2'
 
 const folders: ChatFolder[] = [
   { id: LANE, name: 'remote-crew', order: 0 },
@@ -253,11 +237,6 @@ function clusterOf(container: HTMLElement, folderId: string): string[] {
       || id.startsWith('folder-conductor-chat-row-'))
 }
 
-/** The pinned conductor card's own wrapper: the element carrying the accent bar. */
-function pinnedOf(container: HTMLElement, folderId: string): HTMLElement | null {
-  return container.querySelector(`[data-folder-conductor="${folderId}"]`)
-}
-
 /** Every session card inside one folder's block, in the order the DOM holds them. */
 function cardOrderIn(container: HTMLElement, folderId: string): (string | null)[] {
   const block = container.querySelector(`[data-folder-drop="${folderId}"]`)
@@ -397,10 +376,9 @@ describe('a folder with no conductor', () => {
  * The folder ROW's chat button: the third control in the hover cluster.
  *
  * Zezhen's ruling put the action on the row itself and bypassed the
- * two-controls-per-row cap for it, so these cases pin the three things that
- * ruling is: the button is there for a conducted folder, it opens the conductor
- * the same selector resolves, and it is always on -- the preview flag holds the
- * pinned LAYOUT, never the way to reach the conversation.
+ * two-controls-per-row cap for it, so these cases pin that the button is there
+ * for a conducted folder and that it opens the conductor the same selector
+ * resolves.
  */
 describe('the folder row\'s chat button', () => {
   it('renders for a conducted folder and carries the folder-named label', async () => {
@@ -467,43 +445,12 @@ describe('the folder row\'s chat button', () => {
     fireEvent.click(rowChatButton(container, LANE)!)
     expect(onSelectSlot).not.toHaveBeenCalled()
   })
-
-  it('is there with the preview flag OFF, which gates only the pinned layout', async () => {
-    // The explicit ruling: always-on. The flag-off lane pins nothing, and the
-    // row still has its way to the conversation.
-    const { container, findByText } = renderSidebar()
-    await settle({ findByText })
-    expect(container.querySelectorAll('[data-folder-conductor]')).toHaveLength(0)
-    expect(rowChatButton(container, LANE)).not.toBeNull()
-  })
 })
-/**
- * The layout, which ships behind a Feature Previews flag, default OFF.
- *
- * With the flag off the lane is the lane on main: these cases assert that first,
- * because it is the contract that covers everyone who has not opted in.
- *
- * With it on, the chat that started a folder's other chats is lifted to the top
- * of that folder -- FIRST, before the sub-folders and before the sorted rows --
- * and marked with an accent bar and a one-word tag. It stays INSIDE the folder
- * body: an earlier revision drew it outside, which outdented its text 15px left
- * of the folder name and broke the shared edge recorded in
- * docs/decisions/2026-10-09-folder-glyph-sits-on-its-connector-line.md. The
- * alignment case below is the pin on that, by VALUE: the conductor's agent label
- * and every other card's sit at one x.
- */
-
-/** Turn the pin on for this render, the way the Settings toggle does. */
-const PIN_KEY = 'mc-preview-folder-conductor'
-const pinOn = () => localStorage.setItem(PIN_KEY, '1')
 
 /**
- * A payload whose RECENCY contradicts the pinning.
- *
- * The conductor is the oldest row in its folder and would therefore sort LAST
- * under the lane's `date-desc` order. Every instant is within the hour, so
- * nothing here is old enough for the stale sweep to collapse: the only thing
- * being tested is the pin.
+ * A payload in which the conductor is the oldest row in its folder, and so sorts
+ * LAST under the lane's `date-desc` order. Every instant is within the hour, so
+ * nothing here is old enough for the stale sweep to collapse.
  *
  * `NOW` is a FIXED instant, not `Date.now()` read at import time, and the stale
  * sweep's clock is frozen to the same instant for every render (see the
@@ -525,159 +472,12 @@ const timeSlots: ChatSlot[] = [
   { key: 'k-plain-b', title: 'Release notes', messages: 1, running: false, folder_id: PLAIN, modified: NOW - 30 },
 ] as unknown as ChatSlot[]
 
-/** The agent-name line of one card: the column the recorded decision fixes. */
-function agentLabelOf(container: HTMLElement, key: string): Element | null {
-  return cardOf(container, key)?.querySelector('.session-agent-label') ?? null
-}
-
-describe('with the preview flag off', () => {
-  it('pins nothing, bars nothing and tags nothing, in any folder', async () => {
-    // The contract for everyone who has not opted in. Default off: the test
-    // sets no key at all, so this is what a fresh device renders.
+describe('the order of a conducted folder\'s cards', () => {
+  it('leaves the conductor where recency puts it', async () => {
     const { container, findByText } = renderSidebar(timeSlots)
     await settle({ findByText })
-    expect(container.querySelectorAll('[data-folder-conductor]')).toHaveLength(0)
-    expect(container.querySelectorAll('[data-testid^="folder-conductor-tag-"]')).toHaveLength(0)
-    // And the conductor sits where recency puts it, which here is LAST.
     expect(cardOrderIn(container, LANE)).toEqual([W2, W1, LEAD])
     expect(cardOrderIn(container, PLAIN)).toEqual(['k-plain-b', 'k-plain-a'])
-  })
-
-  it('still offers the folder menu item, which the flag does not gate', async () => {
-    // The item is an ingress in a menu opened on purpose and moves nothing on
-    // the resting list, so it is released while the layout is held.
-    const utils = renderSidebar()
-    openFolderMenu(LANE)
-    expect(menuItem(LANE)).not.toBeNull()
-    await settle(utils)
-  })
-})
-
-describe('with the preview flag on', () => {
-  beforeEach(pinOn)
-
-  it('puts the conductor first in its folder even though it sorts last by time', async () => {
-    const { container, findByText } = renderSidebar(timeSlots)
-    await settle({ findByText })
-    // The control in the same render: the plain folder DOES obey recency, so the
-    // lane really is sorting newest-first and the conductor is first in spite of
-    // it rather than because the payload happened to arrive that way.
-    expect(cardOrderIn(container, PLAIN)).toEqual(['k-plain-b', 'k-plain-a'])
-    expect(cardOrderIn(container, LANE)).toEqual([LEAD, W2, W1])
-  })
-
-  it('keeps the conductor on the folder body\'s own left edge', async () => {
-    // The 2026-10-09 recorded decision fixes ONE column for a folder name and
-    // the agent label of every session filed inside it. An earlier revision drew
-    // the pinned card OUTSIDE the body, which outdented its text 15px off that
-    // column; this pins the three things that put it back on it.
-    const { container, findByText } = renderSidebar()
-    await settle({ findByText })
-    const pinned = pinnedOf(container, LANE)
-    expect(pinned).not.toBeNull()
-    // 1. It is INSIDE the body div, not a sibling of it, so it inherits the
-    //    body's indent and connector line rather than skipping them.
-    const body = container.querySelector(`[data-folder-drop="${LANE}"] .${FOLDER_BODY_CLS.split(' ').join('.')}`)
-    expect(body).not.toBeNull()
-    expect(body!.contains(pinned!)).toBe(true)
-    // FIRST in that body. The rail is the body's own first child and draws no
-    // row, so the pin is the element right after it.
-    expect(body!.firstElementChild?.getAttribute('data-testid')).toBe(`folder-rail-${LANE}`)
-    expect(body!.children[1]).toBe(pinned)
-    // 2. Its wrapper adds NO box of its own -- no padding, margin or border that
-    //    could move the card's text off the column.
-    expect(pinned!.className).toBe('relative')
-    // 3. Its card carries the same row box as a worker's, which is where the
-    //    14px content pad lives (`ROW_BOX_CLS`).
-    expect(cardOf(container, LEAD)!.className).toBe(cardOf(container, W1)!.className)
-    expect(agentLabelOf(container, LEAD)!.className).toBe(agentLabelOf(container, W1)!.className)
-  })
-
-  it('wears the accent bar and the one-word tag, and nothing else does', async () => {
-    const { container, findByText } = renderSidebar()
-    await settle({ findByText })
-    const pinned = pinnedOf(container, LANE)!
-    const bar = pinned.querySelector('span[aria-hidden="true"][class*="bg-accent"]')
-    expect(bar).not.toBeNull()
-    const tags = container.querySelectorAll('[data-testid^="folder-conductor-tag-"]')
-    expect(tags).toHaveLength(1)
-    expect(tags[0].textContent).toBe('conductor')
-    // Beside the agent name, on the card's own first line.
-    expect(tags[0].closest('.session-agent-label')).not.toBeNull()
-    expect(pinned.contains(tags[0])).toBe(true)
-    // The tag spells no type scale of its own: it inherits ROW_META_CLS from
-    // the agent-name line, which `listShellParity.test.ts` is the ratchet for.
-    expect(tags[0].className).not.toContain('text-[10px]')
-  })
-
-  it('leaves the worker cards as full cards', async () => {
-    // Not compacted into one-line rows: a worker still draws the agent-name line
-    // every card in this lane draws, exactly as a plain folder's card does.
-    const { container, findByText } = renderSidebar()
-    await settle({ findByText })
-    for (const key of [W1, W2, 'k-plain-a']) {
-      expect(cardOf(container, key)!.querySelector('.session-agent-label')).not.toBeNull()
-    }
-  })
-
-  it('pins nothing in a folder with no conductor', async () => {
-    const { container, findByText } = renderSidebar()
-    await settle({ findByText })
-    expect(pinnedOf(container, PLAIN)).toBeNull()
-    expect(cardOf(container, 'k-plain-a')!.querySelector('[data-testid^="folder-conductor-tag-"]')).toBeNull()
-    const body = container.querySelector(`[data-folder-drop="${PLAIN}"] .${FOLDER_BODY_CLS.split(' ').join('.')}`)
-    expect(body?.contains(cardOf(container, 'k-plain-a')!)).toBe(true)
-  })
-})
-
-/**
- * Nesting, which is why the layout is the folder BODY's shape rather than a
- * one-off strip under the root folder row.
- *
- * `remote-crew` holds its own conductor and two workers, plus a sub-folder that
- * holds a conductor and two workers of its own. Each folder resolves its
- * conductor from its OWN rows, so the rule applies once per folder at whatever
- * depth the folder sits.
- */
-const nestedFolders: ChatFolder[] = [
-  { id: LANE, name: 'remote-crew', order: 0 },
-  { id: SUB, name: 'microvm-lane', order: 0, parent_id: LANE },
-  { id: PLAIN, name: 'docs', order: 1 },
-]
-const nestedSlots: ChatSlot[] = [
-  { key: LEAD, title: 'Remote crew rollout', messages: 9, running: false, folder_id: LANE },
-  { key: W1, title: 'Fargate task definition', messages: 3, running: false, folder_id: LANE, parent: { slot: LEAD, key: LEAD } },
-  { key: W2, title: 'Rotate remote crew token', messages: 2, running: false, folder_id: LANE, parent: { slot: LEAD, key: LEAD } },
-  { key: SUB_LEAD, title: 'MicroVM lane', messages: 7, running: false, folder_id: SUB, parent: { slot: LEAD, key: LEAD } },
-  { key: SUB_W1, title: 'Boot image pin', messages: 2, running: false, folder_id: SUB, parent: { slot: SUB_LEAD, key: SUB_LEAD } },
-  { key: SUB_W2, title: 'Snapshot restore', messages: 1, running: false, folder_id: SUB, parent: { slot: SUB_LEAD, key: SUB_LEAD } },
-  { key: 'k-plain-a', title: 'Blog draft', messages: 4, running: false, folder_id: PLAIN },
-  { key: 'k-plain-b', title: 'Release notes', messages: 1, running: false, folder_id: PLAIN },
-]
-
-describe('a conducted folder inside a conducted folder', () => {
-  beforeEach(pinOn)
-
-  it('pins and tags each folder\'s own conductor, at every depth', async () => {
-    const { container, findByText } = renderSidebar(nestedSlots, undefined, nestedFolders)
-    await settle({ findByText })
-    for (const [folderId, key] of [[LANE, LEAD], [SUB, SUB_LEAD]] as const) {
-      const pinned = pinnedOf(container, folderId)
-      expect(pinned).not.toBeNull()
-      expect(pinned!.contains(cardOf(container, key)!)).toBe(true)
-      expect(pinned!.querySelector('span[aria-hidden="true"][class*="bg-accent"]')).not.toBeNull()
-      expect(pinned!.querySelectorAll('[data-testid^="folder-conductor-tag-"]')).toHaveLength(1)
-      // Each folder's own body holds its own pin, first, at that body's edge.
-      const body = container.querySelector(`[data-folder-drop="${folderId}"] .${FOLDER_BODY_CLS.split(' ').join('.')}`)
-      expect(body!.children[1]).toBe(pinned)
-    }
-    // Nothing is pinned in the plain folder, at any depth.
-    expect(pinnedOf(container, PLAIN)).toBeNull()
-    // The sub-folder's conductor is NOT pinned in its parent: `MicroVM lane` is
-    // filed in `microvm-lane`, so the parent resolves its conductor from rows
-    // that do not include it, and a session appears in one folder's block only.
-    expect(cardOrderIn(container, SUB)).toEqual([SUB_LEAD, SUB_W1, SUB_W2])
-    expect(cardOrderIn(container, LANE)[0]).toBe(LEAD)
   })
 })
 
@@ -688,8 +488,8 @@ describe('a conducted folder inside a conducted folder', () => {
  * is a fact about the folder, not about what the lane is showing. Read off the
  * FILTERED rows it was not: a query that dropped the root left the row below it
  * with no visible creator, so that row became a root of what was left, and the
- * menu offered it under a label reading "started this folder's other chats" --
- * false, and with the pin on the wrong card was lifted and tagged as well.
+ * menu offered it under a label reading "started this folder's other chats",
+ * which was false.
  *
  * The fixture is a three-level chain for exactly that reason. Hide a root above
  * two rows and the two are left rootless, which resolves to nothing; hide a root
@@ -698,7 +498,7 @@ describe('a conducted folder inside a conducted folder', () => {
  *
  * So the folder's whole membership is detected over, and the answer is then
  * required to be a row the folder DRAWS. A filter that hides the root therefore
- * hides the feature -- no item, no pin -- rather than moving it to another
+ * hides the feature -- no item -- rather than moving it to another
  * session.
  */
 const MID = 'k-mid-supervisor'
@@ -715,7 +515,7 @@ const chainSlots: ChatSlot[] = [
 
 describe('a filter that hides the folder\'s root', () => {
   it('opens the root with no filter, and offers NOTHING once the query hides it', async () => {
-    // One case, both states, so the pin cannot pass by the fixture simply
+    // One case, both states, so it cannot pass by the fixture simply
     // having no conductor. What it OPENS is asserted rather than what it reads,
     // because the label names the folder now and so says nothing about which
     // row was detected: with no query the item opens `k-lead`, the real root,
@@ -735,21 +535,6 @@ describe('a filter that hides the folder\'s root', () => {
     expect(cardOf(utils.container, LEAD)).toBeNull()
     expect(menuItem(LANE)).toBeNull()
     await utils.findByText('Fargate task definition')
-  })
-
-  it('pins and tags nothing once the query hides it, with the preview flag on', async () => {
-    pinOn()
-    const { container, findByText } = renderSidebar(chainSlots)
-    await findByText('Remote crew rollout')
-    // The control in the same render: unfiltered, the real root IS pinned.
-    expect(pinnedOf(container, LANE)!.contains(cardOf(container, LEAD)!)).toBe(true)
-    typeSearch(container, 'fargate')
-    expect(pinnedOf(container, LANE)).toBeNull()
-    expect(container.querySelectorAll('[data-testid^="folder-conductor-tag-"]')).toHaveLength(0)
-    // And the row the filtered lane left on top is an ordinary card, sorted
-    // among its own workers rather than lifted above them.
-    expect(cardOf(container, MID)!.querySelector('[data-testid^="folder-conductor-tag-"]')).toBeNull()
-    await findByText('Fargate task definition')
   })
 })
 

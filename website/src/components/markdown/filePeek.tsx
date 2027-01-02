@@ -1,14 +1,13 @@
 import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { FileCode } from 'lucide-react'
+import { api } from '../../api/client'
 import { queryClient } from '../../api/queryClient'
-import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { MORE_BELOW_MASK, useScrollEdgesY } from '../../hooks/useScrollEdges'
 import { i18nT } from '../../i18n/t'
 import { isRelayedPane } from '../../lib/basePath'
 import { sliceCodePoints } from '../../utils/codePoints'
 import { pathBasename } from '../../utils/pathBasename'
-import { PREVIEW_LINK_PEEKS } from '../../utils/previewFlags'
 import { keyboardFocused, TOUCH_REPLAY_WINDOW_MS } from '../InstantTip'
 import ErrorNotice from '../ErrorNotice'
 import { OverlayPortal, useCloseWhenCrewHidden } from '../overlayRoot'
@@ -205,6 +204,19 @@ function useFilePeekHover(enabled: boolean) {
   return { shown, place, linkRef, panelRef, handlers, panelHandlers }
 }
 
+/** The `dashboard.feature_previews.link_peeks` switch, from the shared `['kirocrewConfig']` query.
+ *  Read only for a link that could peek (`wanted`), and `false` until the answer
+ *  says `true`: a failed read leaves a plain link. */
+function useLinkPeeksSwitch(wanted: boolean): boolean {
+  const { data } = useQuery<{ dashboard?: { feature_previews?: { link_peeks?: boolean } } }, Error, boolean>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    enabled: wanted,
+    select: c => c?.dashboard?.feature_previews?.link_peeks === true,
+  }, queryClient)
+  return data === true
+}
+
 /**
  * The hover peek `MdAnchor` gives a link to a confirmed local file with a line
  * reference: the file's name and the reference as header, the cited lines
@@ -212,8 +224,8 @@ function useFilePeekHover(enabled: boolean) {
  * tinted, the file's full path and "Click to open" as the footer. The click
  * itself is untouched.
  *
- * Off unless the owner turned on `dashboard.feature_previews.link_peeks`, and
- * off while the message is still streaming (`LinkUnfurlCtx.live`): a link
+ * On unless the owner turned off `dashboard.feature_previews.link_peeks`, and off until the
+ * config read has answered, so a saved off never costs a read. Also off while the message is still streaming (`LinkUnfurlCtx.live`): a link
  * whose text is still arriving is not one the reader meant to rest on. It is
  * also off in a relayed pane (`isRelayedPane()`), where the remote serves the
  * read whole so a window request would move the whole file through the hub for
@@ -242,9 +254,10 @@ export function useFilePeek(file: PeekFile | null, panelId: string, slot?: strin
   ref: (el: HTMLAnchorElement | null) => void
   panel: React.ReactNode
 } {
-  const flagOn = usePreviewFlag(PREVIEW_LINK_PEEKS)
   const { live } = useContext(LinkUnfurlCtx)
-  const active = flagOn && !live && file !== null && !!slot && !isRelayedPane()
+  const wanted = !live && file !== null && !!slot && !isRelayedPane()
+  const switchedOn = useLinkPeeksSwitch(wanted)
+  const active = wanted && switchedOn
   const hover = useFilePeekHover(active)
   const range = filePeekWindow(file?.line ?? 1, file?.endLine)
   // The shared client is named on every query here: the renderer also mounts

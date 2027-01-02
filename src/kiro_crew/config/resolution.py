@@ -235,14 +235,27 @@ _MAP_ENTRIES_RETIRED: dict = {
     # RETIRED: webhooks graduated; Settings > Webhooks is always there.
     # RETIRED: background_compaction left Feature previews for session.background_compaction
     # (on by default); a stored preview switch is not carried over.
+    # RETIRED: automations and crew_reply_status graduated; the Automations tab and
+    # the worker status line are always on.
+    # RETIRED: widgets; dashboard_save takes no `widgets` argument. A package that
+    # stores them keeps them.
+    # RETIRED: visual_refresh, crew_api_data, first_run_cards and folder_conductor; the
+    # previews were removed and a stored switch turns nothing on.
     ("dashboard", "feature_previews"): frozenset(
         {
+            "automations",
+            "crew_reply_status",
             "layout_harness",
             "dashboard_stale_wake",
             "kas_background_jobs",
             "dashboard_stale_fields",
             "webhooks",
             "background_compaction",
+            "widgets",
+            "visual_refresh",
+            "crew_api_data",
+            "first_run_cards",
+            "folder_conductor",
         }
     ),
 }

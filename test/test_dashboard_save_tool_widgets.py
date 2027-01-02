@@ -1,28 +1,25 @@
-"""``dashboard_save`` and a package's ``widgets``: kept when left out, replaced when sent.
+"""``dashboard_save`` and a package's ``widgets``: not taken, and stored ones are kept.
 
 Split from ``test_dashboard_save_tool.py`` to keep that file under the line cap. The
-helpers and the ``store`` fixture are that file's. Every test here runs with the
-``widgets`` preview on; ``test_widgets_preview.py`` pins the off behaviour.
+helpers and the ``store`` fixture are that file's. A package can still hold
+``widgets`` (``artifact_update`` can write them), so a save must carry them.
 """
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import Any
 
 import pytest
 from test_dashboard_save_tool import _client, _flip, _package_body, _save, _Store, store
 
+from kiro_crew import mcp_panel
 from kiro_crew.artifact_store.dashboard_package import parse_package
 
 __all__ = ["store"]  # the fixture, imported so pytest finds it here
 
-
-@pytest.fixture(autouse=True)
-def _preview_on(_floor_monkeypatch):
-    from kiro_crew import widgets_preview
-
-    _floor_monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
+SKILL_DIR = Path(__file__).resolve().parents[1] / "src/kiro_crew/builtin_skills/dashboard"
 
 
 def _give_stored_package_widgets(store: _Store) -> str:
@@ -78,57 +75,22 @@ async def test_a_save_that_would_break_stored_widgets_is_refused(monkeypatch, st
     assert store.records[slug].content == before
 
 
-@pytest.mark.asyncio
-async def test_sent_widgets_replace_the_stored_ones(monkeypatch, store):
-    """``widgets`` in the body replaces what is stored; ``[]`` removes it."""
-    second = _package_body()
-    second["widgets"] = [
-        {
-            "id": "headline",
-            "title": "Headline",
-            "sizes": ["medium"],
-            "blocks": [{"type": "title", "field": "headline"}],
-        }
-    ]
-    async with _client(monkeypatch) as client:
-        assert (await _save(client, _package_body())).status == 200
-        slug = _give_stored_package_widgets(store)
-        resp = await _save(client, second)
-        assert resp.status == 200, await resp.text()
-        assert [w["id"] for w in parse_package(store.records[slug].content)["widgets"]] == [
-            "headline"
-        ]
-        second["widgets"] = []
-        resp = await _save(client, second)
-        assert resp.status == 200, await resp.text()
-
-    assert "widgets" not in parse_package(store.records[slug].content)
+def test_the_served_dashboard_skill_never_mentions_widgets():
+    """The skill is copied to disk whole, so no file in it may teach widgets."""
+    for path in SKILL_DIR.rglob("*"):
+        if path.is_file() and path.suffix in {".md", ".json", ".html"}:
+            text = path.read_text("utf-8").lower()
+            assert "widget" not in text, path
+            assert "home-screen" not in text and "kiro mobile" not in text, path
 
 
-@pytest.mark.asyncio
-async def test_sent_widgets_are_refused_whole_when_invalid(monkeypatch, store):
-    """A widget binding an undeclared field is refused and nothing is stored."""
-    body = _package_body()
-    body["widgets"] = [
-        {
-            "id": "x",
-            "title": "X",
-            "sizes": ["small"],
-            "blocks": [{"type": "metric", "label": "Nope", "field": "not_declared"}],
-        }
-    ]
-    async with _client(monkeypatch) as client:
-        resp = await _save(client, body)
-        payload = await resp.json()
-
-    assert resp.status == 400 and payload["code"] == "invalid_package"
-    assert "not_declared" in payload["error"]
-    assert store.records == {}
+def test_the_save_tool_does_not_offer_widgets():
+    (tool,) = [t for t in mcp_panel._list_tools() if t["name"] == "dashboard_save"]
+    flat = json.dumps(tool).lower()
+    assert "widget" not in flat and "home-screen" not in flat
 
 
-def test_the_tool_forwards_widgets_only_when_sent(monkeypatch):
-    from kiro_crew import mcp_panel
-
+def test_the_tool_refuses_widgets_without_calling_the_gateway(monkeypatch):
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", ""))
     monkeypatch.setattr(
@@ -138,8 +100,19 @@ def test_the_tool_forwards_widgets_only_when_sent(monkeypatch):
     )
     body = _package_body()
     body["widgets"] = []
-    mcp_panel._call_tool_inner("dashboard_save", body)
-    assert sent[-1]["widgets"] == []
-    body["widgets"] = {"id": "not-a-list"}
-    out = mcp_panel._call_tool_inner("dashboard_save", body)
-    assert out.startswith("Error: `widgets` must be a list") and len(sent) == 1
+    out = mcp_panel._call_tool("dashboard_save", body)
+    assert "unknown field" in out and "widgets" in out
+    assert sent == []
+
+
+@pytest.mark.asyncio
+async def test_the_route_refuses_widgets_and_stores_nothing(monkeypatch, store: _Store):
+    body = _package_body()
+    body["widgets"] = []
+    async with _client(monkeypatch) as client:
+        resp = await _save(client, body)
+        payload = await resp.json()
+
+    assert resp.status == 400 and payload["code"] == "validation_error"
+    assert "widgets" in payload["error"]
+    assert store.records == {}

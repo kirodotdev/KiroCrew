@@ -5,10 +5,9 @@ import { LayoutGroup, AnimatePresence } from 'framer-motion'
 import { X, Tag as TagIcon } from 'lucide-react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
-import { useCrewMode, usePreviewFlag } from '../hooks/usePreviewFlag'
+import { useCrewMode } from '../hooks/usePreviewFlag'
 import { selectFoldersHoldingSessions, selectMateThreadsHidingSessions, selectSlotListComplete, selectSlotListLoading, selectSlotListRestoring } from '../store/dashboardSlice'
 import { selectCloseNotice } from '../store/dashboard/closeWatch'
-import { PREVIEW_FOLDER_CONDUCTOR } from '../utils/previewFlags'
 import { useStore } from 'react-redux'
 import { useAppDispatch, useAppSelector } from '../store'
 import type { RootState } from '../store'
@@ -739,19 +738,6 @@ function ChatSidebarBody({
     isPinned: searchRanked ? null : sidebarRows.isPinned,
   })
 
-  /**
-   * Is the conductor PIN on? Settings > Developer > Feature Previews, default
-   * off (see `utils/previewFlags.ts`).
-   *
-   * It gates the pinned card, its accent bar and its tag -- the three things
-   * that change the resting list -- and nothing else. Neither way to REACH the
-   * conductor is gated on it: not the row's chat button, and not the same action
-   * in the folder's two menus. Both are ingresses that move nothing on the list,
-   * and holding them would leave a conducted folder with no way to the
-   * conversation it is drawn around.
-   */
-  const folderConductorPin = usePreviewFlag(PREVIEW_FOLDER_CONDUCTOR)
-
   const { lineageAvailable } = useLineageAvailable({ allRows })
   // Which lane the sidebar is actually rendering (see `renderedLane`). The tag-column
   // board wins when columns exist — flat view does not replace it, it applies INSIDE
@@ -1200,7 +1186,7 @@ function ChatSidebarBody({
     deleteFolderWithConfirm, deleteHistorySessionWithConfirm, mayDeleteHistorySession, derivedHintCol, disarmHold, dismissSortError, dismissUnfiledAboveFoldersError, dispatch,
     dndSensors, dropSlotMutation, editingId, editName, editScope, filterCounts, filterHiddenFolders,
     filterSortOpen, filtersPaused, pausedFilters, flatLaneActive, flatSlots, flatView, folderActionError, folderCleanupOpen, folderOfflineNotice,
-    folderCompare, folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,
+    folderCompare, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef,
     folderFilterRows, folderModeCompare, folderNameMatchIds, folderReorderable, folderReorderHint, folderReorderHintRef,
     folderRowsDrawn, folders, allFolders, foldersError, foldersFailed, folderSortMode, folderSortMut, folderSortRead,
     foldersShelved, foldersUnreadFirst, groupByKind, kindSections, toggleGroupByKind, folderSubtrees, foldersHoldingSessions, foldersWithActiveSubtree, pinnedFolderSubtree, pinnedFolderAncestors, handleSidebarDragCancel, handleSidebarDragEnd,

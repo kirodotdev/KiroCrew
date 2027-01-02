@@ -189,31 +189,6 @@ export const PREVIEW_REMOTE_CREW_CHAT = `${PREVIEW_FLAG_PREFIX}remote-crew-chat`
 export const PREVIEW_INSTANCE_SESSIONS = `${PREVIEW_FLAG_PREFIX}instance-sessions`
 
 /**
- * A sidebar folder drawn around the session that conducts it: that card pinned
- * first inside the folder, with an accent bar down its left edge and a
- * `conductor` tag beside its agent name.
- *
- * Held because it changes the SHAPE of a list tens of thousands of people read
- * every day, by default, for every folder whose sessions were opened by one of
- * them. The pin is not a new door that a reader can decline to walk through, so
- * the usual ingress-only argument for shipping a preview unflagged does not
- * apply here: there is nothing to decline. First Principles review asked for
- * either a flag or an accepted RFC, and a preview flag is the cheaper of the
- * two to retire.
- *
- * Default OFF, and OFF is byte-for-byte the list on `main`: the folder's rows
- * are handed on as the same array in the same order and the body is the same
- * element, so nothing about an ordinary render is conditional on this key.
- *
- * It does NOT gate the two ways to REACH that session -- the folder row's chat
- * button and the same action in the folder's menus. Those are ingresses a reader
- * can decline, they move nothing on the resting list, and gating them here would
- * leave a conducted folder with no way to the conversation it is drawn around.
- * This key holds the layout and nothing else.
- */
-export const PREVIEW_FOLDER_CONDUCTOR = `${PREVIEW_FLAG_PREFIX}folder-conductor`
-
-/**
  * Explore: the top-bar "Explore N/7" pill and its phone twins (the bar ring and
  * the overflow-menu row), the Explore sheet, the milestone notice, the Try today
  * card on a new chat, and the Display > Explore switch.
@@ -278,41 +253,10 @@ export const PREVIEW_KAS_SUBAGENTS = `${PREVIEW_FLAG_PREFIX}kas-subagents`
  */
 export const PREVIEW_POD_HOST_SIGN_IN = `${PREVIEW_FLAG_PREFIX}pod-host-sign-in`
 
-/**
- * Installed Apps on the Crew API: an App the owner turns on gets its own Crew API
- * grant, with the `permissions.crewApi` scopes the owner approved. Server-only: the
- * gateway reads `dashboard.feature_previews.installed_app_crew_api` on each enable,
- * token exchange and request (`kiro_crew/apps/crew_api_grant.py`), so nothing in the
- * dashboard reads this key except to show the switch. Default ON on the gateway
- * (`FEATURE_PREVIEW_DEFAULT_ON` in `config/sections_dashboard.py`): the config body the
- * dashboard reads carries `true` until the owner saves `false`. OFF is every App as
- * before: no grant is made, and an existing one's token is refused.
- */
+/** On by default in the gateway config. Their Settings rows are in Security and Chat. */
 export const PREVIEW_INSTALLED_APP_CREW_API = `${PREVIEW_FLAG_PREFIX}installed-app-crew-api`
-
-/**
- * App browser SDK (rfc-app-sdk-browser.md): the `permissions.browser` verbs an app may use on
- * the browser tabs of its own slots, and the backend's `ctx.browser`. Has SERVER
- * behavior: off, the gateway builds no `ctx.browser` and an approved verb has no
- * effect (`apps/browser_sdk.py`). The app page reads it only to say so. Default OFF.
- */
 export const PREVIEW_APP_BROWSER_SDK = `${PREVIEW_FLAG_PREFIX}app-browser-sdk`
-
-/**
- * Phone widgets: Bots may write home-screen widgets for the Kiro Mobile app.
- * Has SERVER behavior: off, agents are not told about widgets and
- * `dashboard_save` refuses them with `widgets_preview_off`
- * (`kiro_crew/widgets_preview.py`). Nothing in the dashboard reads this key.
- * Default OFF.
- */
-export const PREVIEW_WIDGETS = `${PREVIEW_FLAG_PREFIX}widgets`
-
-/**
- * Visual refresh: a restyle of the dashboard that lands on `main` in pieces.
- * Default OFF, and OFF is the dashboard as it is on `main`. Nothing reads it
- * yet; shipping the refresh to everyone (retiring the flag) is its own decision.
- */
-export const PREVIEW_VISUAL_REFRESH = `${PREVIEW_FLAG_PREFIX}visual-refresh`
+export const PREVIEW_LINK_PEEKS = `${PREVIEW_FLAG_PREFIX}link-peeks`
 
 /**
  * Company sign-in: an edition may give an IAM Identity Center start URL its own
@@ -323,51 +267,6 @@ export const PREVIEW_VISUAL_REFRESH = `${PREVIEW_FLAG_PREFIX}visual-refresh`
 export const PREVIEW_CREW_CLIENT = `${PREVIEW_FLAG_PREFIX}crew-client`
 
 /**
- * Worker status under the reply: one line under a conductor's latest finished
- * reply saying how many of its workers need the person, have stalled, run or
- * wait; a click opens the side panel on Workers (`CrewReplyStatus`). For a
- * reader who cannot see the sidebar's conductor row: sidebar closed, a phone,
- * split view. Dashboard-only: it reads the worker list the sidebar row already
- * reads, so it adds no route and no poll. Default OFF, and OFF is the
- * transcript as it is on `main`.
- */
-export const PREVIEW_CREW_REPLY_STATUS = `${PREVIEW_FLAG_PREFIX}crew-reply-status`
-
-/**
- * Dashboard pages read through the Crew API: a page this switch covers reads its
- * data from the Crew API's Owner route instead of its `/api/*` route, and falls
- * back to the `/api/*` route when the Owner route refuses the caller
- * (`owner_only`, a Shared Crew teammate). Today it covers the artifact library
- * list (`api.artifacts`), an artifact's version list (`api.artifactVersions`), its
- * comments (`api.artifactComments`) and a Bot's Goals tab, its record and its goal
- * and key-result writes (`api.memberGoals`, all but `setSchedules` and `usage`).
- * Each Owner route serves the same handler, so the page shows and saves the same
- * thing. Default OFF, and OFF is every page calling `/api/*` as it does on `main`.
- */
-export const PREVIEW_CREW_API_DATA = `${PREVIEW_FLAG_PREFIX}crew-api-data`
-
-/**
- * The Automations tab of Customize (`/capabilities?tab=automations`): one
- * read-only list of everything that starts work on its own, grouped by trigger
- * (Time, Watches, Events), read from `GET /api/automations`. Each row links to the
- * page that already controls it. Has SERVER behavior: off, the route answers 404.
- * Default OFF, and OFF is no tab and nothing calling the route.
- */
-export const PREVIEW_AUTOMATIONS = `${PREVIEW_FLAG_PREFIX}automations`
-
-/**
- * First-run cards: a new chat's start screen shows three cards and a "Show more
- * ideas" button in place of the grid of four to six (`WelcomeView`). With no
- * suggestions from Crew the three are the first-run cards. It also shows the page
- * guides of Schedule, Artifacts and Discover (`usePageIntro`), and the last page of an
- * import from another agent says in plain words what came over (`AgentImportFlow`).
- * Has SERVER behavior: on, the gateway answers `GET /api/suggestions` with an empty
- * list until a first message is sent, and first run ends without its screens
- * (`shell/boot/firstRun.tsx`). Default OFF, and OFF is these pages as they are on `main`.
- */
-export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
-
-/**
  * Ask Kiro Crew, the desktop agent on macOS: its panel, shortcut, menu bar item
  * and setup. Has SERVER behavior: off, the gateway refuses a new ask
  * (`dashboard/handlers/computer_use_desktop_agent.py`), and the desktop app, which
@@ -375,14 +274,6 @@ export const PREVIEW_FIRST_RUN_CARDS = `${PREVIEW_FLAG_PREFIX}first-run-cards`
  * `useDesktopAgentOffered`. Default OFF, and OFF keeps what the person stored.
  */
 export const PREVIEW_ASK_KIRO_CREW = `${PREVIEW_FLAG_PREFIX}ask-kiro-crew`
-
-/**
- * Link peeks: a chat link to a local file with a line reference shows the
- * lines around that line when the pointer rests on it (`markdown/filePeek.tsx`).
- * Default OFF: a resting pointer then costs a read the reader never clicked
- * for, so the owner turns that on knowingly.
- */
-export const PREVIEW_LINK_PEEKS = `${PREVIEW_FLAG_PREFIX}link-peeks`
 
 /**
  * Decision cards: a Bot asks the owner a question with one to four answers, and
@@ -414,7 +305,6 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_CONNECTED_COMPUTERS,
   PREVIEW_ARTIFACT_DEPLOY,
   PREVIEW_REMOTE_CREW_CHAT,
-  PREVIEW_FOLDER_CONDUCTOR,
   PREVIEW_SESSION_ENVIRONMENTS,
   PREVIEW_EXPLORE,
   PREVIEW_CREW_OAUTH,
@@ -429,15 +319,9 @@ export const PREVIEW_FLAGS: readonly string[] = [
   PREVIEW_POD_HOST_SIGN_IN,
   PREVIEW_INSTALLED_APP_CREW_API,
   PREVIEW_APP_BROWSER_SDK,
-  PREVIEW_VISUAL_REFRESH,
-  PREVIEW_WIDGETS,
-  PREVIEW_CREW_CLIENT,
-  PREVIEW_CREW_REPLY_STATUS,
-  PREVIEW_CREW_API_DATA,
-  PREVIEW_AUTOMATIONS,
-  PREVIEW_FIRST_RUN_CARDS,
-  PREVIEW_ASK_KIRO_CREW,
   PREVIEW_LINK_PEEKS,
+  PREVIEW_CREW_CLIENT,
+  PREVIEW_ASK_KIRO_CREW,
   PREVIEW_DECISION_CARDS,
   PREVIEW_BOT_CHANNELS_TAB,
 ]

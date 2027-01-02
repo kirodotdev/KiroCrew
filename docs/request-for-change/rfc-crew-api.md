@@ -2219,7 +2219,7 @@ local apps. It stays as it is and gets no new features. A delegated credential c
 **Installed Apps** (amendment, 2026-12-10; accepted by a maintainer on 2026-12-10, as recorded
 in [#50485](https://github.com/kirodotdev/KiroCrew/pull/50485), except the 12-month period in
 10.4, which stays proposed). Three parts of this section are built, behind the
-`installed_app_crew_api` feature preview: the installed-App credential of 10.2
+`dashboard.feature_previews.installed_app_crew_api` switch: the installed-App credential of 10.2
 (`src/kiro_crew/apps/crew_api_grant.py`), item 2 of 10.3, unattended turns
 (`src/kiro_crew/dashboard/crew_api_unattended.py`), and item 3 of 10.3, GitHub commands
 (`src/kiro_crew/dashboard/crew_api_github_commands.py`). The GitHub commands operation, its scope
@@ -2360,12 +2360,12 @@ The first operations an installed App needs, in this order:
    who types there is told why and what to do: "This app is paused, so this chat can't run turns
    now. Resume it with kirocrew grants resume GRANT_ID to keep going.", with the id of the chat's
    grant in place of `GRANT_ID`, or, when an installed App's grant stops for a reason other than
-   the owner's pause, such as its App or its feature preview being off, "This app is off. Turn on
-   "Let installed Apps chat with your Bots" in Settings > Developer > Feature previews and
+   the owner's pause, such as its App or its Crew API switch being off, "This app is off. Turn on
+   "Let installed Apps chat with your Bots" in Settings > Security > Third-party apps and
    try again. If it is still off, enable the App in Apps, turning it off first if it is on.
-   Scheduled jobs of the App that you deleted will come back." Turning the preview on is enough
-   when only the preview is off. The App step is for a grant that turning the App off paused: an
-   enable made while that preview is off resumes nothing, and turning the preview on later does
+   Scheduled jobs of the App that you deleted will come back." Turning the switch on is enough
+   when only the switch is off. The App step is for a grant that turning the App off paused: an
+   enable made while that switch is off resumes nothing, and turning the switch on later does
    not resume such a grant. Turning an App off forgets which of its scheduled jobs the owner
    deleted, so the next enable registers them again, and the text says so. When the App's folder
    is gone, or the grant was made for an earlier install of the App, neither step helps: the
@@ -2468,6 +2468,7 @@ inbound events follow as their own operations.
 Proposed amendment (2026-12-18): the `installed_app_crew_api` Feature Preview, which carries
 10.2 and items 2 and 3 of 10.3, is on by default (its owner approved this on 2026-12-18), and
 the owner can still turn it off. The steps below ship behind a Feature Preview of their own.
+That preview has since left Feature previews: it is the switch `dashboard.feature_previews.installed_app_crew_api`.
 
 Every step of this section ships behind one Feature Preview that is off by default. While it is
 off, an installed App works exactly as before: the gateway creates no grant for it, and its

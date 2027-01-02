@@ -1,7 +1,7 @@
 /**
  * `dashboard.crewmate_threads` -- whether reply threads on crewmate chat messages
  * are on for this gateway. A server-side config flag (`config/sections.py`),
- * off by default, read from the shared `['kirocrewConfig']` cache so the Members
+ * on by default, read from the shared `['kirocrewConfig']` cache so the Members
  * page and the Settings toggle agree without a second request.
  *
  * Three readings, kept apart so a failed read cannot pass for "off":

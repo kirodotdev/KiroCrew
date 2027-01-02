@@ -325,7 +325,7 @@ export function useMembersPageSidePanel({
   // beside the transcript; the open thread takes over the side panel while it
   // is on screen, and closing it hands the panel's tabs back. Keyed on the
   // CONFIRMED slot only, like every other slot-bound view here.
-  // Behind `dashboard.crewmate_threads` (off by default): off, no footer read
+  // Behind `dashboard.crewmate_threads` (on by default): off, no footer read
   // is made, no Reply in thread control is offered and no panel is mounted --
   // the routes answer 404 then, so a control drawn anyway would only reach a
   // refusal. Flipping the flag off closes an open thread. A config read that

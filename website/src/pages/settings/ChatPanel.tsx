@@ -16,6 +16,7 @@ import { api } from '../../api/client'
 import { useOptimisticConfigPaths, setConfigPathValue } from './useOptimisticConfigPaths'
 import { FieldHint, LinkPatternsEditor, type LinkPatternsDraft } from './ChatPanelLinkPatternsEditor'
 import { SessionFavoritesEditor } from './ChatPanelSessionFavoritesEditor'
+import { ChatMessageFeatureRows } from './ChatMessageFeatureRows'
 import {
   RESTORE_OPTIONS, restoreLabels, COMPACT_OPTIONS, compactLabels, ROLE_OPTIONS, roleLabels,
   TECH_OPTIONS, techLabels, SOFT_STOP_MIN, SOFT_STOP_MAX, SOFT_STOP_DEFAULT, TURN_LIMIT_MIN,
@@ -1182,6 +1183,7 @@ export function ChatPanel({ basePath }: { basePath?: string } = {}) {
             onDecrement={() => setChat('messageFontSize', Math.max(MIN_MESSAGE_FONT_SIZE, chatCfg.messageFontSize - 1))}
           />
           <SettingsButtonGroup label={i18nT('pages.settings.chatPanel.minimap_location')} value={chatCfg.minimapSide} options={[{ value: "left", label: i18nT('pages.settings.chatPanel.minimap_side_left') }, { value: "right", label: i18nT('pages.settings.chatPanel.minimap_side_right') }]} onChange={v => setChat('minimapSide', v as ChatConfig['minimapSide'])} />
+          <ChatMessageFeatureRows />
         </SettingsCard>
         </SettingsSection>
         <SettingsSection title={i18nT('pages.settings.chatPanel.group_steps')}>

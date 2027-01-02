@@ -1151,6 +1151,8 @@ def test_only_unpinned_broken_budgets_adopt_themselves():
         "memory.lesson_fold",
         "memory.rule_authority_order",
         "memory.relevance_rule",
+        # A stored false may be the owner's own off from the Settings switch.
+        "dashboard.crewmate_threads",
     }
 
 

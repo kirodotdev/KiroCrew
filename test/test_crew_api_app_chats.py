@@ -63,7 +63,7 @@ PAUSED_SAID = (
 #: What the owner reads in a chat of an installed App that is off, or whose preview is off.
 OFF_SAID = (
     'This app is off. Turn on "Let installed Apps chat with your Bots" in Settings > '
-    "Developer > Feature previews and try again. If it is still off, enable the App in Apps, "
+    "Security > Third-party apps and try again. If it is still off, enable the App in Apps, "
     "turning it off first if it is on. Scheduled jobs of the App that you deleted will come back."
 )
 APP_NAME = "Notely"

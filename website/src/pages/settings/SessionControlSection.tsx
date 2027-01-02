@@ -3,7 +3,7 @@
  * for `agent.session_control`, the one switch that withdraws the session tools
  * (`session_create`, `session_send`, `session_stop`, ...) from every agent at once.
  *
- * Same write path as `ReplyThreadsRow`: PATCH the key through the owner-only
+ * Same write path as `ChatMessageFeatureRows`: PATCH the key through the owner-only
  * config route, then refetch the shared `['kirocrewConfig']` query. The backend
  * reads the key on every session-control call, so a change needs no restart.
  */

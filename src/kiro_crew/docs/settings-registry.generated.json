@@ -1219,6 +1219,15 @@
       "guidable": true
     },
     {
+      "id": "chat.link-peeks",
+      "label": "Link peeks",
+      "tab": "chat",
+      "route": "/settings/chat/transcript?highlight=key%3Adashboard.feature_previews.link_peeks",
+      "configKey": "dashboard.feature_previews.link_peeks",
+      "searchWords": "link peeks, file link hover, hover a file link, preview lines on hover, peek at a file",
+      "guidable": true
+    },
+    {
       "id": "chat.link-previews",
       "label": "Link Previews",
       "tab": "chat",
@@ -1452,6 +1461,16 @@
       "description": "Each refresh uses tokens.",
       "configKey": "dashboard.title_refresh_enabled",
       "searchWords": "stop renaming chats, keep the first title, turn off title refresh, freeze session titles, auto-generated title, ticket key",
+      "guidable": true
+    },
+    {
+      "id": "chat.reply-threads-on-bot-chat-messages",
+      "label": "Reply threads on bot chat messages",
+      "tab": "chat",
+      "route": "/settings/chat/transcript?highlight=key%3Adashboard.crewmate_threads",
+      "description": "Off hides existing threads. It deletes none.",
+      "configKey": "dashboard.crewmate_threads",
+      "searchWords": "threads in bot chat, reply in a thread, bot message threads",
       "guidable": true
     },
     {
@@ -2035,15 +2054,6 @@
       "guidable": true
     },
     {
-      "id": "developer.app-browser-access",
-      "label": "App browser access",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.app-browser-access",
-      "description": "You approve each app on its own page.",
-      "searchWords": "apps use the browser, app browser tabs, let apps read the browser",
-      "guidable": true
-    },
-    {
       "id": "developer.app-tools-in-bot-chats",
       "label": "App tools in bot chats",
       "tab": "developer",
@@ -2062,15 +2072,6 @@
       "guidable": true
     },
     {
-      "id": "developer.artifacts-via-crew-api",
-      "label": "Artifacts via Crew API",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.artifacts-via-crew-api",
-      "description": "Turn this off if artifacts fail to load.",
-      "searchWords": "crew api data, read pages through the crew api, artifact versions via api, artifact comments via api, owner api reads",
-      "guidable": true
-    },
-    {
       "id": "developer.ask-kiro-crew",
       "label": "Ask Kiro Crew",
       "tab": "developer",
@@ -2086,14 +2087,6 @@
       "description": "Uses model credits.",
       "configKey": "dashboard.dynamic_dashboard_cards",
       "searchWords": "session cards, all dashboards, auto cards, next steps cards",
-      "guidable": true
-    },
-    {
-      "id": "developer.automations-tab",
-      "label": "Automations tab",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.automations-tab",
-      "searchWords": "all triggers, automations, what runs on its own, loops and monitors, heartbeat tasks, webhook callbacks, automations in customize",
       "guidable": true
     },
     {
@@ -2175,14 +2168,6 @@
       "guidable": true
     },
     {
-      "id": "developer.folder-conductor",
-      "label": "Folder conductor",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.folder-conductor",
-      "searchWords": "folder parent chat, conductor at top of folder, folder lead chat",
-      "guidable": true
-    },
-    {
       "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
       "label": "Give each bot its own Slack app and full Slack tools",
       "tab": "developer",
@@ -2214,15 +2199,6 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.loops_on_schedule",
       "configKey": "channel_servers.loops_on_schedule",
       "searchWords": "loops on schedule, nudge loop survives restart, monitor loop quiet time, autonudge schedule",
-      "guidable": true
-    },
-    {
-      "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
-      "label": "Keep waiting messages with the chat's scheduled wake-ups",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.webhook_wake_inbox",
-      "configKey": "channel_servers.webhook_wake_inbox",
-      "searchWords": "webhook wake inbox, webhook messages through the chat inbox, webhook messages with schedules",
       "guidable": true
     },
     {
@@ -2263,30 +2239,12 @@
       "guidable": true
     },
     {
-      "id": "developer.let-installed-apps-chat-with-your-bots",
-      "label": "Let installed Apps chat with your Bots",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.let-installed-apps-chat-with-your-bots",
-      "description": "Only the Bots you tick on the App's page, and its own.",
-      "searchWords": "installed app crew api, apps call the crew api, app grant, app crew api token, apps use v1 api",
-      "guidable": true
-    },
-    {
       "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
       "label": "Let tools on this computer message a chat on their own",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=key%3Amcp_gateway.event_subscriptions.enabled",
       "configKey": "mcp_gateway.event_subscriptions.enabled",
       "searchWords": "mcp event subscriptions, tool wakes a chat, subscribe to server events, chat reacts to events",
-      "guidable": true
-    },
-    {
-      "id": "developer.link-peeks",
-      "label": "Link peeks",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.feature_previews.link_peeks",
-      "configKey": "dashboard.feature_previews.link_peeks",
-      "searchWords": "link peeks, file link hover, hover a file link, preview lines on hover, peek at a file",
       "guidable": true
     },
     {
@@ -2326,15 +2284,6 @@
       "guidable": true
     },
     {
-      "id": "developer.phone-widgets",
-      "label": "Phone widgets",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.phone-widgets",
-      "description": "The Kiro Mobile app can't show them yet.",
-      "searchWords": "mobile widgets, home screen widgets, kiro mobile widgets, ios widgets",
-      "guidable": true
-    },
-    {
       "id": "developer.recheck-scheduled-messages-that-wait",
       "label": "Recheck scheduled messages that wait",
       "tab": "developer",
@@ -2350,16 +2299,6 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Awork_ledger.remote_dispatch",
       "configKey": "work_ledger.remote_dispatch",
       "searchWords": "run tasks on other machines, remote workers, dispatch to connected machines",
-      "guidable": true
-    },
-    {
-      "id": "developer.reply-threads-on-bot-chat-messages",
-      "label": "Reply threads on bot chat messages",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=key%3Adashboard.crewmate_threads",
-      "description": "Off hides existing threads. It deletes none.",
-      "configKey": "dashboard.crewmate_threads",
-      "searchWords": "threads in bot chat, reply in a thread, bot message threads",
       "guidable": true
     },
     {
@@ -2435,29 +2374,11 @@
       "guidable": true
     },
     {
-      "id": "developer.three-starter-cards-on-a-new-chat",
-      "label": "Three starter cards on a new chat",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.three-starter-cards-on-a-new-chat",
-      "description": "A click on a card sends its text at once.",
-      "searchWords": "first run cards, start screen cards, new chat suggestions, show more ideas, page guides",
-      "guidable": true
-    },
-    {
       "id": "developer.use-kiro-workflows",
       "label": "Use Kiro Workflows",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.use-kiro-workflows",
       "searchWords": "workflow, workflows, kiro workflows, kiro agent, kas, runs, steps, pause, resume",
-      "guidable": true
-    },
-    {
-      "id": "developer.visual-refresh",
-      "label": "Visual refresh",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.visual-refresh",
-      "description": "Nothing is restyled yet.",
-      "searchWords": "new look, new design, redesign, new ui",
       "guidable": true
     },
     {
@@ -2467,14 +2388,6 @@
       "route": "/settings/developer/feature-previews?highlight=key%3Adecisions.nudge_wake.provider",
       "configKey": "decisions.nudge_wake.provider",
       "searchWords": "judge, pick a judge, judge choice, small model or decision model",
-      "guidable": true
-    },
-    {
-      "id": "developer.worker-status-under-the-reply",
-      "label": "Worker status under the reply",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.worker-status-under-the-reply",
-      "searchWords": "worker status in chat, workers under the reply, see what workers are doing, conductor worker count",
       "guidable": true
     },
     {
@@ -3194,6 +3107,15 @@
       "guidable": false
     },
     {
+      "id": "security.app-browser-access",
+      "label": "App browser access",
+      "tab": "security",
+      "route": "/settings/security/apps?highlight=key%3Adashboard.feature_previews.app_browser_sdk",
+      "configKey": "dashboard.feature_previews.app_browser_sdk",
+      "searchWords": "apps use the browser, app browser tabs, let apps read the browser",
+      "guidable": false
+    },
+    {
       "id": "security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings",
       "label": "Ask me before running tools set to auto-approve in a tool server's settings",
       "tab": "security",
@@ -3235,6 +3157,15 @@
       "route": "/settings/security/approval?highlight=key%3Aagent.yolo_duration",
       "configKey": "agent.yolo_duration",
       "searchWords": "yolo, yolo mode, auto-approve, auto approve, skip permissions, dangerously skip permissions, permissions, ttl, duration, expiry, until shutdown",
+      "guidable": false
+    },
+    {
+      "id": "security.let-installed-apps-chat-with-your-bots",
+      "label": "Let installed Apps chat with your Bots",
+      "tab": "security",
+      "route": "/settings/security/apps?highlight=key%3Adashboard.feature_previews.installed_app_crew_api",
+      "configKey": "dashboard.feature_previews.installed_app_crew_api",
+      "searchWords": "installed app crew api, apps call the crew api, app grant, app crew api token, apps use v1 api",
       "guidable": false
     },
     {
@@ -3755,18 +3686,21 @@
     "connections.oauth-client-google-drive": "connections.oauth-client-google",
     "connections.oauth-client-google-sheets": "connections.oauth-client-google",
     "connections.oauth-client-google-slides": "connections.oauth-client-google",
+    "developer.app-browser-access": "security.app-browser-access",
     "developer.decisions-jev": "developer.decisions",
     "developer.github-sign-in-by-kiro-crew": "developer.mcp-sign-in-by-kiro-crew",
     "developer.kas-background-jobs": "chat.move-long-commands-to-the-background-automatically",
     "developer.kas-sub-agents": "developer.kiro-agent-sub-agents",
     "developer.keep-a-chat-s-loop-check-ins-running-through-a-restart": "developer.keep-a-chat-s-loops-running-through-a-restart",
     "developer.kiro-agent-background-jobs": "chat.move-long-commands-to-the-background-automatically",
+    "developer.let-installed-apps-chat-with-your-bots": "security.let-installed-apps-chat-with-your-bots",
+    "developer.link-peeks": "chat.link-peeks",
     "developer.move-long-commands-to-the-background-automatically": "chat.move-long-commands-to-the-background-automatically",
-    "developer.pages-read-through-the-crew-api": "developer.artifacts-via-crew-api",
     "developer.remote-crew-sessions": "developer.chat-on-a-crew",
     "developer.remote-instance-sessions": "developer.chat-on-a-crew",
-    "developer.reply-threads-on-crewmate-chat-messages": "developer.reply-threads-on-bot-chat-messages",
-    "developer.reply-threads-on-mate-chat-messages": "developer.reply-threads-on-bot-chat-messages",
+    "developer.reply-threads-on-bot-chat-messages": "chat.reply-threads-on-bot-chat-messages",
+    "developer.reply-threads-on-crewmate-chat-messages": "chat.reply-threads-on-bot-chat-messages",
+    "developer.reply-threads-on-mate-chat-messages": "chat.reply-threads-on-bot-chat-messages",
     "developer.run-kas-on-kiro-crew-s-own-engine": "agent.engine",
     "developer.summarize-long-kiro-agent-chats-ahead-of-time": "chat.compact-long-chats-in-the-background",
     "developer.webhooks": "webhooks.accept-webhooks",

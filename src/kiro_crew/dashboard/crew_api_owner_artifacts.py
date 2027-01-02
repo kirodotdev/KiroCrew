@@ -9,8 +9,7 @@ the request's own query string, so a success body is the twin's body byte for by
 artifacts of every kind, unpaged, and comments with the same redaction and the same
 fetch-on-view of a published artifact's provider comments. The Public
 ``/v1/crew/artifacts`` routes serve only the contract's kinds, paged. A path's
-``artifact_id`` is handed to the twin as its ``slug``. The dashboard reads them behind
-the ``crew_api_data`` feature preview.
+``artifact_id`` is handed to the twin as its ``slug``.
 
 Who may call: the machine owner alone. :func:`owner_route` refuses an app credential
 ``403 owner_only``, and the route then asks :func:`_host_owner_refusal`, so a Shared
