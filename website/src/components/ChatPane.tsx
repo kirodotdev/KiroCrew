@@ -138,6 +138,7 @@ import { slotIsRemoteBound } from '../store/slotIdentity'
 import { isChatPageSurface } from '../utils/channelOrigin'
 import { useMarkTranscriptShown } from '../hooks/useAckCronNotesInView'
 import { useFirstChatShown } from '../lib/firstScreen'
+import { useEarlyPaneReread } from './useEarlyPaneReread'
 import { platformShortcut } from '../utils/platform'
 import { showsSubagentWork } from '../pages/chat/sessionLane'
 import { useChatPaneSessionControls } from './ChatPaneSessionControls'
@@ -810,6 +811,7 @@ export default function ChatPane({
   const activePageLoaded = useAppSelector((s) => selectPageLoaded(s, slotKey))
   const transcriptLoaded = paneIsActive ? activePageLoaded : warmHasMore !== undefined
   useFirstChatShown(transcriptLoaded)
+  useEarlyPaneReread(slotKey, connected, transcriptLoaded)
   // Rows can come live before the first page does. The skeleton gives way to them, so
   // the earlier-messages bar, busy and with its spinner, says the rest of the chat is still on its way.
   // `historyKnown` also turns true on this chat's own first send, which has nothing older, so

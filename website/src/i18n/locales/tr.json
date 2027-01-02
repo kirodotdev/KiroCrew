@@ -16456,6 +16456,7 @@
       "roster_load_failed": "Botlarınız yüklenemedi.",
       "roster_load_failed_ask": "Bunu {{productName}} uygulamasına sorun (bir sohbet açar)",
       "roster_load_retry": "Yeniden dene",
+      "roster_refresh_failed": "Botlarınız yenilenemedi. Bu, son yüklenen listedir.",
       "roster_show": "Tüm listeyi göster",
       "row_goal": "Hedefi var",
       "schedule_failed": "başarısız",

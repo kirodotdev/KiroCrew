@@ -20424,6 +20424,7 @@
       "roster_load_failed": "无法加载你的 Bot。",
       "roster_load_failed_ask": "向 {{productName}} 询问（会打开一个聊天）",
       "roster_load_retry": "重试",
+      "roster_refresh_failed": "无法刷新你的 Bot。这是上次加载的列表。",
       "search_members": "搜索 Bot…",
       "add_member": "新建 Bot",
       "import_from_file": "从文件导入",

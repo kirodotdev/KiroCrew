@@ -159,6 +159,7 @@ export {
   takeFoldedSlotProjection,
 } from './websocket/slotProjection'
 
+export { reReadPane } from './websocket/paneResync'
 export { ROW_STALL_MS, ROW_STALL_TICK_MS } from './websocket/rowDeliveryWatchdog'
 export { RECONNECT_HEALTHY_MS } from '../utils/reconnectBackoff'
 export { RECONNECT_SNAPSHOT_WAIT_MS } from './websocket/reconnectCatchUp'
