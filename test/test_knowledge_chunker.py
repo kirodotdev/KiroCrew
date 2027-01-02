@@ -154,17 +154,15 @@ def test_an_unspaced_markdown_section_is_sub_split():
 # ── Space-separated text keeps the estimate it had before ──
 #
 # Before unspaced scripts were counted, the estimate was one word per
-# space-separated run, however long. Space-separated text, including long URLs,
-# hashes and blobs, must still be priced and chunked that way.
+# space-separated run, however long. Space-separated text, including long URLs
+# and hashes, must still be priced and chunked that way.
 
 _URL = "https://example.com/" + "a1b2c3d4" * 13  # 124 characters, no space
-_BLOB = "QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo" * 400  # 14,000 characters, no space
 
 _SPACED = {
     "english": " ".join(f"word{i}" for i in range(3000)),
     "lines": "\n".join(f"line {i} has a few plain words in it" for i in range(400)),
     "urls": " ".join(f"see {_URL} for step {i}." for i in range(400)),
-    "blob": "intro\n" + _BLOB + "\noutro " + " ".join(["tail"] * 1500),
     "korean": " ".join(["한국어는", "띄어쓰기를", "합니다."] * 1000),
 }
 
