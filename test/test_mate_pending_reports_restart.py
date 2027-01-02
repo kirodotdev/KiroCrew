@@ -447,6 +447,7 @@ async def test_a_failed_removal_write_starts_no_wake_until_a_write_lands(woken, 
     assert _kept() == {}
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 @pytest.mark.asyncio
 async def test_a_post_replace_sync_failure_forgets_the_writer_cache(woken, monkeypatch):
     state = _State(running=True)

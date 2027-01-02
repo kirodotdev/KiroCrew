@@ -2095,10 +2095,24 @@ that write site must stamp too. Same independence from the
 **One chat's spend since its first turn.** `handlers/telemetry_chat_spend.py` serves
 `GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
 (`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window,
-through `usage_rows.slot_rows` (the walk under `slot_turn_rows`): from one day before
+through `usage_row_tail.tail_slot_rows` over `usage_rows.slot_rows` (the walk under
+`slot_turn_rows`): from one day before
 the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that names
 none, so a total covers every turn since the chat began, across resets, model switches
-and compactions, which the crew-log `usage` fold does not. `slot_rows` passes each
+and compactions, which the crew-log `usage` fold does not. The first read of a chat reads
+those shards whole; a later one reads only the lines added since. `usage_row_tail` keeps,
+per chat (its key, linked key and transcript) and shard, the stat of the file's path, the position
+after the last whole line, that line's digest and the chat's own rows. A shard with the
+same stat is not opened. One that grew is read from that position once the last line is
+found where it was; any other change (truncated, rewritten, replaced, deleted) drops what
+was kept of it and reads it whole. A last line with no newline yet is counted when it
+parses and read again next time, and a shard whose read failed is not kept. The totals are
+added up from the kept rows on every request, in the full walk's order, so the answer is the
+one a full read gives. What can change without a new row is read every time: the sub-agent
+part, and whether a cron run has its own tab. At most 64 chats and 32 MiB are kept, rows,
+positions and keys counted; the least recently read chat is dropped first, and a chat over
+the limit alone is read whole each time. Nothing is read at gateway start, and the read runs
+in a worker thread. `slot_rows` passes each
 whole row to its predicate so the reader also matches the persisted `transcript`
 identity, using the live tab's `slot_history_key` when available and falling back to
 name-only resolution by `slot_transcript_key` only when it is absent. The tab's

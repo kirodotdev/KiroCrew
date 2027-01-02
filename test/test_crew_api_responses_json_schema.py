@@ -12,6 +12,7 @@ import itertools
 import json
 import re
 import threading
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -33,6 +34,7 @@ from test_crew_api_responses import client as _responses_client
 from kiro_crew.dashboard import crew_api_response_answer as answers
 from kiro_crew.dashboard import crew_api_responses as responses
 from kiro_crew.dashboard import crew_api_structured_output as structured
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.crew_api_response_records import STORE_KEY
 from kiro_crew.dashboard.handlers import crew_api_turn_result
 from kiro_crew.dashboard.state import is_stop_event_row, parse_cls_meta
@@ -667,6 +669,37 @@ async def test_a_turn_without_a_result_is_asked_once_more(client, monkeypatch) -
         "_expansions_off": False,
         "_capped_request": True,
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("own", [True, False], ids=["request", "queued_message"])
+@pytest.mark.parametrize("cap", [None, 5.0], ids=["no_cap", "capped"])
+async def test_only_the_requests_engine_cancel_continuation_spends_its_json_retry(
+    client, monkeypatch, own, cap
+) -> None:
+    turn = _turn(client, monkeypatch, [None, GOOD])
+    run = turn.__call__
+
+    async def continued(state: Any, slot: Any, message: str, **kwargs: Any) -> None:
+        if not turn.entered:
+            slot._max_credits = cap
+            running = SimpleNamespace(slot=slot, turn_exit=SimpleNamespace(capped_from=None))
+            turn_credit_cap.started(running, own, ())
+            slot._queue.append({"id": "continued"})
+            turn_credit_cap.mark_cancel_continuation(running, "continued")
+            slot._queue.pop()
+            slot._max_credits = slot._request_error = None
+            structured.turn_of(slot).writer_is_request = True
+        await run(state, slot, message, **kwargs)
+
+    monkeypatch.setattr(responses, "_run_chat", continued)
+    _response, body = await _ask(client, ASKED)
+    if own:
+        assert body["incomplete_details"] == {"reason": "output_schema_mismatch"}
+        assert len(turn.entered) == 1
+    else:
+        assert json.loads(_text(body)) == GOOD
+        assert len(turn.entered) == 2
 
 
 @pytest.mark.asyncio

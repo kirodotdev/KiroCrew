@@ -238,6 +238,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     make_escaping_link,
     named_cron_caller,
     no_ambient_kiro_api_key,
+    no_disk_sync,
     nonbundled_python_with_user_site,
     nonbundled_python_without_user_site,
     opened,
@@ -654,6 +655,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_remote_crew_versions,
 )
 from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
+from conftest_resets_remote_woken import _forget_remote_woken_bots  # noqa: E402,F401
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
@@ -734,6 +736,7 @@ from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest a
 )
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
+    _fresh_source_titles,
 )
 from conftest_resets_spawn_call_receipts import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_spawn_call_receipts,
@@ -1586,6 +1589,7 @@ def gateway_posts(request, _floor_monkeypatch):
     from kiro_crew import mcp_core, remote_turn
 
     _floor_monkeypatch.setattr(remote_turn, "_gateway_holds_a_record", lambda: False)
+    _floor_monkeypatch.setattr(remote_turn, "_gateway_limits", lambda _key: False)
     if getattr(request.module, "__name__", "") in _REAL_MCP_POST_MODULES:
 
         def _refuse_network(*args, **kwargs):

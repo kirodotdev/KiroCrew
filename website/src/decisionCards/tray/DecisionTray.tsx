@@ -166,7 +166,7 @@ const barIconIn = (slot: HTMLElement | null) => slot?.querySelector<HTMLElement>
 
 export default function DecisionTray() {
   const { t } = useTranslation()
-  const sentRef = useRef<(s: SentAnswer & { receipt?: ReactNode }) => void>(() => {})
+  const sentRef = useRef<(s: SentAnswer & { receipt?: ReactNode; chatNote?: string }) => void>(() => {})
   const putAwayRef = useRef(() => {})
   const { on, loaded, cards: asking, pressed, listFailed, listStale, refused, answer, dismissRefused } = useDecisionCards(s => sentRef.current(s))
   const reduced = useReducedMotion()
@@ -205,17 +205,20 @@ export default function DecisionTray() {
   const [openId, setOpenId] = useState<string | null>(null)
   // On an iPhone's keyboard its last key stands at the end of what is seen, as the chat's input box does (`useKeyboardChatViewport`): its own room goes on under it.
   const sinks = narrow && !!openId && !stand.going && Math.max(stand.taken(lift), stands) >= KEYBOARD_PX && pansToFocusedField() ? CARD_LINE_BOTTOM : 0
-  const commands = useCommandCards(on)
+  const hostRef = useRef<CommandCardHost | null>(null)
+  const commands = useCommandCards(on, openId, hostRef)
   const listed = useMemo(() => byTime(asking, commands.cards), [asking, commands.cards])
-  const { hold, release, drop } = commands
-  /** What went wrong with an answer whose command card is gone: each line stays until it is dismissed. */
-  const [told, setTold] = useState<readonly { title: string; message: string }[]>([])
+  const { hold, release, drop, scope, runErrors, clearRunError } = commands
+  /** What went wrong with an answer whose command card is gone, or beside a run: each line stays until it is dismissed. */
+  const [told, setTold] = useState<readonly { id: string; title: string; message: string }[]>([])
   const commandHost = useMemo<CommandCardHost>(() => ({
-    hold, release,
-    finish: (card, { label, as, receipt }) => { drop(card); sentRef.current({ card, answerId: as === 'over' ? COMMAND_OVER : as === 'refused' ? COMMAND_REFUSED : COMMAND_TAKEN, label, receipt }) },
-    tell: (card, message) => setTold(l => [...l, { title: card.title, message }]),
+    hold, release, scope, runErrors, clearRunError,
+    finish: (card, { label, as, receipt, chatNote }) => { drop(card); sentRef.current({ card, answerId: as === 'over' ? COMMAND_OVER : as === 'refused' ? COMMAND_REFUSED : COMMAND_TAKEN, label, receipt, chatNote }) },
+    // A newer word on a card takes the place of the one before it.
+    tell: (card, message) => setTold(l => [...l.filter(x => x.id !== card.card_id), { id: card.card_id, title: card.title, message }]),
     putAway: () => putAwayRef.current(),
-  }), [hold, release, drop])
+  }), [hold, release, drop, scope, runErrors, clearRunError])
+  hostRef.current = commandHost
   // The last press on the dimmed page came with the tray's settings open.
   const closesPanel = useRef(false)
   // The card a pointer came over last: its open face is mounted, unseen, before it is
@@ -1185,12 +1188,12 @@ export default function DecisionTray() {
   }
 
   // In the press itself: the card is on its way out whatever becomes of its answer.
-  sentRef.current = ({ card: c, answerId, label, receipt }) => {
+  sentRef.current = ({ card: c, answerId, label, receipt, chatNote }) => {
     const bot = botOf(c).name
     const at = rows.findIndex(x => sameOpen(x, c))
     sentIds.current.set(c.card_id, c.created_at)
     if (at >= 0 && c.card_id === openId) {
-      leave.start({ card: c, at, answerId, label, receipt, bot }, receipt || answerId === COMMAND_OVER ? READ_HOLD_MS : undefined)
+      leave.start({ card: c, at, answerId, label, receipt, chatNote, bot }, receipt || answerId === COMMAND_OVER ? READ_HOLD_MS : undefined)
       // From the pill it stays the open card until it takes off, and the pill comes back for it to land on.
       if (fromPill()) setPillUp(true)
       else setOpenId(null)
@@ -1201,8 +1204,9 @@ export default function DecisionTray() {
     const left = others.length
     // The last card's "All answered." is said at its landing (`onLand`); under reduced
     // motion there is no landing, so it is said now.
-    if (answerId === COMMAND_OVER) { setSaid(label); return }
-    if (receipt) { setSaid(receipt); return }
+    // A command to run went to no Bot.
+    if (answerId === COMMAND_OVER || commandOf(c)?.is === 'run') { setSaid(label); return }
+    if (receipt) { setSaid(chatNote ? <>{receipt} {chatNote}</> : receipt); return }
     setSaid(left > 0 ? t('decisionCards.said_left', { name: bot, n: fmtNumber(left) })
       : reduced && answerId !== DECLINED_ANSWER_ID ? t('decisionCards.said_all_answered') : t('decisionCards.said_sent', { name: bot }))
   }
@@ -1457,8 +1461,8 @@ export default function DecisionTray() {
 
   if (!on) return null
   /** The bin for the open card: its answer is that there is none. */
-  const bin = (place: DeclineKeyProps['place']) => openCardData && !commandOf(openCardData) && (
-    <DeclineKey card={openCardData} asked={asked} place={place} reduced={reduced} still={takesPress} onDecline={(c, label) => answer(c, DECLINED_ANSWER_ID, label)} />
+  const bin = (place: DeclineKeyProps['place']) => openCardData && commandOf(openCardData)?.is !== 'approval' && (
+    <DeclineKey card={openCardData} asked={asked} place={place} reduced={reduced} still={takesPress} onDecline={(c, label) => { if (commandOf(c)) { drop(c); sentRef.current({ card: c, answerId: DECLINED_ANSWER_ID, label }) } else answer(c, DECLINED_ANSWER_ID, label) }} />
   )
   // A refused answer already says what happened, so the list's own lines stay out of its way.
   // A minimized tray's lines stand where the other notices do, so then one box holds them all.
@@ -1641,7 +1645,7 @@ export default function DecisionTray() {
                             openW={size.W}
                             room={size.room}
                             titleId={`${baseId}-t${i}`}
-                            done={l ? { label: l.label, declined: l.answerId === DECLINED_ANSWER_ID, refused: l.answerId === COMMAND_REFUSED, over: l.answerId === COMMAND_OVER, receipt: l.receipt } : null}
+                            done={l ? { label: l.label, declined: l.answerId === DECLINED_ANSWER_ID, refused: l.answerId === COMMAND_REFUSED, over: l.answerId === COMMAND_OVER, own: commandOf(c)?.is === 'run', receipt: l.receipt, chatNote: l.chatNote } : null}
                             pressed={pressed(c)}
                             picks={picks.current}
                             refused={refusedHere && c.card_id === openId ? { text: t('decisionCards.not_sent'), onDismiss: dismissRefused } : undefined}

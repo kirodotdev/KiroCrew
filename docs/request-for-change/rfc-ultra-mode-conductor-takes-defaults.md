@@ -70,7 +70,7 @@ only when a default cannot settle the choice.
   patrol can hold, arm with that, and tell the person. The script itself still
   never raises a runtime.
 - **#10 exit 30.** Below the 7-day ceiling, carry on:
-  `_extend_for_open_ledger` in `src/kiro_crew/autonudge_service/firing.py`
+  `_extend_for_open_ledger` in `src/kiro_crew/autonudge_service/tick_bounds.py`
   already raises a spent `max_cycles` or `max_runtime_secs` on a
   `watch="work-ledger"` loop while ledger items are open, up to
   `monitoring.max_runtime_secs` (604,800 s as shipped). At that ceiling the

@@ -682,6 +682,8 @@ from kiro_crew.dashboard.chat_utils_injected_rows import (
     DECISION_CARD_FACE_META_KEY,
     DECISION_CARD_ID_META_KEY,
     DECISION_CARD_OPEN_META_KEY,
+    KAS_EVENT_META_KEY,
+    KAS_MARKER_META_KEY,
     MENTION_TYPED_WORDS_META_KEY,
 )
 from kiro_crew.dashboard.default_session_folder import (  # noqa: F401
@@ -984,6 +986,8 @@ _SESSION_RELOAD_NOTICE = (
 #: ``CARRIED_USER_SEGMENT_META_KEY`` is the gateway's record, on a retry's queue
 #: entry or an API request's row, of that request's last user message, which its
 #: skill expansion reads.
+#: ``KAS_MARKER_META_KEY`` and ``KAS_EVENT_META_KEY`` draw a row as a workflow notice,
+#: so only the gateway's own rows carry them.
 #: ``steer``, ``steerState`` and ``requeued_steer_row_mid`` are the gateway's
 #: record of a steer's lifecycle (``chat_delivery``, ``chat_turn/steer_queue``).
 #: A row stamped ``steerState: superseded`` is hidden from the transcript
@@ -1018,6 +1022,8 @@ RESERVED_ROW_META_KEYS = frozenset(
         PERSON_REQUEST_META_KEY,
         MENTION_TYPED_WORDS_META_KEY,
         CARRIED_USER_SEGMENT_META_KEY,
+        KAS_MARKER_META_KEY,
+        KAS_EVENT_META_KEY,
         OUT_OF_MEMORY_META_KEY,
         "steer",
         "steerState",

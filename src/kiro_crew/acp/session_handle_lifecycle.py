@@ -9,8 +9,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_abandoned_steering``, ``_approved_shell_calls``,
 ``_awaited_responses``, ``_cancel_grace_secs``, ``_cancel_ts``, ``_cancelled``,
-``_ingress_seq``, ``_own_ingress_seq``, ``_release_task``, ``_session_key``,
-``_stale_probe``, ``_steering_answers``.
+``_ingress_seq``, ``_own_ingress_seq``, ``_release_task``, ``_session_key``, ``_stale_probe``,
+``_steering_answers``, ``_stray_cancel``.
 
 Instance fields read: ``_pending_elicitations``, ``_prompt_or_tool_seen``, ``_queue``,
 ``_runtime``, ``_session_id``, ``_steering_settled``, ``crew_background``,
@@ -312,6 +312,7 @@ async def destroy(self: AcpSessionHandle) -> None:
     # of these files, and every survivor is permanent: nothing else deletes
     # an ephemeral session's transcript.
     self._cancel_hook_tasks()
+    self._stray_cancel = True  # ending the session can end a turn still running on it
     # The harness state ends with ``end_session``; the child rows are this handle's.
     raw_sdk_tasks.end_running_agents(self)
     # A start's early pin can still wait for a late answer (``kas_start_pin``).

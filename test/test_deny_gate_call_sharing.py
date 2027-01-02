@@ -114,7 +114,7 @@ def test_the_corpus_holds_refusals_passes_and_long_commands():
 @pytest.mark.parametrize("command", _CORPUS, ids=[f"row{i}" for i in range(len(_CORPUS))])
 def test_a_shared_call_and_an_unshared_call_give_one_verdict(command):
     # beneath the script-block reading
-    unshared = is_denied.__wrapped__.__wrapped__.__wrapped__(command)
+    unshared = is_denied.__wrapped__.__wrapped__.__wrapped__.__wrapped__(command)
     assert _CALL_VIEWS.get() is None
     assert is_denied(command) == unshared
     assert _CALL_VIEWS.get() is None
@@ -487,7 +487,7 @@ def test_a_text_that_many_walks_meet_is_read_once(monkeypatch):
     "command", [f'echo "{_NOTE}"; kirocrew restart', f'echo "{_NOTE}`kirocrew restart`"']
 )
 def test_a_command_beside_such_a_note_is_refused_in_a_shared_and_an_unshared_call(command):
-    unshared = is_denied.__wrapped__.__wrapped__.__wrapped__(command)
+    unshared = is_denied.__wrapped__.__wrapped__.__wrapped__.__wrapped__(command)
     assert unshared is not None and is_denied(command) == unshared
 
 

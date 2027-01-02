@@ -212,7 +212,7 @@ def _join_continued(before: str, after: str, heading: str | None = "") -> str:
     """
     if heading is None:
         return before + after
-    between = f"\n\n{heading}\n\n" if heading else "\n\n"
+    between = f"\n\n{heading}\n\n" if heading else _paragraph_break(before, after)
     return f"{before}{between}{after}" if before and after else before + after
 
 
@@ -366,6 +366,7 @@ async def stream_and_collect(
     late: LateApprovals | None = None,
     restart_reply: Callable[[LLMEvent], bool] | None = None,
     request_limit_continue: str = "",
+    on_request_limit_continue: Callable[[str], None] | None = None,
     auto_holds: Callable[[], bool] | None = None,
 ) -> str:
     """Stream a message through an LLM provider and collect the full response.
@@ -552,6 +553,9 @@ async def stream_and_collect(
             unanswered is sent again as it was. The text, billing and gate decisions of
             the refused prompt are kept, as a timed-out one's are. Empty (default) raises
             such a refusal.
+        on_request_limit_continue: Called with the turn's text so far, as it would be
+            returned, before each such continue, so a caller can tell a continue that
+            added no text.
 
     Returns:
         The complete response text.
@@ -1030,8 +1034,14 @@ async def stream_and_collect(
                         # timed-out call's says which call, and to check what it did.
                         continuation = request_limit_continue
                     continued_text = _join_continued(continued_text, result_text, heading)
+                    if on_request_limit_continue:
+                        from kiro_crew.messaging.driver import strip_steering_markers
+
+                        # Filtered as the returned text is, so the two compare equal.
+                        on_request_limit_continue(strip_steering_markers(continued_text))
                     if result_text:
-                        heading = None
+                        # A tool call ended what was said: what follows is a new message.
+                        heading = "" if refusal.opens_after_call(result_text) else None
                     refused_kept = refusal.kept
                     calls_before = tool_call_count
                     continuing = True

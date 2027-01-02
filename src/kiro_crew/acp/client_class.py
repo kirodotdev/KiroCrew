@@ -567,6 +567,9 @@ class AcpClient:
         # once per probe attempt). Dedupe so the user sees one banner per server.
         self._oauth_emitted_servers: set[str] = set()
         self._cancelled = False
+        # Something sent in this turn can have cancelled it (``types_stop.engine_cancelled``).
+        self._cancel_doubt = False
+        self._stray_cancel = False
         self._cancel_ts: float = 0.0
         # Cooperative-cancel read-grace for the CURRENT cancel. Defaults to the
         # module floor but is raised to the caller's ack budget by
@@ -1086,7 +1089,7 @@ class AcpClient:
         ``None`` until :meth:`_append_member_dispatch_server` has composed an
         array for this client (no evidence yet); after that, the answer that
         composition gave -- False on every withhold, on a non-member session and
-        on a backend outside ``ACP_BACKENDS_MEMBER_DISPATCH``.
+        on a backend ``member_dispatch_backends()`` did not name when it composed.
         """
         return getattr(self, "_member_dispatch_mounted", None)
 

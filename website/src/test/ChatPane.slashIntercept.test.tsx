@@ -1,6 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import { useLayoutEffect, type ReactNode } from 'react'
-import { act, render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import type { RootState } from '../store'
 import { Provider } from 'react-redux'
 import { MemoryRouter } from 'react-router-dom'
@@ -45,6 +45,7 @@ vi.mock('../api/client', () => ({
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     chatSlotAgent: vi.fn().mockResolvedValue(undefined),
     forkChatSlot: vi.fn().mockResolvedValue({ ok: true, key: 'pane-fork' }),
+    kasState: vi.fn().mockResolvedValue({ runs: [], approvals: [], revision: 0 }),
   },
   SEARCH_MIN_CHARS: 2,
   ApiError: class ApiError extends Error {
@@ -85,11 +86,13 @@ Object.defineProperty(window, 'matchMedia', {
 
 import ChatPane from '../components/ChatPane'
 import { api } from '../api/client'
+import { queryClient } from '../api/queryClient'
+import { KAS_ENGINE_KEY } from '../components/workflows/kas/useKasWorkflows'
 import { PANE_DICTATION_SCOPE, _resetDictationProvenance, isDictated, markDictated } from '../chat-core/composer/dictationProvenance'
 
 const SLOT = 'pane-slash'
 
-function renderPane(opts: { busy?: boolean; openSideChat?: (slot: string) => boolean; agentLocked?: boolean } = {}) {
+function renderPane(opts: { busy?: boolean; openSideChat?: (slot: string) => boolean; agentLocked?: boolean; kasEngine?: boolean } = {}) {
   const store = configureStore({
     reducer: { dashboard: dashboardReducer, chat: chatReducer, notifications: notificationsReducer },
     preloadedState: {
@@ -102,6 +105,8 @@ function renderPane(opts: { busy?: boolean; openSideChat?: (slot: string) => boo
     } as Partial<RootState>,
   })
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // The engine probe's answer the pane's own reads (its slash menu) see.
+  if (opts.kasEngine) qc.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
   const tree = (slot: string) => (
     <Provider store={store}>
       <QueryClientProvider client={qc}>
@@ -275,6 +280,39 @@ describe('ChatPane client-only slash commands', () => {
     for (const c of hidden) expect(names).not.toContain(c)
   })
 
+  it.each([
+    ['/workflow-run', 'its run card shows in the main chat only', '/workflow-run count-notes'],
+    // The trailing space is what picking the command from the slash menu leaves.
+    ['/workflow-status', "the side panel shows the main chat's runs", '/workflow-status '],
+  ])('%s is refused on the pane (%s), and the text stays', async (command, _why, text) => {
+    // Given: Kiro Workflows on, and a pane
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    onTestFinished(() => queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY }))
+    const { store } = renderPane({ openSideChat: () => true })
+    // When: the person sends the command
+    const box = await typeAndSend(text)
+    // Then: the pane says the command is not available here; no panel opens, nothing is sent and the command stays
+    expect(await screen.findByText(i18nT('pages.chatPage.command_not_available_here', { command }))).toBeTruthy()
+    expect(store.getState().chat.activityTab).not.toBe('workflows')
+    expect(api.sendChat).not.toHaveBeenCalled()
+    expect(box.value).toBe(text)
+  })
+
+  it("the pane's slash menu leaves out /workflow-run and /workflow-status and keeps the other workflow commands", async () => {
+    // Given: Kiro Workflows on, and a pane
+    renderPane({ openSideChat: () => true, kasEngine: true })
+    // When: the person types "/workflow" in the pane's composer
+    const box = (await screen.findAllByRole('textbox'))[0]
+    await act(async () => { fireEvent.change(box, { target: { value: '/workflow' } }) })
+    const list = await screen.findByRole('listbox')
+    const names = Array.from(list.querySelectorAll('[role="option"] .font-mono')).map(n => n.textContent)
+    // Then: the menu offers only the workflow commands the pane can run
+    expect(names).toContain('/workflow-resume')
+    expect(names).toContain('/workflow-cancel')
+    expect(names).not.toContain('/workflow-run')
+    expect(names).not.toContain('/workflow-status')
+  })
+
   it('/agent <name> is refused on an agent-locked pane, and the text stays', async () => {
     renderPane({ agentLocked: true })
     const box = await typeAndSend('/agent reviewer')
@@ -288,5 +326,20 @@ describe('ChatPane client-only slash commands', () => {
     renderPane()
     await typeAndSend('hello there')
     await waitFor(() => expect(api.sendChat).toHaveBeenCalledTimes(1))
+  })
+
+  it('a /workflow-cancel with no run to stop is refused under "Workflow request failed", and the text stays', async () => {
+    // Given: Kiro Workflows on, and a pane whose chat has no live run
+    queryClient.setQueryData(KAS_ENGINE_KEY, { engine: 'kas' })
+    onTestFinished(() => queryClient.removeQueries({ queryKey: KAS_ENGINE_KEY }))
+    renderPane({ openSideChat: () => true })
+    // When: the person sends /workflow-cancel
+    const box = await typeAndSend('/workflow-cancel ')
+    // Then: the pane's notice names a workflow request and gives the reason; nothing is sent and the command stays
+    const notice = await screen.findByTestId('chat-pane-slash-error')
+    expect(within(notice).getByText('Workflow request failed')).toBeTruthy()
+    expect(within(notice).getByText(i18nT('pages.chat.chatInput.kas_cmd_no_run'))).toBeTruthy()
+    expect(api.sendChat).not.toHaveBeenCalled()
+    expect(box.value).toBe('/workflow-cancel ')
   })
 })

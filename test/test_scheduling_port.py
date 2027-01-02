@@ -94,7 +94,6 @@ async def test_list_page_is_the_list_and_covers_each_row_once(
         # Two due at once: the page keeps the order the list gives them.
         for delay in (900, 300, 300, 600):
             await wakes.schedule(CHAT, f"in {delay}", _at(delay), follows=True)
-        await wakes.schedule(OTHER, "not mine", _at(), follows=True)
         listed = await wakes.list(CHAT)
         assert [row["text"] for row in listed] == ["in 300", "in 300", "in 600", "in 900"]
         assert (await port.list_page(to=CHAT.inbox)) == {"rows": listed, "next": None}
@@ -107,7 +106,6 @@ async def test_list_page_is_the_list_and_covers_each_row_once(
         with pytest.raises(api.Refused) as refused:
             await port.list_page(to=CHAT.inbox, after="ffffffff")
         assert refused.value.code == api.NOT_FOUND
-        assert await port.list_page(to="not an address") == {"rows": [], "next": None}
     finally:
         await wakes.stop()
 

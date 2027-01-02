@@ -33,6 +33,7 @@
 const { BrowserWindow, ipcMain } = require("electron");
 const path = require("path");
 const { mochiPageUrl } = require("./pageUrl");
+const { registerTunnelDocument } = require("../permission-handler");
 
 // Geometry aligned to the original gallery window (galleryWindowManager.ts):
 // 800x600, min 600x400. The earlier 620x680 was invented for the port.
@@ -177,6 +178,7 @@ function openAvatarWindow(baseUrl, opts = {}) {
   // `?token=` rather than a cookie: the auth cookie name is port-scoped
   // (mc_token_<port>) and can't be reliably constructed from the shell.
   const url = mochiPageUrl(baseUrl, "avatar.html", lastToken);
+  registerTunnelDocument(win.webContents, baseUrl);
   win.loadURL(url);
 
   // Reveal on either signal — `ready-to-show` has proven unreliable for these

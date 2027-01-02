@@ -108,3 +108,41 @@ async def test_an_input_is_marked_whole_only_when_nothing_was_hidden_or_left_out
 
     assert shown[0]["tool_input"]
     assert shown[0].get("input_whole") == ("1" if whole else None)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("marked", "child", "pictured"), [(True, "", True), (True, "sub-1", False), (False, "", False)]
+)
+async def test_only_the_agents_own_call_shows_the_picture_drawn_for_its_command(
+    tmp_path, marked, child, pictured
+):
+    """A sub-agent's call with the same command text is not the one the Bot drew for."""
+    state, client = _make_state(tmp_path, context_builder=_context_builder())
+    slot = _make_slot("chat-1-worker")
+    slot._command_pictures = {"make deploy": object()}
+    event = _permission_event("Bash", "execute")
+    event.tool_input = '{"command": "make deploy"}'
+    event.is_shell = True
+    event.child_calls_marked = marked
+    event.sub_session_id = child
+    _set_stream(client, [event, _complete_event()])
+    shown: list[dict] = []
+
+    def read_card() -> None:
+        row = next(m for m in slot.messages if m.get("role") == "permission")
+        shown.append(parse_cls_meta(row["cls"]))
+
+    answer = asyncio.create_task(
+        _answer_approval(slot, "req-1", "rejected_once", before_answer=read_card)
+    )
+    try:
+        with (
+            _patch_stats(),
+            patch("kiro_crew.dashboard.command_pictures.match", lambda slot, cmd: "a-picture"),
+        ):
+            await _run_chat(state, slot, "hello")
+    finally:
+        await _drain(answer)
+
+    assert shown[0].get("picture") == ("a-picture" if pictured else None)

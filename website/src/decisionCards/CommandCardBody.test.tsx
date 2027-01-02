@@ -21,11 +21,12 @@ const { decideApproval, approveChatSlot, chatSlot, setSoftConfirmRow, ApiError }
 vi.mock('../api/client', () => ({ api: { decideApproval, approveChatSlot, chatSlotDetail: chatSlot, setSoftConfirmRow }, ApiError }))
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('../test/__mocks__/@radix-ui/react-dropdown-menu'))
 
+const NO_HOST = { current: null }
 const finish = vi.fn(), release = vi.fn(), putAway = vi.fn(), tell = vi.fn()
 function Tray({ drawn, front = true }: { drawn?: Partial<TrayCommand>; front?: boolean }) {
-  const seen = useCommandCards(true)
+  const seen = useCommandCards(true, null, NO_HOST)
   return (
-    <CommandCards.Provider value={{ hold: seen.hold, release: c => { release(); seen.release(c) }, finish, putAway, tell }}>
+    <CommandCards.Provider value={{ hold: seen.hold, release: c => { release(); seen.release(c) }, finish, putAway, tell, scope: seen.scope, runErrors: new Map(), clearRunError: () => {} }}>
       {seen.cards.map(c => <CommandCardBody key={c.card_id} card={c} command={{ ...commandOf(c)!, ...drawn } as TrayCommand} botName="Ada" titleId={c.card_id} front={front} />)}
     </CommandCards.Provider>
   )
@@ -98,6 +99,54 @@ describe('an approval in the tray', () => {
     expect(screen.getByTestId('receipt')).toHaveTextContent(/^Trusted .*until/)
   })
 
+  /** The menus and the line an answer leaves say "this chat", and the tray stands on every page. */
+  const trusts = { trust_grantable: '1', trust_command_grantable: '1', full_command: 'ls /tmp' }
+  it.each([
+    ['a Bot\'s own chat', { title: 'Hello there' }, 'This chat: Ada', { chat: undefined }],
+    ['a chat with no Bot', { title: 'Release notes' }, 'This chat: Release notes'],
+    ['a worker\'s chat, which is not its Bot\'s', { title: 'Fix the login page', mate_root: 'member-ada.memory-x' }, 'This chat: Fix the login page'],
+    ['a chat the gateway has only its placeholder for', { title: 'New Session…' }, 'This chat: Untitled session'],
+    ['a chat with no title', { title: '' }, 'This chat: Untitled session'],
+    ['a chat named by its whole first message', { title: 'Please read the last three deploys and say what broke' }, 'This chat: Please read the last three de…'],
+  ])('says which chat a Trust is for, in the menu and after it: %s', async (_, row, said, drawn?: Partial<TrayCommand>) => {
+    draw(trusts, {}, row, drawn)
+    fireEvent.click(await screen.findByRole('button', { name: 'Trust' }))
+    expect(screen.getByTestId('menu-chat-note')).toHaveTextContent(said)
+    expect(screen.getByTestId('trust-menu')).toHaveAttribute('aria-describedby', screen.getByTestId('menu-chat-note').id)
+    fireEvent.click(screen.getAllByRole('menuitem')[0])
+    await waitFor(() => expect(finish).toHaveBeenCalledTimes(1))
+    renderWithProviders(<p data-testid="receipt">{finish.mock.calls[0][1].receipt}</p>)
+    expect(screen.getByTestId('receipt')).toHaveTextContent(/^Trusted .*until this chat ends/)
+    expect(finish.mock.calls[0][1].chatNote).toBe(said)
+  })
+
+  it('says nothing of the chat where the menu\'s one grant is not for it', () => {
+    const own = { is_shell: '', full_command: undefined, tool_kind: 'fetch', tool_name: 'get', mcp_server: 'ops' }
+    draw({ ...own, trust_grantable: '0', trust_command_grantable: '0', is_read_only: '', always_allow_tool_grantable: '1', always_allow_tool_ref: '@ops/get' }, own)
+    press('Trust')
+    expect(screen.getAllByRole('menuitem').map(i => i.textContent)).toEqual([expect.stringContaining('Each option also runs this'), expect.stringContaining('Always allow')])
+    expect(screen.queryByTestId('menu-chat-note')).toBeNull()
+  })
+
+  it('says which chat it is where a rule refused the command, in the menu or beside the one button', () => {
+    const refused = { deny_override_rule: 'chmod', deny_override_command: 'chmod 777 /srv', full_command: undefined }
+    const { unmount } = draw(refused, {}, { title: 'Release notes' })
+    expect(screen.queryByTestId('command-card-chat')).toBeNull()
+    fireEvent.click(screen.getByTestId('deny-override-trigger'))
+    expect(screen.getByTestId('menu-chat-note')).toHaveTextContent('This chat: Release notes')
+    unmount()
+    draw({ ...refused, deny_override_session_only: 'family:cloud' }, {}, { title: 'Release notes' })
+    expect(screen.getByTestId('command-card-chat')).toHaveTextContent('This chat: Release notes')
+  })
+
+  it('says which chat someone else may have written in', () => {
+    const { unmount } = draw({ mode_set_aside: 'wake_shared_crew' }, {}, { title: 'Release notes' })
+    expect(screen.getByTestId('command-card-chat')).toHaveTextContent('This chat: Release notes')
+    unmount()
+    draw({ mode_set_aside: 'wake_outside_turn' })
+    expect(screen.queryByTestId('command-card-chat')).toBeNull()
+  })
+
   it('draws Allow once in the dashboard\'s own green, whatever the Bot\'s colours are', () => {
     const colour = () => document.querySelector<HTMLElement>('[data-decision-actions]')!.style.getPropertyValue('--accent')
     for (const drawn of [{}, { picture: 'data:image/svg+xml;base64,AA==' }]) {
@@ -119,8 +168,9 @@ describe('an approval in the tray', () => {
     expect(putAway).toHaveBeenCalledTimes(1)
   })
 
-  it('says a yes for the whole session as a yes', async () => {
-    draw({ session_allow: 'computer_use' })
+  it('says a yes for the whole session as a yes, and which chat\'s session it is', async () => {
+    draw({ session_allow: 'computer_use' }, {}, { title: 'Release notes' })
+    expect(screen.getByTestId('command-card-chat')).toHaveTextContent('This chat: Release notes')
     fireEvent.click(document.querySelector('[data-decision-actions] [data-approval-primary]')!)
     await waitFor(() => expect(finish).toHaveBeenCalledExactlyOnceWith(expect.anything(), { label: 'Allowed', as: 'taken' }))
   })
@@ -246,18 +296,22 @@ describe('an approval in the tray', () => {
   })
 
   it.each([[true], [false]])('reads its chat again, ever more slowly, when a read failed: only while it is in front (%s)', async front => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const state = stateWithApproval()
+    // This clock moves only when it is told to, so a slow machine changes nothing.
+    vi.useFakeTimers()
+    const state = stateWithApproval(), pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
     state.chat = { ...createTestStore().getState().chat, activeSlot: 'slot-2' }
     Object.assign(state.dashboard!.slots[0], { pending_approval_info: { origin: 'native', request_id: 'ap-123', request_mid: 'mid-123', tool: '', tool_input: '{"command":"ls /tmp"}', tool_kind: 'execute', is_shell: '1' } })
     chatSlot.mockRejectedValue(new ApiError(500, 'no'))
     renderWithProviders(<Tray front={front} />, { store: createTestStore(state) })
-    await waitFor(() => expect(chatSlot).toHaveBeenCalledTimes(1))
-    await vi.advanceTimersByTimeAsync(3100)
+    await pass(0)
+    expect(chatSlot).toHaveBeenCalledTimes(1)
+    await pass(2999)
+    expect(chatSlot).toHaveBeenCalledTimes(1)
+    await pass(1)
     expect(chatSlot).toHaveBeenCalledTimes(front ? 2 : 1)
-    await vi.advanceTimersByTimeAsync(3100)
+    await pass(5999)
     expect(chatSlot).toHaveBeenCalledTimes(front ? 2 : 1)
-    await vi.advanceTimersByTimeAsync(3100)
+    await pass(1)
     expect(chatSlot).toHaveBeenCalledTimes(front ? 3 : 1)
   })
 

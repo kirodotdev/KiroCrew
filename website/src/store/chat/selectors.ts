@@ -417,6 +417,12 @@ export const HARNESS_ADVISORY_KIND = 'harness_advisory'
 export const isHarnessAdvisoryRow = (m: ChatMessage): boolean =>
   m.role === 'notice' && (m.meta as { kind?: unknown } | undefined)?.kind === HARNESS_ADVISORY_KIND
 
+/** The row a workflow's own turn ends on when Kiro Agent sent no reply to it. That
+ *  turn sent no prompt, so it is complete. Mirrors `is_workflow_no_reply_row` in
+ *  `src/kiro_crew/dashboard/state_parts/transcript_rows.py`. */
+const isWorkflowNoReplyRow = (m: ChatMessage): boolean =>
+  m.role === 'notice' && (m.meta as { notice?: unknown } | undefined)?.notice === 'workflow_no_reply'
+
 export const selectTurnInterrupted = (state: RootState, slot?: string | null): boolean => {
   // `slot` is the session to ask about, the active one when omitted (see
   // `selectContinuable`); `selectSlotMessages` reads the active mirror for it.
@@ -452,8 +458,12 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // A quiet end (`nothing_to_do`) is the turn's deliberate ending too, when it
     // is the turn's last tool row (a later tool row means the model kept working
     // past it; mirrors `saw_later_tool` in state_parts/transcript_rows.py).
+    // A turn that settled after such work says so on its newest tool row.
     if (isQuietEndRow(m)) { if (!sawLaterTool) return false }
-    else if (m.role === 'tool') sawLaterTool = true
+    else if (m.role === 'tool') {
+      if (m.meta?.quiet_end_settled === true && !sawLaterTool && !sawLaterOpener && !sawTrailingError) return false
+      sawLaterTool = true
+    }
     // The card a refused model's spent ladder ends on settles the turn, like a
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.
@@ -461,6 +471,7 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // A decision card's news is an error row (a Bot's chat draws no
     // notice row), but no turn ended in it. Mirrors `is_turn_interrupted`.
     if (m.role === 'error' && m.meta?.notice === 'decision_card_save_failed') continue
+    if (isWorkflowNoReplyRow(m) && !sawLaterOpener) return sawTrailingError
     if (m.role === 'error') { sawTrailingError = true; continue }
     // An inject row that DISPATCHED a turn (a queued continuation, a recovery,
     // a synthesis, a cron prompt) opens it exactly as a user row does, so one

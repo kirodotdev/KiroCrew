@@ -53,7 +53,8 @@ The page itself says little on purpose. What its other rows do:
 - **Automatic screenshots in chats**: Kiro Crew also takes a picture of the window the agent
   works in and gives the agent the file, so the picture can go to the AI model. The
   agent reads the window's controls first. A picture shows only that window, and a
-  window with a password field is never captured. With this off, no picture comes by
+  window with a password field is never captured. Kiro Crew deletes each picture after 24
+  hours, so an agent in an old chat can no longer open it. With this off, no picture comes by
   itself, but the agent can still ask for one. **Screenshots and live view in Ask Kiro Crew** is the
   switch for the [desktop agent](#the-desktop-agent-mac): while it is off, that
   agent gets none, and its chat shows no live view.
@@ -272,6 +273,9 @@ the layout, is refused and nothing is sent. Typed text is not affected.
 
 A single click on a row or cell of a list, such as a file in a Finder window,
 selects it, as your own click would, and does not open it; a double click opens it.
+On Windows a single click can open the row, as it does for a file in File Explorer, when
+the agent names the row by its number and not by a point. The agent is then told so, and
+which action selects a row without opening it.
 When the app does not take the selection, the row reports that it is disabled, or the
 agent cannot tell whether a click would select it, the click is refused and nothing
 is opened in its place. When other items stay selected with it, the result says so
@@ -984,9 +988,10 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   or the like that is found there. **button or field not named** means that Kiro Crew cannot tell which one is meant. In the Normal approval mode a
   click or a keystroke does.
   A new chat starts with Claude Sonnet 5.6, low effort and the approval mode
-  **Approve for me**: the engine judges each step, such as a click, a command or a file change.
-  What it finds safe runs without a card. What it is unsure of or finds unsafe, such as a
-  message to somebody else, asks you first, and the card of a flagged step says why.
+  **Approve for me**: the engine judges each step, such as a click, a command or a file change,
+  but not a look at a window or at the list of apps. What it finds safe runs without a card.
+  What it is unsure of or finds unsafe, such as a message to somebody else, asks you first, and
+  the card of a flagged step says why.
   A click on a button such as **Send**, **Delete** or **Pay now**, and Return in a message field,
   ask you in any case. Kiro Crew goes by the button's name, so an unusual name, or a button with
   none, can run without asking. So can Return next to a **Send** that was still switched off when the
@@ -1550,7 +1555,9 @@ with the reason, so the agent checks the window for the change instead of assumi
 it. Web content and document windows never confirm: a web page can show a value it
 did not take, and an app may not save an edit made this way. When a macOS value
 change provably did not apply, because the control still holds its old value, the
-action is refused and the agent is told to click the field and type instead.
+action is refused and the agent is told to click the field and type instead. On Windows
+so is a value for a drop-down list that keeps its choice, as one in a web page does: the
+agent is told to open the list and press the choice.
 
 Text the agent types goes in as characters. A line break in it is a newline
 character, and each app handles that its own way: one starts a new line, another
@@ -1574,7 +1581,7 @@ keep a place, though a group of controls after it may show only its first few.
 
 On Windows a check box or toggle switch shows whether it is on in the outline, as `1`
 or `0`, as it does on macOS, so the agent reads the state before it changes it. A
-check box that is neither on nor off shows nothing.
+check box that is neither on nor off shows `(mixed)`.
 
 On macOS a form field with no name of its own, such as a text field after a `Name:`
 label, shows that label's text as its name, so the agent can tell the fields of a form

@@ -11,10 +11,17 @@ from aiohttp.test_utils import TestClient, TestServer
 from decision_cards_helpers import _bot, bot_session, env  # noqa: F401
 
 from kiro_crew.dashboard import command_pictures as pictures
+from kiro_crew.dashboard import run_yourself_fence
 from kiro_crew.dashboard.decision_card_page import PageFault
 from kiro_crew.dashboard.handlers import command_pictures as routes
 from kiro_crew.dashboard.slot_projection import _tray_marks
+from kiro_crew.shared_crew.attribution import stamp_creator
+from kiro_crew.shared_crew.contracts import ActorContext, Transport
+from kiro_crew.shared_crew.identity import local_operator_principal
 
+OWNER = ActorContext(
+    principal=local_operator_principal("local-app"), request_id="r-1", transport=Transport.HTTP
+)
 CMD = "npm run deploy -- --stage test"
 SVG = (
     '<svg viewBox="0 0 384 112"><rect x="1" y="8" width="182" height="94" rx="12" fill="#4a2a22"/>'
@@ -204,6 +211,23 @@ def test_the_last_picture_for_a_command_wins_and_old_ones_go() -> None:
 def _running(slot) -> None:
     """A turn runs in *slot*, until its task is taken off."""
     slot.task = asyncio.get_running_loop().create_future()
+
+
+def test_a_handed_command_names_its_picture_for_the_owner_alone(monkeypatch) -> None:
+    monkeypatch.setattr("kiro_crew.dashboard.decision_cards_gate.enabled", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.slot_projection.options_ending_is_stale", lambda *a: False
+    )
+    slot = _slot()
+    reply = f"```run-yourself\n{CMD} -v\n```\n\n```run-yourself\n{CMD}\n```\n"
+    slot.messages = [{"role": "assistant", "content": reply, "ts": "t"}]
+    slot._run_yourself_ts = "t"
+    stamp_creator(slot, OWNER)
+    row_of_chat = {"key": "k", "origin": "user"}
+    ref = pictures.hand(slot, CMD, "data:one", 3)
+    (row,) = run_yourself_fence.with_handed_commands([row_of_chat], {"k": slot})
+    # A picture belongs to its own command alone.
+    assert row["run_yourself"]["commands"] == [{"code": CMD + " -v"}, {"code": CMD, "picture": ref}]
 
 
 def _mount(app):

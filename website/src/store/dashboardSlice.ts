@@ -2,6 +2,7 @@ import { savePrefExplicitly } from '../lib/uiPrefs'
 import { newerTs } from '../lib/slotReadRelay'
 import { jsonEqual } from '../utils/structuralEqual'
 import { slotSurfaceKey } from './slotIdentity'
+import { slotDraftByKey } from './slotIndex'
 import { createSlice, createAsyncThunk, createSelector, current as currentPlain, isDraft, type PayloadAction } from '@reduxjs/toolkit'
 import { api } from '../api/client'
 import { streamFlush } from './streamFlush'
@@ -14,6 +15,7 @@ import { isChatPageSurface } from '../utils/channelOrigin'
 import { slotListHoldTest } from '../utils/slotListHold'
 import { crewModeEnabled } from '../lib/crewMode'
 import { closeWatchReducer, isCloseWatchAction } from './dashboard/closeWatch'
+import { ORDER_GATES, noteFramedRows, ordersBehind, shownRow, type OrderGate } from './dashboard/listRows'
 import { holdsBackList, holdsShortList, isShortListAction, shortListReducer } from './dashboard/shortList'
 import { MANUAL_UNREAD, _relayUnreadToParent, clearSharedUnreadIfCovered, crewMemberKeys, drainUnreadKeys, dropQueuedSharedUnreadCoveredBy, dropUnreadFrom, persistUnreadFrom, restoreUnreadFrom, hasUnreadRelayHold, heldOrphanTest, persistManualSentinels, persistSharedUnread, queueSharedUnread, readCovers, relayUnreadCount, relayUnreadIfHolding, relayedUnreadKeys, restoreUnreadBadges, restoreUnreadSince, retireSharedUnreadIfUnchanged, sharedUnreadWatermark } from './dashboard/unread'
 import type { DashboardState } from './dashboard/state'
@@ -600,7 +602,7 @@ const slotPatchCurrent = (slot: Record<string, unknown>, field: string): unknown
   field === 'lineage_pending' ? (slot[field] ?? false) : slot[field]
 
 const patchSlotRow = (state: DashboardState, key: string, patch: RowPatch): void => {
-  const slot = (state.slots ?? []).find(s => s.key === key) // row-write: via patchSlotRow
+  const slot = slotDraftByKey(state.slots ?? [], key) // row-write: via patchSlotRow
   if (!slot) return
   if (patch(slot) === false) return
   stampSlotWrite(state, key)
@@ -610,7 +612,7 @@ const patchSlotRow = (state: DashboardState, key: string, patch: RowPatch): void
  *  An unsettled bump on a row that has `last_turn_ts` goes to the
  *  `slotLastTs` overlay instead of the row (see `store/slotLastTs`). */
 const applySlotActivity = (state: DashboardState, { key, ts, settled }: { key: string; ts: string; settled?: boolean }): void => {
-  const row = state.slots.find(s => s.key === key) // row-read: picks the overlay or a row write
+  const row = slotDraftByKey(state.slots, key) // row-read: picks the overlay or a row write
   if (row && !settled && row.last_turn_ts) {
     // Stamped like a row write, so an older fetchSlots reply cannot undo it.
     if (bumpLastTsOverlay(state, key, ts)) stampSlotWrite(state, key)
@@ -700,36 +702,6 @@ const membersOutranking = (state: DashboardState, requestId: string | undefined)
   return added
 }
 
-/** The gateway orders a slot row carries a place in: the place field, the
- *  revision field beside it, and the state field holding the highest revision
- *  whose places the rows hold. */
-const ORDER_GATES = [
-  { rank: 'pin_rank', rev: 'pin_rev', applied: 'pinOrderRev' },
-  { rank: 'manual_rank', rev: 'manual_rev', applied: 'manualOrderRev' },
-] as const
-type OrderGate = typeof ORDER_GATES[number]
-
-/** *rows* with one order's revision folded into its state field. The revision
- *  is not kept on the rows (every row would change on every reorder). Rows
- *  from a list older than the places already applied keep the places they
- *  have. A list with no revision (a scoped stream) passes as is. */
-const gateOrder = (state: DashboardState, rows: ChatSlot[], gate: OrderGate): ChatSlot[] => {
-  let rev = -1
-  for (const row of rows) {
-    const value = row[gate.rev]
-    if (typeof value === 'number' && value > rev) rev = value
-  }
-  if (rev < 0) return rows
-  const stale = rev < (state[gate.applied] ?? 0)
-  if (!stale) state[gate.applied] = rev
-  const current = stale ? new Map((state.slots ?? []).map(s => [s.key, s])) : null
-  return rows.map(row => {
-    const { [gate.rev]: _rev, ...rest } = row
-    const existing = current?.get(row.key)
-    return existing ? { ...rest, [gate.rank]: existing[gate.rank] ?? null } : rest
-  })
-}
-
 /** Paint one order onto the rows. A bare list is the person's own gesture,
  *  shown before the gateway answers; `{order, rev}` is the gateway's answer,
  *  applied only if no newer revision of that order has landed since. A row
@@ -755,16 +727,12 @@ const paintOrder = (
   })
 }
 
-/** *rows* gated by every order's revision (see `gateOrder`). */
-const gatePinOrder = (state: DashboardState, rows: ChatSlot[]): ChatSlot[] =>
-  ORDER_GATES.reduce((gated, gate) => gateOrder(state, gated, gate), rows)
-
 /** *rows* as plain objects: the base row for every row no reducer in this
  *  update touched, a plain copy for one it did (see `applySlots`). */
 const plainSlots = (rows: ChatSlot[]): ChatSlot[] => (isDraft(rows) ? currentPlain(rows) : rows)
 
-const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
-  const incomingRows = gatePinOrder(state, rawRows)
+const applySlots = (state: DashboardState, incomingRows: ChatSlot[]): void => {
+  const behind = ordersBehind(state, incomingRows)
   // `durablyRemoved` is the durable fast path for browser-history rewrites: a
   // full list naming the key proves it is live again and clears that evidence.
   // This does not change slot-list visibility; the hold and frame budget below
@@ -845,7 +813,7 @@ const applySlots = (state: DashboardState, rawRows: ChatSlot[]): void => {
     // dispatch and treats a changed identity as "an authoritative frame
     // altered this row mid-flight" to disarm itself — see the catch in
     // switchSlot and switchSlotCallsiteClassification/rejection tests.
-    const reused = existing !== undefined && jsonEqual(existing, incoming) ? existing : incoming
+    const reused = shownRow(incoming, existing, behind)
     // Positional compare, so a pure reorder counts as changed even though every
     // row is individually reusable.
     if (reused !== prev[i]) changed = true
@@ -999,7 +967,9 @@ const dashboardSlice = createSlice({
       if (action.payload.length === 0 && !state.slotsLoaded) return
       if (holdsBackList(state, action.payload)) return
       const rows = retainUnlistedMembers(state, retainUnrestored(state, action.payload))
+      const before = plainSlots(state.slots ?? [])
       applySlots(state, rows)
+      noteFramedRows(state, before, plainSlots(state.slots ?? []))
       state.slotsGeneration = (state.slotsGeneration ?? 0) + 1
       state.slotsLoaded = true
       reconcileSlots(state, new Set(rows.map(s => s.key)))
@@ -1599,6 +1569,7 @@ const dashboardSlice = createSlice({
           holdChannels: state.slotsHoldChannels,
           completeKeys: null,
           listedKeys: [],
+          framedKeys: [],
         }
         // This request is newer than every add tracked so far, so it is the
         // read a kept session was waiting for.
@@ -1643,6 +1614,12 @@ const dashboardSlice = createSlice({
         // not be resurrected, since its row may since have been deleted by
         // another client (GPT F1).
         const addedWhileInFlight = membersOutranking(state, requestId)
+        // Rows a list frame changed, added or dropped while the request was in
+        // flight. The frame wins: what the server changed after it comes on the
+        // same socket, while a row an older reply set back would stay that way
+        // until the next list frame.
+        const framed = new Set(requestMark?.framedKeys)
+        const listed = new Set(requestMark?.listedKeys)
         // For a stale key the reply's row is pre-pop and is NOT trusted, but the
         // key may since have been recreated (a resume on another client): keep
         // whatever row is on screen for it rather than dropping the key, so a
@@ -1650,18 +1627,20 @@ const dashboardSlice = createSlice({
         // `addedWhileInFlight` is included because a membership add stamps only
         // `slotMemberAt`, so a pure add (no content stamp) leaves `outranked`
         // empty yet still needs the live-row map to re-add its omitted key.
-        const current = staleKeys.size || outranked.size || addedWhileInFlight.size
-          ? new Map((state.slots ?? []).map(s => [s.key, s]))
+        const current = staleKeys.size || outranked.size || framed.size || addedWhileInFlight.size
+          ? new Map(plainSlots(state.slots ?? []).map(s => [s.key, s]))
           : undefined
         const rows: ChatSlot[] = current
           ? action.payload.flatMap((s: ChatSlot) => {
-            if (!staleKeys.has(s.key) && !outranked.has(s.key)) return [s]
+            const ours = staleKeys.has(s.key) || outranked.has(s.key)
+            if (!ours && !framed.has(s.key)) return [s]
             const live = current.get(s.key)
-            if (live) return [live]
-            // No live row: a stale close's key stays dropped. An outranked key
-            // always has one (the write had to find it), so this only ever
-            // resolves the stale-close case.
-            return staleKeys.has(s.key) ? [] : [s]
+            // Only a reply says who is drafting, so no frame is newer on that.
+            if (live) return [ours ? live : { ...live, owner_drafting: s.owner_drafting }]
+            // No live row: a stale close's key stays dropped, and so does one the
+            // last frame dropped. One that frame lists left by a close here, which
+            // its own hold decides.
+            return staleKeys.has(s.key) || (framed.has(s.key) && !listed.has(s.key)) ? [] : [s]
           })
           : action.payload
         // A key MEMBERSHIP-added while this request was in flight, which the
@@ -1698,7 +1677,6 @@ const dashboardSlice = createSlice({
         // Kept out of `replyKeys`: the reply did not list them.
         const completeKeys = requestMark?.completeKeys ?? null
         const replyKeys = new Set(rows.map(s => s.key))
-        const listed = new Set(requestMark?.listedKeys)
         const kept = (state.slots ?? []).filter(s => listed.has(s.key) && !replyKeys.has(s.key))
         const applied = retainUnrestored(state, [...rows, ...kept], holdsShortList(state))
         // `awaitCloseOutcome` pairs every fetch already in flight at the 404, so

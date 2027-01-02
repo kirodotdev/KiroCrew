@@ -81,7 +81,6 @@ KNOWN = {
     "messaging/sessions_view.py::_rank_by_human_activity": READS,
     "slack/interactions.py::_handle_resume_choice": SKIPS,
     "usage_model_outcomes.py::read_rows": NO_CHAT,
-    "usage_rows.py::slot_rows": NO_CHAT,
 }
 
 

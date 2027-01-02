@@ -102,7 +102,7 @@ describe("every state of the approval for an App's own Bots", () => {
       const p = page()
       // Listed: exactly what the row says, each under its own heading.
       expect(p.group('Runs without asking in the chats it starts')).toEqual(tools(row.approved.filter(e => e.startsWith('turns.unattended:'))))
-      expect(p.group("Runs without asking in its Bots' work")).toEqual(tools(forBots(row.approved)))
+      expect(p.group('Runs without asking in work it gives its own Bots')).toEqual(tools(forBots(row.approved)))
       // The banner says each waiting tool in words and leaves its id to the card.
       expect(p.banner ? within(p.banner).queryAllByRole('listitem').length : 0).toBe(row.staged.length)
       expect(codes(p.banner)).toEqual([])

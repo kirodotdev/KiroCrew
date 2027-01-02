@@ -491,10 +491,17 @@ class SlackEnterpriseGate(Protocol):
         ``clean_text=""`` and ``msg_ts=""`` (nothing to replay as a prompt) and
         the thread the turn runs in (``None`` for a new one), so a refused action
         leaves nothing behind and can be repeated; a refused canvas comment is
-        marked read, so a poll does not ask again. Control actions (Stop, a tool
-        approval, resume, the other slash subcommands) never ask. The
-        public default returns ``InterceptDecision.PROCESS`` for every call, so
-        the OSS build is byte-identical — every allowed message is handled inline
+        marked read, so a poll does not ask again. A Slack channel server's event
+        (a Bot with its own Slack app) asks the same way through
+        ``channel_host/message_gate.py``, where ``orch.slack`` is the Bot's own
+        connection and offers ``post_message`` and ``post_ephemeral`` only, and
+        ``orch.channel_event`` says whether the owner wrote it and whether the Bot
+        was spoken to: such a Bot may hear everyone in a channel, so a gate gives a
+        sign-in link to the owner alone. A gate starts its line there and answers
+        without waiting for it: over the relay the gateway itself carries the line.
+        Control actions (Stop, a tool approval, resume, the other slash subcommands)
+        never ask. The public default returns ``InterceptDecision.PROCESS`` for every call,
+        so the OSS build is byte-identical — every allowed message is handled inline
         as today.
 
         A companion may return ``REDIRECTED`` (it handled the message out-of-band,

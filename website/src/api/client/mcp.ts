@@ -12,8 +12,11 @@ import type { ClientTransport } from './transport'
  *  server the code that refuses its grants ('' when they may be given), the tools a
  *  new chat runs without asking for another reason ('*' is every tool), the ones of
  *  them that cannot be set to Ask, the files or settings to change for that (none where
- *  Kiro Crew or an app decides), and a code when that is all of them. */
-export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string }
+ *  Kiro Crew or an app decides), a code when that is all of them, whether a tool it
+ *  gains later asks first (null where this page does not decide it), the owner's own
+ *  patterns that can approve one all the same and where they are written, and whether its
+ *  saved tool choices are damaged. */
+export interface McpToolGrants { grants: { ref: string }[]; server?: string; refusal?: string; agentAllows?: string[]; askLocked?: string[]; askLockedBy?: string[]; askRefusal?: string; askLater?: boolean | null; laterAllowedBy?: string[]; laterAllowedIn?: string[]; choicesUnreadable?: boolean }
 
 /** One machine-readable ground for a sharing verdict.
  *
@@ -211,6 +214,8 @@ export function createMcpEndpoints({ get, post, put, patch, del, j, jfetch: fetc
       get(`/api/security/tool-grants?server=${encodeURIComponent(server)}`).then(j) as Promise<McpToolGrants>,
     mcpToolGrantSet: (ref: string, on: boolean) =>
       post(on ? '/api/security/tool-grants' : '/api/security/tool-grants/remove', { ref }).then(j) as Promise<McpToolGrants>,
+    mcpToolGrantsLater: (server: string, ask: boolean) =>
+      post('/api/security/tool-grants/later', { server, ask }).then(j) as Promise<McpToolGrants>,
     mcpToggleAll: (enabled: boolean) => post('/api/mcp/toggle-all', { enabled }).then(j),
     mcpRemove: (name: string) => post('/api/mcp/remove', { name }).then(j),
     /** Stores an MCP server's OAuth client secret in Crew's MCP sign-in vault. The

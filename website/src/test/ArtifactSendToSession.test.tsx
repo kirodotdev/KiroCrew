@@ -110,6 +110,7 @@ describe('ArtifactSendToSession', () => {
     const intent = onSend.mock.calls[0][0]
     expect(intent.path).toBe('/chat')
     expect(intent.slotKey).toBe('chat-1')
+    expect(intent.leaveSplit).toBe(true)
     expect(intent.prefill.slotKey).toBe('chat-1')
     // The draft the user left there survives; the reference follows it.
     expect(intent.prefill.prompt).toBe(`half-typed thought\n\n${artifactReferencePrompt('CR Queue', 'cr-queue')}`)
@@ -124,6 +125,7 @@ describe('ArtifactSendToSession', () => {
     expect(onSend.mock.calls[0][0]).toMatchObject({
       path: '/chat',
       slotKey: 'chat-new',
+      leaveSplit: true,
       prefill: { slotKey: 'chat-new', prompt: artifactReferencePrompt('CR Queue', 'cr-queue') },
     })
   })

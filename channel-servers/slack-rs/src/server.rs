@@ -195,6 +195,34 @@ fn pair(a: &str, b: &str) -> (String, String) {
     (a.to_string(), b.to_string())
 }
 
+/// The `block_id` of a line for one person, which the Python server writes for Kiro Crew
+/// (`kirocrew_channel_slack/private_line.py`). It stays in a direct message's history.
+const PRIVATE_LINE: &str = "kirocrew_private_line";
+
+/// *said* with no private line in it, as the Python server's `without_lines`: a marked
+/// block goes, and so does an attachment that holds one (a message that quotes the line).
+fn without_lines(mut said: Value) -> Value {
+    match &mut said {
+        Value::Array(items) => {
+            for item in items {
+                *item = without_lines(item.take());
+            }
+        }
+        Value::Object(parts) => {
+            for (name, part) in parts.iter_mut() {
+                match part {
+                    Value::Array(items) if name == "blocks" || name == "attachments" => {
+                        items.retain(|item| !item.to_string().contains(PRIVATE_LINE));
+                    }
+                    _ => *part = without_lines(part.take()),
+                }
+            }
+        }
+        _ => {}
+    }
+    said
+}
+
 impl App {
     fn check(&self, bot: &str, kind: &str, conv: &str, ts: &str) -> Result<(), String> {
         if !self.reply_only || self.grants.allows(bot, kind, conv, ts) {
@@ -406,7 +434,8 @@ impl App {
                         obj! {"channel" => conv, "limit" => limit},
                     )
                     .await?;
-                Ok(json!({"messages": r.get("messages").cloned().unwrap_or(json!([]))}))
+                let messages = r.get("messages").cloned().unwrap_or(json!([]));
+                Ok(json!({"messages": without_lines(messages)}))
             }
             "read_thread" => {
                 let limit = int(a, "limit").clamp(1, 200);
@@ -416,7 +445,8 @@ impl App {
                         obj! {"channel" => conv, "ts" => arg(a, "thread_id"), "limit" => limit},
                     )
                     .await?;
-                Ok(json!({"messages": r.get("messages").cloned().unwrap_or(json!([]))}))
+                let messages = r.get("messages").cloned().unwrap_or(json!([]));
+                Ok(json!({"messages": without_lines(messages)}))
             }
             "search" => {
                 let limit = int(a, "limit").clamp(1, 100);
@@ -427,7 +457,7 @@ impl App {
                     )
                     .await?;
                 let matches = r.pointer("/messages/matches").cloned().unwrap_or(json!([]));
-                Ok(json!({"messages": matches}))
+                Ok(json!({"messages": without_lines(matches)}))
             }
             "set_session_status" => {
                 let status = arg(a, "status");
@@ -744,6 +774,29 @@ mod tests {
             file_max: 0,
             file_hosts: Vec::new(),
         }
+    }
+
+    /// A line for one person stays in a direct message's history: the bot reads that
+    /// something is there, not the line, and all other text as Slack gave it.
+    #[test]
+    fn a_read_leaves_a_private_line_out() {
+        let line = json!({"type": "section", "block_id": PRIVATE_LINE,
+                          "text": {"type": "mrkdwn", "text": "open this: a-link"}});
+        let other = json!({"type": "section", "block_id": "b1", "text": {"text": "hi"}});
+        let quote = json!({"text": "q", "message_blocks": [{"message": {"blocks": [line]}}]});
+        let read = without_lines(json!([
+            {"user": "UB", "ts": "1.0", "text": "private", "blocks": [line, other]},
+            {"user": "W1", "text": PRIVATE_LINE, "attachments": [quote, {"text": "a"}],
+             "root": {"user": "UB", "text": "private", "blocks": [line]}},
+        ]));
+        assert_eq!(
+            read,
+            json!([
+                {"user": "UB", "ts": "1.0", "text": "private", "blocks": [other]},
+                {"user": "W1", "text": PRIVATE_LINE, "attachments": [{"text": "a"}],
+                 "root": {"user": "UB", "text": "private", "blocks": []}},
+            ])
+        );
     }
 
     /// Kiro Crew turns posting off while part 1 of a split post is in flight: part 2

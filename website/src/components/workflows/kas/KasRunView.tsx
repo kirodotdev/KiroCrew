@@ -20,6 +20,7 @@ import { openActivityToTab } from '../../../store/chatSlice'
 import { useOpenChat } from '../../../hooks/useOpenChat'
 import { i18nT } from '../../../i18n/t'
 import {
+  approvalAsker,
   approvalButtonOptions,
   approvalOptionLabel,
   approvalsFor,
@@ -33,6 +34,7 @@ import {
   showNeedsYouPill,
   stepName,
   stepProgress,
+  titleRepeatsCommand,
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasPlanUpdateLine } from './KasParityControls'
 import { KasStepsTree } from './KasStepsTree'
@@ -127,8 +129,9 @@ export function KasRunCard({
         <div className="ml-auto">{controls}</div>
       </header>
 
-      {/* A run parked on its question says so in the pause line below. */}
-      {row.blocking && !(row.blocking.kind === 'question' && row.pause?.reason === 'awaiting_input') ? (
+      {/* A run parked on its question says so in the pause line below, and one
+          waiting on an approval in that approval's own title. */}
+      {row.blocking && !(row.blocking.kind === 'question' ? row.pause?.reason === 'awaiting_input' : approvals.length > 0) ? (
         <p className="m-0 text-[12px] text-warn flex items-center gap-1.5">
           <AlertTriangle className="lucide-inline" />
           {row.blocking.kind === 'question'
@@ -145,7 +148,7 @@ export function KasRunCard({
       <KasLoopExhaustedControls row={row} />
 
       {approvals.map(approval => (
-        <KasRunApproval key={approval.key} approval={approval} />
+        <KasRunApproval key={approval.key} approval={approval} asker={approvalAsker(approval, row)} />
       ))}
 
       {row.nodes.length > 0 ? (
@@ -194,11 +197,12 @@ const noSelect = () => {}
 /** One of a run's permission requests with an answer call of its own: a run can
  *  hold several, and one call shared by all keeps only the latest answer's
  *  progress and failure. */
-function KasRunApproval({ approval }: { approval: KasApproval }) {
+export function KasRunApproval({ approval, asker }: { approval: KasApproval; asker: string | null }) {
   const { answer } = useKasRunActions()
   return (
     <KasApprovalCard
       approval={approval}
+      asker={asker}
       pending={answer.isPending}
       error={answer.error}
       onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
@@ -206,14 +210,18 @@ function KasRunApproval({ approval }: { approval: KasApproval }) {
   )
 }
 
-/** One step permission request: what is asked, then one button per offered option. */
+/** One step permission request: who asks, what kind of request it is, what it
+ *  would act on, then Allow beside Reject. */
 export function KasApprovalCard({
   approval,
+  asker = null,
   pending,
   error = null,
   onAnswer,
 }: {
   approval: KasApproval
+  /** Who asks (`approvalAsker`); null while its run is not known. */
+  asker?: string | null
   pending: boolean
   /** Why the last answer to this approval failed. */
   error?: unknown
@@ -228,7 +236,14 @@ export function KasApprovalCard({
   const answers = approvalButtonOptions(approval.options)
   // A plan handoff titles itself and shows KAS's plain-text plan verbatim; the
   // offered buttons stay as KAS sent them (a plan is never auto-approved).
-  const title = approval.isPlan ? i18nT('apps.workflows.kas.approve_plan_title') : approval.title
+  const title = approval.isPlan
+    ? i18nT('apps.workflows.kas.approve_plan_title')
+    : asker ? i18nT('apps.workflows.kas.waiting_permission', { step: asker }) : approval.title
+  // Under a title that says who asks: a plan's run, or a step's kind of request.
+  // Kiro Agent titles a shell call with its command, which the box below shows.
+  const detail = !asker || approval.isPlan
+    ? asker
+    : titleRepeatsCommand(approval) ? i18nT('components.chatInput.approval_kind_shell') : approval.title
   // What the step would act on: its command, else the file it reads or writes,
   // which the title ("Read File") does not name.
   const subject = approval.command || approval.path
@@ -237,11 +252,32 @@ export function KasApprovalCard({
       className="rounded-md border border-warn/50 bg-warn-subtle px-3 py-2 flex flex-col gap-2"
       data-testid="kas-approval"
       data-plan={approval.isPlan ? 'true' : undefined}
-      aria-label={title}
+      // Kiro Agent's own title and the file, so a screen reader's list of regions tells two requests of one step apart.
+      aria-label={[title, ...(approval.isPlan ? [detail] : [asker && approval.title, approval.path])].filter(Boolean).join(' · ')}
     >
-      <div className="flex items-center gap-1.5 text-[13px] font-semibold text-text-strong">
-        <ShieldQuestion className="lucide-inline text-warn" />
-        <span className="min-w-0 break-words">{title}</span>
+      <div className="flex items-start gap-1.5 text-[13px] font-semibold text-text-strong">
+        <ShieldQuestion className="lucide-inline text-warn shrink-0 mt-0.5" />
+        <div className="min-w-0 flex-1 break-words">
+          {title}
+          {detail ? <p className="m-0 text-[12px] font-normal text-muted break-words" data-testid="kas-approval-detail">{detail}</p> : null}
+        </div>
+        {/* Up here, so the row of answers below holds two buttons: Allow and Reject. */}
+        {answers.more.length > 0 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Btn className="!px-1.5 shrink-0" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
+                <MoreHorizontal size={14} aria-hidden="true" />
+              </Btn>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {answers.more.map(option => (
+                <DropdownMenuItem key={option.optionId} onSelect={() => onAnswer(option.optionId)} data-option-kind={option.kind}>
+                  <span className={isRejectOption(option) ? 'text-danger' : undefined}>{approvalOptionLabel(option)}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
       </div>
       {subject ? (
         <pre
@@ -294,22 +330,6 @@ export function KasApprovalCard({
             {approvalOptionLabel(option)}
           </Btn>
         ))}
-        {answers.more.length > 0 ? (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Btn className="!px-1.5" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
-                <MoreHorizontal size={14} aria-hidden="true" />
-              </Btn>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start">
-              {answers.more.map(option => (
-                <DropdownMenuItem key={option.optionId} onSelect={() => onAnswer(option.optionId)} data-option-kind={option.kind}>
-                  <span className={isRejectOption(option) ? 'text-danger' : undefined}>{approvalOptionLabel(option)}</span>
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        ) : null}
       </div>
       {/* No hand-off: every surface that draws an approval holds a draft beside
           it: the launch form's inputs (Customize, Task Runner), a question

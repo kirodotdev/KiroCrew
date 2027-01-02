@@ -138,6 +138,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("PATCH", "/api/security/soft-confirm-allows"): RouteAccess(
         "security.soft_confirm.allow", UNSTABLE
     ),
+    # Owner dashboard only, a Shared Crew teammate included (handlers/tool_grants.py).
+    # Saves on the server's own MCP entry whether a tool it gains later asks first.
+    ("POST", "/api/security/tool-grants/later"): RouteAccess(
+        "security.tool_grants.later", UNSTABLE
+    ),
     # Owner dashboard only, a Shared Crew teammate included; app tokens refused
     # (handlers/decision_cards.py). The answer itself goes through POST /api/chat.
     ("GET", "/api/decision-cards"): RouteAccess("decision_cards.read", UNSTABLE),
@@ -1310,4 +1315,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a teammate, like the install routes (the theme write gate, no
     # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
     ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
+    # Owner dashboard only, gated like the other /api/source reads
+    # (handlers/source_providers.py). Reads one change or issue title for a chip
+    # hover; writes nothing.
+    ("POST", "/api/source/title"): RouteAccess("source.title.read", UNSTABLE),
 }

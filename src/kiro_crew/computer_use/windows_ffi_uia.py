@@ -6,6 +6,9 @@ VARIANT and BSTR marshalling and the property reads built on it, including the f
 (:func:`create_cache_request`, :func:`walk_bounded`, :func:`cached_prop`) with the budgets
 that bound it.
 
+Each write asks ``served_call.check`` right before its native call, after its own reads: a
+read can wait for the app, and a person can press Stop meanwhile.
+
 :mod:`kiro_crew.computer_use.windows_ffi` stays the import path and the patch surface for
 every name defined here.
 """
@@ -18,7 +21,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Sequence
 
-from kiro_crew.computer_use import walk_stop
+from kiro_crew.computer_use import served_call, walk_stop
 from kiro_crew.computer_use.types import ComputerUseError, ComputerUseUnsupported
 from kiro_crew.computer_use.windows_ffi_com import (
     E_ACCESSDENIED,
@@ -86,9 +89,10 @@ class UiaTimedOut(ComputerUseError):
     Raised by the reads an action or a walk makes BEFORE it sends anything: resolving
     the window, a cache refresh, a live property, a pattern lookup, a point click's hit
     test and its climb, and the read-only, enabled and scroll-position pre-reads. The
-    caller refuses the call as not responding, because nothing was sent. The one read
-    after an action that can raise it, a scroll's position read after its pages, is
-    caught by the scroll, which reports that the app stopped answering. An action's own
+    caller refuses the call as not responding, because nothing was sent. The reads after
+    an action that can raise it are caught by their callers: a scroll's position after
+    its pages, which reports that the app stopped answering, what a drop-down shows after
+    a write, and whether a field masks its value once it has the focus. An action's own
     HRESULT is never raised: an action that times out may have landed, so its
     ``UIA_E_TIMEOUT`` is returned like any other verdict.
     """
@@ -373,6 +377,7 @@ def pattern_action(elem: Any, pattern_id: int, iface: str, method: str) -> "int 
     if pat is None:
         return None
     try:
+        served_call.check()
         return int(vcall(pat, iface, method)(pat))
     finally:
         release(pat)
@@ -450,6 +455,7 @@ def set_element_value(elem: Any, value: str) -> "int | None":
         if not bstr:
             raise ComputerUseUnsupported("SysAllocString failed (out of memory)")
         try:
+            served_call.check()
             return int(vcall(pat, "IUIAutomationValuePattern", "SetValue")(pat, bstr))
         finally:
             libs["oleaut32"].SysFreeString(bstr)
@@ -518,6 +524,7 @@ def scroll_element(elem: Any, *, horizontal: int, vertical: int) -> "int | None"
         _answered(hr, "the scroll position read")
         if hr == S_OK and percent.value == UIA_ScrollPatternNoScroll:
             return E_ACCESSDENIED
+        served_call.check()
         return int(vcall(pat, "IUIAutomationScrollPattern", "Scroll")(pat, horizontal, vertical))
     finally:
         release(pat)
@@ -595,6 +602,7 @@ def set_element_focus(elem: Any) -> int:
     gesture that did not require it. It exists for the keyboard verbs, which have
     no focus-free route on Windows at all.
     """
+    served_call.check()
     return int(vcall(elem, "IUIAutomationElement", "SetFocus")(elem))
 
 

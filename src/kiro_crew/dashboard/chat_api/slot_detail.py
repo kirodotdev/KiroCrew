@@ -69,6 +69,8 @@ async def api_chat_slots(request: web.Request) -> web.Response:
         is_owner_dashboard_request,
         schedule_visibility_refresh,
     )
+    from kiro_crew.dashboard.owner_identity import owner_view_for_request
+    from kiro_crew.dashboard.run_yourself_fence import without_field
     from kiro_crew.dashboard.slot_list_pass import shared_slot_list
     from kiro_crew.dashboard.source_providers.chip_refresh import schedule_tiered_check_refresh
 
@@ -87,6 +89,9 @@ async def api_chat_slots(request: web.Request) -> web.Response:
     payloads = await shared_slot_list(
         state, include_check_status=include_check_status, dashboard_user=is_dashboard_user
     )
+    if not owner_view_for_request(request):
+        # A teammate reads the owner's list, without the commands its chats hand to the owner.
+        payloads = without_field(payloads)
     # A crew-member caller admitted here (the chat gate stamped its verified
     # principal) sees ONLY the sessions it owns or created -- the same set the
     # folder tree read shows it -- so admitting the session list for its folder

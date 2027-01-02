@@ -83,8 +83,8 @@ GUIDANCE: Final = (
 
 #: Said before the card's own rules, in a chat that lists :data:`PICTURE_TOOL`.
 PICTURE_GUIDANCE: Final = (
-    "Just before a command that waits for approval and changes something the owner cares "
-    "about, call command_picture with that exact command. "
+    "Just before such a command, or one that waits for approval, when it changes something "
+    "the owner cares about, call command_picture with that exact command. "
 )
 _BEFORE: Final = "One decision per card;"
 

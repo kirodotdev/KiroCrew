@@ -7,6 +7,10 @@
  * `ApprovalChoices`), as the owner. It stands on a dark ground of its own, which neither the Bot's
  * picture (an `<img>`) nor its colours reach. The choices wait until this page holds the very
  * request the card is of.
+ *
+ * A command to run oneself has no record behind it: it is a reply's text and says so. Its button
+ * only opens today's confirm dialog, and the command then runs in the owner's own terminal
+ * (`useRunInTerminal`), as from the card in the chat.
  */
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -19,6 +23,7 @@ import { useAppDispatch } from '../store'
 import { warmSlotCache } from '../store/chatSlice'
 import { useToolApproval } from '../components/chat-input/approval'
 import { ApprovalChoices, useApprovalCall, type ApprovalButtonLook } from '../components/chat-input/ApprovalChoices'
+import { sessionAllowLabel } from '../components/chat-input/sessionAllow'
 import { SoftConfirmWarning } from '../components/chat-input/SoftConfirmCard'
 import { COMMAND_WRAP, CommandText, edgeAttrs, edgeMask } from '../components/chat-input/CuedScrollBox'
 import { DenyOverrideWarning } from '../components/DenyOverrideDropdown'
@@ -27,25 +32,36 @@ import ModeSetAsideNote from '../components/ModeSetAsideNote'
 import { SafetyFlagLine } from '../components/SafetyFlagLine'
 import { ApprovalSpawnReason, ApprovalSubagentTask, AskedBySubagent } from '../components/chat-input/ApprovalSubagent'
 import { RaisedBy } from '../components/chat-input/TypingLockBanner'
+import { useRunInTerminal, WithTerminalCopySetting } from '../components/RunInTerminalBtn'
+import { useCopyCommand } from '../components/RunYourselfCard'
+import { RunInTerminalOriginSlot, RunInTerminalScope } from '../components/runInTerminalScope'
 import { Btn } from '../components/ui'
 import { useOpenChat } from '../hooks/useOpenChat'
 import { useScrollEdgesY } from '../hooks/useScrollEdges'
 import { fmtNumber } from '../i18n/format'
 import { showInvisible } from '../utils/invisibleText'
 import { isToolPurposeKey } from '../utils/toolPurpose'
+import { useTerminalEnabled } from '../utils/terminalRegistry'
 import { useMeant } from './CardActions'
 import { allowLook, leadOf, ownLook, stripLook } from './commandLook'
 import { callNameOf, CommandCards, commandLine, toolNameOf, type TrayCommand } from './useCommandCards'
 
-interface BodyProps {
+interface BodyProps<C extends TrayCommand = TrayCommand> {
   card: DecisionCard
-  command: TrayCommand
+  command: C
   botName: string
   titleId: string
   front: boolean
   still?: () => boolean
 }
 const STILL = () => true
+
+export function CommandCardBody(props: BodyProps) {
+  const { command } = props
+  return command.is === 'approval'
+    ? <ApprovalBody {...props} command={command} />
+    : <WithTerminalCopySetting>{willCopy => <RunHost {...props} command={command} willCopy={willCopy} />}</WithTerminalCopySetting>
+}
 
 const PAD = 'px-5'
 
@@ -55,6 +71,13 @@ function Named({ said, name }: { said: string; name: string }) {
   return <>{before}<b className="font-semibold text-text">{name}</b>{after}</>
 }
 const NAME = '\u0000'
+
+/** A chat's title can be its whole first message. At 310 px more of it would take the command's room. */
+const CHAT_NAME = 30
+function shortName(name: string): string {
+  const letters = [...showInvisible(name)]
+  return letters.length > CHAT_NAME ? `${letters.slice(0, CHAT_NAME - 1).join('').trimEnd()}…` : letters.join('')
+}
 
 /** Who asks, the title's place (the title drawn there is the tray card's shared one) and the Bot's other words. */
 function Head({ said, note, card, command, botName, titleId }: { said: string; note?: string; card: DecisionCard; command: TrayCommand; botName: string; titleId: string }) {
@@ -120,18 +143,18 @@ function Strip({ card, inset, children }: { card: DecisionCard; inset: boolean; 
 }
 
 /** A command, whole: it wraps, scrolls in its own box and is never cut short. */
-function Exact({ label, tag, text, shell, small }: { label: string; tag?: string; text: string; shell: boolean; small: boolean }) {
+function Exact({ label, tag, text, locked, shell, small }: { label: string; tag?: string; text: string; locked: boolean; shell: boolean; small: boolean }) {
   const { t } = useTranslation()
   const [attach, edges] = useScrollEdgesY<HTMLPreElement>()
   const lines = text.split('\n').length, lead = shell ? leadOf(text) : ''
   // The mark is paint, never a part of the text a person selects or a reader hears.
   const mark = shell && !/^\s*[$#>] /.test(text) ? clsx("before:content-['$_'] before:text-[color:var(--command-mark)]") : ''
   return (
-    <div data-testid="command-card-locked" className={`flex flex-col gap-1.5 shrink ${edges.bottom || edges.top ? 'min-h-[104px]' : 'min-h-[48px]'}`}>
+    <div data-testid={locked ? 'command-card-locked' : 'command-card-written'} className={`flex flex-col gap-1.5 shrink ${edges.bottom || edges.top ? 'min-h-[104px]' : 'min-h-[48px]'}`}>
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- keyboard users scroll the exact command. */}
       <pre ref={attach} tabIndex={0} role="region" aria-label={label} data-testid="command-card-text" {...edgeAttrs(edges)} className={`m-0 min-h-0 overflow-y-auto overscroll-contain whitespace-pre-wrap ${COMMAND_WRAP} font-mono ${!shell ? 'text-[12.5px] leading-[1.55]' : small ? 'text-[13.5px] leading-[1.55]' : 'text-[15px] leading-[1.6]'} text-[color:var(--command)] ${mark} ${edgeMask(edges)}`}>{lead && <b className="font-semibold text-[color:var(--command-lead)]"><CommandText text={lead} /></b>}<CommandText text={text.slice(lead.length)} /></pre>
       <div className="flex items-center gap-1.5 shrink-0 text-[12px] leading-[18px] text-muted">
-        <Lock size={13} strokeWidth={1.75} className="shrink-0" aria-hidden />
+        {locked && <Lock size={13} strokeWidth={1.75} className="shrink-0" aria-hidden />}
         <span className="min-w-0 break-words">{[label, tag, lines > 1 && t('decisionCards.command_lines', { n: fmtNumber(lines) })].filter(Boolean).join(' · ')}</span>
         {/* The fade alone is invisible when the cut falls on a blank line, and a command that looks whole must be whole. */}
         {edges.bottom && (
@@ -171,14 +194,20 @@ const PAIR_LOOK: ApprovalButtonLook = { ...TRAY_LOOK, reject: TEXT_KEY }
 /** The wait before a failed read of the chat is made again: twice as long each time, up to a minute. */
 const readAgainMs = (tries: number) => Math.min(3000 * 2 ** tries, 60_000)
 
+/** The answers that are for the one chat, for a time or until it ends. Always allow is not one of them. */
+const FOR_THE_CHAT = new Set(['trust_command', 'trust_base', 'trust_reads', 'trust'])
+
 const DONE_WORDS = (decision: string) => (decision === 'approved' || decision === 'deny_override_once' ? 'decisionCards.command_allowed'
   : decision.startsWith('reject') ? 'decisionCards.command_rejected' : 'decisionCards.command_trusted')
 
-export function CommandCardBody({ card, command, botName, titleId, front, still = STILL }: BodyProps) {
+function ApprovalBody({ card, command, botName, titleId, front, still = STILL }: BodyProps<Extract<TrayCommand, { is: 'approval' }>>) {
   const { t } = useTranslation()
   const dispatch = useAppDispatch()
   const host = useContext(CommandCards)
-  const { slot, info, target, waiting } = command
+  const { slot, info, target, waiting, chat } = command
+  // The gateway's and the chat's own words say "this chat". The tray stands on every page, so it says which one:
+  // the chat the request is in, also for a worker, whose card goes by its Bot.
+  const chatNote = t('decisionCards.command_this_chat', { name: shortName(chat ?? botName) })
   // What this card cannot say itself the tray says: a lesson that was not saved, since the card goes with its
   // answer, and an answer that was not taken once the card no longer stands open: closed, or behind the next one.
   const behind = useRef(false), told = useRef('')
@@ -230,8 +259,8 @@ export function CommandCardBody({ card, command, botName, titleId, front, still 
     if (approvalEnd === 'over') host?.finish(card, { label: told.current || String(approvalNotice), as: 'over' })
     else if (!approvalEnd) host?.release(card)
     // The chat's own words for what the answer covers and until when, where it has any: once the card is gone no other line here says it.
-    else host?.finish(card, { label: t(DONE_WORDS(decision)), as: decision.startsWith('reject') ? 'refused' : 'taken', receipt: decision !== 'approved' && (kind === 'granted' || kind === 'rejected') ? approvalNotice : undefined })
-  }, [approvalSubmitting, approvalEnd, approvalNotice, approvalNoticeKind, host, card, t])
+    else host?.finish(card, { label: t(DONE_WORDS(decision)), as: decision.startsWith('reject') ? 'refused' : 'taken', receipt: decision !== 'approved' && (kind === 'granted' || kind === 'rejected') ? approvalNotice : undefined, ...(kind === 'granted' && FOR_THE_CHAT.has(decision) && { chatNote }) })
+  }, [approvalSubmitting, approvalEnd, approvalNotice, approvalNoticeKind, host, card, t, chatNote])
   const call = useApprovalCall(approval)
   // As on the chat's card: the command, and beside it whatever else the call carries.
   const line = commandLine(info)
@@ -247,9 +276,9 @@ export function CommandCardBody({ card, command, botName, titleId, front, still 
   // The command stands in a block of its own under a picture or the refusal's warning, which states the command itself.
   const inset = !!picture || denied, lone = !shown && !rest && !denied
   const texts = [
-    shown && !denied && <Exact key="command" shell label={label} text={shown} small={inset} />,
-    rest && <Exact key="rest" shell={false} small label={shown || denied ? t('components.chatInput.approval_input_label') : label} tag={shown ? undefined : tag} text={rest} />,
-    lone && name && <Exact key="name" shell={false} small label={t(name.includes(HIDDEN) ? 'decisionCards.tool_hidden' : 'decisionCards.tool_request')} text={name} />,
+    shown && !denied && <Exact key="command" locked shell label={label} text={shown} small={inset} />,
+    rest && <Exact key="rest" locked shell={false} small label={shown || denied ? t('components.chatInput.approval_input_label') : label} tag={shown ? undefined : tag} text={rest} />,
+    lone && name && <Exact key="name" locked shell={false} small label={t(name.includes(HIDDEN) ? 'decisionCards.tool_hidden' : 'decisionCards.tool_request')} text={name} />,
   ].filter(Boolean)
   const strip = texts.length > 0
   const foot = (
@@ -266,14 +295,14 @@ export function CommandCardBody({ card, command, botName, titleId, front, still 
         onPointerDownCapture={() => { down.current = still() }}
         onClickCapture={e => { if (e.detail > 1 || !(e.detail === 0 ? still() : down.current)) { e.preventDefault(); e.stopPropagation() } }}
       >
-        {here ? <ApprovalChoices approval={approval} activeSlot={slot} trustInMenu look={denied ? PAIR_LOOK : TRAY_LOOK} /> : <span role="status" className="min-h-10 inline-flex items-center text-[13px] text-muted">{t('decisionCards.command_reading')}</span>}
+        {here ? <ApprovalChoices approval={approval} activeSlot={slot} trustInMenu chatNote={chatNote} look={denied ? PAIR_LOOK : TRAY_LOOK} /> : <span role="status" className="min-h-10 inline-flex items-center text-[13px] text-muted">{t('decisionCards.command_reading')}</span>}
       </div>
     </>
   )
   return (
     <div data-testid="command-card-approval" className={FACE}>
       <Head said={t(shown ? 'decisionCards.command_asks' : 'decisionCards.tool_asks', { name: NAME })} note={waiting > 1 ? t('decisionCards.command_more', { n: fmtNumber(waiting - 1) }) : undefined} card={card} command={command} botName={botName} titleId={titleId} />
-      {here && <CallNotes approval={approval} />}
+      {here && <CallNotes approval={approval} chatNote={chatNote} />}
       {denied && <div className={`shrink-0 ${PAD} pt-3`}><DenyOverrideWarning rule={approval.approvalDenyRule} family={approval.approvalDenyFamily} detail={approval.approvalDenyDetail} command={approval.approvalDenyCommand} irreversible={approval.approvalDenyIrreversible} /></div>}
       {here && call.softConfirm && <div className={`shrink-0 ${PAD} pt-3`}><SoftConfirmWarning why={approval.approvalSoftConfirmWhy} sessionAllow={approval.approvalSessionAllow} /></div>}
       {/* Nothing but a title: it is told as the Bot's words, never as the gateway's. */}
@@ -288,8 +317,8 @@ export function CommandCardBody({ card, command, botName, titleId, front, still 
 /** What the chat's card says of the call beside its command: who raised it, the gateway's own
  *  warnings and why it asks. A Computer Use call is told in plain words, with the gateway's
  *  warning about one it could not verify. */
-function CallNotes({ approval }: { approval: ReturnType<typeof useToolApproval> }) {
-  const { approvalRaisedBy, approvalAskedBySubagent, approvalSubagentTask, approvalStep, approvalSpawnReason, approvalModeSetAside, pendingApproval } = approval
+function CallNotes({ approval, chatNote }: { approval: ReturnType<typeof useToolApproval>; chatNote: string }) {
+  const { approvalRaisedBy, approvalAskedBySubagent, approvalSubagentTask, approvalStep, approvalSpawnReason, approvalModeSetAside, pendingApproval, approvalDenyRule, approvalDenyOnly, approvalSessionAllow } = approval
   return (
     <div data-testid="command-card-notes" className={`flex flex-col gap-1.5 shrink-0 ${PAD} pt-2 text-[12px] empty:hidden [&_p]:!px-0 [&_p]:!py-0 [&_p]:!mt-0`}>
       {(approvalRaisedBy || approvalAskedBySubagent) && <div><RaisedBy name={approvalRaisedBy} /><AskedBySubagent name={approvalAskedBySubagent} /></div>}
@@ -298,6 +327,58 @@ function CallNotes({ approval }: { approval: ReturnType<typeof useToolApproval> 
       <SafetyFlagLine flagged={pendingApproval?.meta?.safety_flagged} />
       <ApprovalSpawnReason reason={approvalSpawnReason} />
       <ModeSetAsideNote reason={approvalModeSetAside} />
+      {/* That note says "this chat", and an allow that lasts the session can be a button, with no menu to name the chat in. */}
+      {(approvalModeSetAside === 'wake_shared_crew' || (approvalDenyRule ? approvalDenyOnly === 'session' : !!sessionAllowLabel(approvalSessionAllow))) && <p data-testid="command-card-chat" className="m-0 leading-5 text-muted break-words">{chatNote}</p>}
+    </div>
+  )
+}
+
+type RunProps = BodyProps<Extract<TrayCommand, { is: 'run' }>> & { willCopy: boolean }
+
+function RunHost(props: RunProps) {
+  const host = useContext(CommandCards)
+  return (
+    <RunInTerminalScope.Provider value={host?.scope ?? null}>
+      <RunInTerminalOriginSlot.Provider value={props.command.slot}>
+        <RunBody {...props} />
+      </RunInTerminalOriginSlot.Provider>
+    </RunInTerminalScope.Provider>
+  )
+}
+
+function RunBody({ card, command, botName, titleId, willCopy, still = STILL }: RunProps) {
+  const { t } = useTranslation()
+  const host = useContext(CommandCards)
+  const terminal = useTerminalEnabled()
+  const { code, picture } = command
+  const { status, noAnswer, clearNoAnswer, askToRun, dialog } = useRunInTerminal({ code, willCopy, source: 'run_yourself', elsewhere: true })
+  const { copied, copyFailed, copy, clearCopyFailed } = useCopyCommand(code)
+  const { guard, meant } = useMeant(still)
+  const runs = terminal && !noAnswer, inset = !!picture, failed = host?.runErrors.get(card.card_id)
+  const told = (message: string, onDismiss: () => void) => <div className={`shrink-0 ${inset ? `${PAD} pt-3` : ''}`}><ErrorNotice message={message} variant="inline" onDismiss={onDismiss} /></div>
+  // How a run ends is heard by the tray (`useCommandCards`): this card may be closed by then.
+  const foot = (
+    <>
+      {!terminal && <p className={`m-0 shrink-0 text-[13px] leading-[1.45] text-muted ${inset ? `${PAD} pt-3` : ''}`}>{t('components.runYourselfCard.no_terminal')}</p>}
+      {failed ? told(failed, () => host?.clearRunError(card)) : terminal && noAnswer && told(t('components.runYourselfCard.run_unanswered'), clearNoAnswer)}
+      {copyFailed && told(t('components.runYourselfCard.copy_failed'), clearCopyFailed)}
+      <div data-decision-actions="" className={`${ACTIONS} ${inset ? ON_CARD : 'pt-1 -mr-0.5'}`} {...guard}>
+        <Btn type="button" className={clsx(runs ? TEXT_KEY : SOLID_KEY, 'hover:border-transparent')} onClick={() => void copy()}>{t(copied ? 'components.monacoCodeBlock.copied' : 'components.monacoCodeBlock.copy')}</Btn>
+        {runs && <Btn type="button" className={clsx(SOLID_KEY, 'hover:border-transparent')} onClick={e => meant(e, askToRun)}>{t(status === 'copied' ? 'components.runInTerminalBtn.copied_paste_into_terminal' : 'components.runInTerminalBtn.run_in_terminal')}</Btn>}
+      </div>
+    </>
+  )
+  return (
+    <div data-testid="command-card-run" className={FACE}>
+      <Head said={t('decisionCards.command_hands', { name: NAME })} card={card} command={command} botName={botName} titleId={titleId} />
+      {picture && <Picture src={picture} words={command.words} />}
+      <Strip card={card} inset={inset}>
+        {/* The tray stands on every page, so "this chat" would be another one. */}
+        <Exact locked={false} shell small={inset} label={t(card.owner_kind === 'bot' ? 'decisionCards.command_written' : 'decisionCards.command_written_chat', { name: shortName(botName) })} text={code} />
+        {!inset && foot}
+      </Strip>
+      {inset && foot}
+      {dialog}
     </div>
   )
 }

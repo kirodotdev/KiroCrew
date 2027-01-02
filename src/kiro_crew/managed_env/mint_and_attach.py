@@ -32,6 +32,8 @@ never printed.
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import ipaddress
 import json
 import os
@@ -40,8 +42,9 @@ import sys
 import urllib.error
 import urllib.parse
 import urllib.request
+from typing import NoReturn
 
-from kiro_crew import inherited_signal_ignores
+from kiro_crew import inherited_signal_ignores, platform_compat
 from kiro_crew.managed_env.remote import sandbox_id_from_host
 
 ENV_DASHBOARD = "KIROCREW_SBX_DASHBOARD"
@@ -247,9 +250,59 @@ def main(argv: list[str], *, execvpe=os.execvpe) -> None:
     args, env = plugin_env_and_argv(tup, plugin, tup["region"])
     inherited_signal_ignores.default_interpreter_ignores()
     try:
+        if platform_compat.IS_WINDOWS:
+            _run_plugin_as_child(args, env)
         execvpe(plugin, args, env)
     except OSError as e:
         _fail(f"cannot run {plugin} ({type(e).__name__}); is session-manager-plugin on PATH?")
+
+
+def _run_plugin_as_child(args: list[str], env: dict) -> NoReturn:
+    """Stand in for ``execvpe`` on Windows, which has no in-place exec.
+
+    CPython emulates it there as spawn-then-exit: the plugin gets a new pid whose
+    parent is already gone, so a tree kill of this proxy misses it, or the proxy dies
+    with ``0xC0000005`` before the plugin starts (``platform-compat.md``). Run the
+    plugin as a child on this process's own stdio (ssh's pipes) instead, wait for it
+    and exit with its code. The child joins a job that ends with this process, and
+    this process ends once ssh does (``windows_bind_children_to_self``), so the plugin
+    never outlives the connection. Same argv and env as the exec.
+
+    Only a fully qualified program starts, because the session rides in its env.
+    Windows ``shutil.which`` puts the current directory first, so a relative answer
+    from the plugin lookup is a file in ssh's working directory, never the installed
+    plugin: it and a bare name are looked up again by the plugin's own name, only in
+    the fully qualified entries of the child's ``PATH`` (``CreateProcess`` would search
+    the current directory too). Nothing found raises ``FileNotFoundError``. A host
+    that refuses the job (a parent job that forbids nesting) still starts the plugin,
+    as the KAS launcher and the stub fallback do: it stays this process's live child,
+    so a tree kill of the proxy still reaches it.
+    """
+    from kiro_crew import provider_check_settings
+    from kiro_crew.kas_env_shim import (
+        _child_exit_status,
+        windows_bind_children_to_self,
+        windows_child_resolution,
+    )
+
+    qualified = provider_check_settings.is_fully_qualified
+
+    command = args[0] if qualified(args[0]) else PLUGIN
+    path = os.pathsep.join(e for e in env.get("PATH", "").split(os.pathsep) if qualified(e))
+    resolved, _via = windows_child_resolution(command, {"PATH": path})
+    if resolved is None or not qualified(resolved):
+        raise FileNotFoundError(errno.ENOENT, "not found on its PATH", command)
+    windows_bind_children_to_self()
+    proc = subprocess.Popen([resolved, *args[1:]], env=env, stdin=0, stdout=1, stderr=2)
+    try:
+        rc = proc.wait()
+    except BaseException:
+        # A hard TerminateProcess on this process cannot be caught; the job ends the
+        # plugin then. Anything catchable ends it here.
+        with contextlib.suppress(OSError):
+            proc.terminate()
+        raise
+    os._exit(_child_exit_status(rc))
 
 
 if __name__ == "__main__":

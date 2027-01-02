@@ -133,6 +133,7 @@ OPEN = (
     # A tool grant: a teammate writes it for the whole machine (a maintainer's ruling).
     ("POST", "/api/security/tool-grants"),
     ("POST", "/api/security/tool-grants/remove"),
+    ("POST", "/api/security/tool-grants/later"),
     # A steer stays open; only the steered run's chat mode is the owner's (its row).
     ("POST", "/api/spawn/run-1/steer"),
     # Web Push: storing a subscription is the owner's (its row); these two are not.
@@ -687,6 +688,13 @@ def test_the_loops_on_schedule_switch_is_the_owners() -> None:
     """Off, new loops arm on the old engine, whose wakes take the chat's mode: which
     rights the Crew's wakes run with is the owner's to choose."""
     rule = owner_rule_for_config_key("channel_servers.loops_on_schedule")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_slack_listen_rules_switch_is_the_owners() -> None:
+    """Whom a Bot's own Slack connection hears, and whether its replies ask first, is the
+    owner's to choose."""
+    rule = owner_rule_for_config_key("channel_servers.slack_listen_rules")
     assert rule is not None and rule.action == "config.security"
 
 

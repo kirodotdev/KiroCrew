@@ -9,9 +9,12 @@ from __future__ import annotations
 import json
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
+
+from kiro_crew.channel_host import listening
+from kiro_crew.channel_host.listening import Claims, ListenRules
 
 logger = logging.getLogger(__name__)
 
@@ -74,14 +77,35 @@ class BotSpec:
     #: on the Bot's card; "" when unset. Kept as written: the gateway's owner check
     #: (``channel_boot._channel_owner``) decides whether it is a well-formed id.
     owner_id: str = ""
+    #: The listening rules this bot is read by (:mod:`kiro_crew.channel_host.listening`):
+    #: set only for a valid ``listen`` entry while ``channel_servers.slack_listen_rules``
+    #: is on. None reads the legacy lists, which such an entry stores as hearing nobody.
+    listen: ListenRules | None = None
+    #: Why an entry that holds ``listen`` is not read by it, "" otherwise:
+    #: ``listen_off`` (the switch is off), ``invalid_listen``, ``listen_with_senders``,
+    #: ``listen_with_conversations`` or ``unsupported_filter`` (not a Slack entry of
+    #: the Bot's own app). Each hears nobody.
+    listen_refused: str = ""
+    #: The valid rules the entry holds, read whatever the switch says; :attr:`listen`
+    #: is set from it only with the switch on (``listen_rights.switched``).
+    listen_read: ListenRules | None = None
+
+    def claims(self) -> Claims:
+        """The conversations this bot takes on a shared connection, in either shape."""
+        return listening.claims(self.allow_conversations, self.listen)
 
     def listens_in(self, conversation: str, channel_type: str = "") -> bool:
         """Whether this bot takes an event from *conversation* of a *channel_type* app.
 
-        A one-to-one direct message always passes: its id is not known before the person
-        writes, and ``allow_senders`` already says who may write. An empty list is
-        every conversation, except on a chat app in :data:`GROUPS_NEED_LIST`.
+        A one-to-one direct message always passes the legacy list: its id is not known
+        before the person writes, and ``allow_senders`` already says who may write. An
+        empty list is every conversation, except on a chat app in
+        :data:`GROUPS_NEED_LIST`. Under listening rules every conversation passes: the
+        server delivers only what the rules let in (:func:`listening.hears`), and only
+        it knows a group DM and a followed thread.
         """
+        if self.listen is not None:
+            return True
         if conversation in self.allow_conversations or is_direct_message(
             conversation, channel_type
         ):
@@ -114,8 +138,10 @@ def is_direct_message(conversation: str, channel_type: str) -> bool:
 class ClaimConflict:
     """Two bots of one shared server that would both take one conversation."""
 
-    #: ``shared_conversation`` (both list *conversation*) or ``shared_no_list``
-    #: (neither lists any, so each would take what nobody lists).
+    #: ``shared_conversation`` (both list *conversation*), ``shared_no_list``
+    #: (neither lists any, so each would take what nobody lists), ``shared_all``
+    #: (two take what nobody names, one by its listening rules) or
+    #: ``shared_direct_messages`` (two take direct messages).
     code: str
     first: BotSpec
     second: BotSpec
@@ -123,21 +149,13 @@ class ClaimConflict:
 
 
 def claim_conflict(bots: tuple[BotSpec, ...]) -> ClaimConflict | None:
-    """The first pair of *bots* that would take one conversation on a shared server."""
-    open_bot: BotSpec | None = None
-    claimed: dict[str, BotSpec] = {}
-    for bot in bots:
-        if not bot.allow_conversations:
-            if open_bot is not None:
-                return ClaimConflict("shared_no_list", open_bot, bot)
-            open_bot = bot
-        for conversation in bot.allow_conversations:
-            if conversation in claimed and claimed[conversation] is not bot:
-                return ClaimConflict(
-                    "shared_conversation", claimed[conversation], bot, conversation
-                )
-            claimed[conversation] = bot
-    return None
+    """The first pair of *bots* that would take one conversation on a shared server
+    (:func:`listening.conflict`, which reads each bot in its own shape)."""
+    found = listening.conflict((bot, bot.claims()) for bot in bots)
+    if found is None:
+        return None
+    code, first, second, conversation = found
+    return ClaimConflict(code, first, second, conversation)
 
 
 @dataclass(frozen=True)
@@ -161,29 +179,51 @@ class ServerSpec:
     def policy_member(self) -> str:
         return self.channel_type or self.name
 
-    def takes(self, bot: BotSpec, conversation: str) -> bool:
+    @property
+    def routes(self) -> bool:
+        """Whether each conversation goes to one bot (:func:`listening.route`): a shared
+        server, or one entry of two or more bots one of which listening rules read. An
+        entry of legacy bots only lets each bot's own list decide, as before."""
+        return self.shared or (len(self.bots) > 1 and any(b.listen is not None for b in self.bots))
+
+    def takes(self, bot: BotSpec, conversation: str, channel_kind: str = "") -> bool:
         """Whether *bot* takes an event from *conversation* on this server.
 
-        A server of one entry asks the bot's own list (:meth:`BotSpec.listens_in`).
-        On a shared one each conversation goes to one bot: the bot that lists it,
-        and what no bot lists, a direct message included, to the bot with no list.
+        A server that does not route (:attr:`routes`) asks the bot's own list
+        (:meth:`BotSpec.listens_in`). On one that does, each conversation goes to one
+        bot (:func:`listening.route`):
+        the bot that names it; else a direct message to the bot that takes them, and
+        any other conversation to the bot that takes the rest. A legacy bot with no
+        list takes both; under listening rules ``all`` takes the rest and a
+        ``direct_messages`` other than ``nobody`` takes direct messages.
         """
-        if not self.shared:
+        if not self.routes:
             return bot.listens_in(conversation, self.policy_member)
-        if bot.allow_conversations:
-            return conversation in bot.allow_conversations
-        return not any(conversation in other.allow_conversations for other in self.bots)
+        claimed = {id(b): b.claims() for b in self.bots}
+        return id(bot) in listening.route(
+            claimed, conversation, self.direct(conversation, channel_kind)
+        )
+
+    def direct(self, conversation: str, channel_kind: str = "") -> bool:
+        """Whether *conversation* goes to the bot that takes direct messages: a
+        one-to-one DM, or a group DM (Slack's ``mpim``, *channel_kind*) once a bot
+        here is read by listening rules. A group of legacy bots keeps sending group
+        DMs with the rest, as before."""
+        if is_direct_message(conversation, self.policy_member):
+            return True
+        return channel_kind == "mpim" and any(b.listen is not None for b in self.bots)
 
     def direct_message_bot(self) -> BotSpec | None:
-        """The bot of a shared server that takes direct messages: the one with no list."""
-        return next((b for b in self.bots if not b.allow_conversations), None)
+        """The bot of a shared server that takes direct messages: the legacy one with
+        no list, or the one whose listening rules take them."""
+        return next((b for b in self.bots if b.claims().direct), None)
 
 
 def _bad(server: str, why: str) -> None:
     logger.warning("channel host: skipping server %r: %s", server, why)
 
 
-def _bot(server: str, name: object, raw: object) -> BotSpec | None:
+def _bot(server: str, name: object, raw: object, channel_type: str = "") -> BotSpec | None:
     if not valid_name(name) or not isinstance(raw, dict):
         _bad(server, "a bot name must be a plain name and its entry an object")
         return None
@@ -227,14 +267,14 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
     ):
         _bad(server, f"bot {name!r}: allow_conversations must be a list of conversation ids")
         return None
-    # An unreadable owner id names nobody and keeps the bot: it only picks a label.
+    # An unreadable owner id names nobody and keeps the bot: it grants nothing.
     owner_id = raw.get("owner_id", "")
     if not isinstance(owner_id, str) or len(owner_id) > _USER_ID_MAX:
         logger.warning(
             "channel host: server %r bot %r: owner_id is unreadable; ignored", server, name
         )
         owner_id = ""
-    return BotSpec(
+    spec = BotSpec(
         name,
         str(session).strip(),
         tuple(senders),
@@ -242,6 +282,43 @@ def _bot(server: str, name: object, raw: object) -> BotSpec | None:
         tuple(c.strip() for c in conversations),
         owner_id.strip(),
     )
+    if "listen" in raw:
+        return _with_listen(server, spec, raw["listen"], channel_type)
+    return spec
+
+
+def _with_listen(server: str, spec: BotSpec, raw: object, channel_type: str) -> BotSpec:
+    """*spec* as hearing nobody, with its valid rules kept for the switch
+    (:attr:`BotSpec.listen_read`) or why they are refused.
+
+    A rules entry stores ``allow_senders: []`` and the one placeholder conversation
+    (:func:`listening.placeholder`), so a build that does not read ``listen`` hears
+    nobody through it. Any other stored list beside ``listen`` (a hand edit) is
+    refused here too: read by its legacy lists, an older build would hear those
+    senders."""
+    nobody = replace(
+        spec, allow_senders=(), allow_conversations=(listening.placeholder(spec.name),)
+    )
+    refused = ""
+    rules: ListenRules | None = None
+    if channel_type != "slack":
+        refused = "unsupported_filter"
+    elif spec.allow_senders:
+        refused = "listen_with_senders"
+    elif spec.allow_conversations != (listening.placeholder(spec.name),):
+        refused = "listen_with_conversations"
+    else:
+        try:
+            rules = listening.parse(raw)
+        except listening.ListenError as exc:
+            refused = "invalid_listen"
+            logger.warning("channel host: server %r bot %r: %s", server, spec.name, exc)
+    if refused:
+        logger.warning(
+            "channel host: server %r bot %r hears nobody: %s", server, spec.name, refused
+        )
+        return replace(nobody, listen_refused=refused)
+    return replace(nobody, listen_refused="listen_off", listen_read=rules)
 
 
 def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:
@@ -284,7 +361,11 @@ def parse_server(name: str, raw: dict[str, Any]) -> ServerSpec | None:
     if not isinstance(bots_raw, dict):
         _bad(name, "bots must be an object")
         return None
-    bots = [b for b in (_bot(name, k, v) for k, v in bots_raw.items()) if b is not None]
+    bots = [
+        b
+        for b in (_bot(name, k, v, str(channel_type)) for k, v in bots_raw.items())
+        if b is not None
+    ]
     return ServerSpec(name, tuple(command), dict(env), str(account), tuple(bots), str(channel_type))
 
 

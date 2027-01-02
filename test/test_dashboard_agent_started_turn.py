@@ -315,8 +315,8 @@ async def test_a_job_turn_whose_engine_dies_is_followed_by_the_turn_that_goes_on
     def job_turn(_state, _slot, turn, _client) -> None:
         turn._kas_wake = True
 
-    async def go_on(_state, _slot, turn) -> None:
-        went_on.append(turn.died_notice is None)
+    async def go_on(_state, _slot, owed) -> None:
+        went_on.append(owed())
 
     monkeypatch.setattr(chat_runner, "_note_kas_wake", job_turn)
     monkeypatch.setattr(failed_job_turns, "_go_on", go_on)

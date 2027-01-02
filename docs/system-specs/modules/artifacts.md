@@ -3514,7 +3514,10 @@ write does not re-render the page.
 Picking one navigates there through the page's `sendNav` and appends a one-line
 reference (`Reference artifact "<name>" (slug \`<slug>\`; load it with
 artifact_get).`) to that session's composer draft with `mergeIntoDraft`, so an
-unsent draft is kept. Nothing is sent: the user reviews and submits. The menu is
+unsent draft is kept. A main window in Split View leaves it for that session, unless it
+is the active one and a pane shows it, which then takes the reference. A collapsed
+message box opens for the reference, as for any text the page puts in it.
+Nothing is sent: the user reviews and submits. The menu is
 hidden while editing, because navigating away would drop unsaved edits. The
 unsaved-comment-draft prompt runs before anything else, including creating the
 new session, so cancelling it never leaves an empty session behind. It covers the
@@ -3589,7 +3592,8 @@ navigation's own commit (`takeDeferredPendingInput`). A window that shows no cha
 without it over the file pop-out's channel, which has the same handler, and with
 `leaveSplit`: the main window leaves Split View for that session. A Remote Crew
 in front makes way for the page that a forwarded navigation opens, once the page on screen
-may be left. When no main window claims
+may be left. It makes way for the open session that takes an artifact's reference as well, as does one
+still connecting; the window of a Remote Crew's session over it closes then too. When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
 base, with the session as `?sid=` and the first prompt in a one-time localStorage

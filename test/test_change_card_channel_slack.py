@@ -1367,3 +1367,32 @@ def test_a_long_widening_card_keeps_the_warning_in_slacks_confirm() -> None:
     assert len(text) <= SLACK_LIMITS.confirm_text
     assert text.startswith("Let the agent run tools\nTool 0: ask \u2192 run without asking\n")
     assert text.endswith("\u2026\nThis lets bots do more without asking you.")
+
+
+@pytest.mark.asyncio
+async def test_a_redraw_that_ended_in_this_loop_pass_does_not_hold_the_wait(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A task is done one callback before it leaves the set: the wait lets the loop run it."""
+    woke: asyncio.Future[None] = asyncio.get_running_loop().create_future()
+
+    async def redraw() -> None:
+        woke.set_result(None)
+
+    task = asyncio.ensure_future(redraw())
+    posts._tasks.add(task)
+    task.add_done_callback(posts._tasks.discard)
+    asked = 0
+    real = asyncio.gather
+
+    def gather(*tasks: Any, **options: Any) -> Any:
+        nonlocal asked
+        asked += 1
+        assert asked < 5, "the wait asks a finished redraw again and again"
+        return real(*tasks, **options)
+
+    monkeypatch.setattr(posts.asyncio, "gather", gather)
+    await woke
+    assert task.done() and posts._tasks == {task}
+    await posts.drain()
+    assert not posts._tasks

@@ -473,8 +473,9 @@ async def _start_channel_transports(
         # signed in to that same one.
         # Or the owner id the Bot's own entry holds (*entry_owner*, written by the
         # owner on the Bot's card), matched in the workspace this entry's server
-        # proved with its own token (*workspace*, "" when it proved none). Words for
-        # the model only: the answer picks a label, never a grant.
+        # proved with its own token (*workspace*, "" when it proved none). The answer
+        # picks the model's label and whom an edition's message gate may answer as the
+        # owner, never a grant.
         from kiro_crew.config.sections_slack import is_slack_user_id
         from kiro_crew.slack import handler as slack_handler
         from kiro_crew.slack import shared_access

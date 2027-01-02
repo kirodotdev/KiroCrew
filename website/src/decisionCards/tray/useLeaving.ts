@@ -23,6 +23,8 @@ export interface Leaving {
   label: string
   /** What the answer covers, said in place of where it went. */
   receipt?: ReactNode
+  /** Which chat the receipt's "this chat" is. */
+  chatNote?: string
   bot: string
   stage: LeaveStage
 }

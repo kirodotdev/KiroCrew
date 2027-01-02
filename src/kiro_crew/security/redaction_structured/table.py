@@ -110,6 +110,29 @@ ROWS: tuple[Mapping[str, Any], ...] = (
         "boundary": "word_dash",
     },
     {
+        # The same vendor's key with no marker in it: the prefix and one run. It is the
+        # shape ``credential_patterns.SK_VENDOR_TOKEN`` already spells for the standalone
+        # builder's scan, under the label ``vendor-key`` that ``RULE_TIERS`` already tiers
+        # a secret; this row is what lets the live pass read it too. Ordered after the
+        # marker row above so a key carrying the marker keeps that row's id.
+        #
+        # The floor is the spelling's own 20. Below it the run carries too little to be a
+        # key, and a short run after the prefix is common in ordinary text (``sk-learn``,
+        # a spinner's class name, a path segment). The word left boundary is what keeps
+        # ``ask-``/``task-`` out, and the dashed right boundary keeps a prefix of a longer
+        # dashed identifier out. The marker-bearing and project- and vendor-scoped keys are
+        # unaffected: their run stops at the ``-`` inside them, far below the floor.
+        "id": "openai.vendor_key",
+        "tier": SECRET,
+        "detector": "token_format",
+        "prefixes": ["sk-"],
+        "body": [{"alphabet": "base62", "min": 20, "max": 256}],
+        "left_boundary": "word",
+        "right_boundary": "word_dash",
+        # Read between equal runs of one to three ``_`` too: italics and bold in chat markup.
+        "emphasis": True,
+    },
+    {
         "id": "stripe.key",
         "tier": SECRET,
         "detector": "token_format",
@@ -787,6 +810,8 @@ class FormatRow:
     run_chars: str
     max_total: int
     checksum: str | None
+    #: Whether an equal pair of ``_`` runs around the token counts as its two boundaries.
+    emphasis: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -946,7 +971,8 @@ class Table:
 _COMMON = frozenset({"id", "tier", "detector"})
 _FIELDS: dict[str, frozenset[str]] = {
     "token_format": _COMMON
-    | {"certainty", "prefixes", "body", "boundary", "left_boundary", "right_boundary", "checksum"},
+    | {"certainty", "prefixes", "body", "boundary", "left_boundary", "right_boundary", "checksum"}
+    | {"emphasis"},
     "jose": _COMMON
     | {
         "segments",
@@ -1159,6 +1185,7 @@ def _build_format(row: Mapping[str, Any]) -> FormatRow:
         run_chars="".join(sorted(run)),
         max_total=max_total,
         checksum=checksum,
+        emphasis=bool(row.get("emphasis", False)),
     )
 
 

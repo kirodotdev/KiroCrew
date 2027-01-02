@@ -17,8 +17,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import _make_app_with_agent_routes, drain_background_tasks
 from dashboard_owner_helpers import as_owner
 from named_cases_helpers import named_cases
+from redaction_structured_cases import github_classic
 from test_chat_agent_selection import TEMPLATE, _template_chat
 
+from kiro_crew import redaction_seams
 from kiro_crew.agent_switch_command import agent_switch_target, switch_announcement
 from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.dashboard.chat_handlers import SlotAgentSwitchCaller, _switch_target_busy
@@ -147,12 +149,14 @@ async def _chat_with_worker(tmp_path, monkeypatch):
     return state, slot
 
 
-async def _run_command(state, slot, text):
+async def _run_command(state, slot, text, **run_kwargs):
     # Dispatch reserves the slot before the runner starts; the switch must
     # read that reservation as its own turn, not as a turn in flight.
     slot._turn_admission_reserved = True
     try:
-        await await_until(asyncio.ensure_future(chat_runner._run_chat(state, slot, text)))
+        await await_until(
+            asyncio.ensure_future(chat_runner._run_chat(state, slot, text, **run_kwargs))
+        )
     finally:
         slot._turn_admission_reserved = False
     await await_until(asyncio.ensure_future(drain_background_tasks(state)))
@@ -239,6 +243,29 @@ async def test_unknown_agent_is_refused_and_changes_nothing(tmp_path, monkeypatc
     reply = _last_assistant(slot)
     assert reply.startswith("Warning: Could not switch to agent `no-such-agent`:")
     assert "not available" in reply
+
+
+@pytest.mark.asyncio
+async def test_a_switch_typed_in_a_linked_thread_is_answered_there(tmp_path, monkeypatch):
+    state, slot = await _chat_with_worker(tmp_path, monkeypatch)
+    posted: list[str] = []
+
+    async def deliver(_state, _slot, _sessions, _key, text: str) -> None:
+        posted.append(text)
+
+    monkeypatch.setattr(chat_runner, "_deliver_linked_slack_message", deliver)
+    # Typed in the dashboard: the linked thread hears nothing.
+    await _run_command(state, slot, "/agent no-such-agent")
+    assert posted == []
+    for name in ("no-such-agent", WORKER):
+        await _run_command(state, slot, f"/agent {name}", _directive_channel_origin=True)
+        assert posted.pop() == _last_assistant(slot) and not posted
+    # With the owner's redaction off the chat shows what was typed, the thread does not.
+    monkeypatch.setattr(redaction_seams, "_redaction_off", True)
+    token = github_classic(seed=61)
+    await _run_command(state, slot, f"/agent {token}", _directive_channel_origin=True)
+    assert token in _last_assistant(slot)
+    assert token not in posted[0] and "Could not switch to agent `" in posted[0]
 
 
 @pytest.mark.asyncio

@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable
 from aiohttp import web
 
 from kiro_crew.dashboard import owed_tabs
-from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
+from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META, KAS_MARKER_META_KEY
 from kiro_crew.dashboard.handlers.workflows import (
     _audit_authorization,
     _error,
@@ -89,7 +89,7 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
 
 
 #: What a route answers with the switch off on a Kiro Agent backend that holds a run.
-_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off, so this run can be viewed but not controlled"
+_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off. Until it is on again, you can only stop a run"
 
 
 def switched_off_text(config: Any) -> str:
@@ -193,15 +193,17 @@ async def _body(request: web.Request) -> dict[str, Any] | None:
 
 
 def _marker_queue_meta() -> dict[str, Any]:
-    """Queue meta for a reconnect or observe marker: it drains alone.
+    """Meta for a reconnect or observe marker: it drains alone, and its row says what it is.
 
     Turn admission knows each marker only when it is the whole prompt, so a
     queued marker never merges with another queued message, whatever
     ``dashboard.merge_queued_messages`` says. On a chat now on another harness the
     mark is also how turn admission knows the router sent it
-    (``kas_workflow_turn._router_sent``).
+    (``kas_workflow_turn._router_sent``). ``KAS_MARKER_META_KEY`` reaches the
+    marker's row, queued or not, so the dashboard draws that row as a workflow notice
+    and a person's message with the same text as the person's.
     """
-    return {DRAINS_ALONE_META: True}
+    return {DRAINS_ALONE_META: True, KAS_MARKER_META_KEY: True}
 
 
 def _marker_runner() -> Callable[..., Any]:

@@ -768,7 +768,10 @@ custom-rules:
           exception of a task that already failed: FLAG it unless the test
           observes task failures another way. Do not flag a body that already yields (`asyncio.wait`, `await_until`, a
           sleep) or a set whose task removes itself before it ends
-          (testing-conventions § A hang is a lost run).
+          (testing-conventions § A hang is a lost run). A `drain()` in `src/`
+          that a changed test awaits counts too: read its loop, since an outer
+          `asyncio.wait_for` cannot end it (`change_card_channel_posts.drain`,
+          #63912, fixed in #64038).
       34. (D7) An exact backend call list, or a call or walk count, recorded
           across a product path that polls on the real clock, with the wait
           not pinned. After a click, `computer_perform_action` or key,

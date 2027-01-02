@@ -329,7 +329,7 @@ shared `mentionTokenRegex`), skipping any spot where a still-picked token
 that extends it begins (`@report final.pdf` survives removing `@report`); a
 folder's token stays text. The `/` menu leaves out
 the commands the main chat runs in the browser (`/side`, `/btw`, `/fork`,
-`/onboarding`, `/kb`). The embed's `@` rows use `FilePickerMenu`'s `pathTail`
+`/onboarding`, `/kb`, and while Kiro Workflows is on the four `/workflow-*` commands). The embed's `@` rows use `FilePickerMenu`'s `pathTail`
 (`ComposerPickerMenus` `filePathTail`): each row shows its root-relative
 folder cut from the start, so same-named results stay apart in the narrow
 menu. Both menus are opt-in and fail closed per path: a host that declares
@@ -7090,8 +7090,8 @@ no host to reload, so it listens too, through `useAppInstalledElsewhere`: an
 announcement naming its app fires `mc:apps-changed`, so the shell re-reads the
 installed-apps list, and `AppPage` also re-reads the app's record. An install made
 from the CLI or another tab then shows there without a reload or a focus change.
-Apart from those views, an announcement for an app the document never imported
-changes nothing.
+Apart from those views and the cached skill lists, which turn stale, an announcement
+for an app the document never imported changes nothing.
 The boot-time adoption swap (§33) sends no frame: it runs
 before any route is registered, so no dashboard socket is open to hear one.
 
@@ -13415,8 +13415,10 @@ requires the shell bridge naming that app and window, reads the app row, and mou
 declared `entry` through `AppHost` (§18) with `onFailure`, so a bundle that fails or
 throws renders nothing and closes the window. A browser tab on the same path has no
 bridge and renders nothing. A window is shown only when its page calls `ready()`, and a
-main-frame error document or transport failure is latched hidden (§6) until a later
-answered tick reloads it. A crashed page is closed; an `openOnEnable` one is reopened at
+main-frame error document, transport failure or refused redirect of a page not shown yet
+is latched hidden (§6) until a later answered tick reloads it. The redirect is what a
+crew's gateway answers on `127.0.0.1` when the window's sign-in failed: it sends the
+signed-out page to `localhost`. A crashed page is closed; an `openOnEnable` one is reopened at
 tick cadence. A background page that dies, or closes itself, is reopened at once while
 its app still declares it, at most once per tick interval; one that dies again sooner is
 reopened by the next tick, `openOnEnable` or not, unless it was closed on purpose in
@@ -17123,11 +17125,12 @@ and a queued `session_set_model` pick (`_pending_model_pick`) answers `"pick pen
 each with nothing written. Otherwise `slot.model` is written, `_model_pick_gen` bumped
 (the model-fallback restore leaves a deliberate pick alone, and an app that records the
 generation still tells a person's later pick from its own),
-`session_control.arm_model_switch_reset` armed, so the next turn consumes the deferred
-reset and resumes the conversation on the new model while a running session is never
-cut, and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
+the switch owed to the next turn (`session_control.owe_model_switch`), which consumes the
+deferred reset and resumes the conversation on the new model, so neither a running session
+nor a background job of it is cut (while a job holds the session, it takes the model in
+place), and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
 pick ends "Auto (decision model)" routing (`slot.jev_route = False`) whether or not the
-model moves, and a pick equal to the pin still writes and arms the reset while a fallback
+model moves, and a pick equal to the pin still writes and owes the switch while a fallback
 model serves the session (`_active_fallback_model`, `_refusal_fallback_primary`). The same
 model with neither writes nothing. Before any of it, a
 slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel

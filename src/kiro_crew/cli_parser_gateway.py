@@ -600,6 +600,17 @@ def register_grants_parser(sub: _Commands) -> None:
     )
     resume.add_argument("grant_id", help="The grant's id (grt_...)")
     resume.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
+    bot = verbs.add_parser(
+        "resume-bot",
+        help="Resume one paused Bot, such as one whose remote credential ended",
+        description=(
+            "Resume one paused Bot and its workers, as Resume on its profile does. The end of a "
+            f"remote credential pauses each Bot it woke. {person} --yes skips only the question."
+        ),
+        allow_abbrev=False,
+    )
+    bot.add_argument("bot", help="The Bot's name")
+    bot.add_argument("-y", "--yes", action="store_true", help="Skip the confirmation prompt")
     revoke = verbs.add_parser(
         "revoke",
         help="Revoke one grant for good; shows it and asks first",

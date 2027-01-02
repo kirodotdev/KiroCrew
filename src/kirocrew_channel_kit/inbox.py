@@ -15,7 +15,8 @@ durable queue lost 0.
 Sender check: a bot sees only events whose sender is on that bot's allow list.
 The list is deny by default: a bot with no list sees nothing. ``"*"`` on the
 list lets every sender through, a person or another bot (the bot's own posts
-are still dropped).
+are still dropped). A server may hand in its own per-bot check instead (*bot_hears*,
+the Slack server's listening rules); every reader below asks :meth:`Inbox.hears`.
 
 Held: over the Kiro relay the queue shows no bot an event until the gateway's
 workspace gate has passed (:meth:`Inbox.admit`), so a message this server reads
@@ -27,12 +28,13 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from pathlib import Path
 from typing import Any
 
 import anyio
 
+from kiro_crew.channel_host.listening import legacy_hears
 from kirocrew_channel_kit.files import file_rows, files_line
 from kirocrew_channel_kit.owner import read_state
 
@@ -60,13 +62,9 @@ def _frozen(event: dict[str, Any]) -> str:
     return json.dumps(event, sort_keys=True)
 
 
-def _hears(allowed: frozenset[str], data: dict[str, Any]) -> bool:
-    """Whether a bot whose allow list is *allowed* hears this sender.
-
-    ``"*"`` is every sender, a person or another bot: the gateway bounds how many
-    posts in a row a thread takes from bots heard only through it.
-    """
-    return data.get("user_id") in allowed or "*" in allowed
+#: Whether a bot whose allow list is *allowed* hears this sender: the legacy half
+#: of the one hearing answer (:func:`kiro_crew.channel_host.listening.hears`).
+_hears = legacy_hears
 
 
 def _check_pending(events: list[Any], fetched: int) -> None:
@@ -110,19 +108,26 @@ class Inbox:
         conversations: dict[str, list[str]] | None = None,
         defer_load: bool = False,
         hears: Callable[[frozenset[str], dict[str, Any]], bool] = _hears,
+        bot_hears: Callable[[str, dict[str, Any]], bool] | None = None,
+        route: Callable[[dict[str, Any]], Collection[str]] | None = None,
     ):
         """*defer_load* leaves the state file unread, and unwritten, until :meth:`load`:
         a caller that must hold while the file cannot be read retries that call.
 
         *hears(allowed, data)*: whether a bot whose list is *allowed* hears an event's
-        sender (default: by id, or ``*`` for everyone)."""
+        sender (default: by id, or ``*`` for everyone). *bot_hears* ``(bot, data)``
+        replaces that check for every bot when given (the Slack server's listening
+        rules). *route* ``(data)`` names the bots that take an event's conversation on a
+        shared server in place of *conversations*' rule."""
         self.channel, self.account, self.fetch = channel, account, fetch
         #: While True no bot is shown an event, restored or new (``visible``,
         #: ``stops``). The relay feed lifts and sets it (``admit``).
         self.held = held
         self.allow = {bot: frozenset(users) for bot, users in allow.items()}
-        self.hears = hears
+        self.list_hears = hears
         self.conversations = conversations
+        self._hears_fn = bot_hears
+        self.route = route
         self.state_file = state_file
         self.own = own_user_ids
         self.log = log
@@ -186,21 +191,22 @@ class Inbox:
                 if str(m.get("user", "")) in self.own:
                     continue  # the bot's own post echoed back
                 event = self._event(u)
-                if not any(self.hears(allowed, event["data"]) for allowed in self.allow.values()):
+                if not any(self.hears(bot, event["data"]) for bot in self.allow):
                     # No bot hears this sender: kept out of the queue, so a flood of
                     # them cannot push a held message past the cap.
                     self.log("dropped_sender", eventId=event["eventId"])
                     continue
-                if self.conversations is not None:
+                if self.conversations is not None or self.route is not None:
                     conversation = event["data"]["conversation_id"]
-                    # Match ServerSpec.takes: listed bots first, otherwise no-list bots.
-                    takers = [b for b, ids in self.conversations.items() if conversation in ids]
-                    if not takers:
-                        takers = [b for b, ids in self.conversations.items() if not ids]
-                    if not any(
-                        self.hears(self.allow.get(bot, frozenset()), event["data"])
-                        for bot in takers
-                    ):
+                    if self.route is not None:
+                        takers = list(self.route(event["data"]))
+                    else:
+                        assert self.conversations is not None
+                        # Match ServerSpec.takes: listed bots first, otherwise no-list bots.
+                        takers = [b for b, ids in self.conversations.items() if conversation in ids]
+                        if not takers:
+                            takers = [b for b, ids in self.conversations.items() if not ids]
+                    if not any(self.hears(bot, event["data"]) for bot in takers):
                         # Reply-only grants still follow senders, not conversation ownership.
                         self.on_event(event)
                         self.log("dropped_conversation", eventId=event["eventId"])
@@ -250,6 +256,10 @@ class Inbox:
             "user_name": display_name(m.get("user_name")),
             "conversation_id": _clip(m.get("conversation"), MAX_ID),
             "channel_name": display_name(m.get("conversation_name")),
+            # The platform's own word for the kind of conversation (Slack's
+            # channel_type: im, mpim, channel, group), "" when it named none. Kept in
+            # the state file, so a restart still tells a group DM from a channel.
+            "channel_kind": _clip(m.get("channel_type"), MAX_ID),
             "thread_id": _clip(m.get("thread"), MAX_ID),
             "message_id": _clip(m.get("message_id"), MAX_ID),
             # Files the person attached show as "(file) <id> <name> <type> <size> bytes"
@@ -276,6 +286,12 @@ class Inbox:
             "data": data,
             "cursor": str(u["update_id"]),
         }
+
+    def hears(self, bot: str, data: dict[str, Any]) -> bool:
+        """Whether *bot* hears the event *data*: the server's own check, else its list."""
+        if self._hears_fn is not None:
+            return self._hears_fn(bot, data)
+        return self.list_hears(self.allow.get(bot, frozenset()), data)
 
     def ack(self, bot: str, cursor: int) -> None:
         """*bot* has every event up to *cursor*; drop what no bot still needs.
@@ -314,7 +330,6 @@ class Inbox:
     def visible(self, bot: str, after: int, limit: int = PAGE) -> tuple[list[dict[str, Any]], int]:
         """Up to *limit* events after *after* this bot may see, and the cursor of the
         last one looked at."""
-        allowed = self.allow.get(bot, frozenset())
         out: list[dict[str, Any]] = []
         last = after
         if self.held:
@@ -323,7 +338,7 @@ class Inbox:
             c = int(e["cursor"])
             if c <= after:
                 continue
-            if self.hears(allowed, e["data"]):
+            if self.hears(bot, e["data"]):
                 if len(out) == limit:
                     break  # the cursor must stop at the last event returned
                 out.append(e)
@@ -336,7 +351,6 @@ class Inbox:
         """Stop presses after *after* from people this bot hears (paged by the
         caller's own cursor). A Stop answers the turn that is running, so it may not
         wait behind a message that waits for that turn to end."""
-        allowed = self.allow.get(bot, frozenset())
         if self.held:
             return []
         out = [
@@ -344,7 +358,7 @@ class Inbox:
             for e in self.events
             if int(e["cursor"]) > after
             and e["data"].get("kind") == "stop"
-            and self.hears(allowed, e["data"])
+            and self.hears(bot, e["data"])
         ]
         return out[:PAGE]
 

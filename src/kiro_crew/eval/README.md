@@ -418,3 +418,5 @@ kirocrew eval            CLI entry point — scenario selection, output
 ```
 
 Key design: each session creates a **new provider instance**, simulating a user closing and reopening Kiro Crew. Cross-session context must come from persisted memory, not conversation history.
+
+Between two sessions the runner consolidates the finished one. A later session's lessons block is read from the store that consolidation wrote, and its context reads that store's preference records (`pref.*`), each within the budget a session's context gives it, unless the scenario seeds `seed.lessons`: a session's lessons come from one place, so such a scenario reads its seeded lessons file in every later session and not that store.

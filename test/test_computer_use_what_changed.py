@@ -183,7 +183,7 @@ class TestTheEffectLine:
         _show(page, _switch("Night mode", False))
         assert _effect(_click()) == (
             'Effect: no change seen in this window (checkbox 1 "Night mode" is still off): the '
-            "action did nothing, or something that does not show here."
+            "action did nothing yet, or something that does not show here."
         )
 
     def test_of_two_radio_buttons_the_one_that_is_on_now_is_named(self, page, monkeypatch):
@@ -206,8 +206,8 @@ class TestTheEffectLine:
     def test_nothing_different_is_said_too(self, page):
         _show(page, FakeNode(role="AXButton", title="Submit registration", actions=_PRESS))
         assert _effect(_click()) == (
-            "Effect: no change seen in this window: the action did nothing, or something that "
-            "does not show here."
+            "Effect: no change seen in this window: the action did nothing yet, or something "
+            "that does not show here."
         )
 
     def test_a_menu_and_a_dialog_that_open(self, page, monkeypatch):
@@ -523,6 +523,35 @@ class TestTheWordsAreRight:
             True,
             "another entry is selected",
         )
+
+    def test_the_entries_of_a_list_that_opens_are_new_rows(self, wc):
+        """Windows has them in the tree only while it is open. The one that is selected then
+        was the choice before too, so nothing else is selected."""
+        box = ElementRec(0, "ComboBox", title="Colour", value="Red", traits=(TRAIT_EDITABLE,))
+        arrow = ElementRec(1, "Button", title="Open", depth=1, actions=("press",))
+        red, blue = (
+            ElementRec(n, "ListItem", title=t, depth=2, actions=("press", "select"))
+            for n, t in ((2, "Red"), (3, "Blue"))
+        )
+        names = ElementRec(1, "List", title="Colour", depth=1)
+        rows = (box, names, replace(red, traits=(TRAIT_SELECTED,)), blue)
+        opened = wc.Watch(_snap(box, arrow), arrow, waits=False)
+        assert opened.words(_snap(*rows)) == (True, "2 rows are new")
+        picked = wc.Watch(_snap(*rows), blue, waits=False)
+        assert picked.words(_snap(replace(box, value="Blue"), arrow)) == (
+            True,
+            "the text in combobox 0 changed; 2 rows are gone",
+        )
+
+    @pytest.mark.parametrize(
+        ("role", "actions"), [("ListItem", ()), ("listitem", ("select",))], ids=["text", "Linux"]
+    )
+    def test_any_other_row_inside_a_field_is_no_new_row(self, wc, role, actions):
+        """A list that somebody writes in an editor, and the entries of a list on Linux."""
+        field = ElementRec(0, "ComboBox", title="Colour", value="Red", traits=(TRAIT_EDITABLE,))
+        row = ElementRec(1, role, title="Red", depth=1, actions=actions)
+        before = wc.Watch(_snap(field), field, waits=False)
+        assert before.words(_snap(field, row)) == (True, "a text inside a field changed")
 
     def test_of_several_boxes_with_one_name_the_pressed_one_is_waited_for(self, wc):
         a, b = (ElementRec(n, "AXCheckBox", title="Done", on=False) for n in (0, 1))

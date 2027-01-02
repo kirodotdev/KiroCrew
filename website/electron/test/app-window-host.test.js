@@ -916,7 +916,7 @@ function crewNetwork(state, crew) {
     if (u.origin === BACKEND && u.pathname === "/api/instances/crew/connect" && init.method === "POST") {
       return reply(200, { state: "connected", local_port: 7778, token: crew.token });
     }
-    if (u.origin === "http://localhost:7778" && u.pathname === "/api/apps") {
+    if (u.origin === "http://127.0.0.1:7778" && u.pathname === "/api/apps") {
       if (crew.remote instanceof Error) throw crew.remote;
       const desktop = crew.desktop || PANEL_APP;
       // The app there declares and approves `crew.caps` (gatewayChoice unless a test says otherwise).
@@ -971,7 +971,7 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
   for (const f of lists) assert.strictEqual(new URL(f.url).searchParams.get("window_level"), "2", f.url);
   assert.strictEqual(local.isDestroyed(), true);
   const remote = fake.created[1];
-  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
+  assert.deepStrictEqual(remote.loaded, ["http://127.0.0.1:7778/popout/desktop/pets/panel"]);
   // The remote window speaks for itself only while it holds the remote's own document.
   remote.webContents.url = remote.loaded[0];
   fake.ipc[CHANNELS.ready](fromWindow(remote));
@@ -982,9 +982,54 @@ test("gatewayChoice: a chosen crew where the app is on gets the app's windows, a
   assert.deepStrictEqual(fake.created[2].loaded, [`${BACKEND}/popout/desktop/pets/panel`]);
   assert.deepStrictEqual(fake.exchanges, [
     `${BACKEND}/popout/desktop/pets/panel?token=tok`,
-    "http://localhost:7778/popout/desktop/pets/panel?token=remote-tok",
+    "http://127.0.0.1:7778/popout/desktop/pets/panel?token=remote-tok",
     `${BACKEND}/popout/desktop/pets/panel?token=tok`,
   ], "each gateway signs its own window in with its own token");
+});
+
+test("gatewayChoice: a crew's window whose sign-in failed signs in again on the next tick", async (t) => {
+  const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
+  const store = new Map([["appWindowGatewayChoices", { pets: "crew" }]]);
+  const { fake, state } = makeHost([capRow("pets", ["gatewayChoice"], ["gatewayChoice"])]);
+  const host = createAppWindowHost({
+    electron: fake.electron,
+    backendUrl: BACKEND,
+    preloadPath: "/shell/app-window-preload.js",
+    gatewayStore: { get: (k) => store.get(k), set: (k, v) => store.set(k, v) },
+    fetchGatewayAuth: async () => ({ value: "tok", viaCookie: false }),
+    fetchImpl: crewNetwork(state, crew),
+    log: () => {},
+    platform: "darwin",
+  });
+  await host.start();
+  t.after(() => host.stop());
+  const [win] = fake.created;
+  const page = "http://127.0.0.1:7778/popout/desktop/pets/panel";
+  assert.deepStrictEqual(win.loaded, [page]);
+  const redirect = (url, isMainFrame = true) => {
+    let held = false;
+    win.webContents.events["will-redirect"]({ preventDefault: () => { held = true; } }, url, false, isMainFrame);
+    return held;
+  };
+
+  // A page inside the window that is sent elsewhere is held back and changes nothing else.
+  assert.strictEqual(redirect("http://localhost:7778/inner", false), true);
+  await host.reconcileOnce();
+  assert.deepStrictEqual(win.loaded, [page]);
+
+  // The signed-out page: the crew sends it from its address to `localhost`.
+  assert.strictEqual(redirect("http://localhost:7778/popout/desktop/pets/panel"), true);
+  await host.reconcileOnce();
+  assert.deepStrictEqual(win.loaded, [page, page], "loaded again");
+  assert.deepStrictEqual(fake.exchanges, [`${page}?token=remote-tok`, `${page}?token=remote-tok`], "signed in again");
+  win.webContents.events["did-navigate"]({}, page, 200);
+  win.webContents.url = page;
+  fake.ipc[CHANNELS.ready](fromWindow(win));
+  assert.strictEqual(win.isVisible(), true);
+
+  // A page that is on screen stays there: only its own redirect is refused.
+  assert.strictEqual(redirect("http://localhost:7778/popout/desktop/pets/panel"), true);
+  assert.strictEqual(win.isVisible(), true);
 });
 
 test("gatewayChoice: a crew's window is served only what the app holds on BOTH gateways", async (t) => {
@@ -1011,7 +1056,7 @@ test("gatewayChoice: a crew's window is served only what the app holds on BOTH g
   t.after(() => host.stop());
   const fake = ctx.fake;
   const [remote] = fake.created;
-  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(remote.loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
   remote.webContents.url = remote.loaded[0];
   assert.match(remote.opts.webPreferences.additionalArguments[0], /\/3\/gatewayChoice$/, "only what the crew approved");
   assert.deepStrictEqual(captured, [], "the crew's bundle is granted no screen");
@@ -1058,7 +1103,7 @@ test("gatewayChoice: a window a crew serves names its sessions on that crew", as
   await host.start();
   t.after(() => host.stop());
   const [remote] = ctx.fake.created;
-  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(remote.loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
   remote.webContents.url = remote.loaded[0];
   remote.webContents.events["input-event"]({}, { type: "mouseDown" });
   assert.strictEqual(await ctx.fake.ipc[CHANNELS.showSession](fromWindow(remote), "cos-quick-chat"), true);
@@ -1136,7 +1181,7 @@ test("gatewayChoice: a crew with the app off, or down, is a fact; a non-answer k
   host._targets.get("pets").at = 0;
   await host.reconcileOnce();
   const remote = fake.created[1];
-  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(remote.loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
 
   // The crew stops answering: the windows stay where they are.
   crew.remote = new Error("tunnel restarting");
@@ -1196,8 +1241,8 @@ async function onCrew(t) {
   await host.start();
   t.after(() => host.stop());
   const [remote] = ctx.fake.created;
-  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
-  assert.deepStrictEqual(ctx.fake.exchanges, ["http://localhost:7778/popout/desktop/pets/panel?token=remote-tok"]);
+  assert.deepStrictEqual(remote.loaded, ["http://127.0.0.1:7778/popout/desktop/pets/panel"]);
+  assert.deepStrictEqual(ctx.fake.exchanges, ["http://127.0.0.1:7778/popout/desktop/pets/panel?token=remote-tok"]);
   remote.webContents.url = remote.loaded[0];
   // The crew disconnects, freeing its port, and another crew is given it.
   crew.instances = [{ ...CONNECTED, status: { state: "disconnected" } }, { ...CONNECTED, id: "other", name: "Other" }];
@@ -1266,7 +1311,7 @@ test("gatewayChoice: a window added here is checked against the crew inside the 
   await host.start();
   t.after(() => host.stop());
   const [remote] = ctx.fake.created;
-  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(remote.loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
   // An update here adds "notes", opened on enable; the crew's target is seconds old.
   const NOTES_TOO = { windows: [PANEL_APP.windows[0], { id: "notes", entry: "desktop/notes.mjs", kind: "panel", openOnEnable: true }] };
   ctx.state.rows = [capRow("pets", ["gatewayChoice"], ["gatewayChoice"], NOTES_TOO)];
@@ -1300,7 +1345,7 @@ test("gatewayChoice: a stored crew that does not answer at start opens the windo
   delete crew.remote;
   await host.reconcileOnce();
   assert.strictEqual(local.isDestroyed(), true);
-  assert.match(ctx.fake.created[1].loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(ctx.fake.created[1].loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
 });
 
 // ── Off here, served by the crew chosen for it ───────────────────────────────
@@ -1356,7 +1401,7 @@ test("off here: the crew chosen for the app serves its windows while the app is 
   const { host, fake } = await choseCrew(t, [offHere()], crew);
   assert.strictEqual(fake.created.length, 1);
   const [remote] = fake.created;
-  assert.deepStrictEqual(remote.loaded, ["http://localhost:7778/popout/desktop/pets/panel"]);
+  assert.deepStrictEqual(remote.loaded, ["http://127.0.0.1:7778/popout/desktop/pets/panel"]);
   // The crew switches it off too: a definite no, so nothing stays and nothing opens here.
   crew.enabled = false;
   host._targets.get("pets").at = 0;
@@ -1372,7 +1417,7 @@ test("off here: a non-answer keeps an open crew window and never creates one", a
   delete crew.remote;
   await host.reconcileOnce();
   const [remote] = fake.created;
-  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(remote.loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
   crew.remote = new Error("link restarting");
   host._targets.get("pets").at = 0;
   await host.reconcileOnce();
@@ -1403,7 +1448,7 @@ test("off here: a non-answer keeps only the windows still open; none is created 
   fake.ipc[CHANNELS.open](fromWindow(a), "bg");
   await Promise.all([...host._pendingLoads]);
   const bg = fake.created[2];
-  assert.strictEqual(bg.loaded[0], "http://localhost:7778/popout/desktop/pets/bg");
+  assert.strictEqual(bg.loaded[0], "http://127.0.0.1:7778/popout/desktop/pets/bg");
 
   // The crew stops answering while one of the windows is closed.
   b.destroy();
@@ -1431,8 +1476,8 @@ test("off here: a non-answer keeps only the windows still open; none is created 
   await host.reconcileOnce();
   const reopened = fake.created.slice(3);
   assert.deepStrictEqual(reopened.map((w) => w.loaded[0].split("?")[0]).sort(), [
-    "http://localhost:7778/popout/desktop/pets/b",
-    "http://localhost:7778/popout/desktop/pets/bg",
+    "http://127.0.0.1:7778/popout/desktop/pets/b",
+    "http://127.0.0.1:7778/popout/desktop/pets/bg",
   ]);
 });
 
@@ -1444,7 +1489,7 @@ test("off here: a background page that dies while the crew is silent comes back 
     ],
   };
   const reopenedBackground = (fake, from) => fake.created.slice(from)
-    .filter((w) => w.loaded[0] === "http://localhost:7778/popout/desktop/pets/bg");
+    .filter((w) => w.loaded[0] === "http://127.0.0.1:7778/popout/desktop/pets/bg");
   for (const answer of ["yes", "no"]) {
     const clock = { now: 1_000_000 };
     const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true, desktop: DECLARED };
@@ -1488,7 +1533,7 @@ test("off here: switching the app off keeps the windows a crew serves; choosing 
   const crew = { instances: [CONNECTED], token: "remote-tok", enabled: true };
   const { host, fake, state, store } = await choseCrew(t, [capRow("pets", ["gatewayChoice"], ["gatewayChoice"])], crew);
   const [remote] = fake.created;
-  assert.match(remote.loaded[0], /^http:\/\/localhost:7778\//);
+  assert.match(remote.loaded[0], /^http:\/\/127\.0\.0\.1:7778\//);
   remote.webContents.url = remote.loaded[0];
   state.rows = [offHere()];
   await host.reconcileOnce();
@@ -1507,7 +1552,7 @@ test("NEGATIVE: an app off here that does not hold gatewayChoice here is served 
     const { fake, state } = await choseCrew(t, [offHere(declared, approved)], crew);
     assert.strictEqual(fake.created.length, 0, JSON.stringify([declared, approved]));
     assert.ok(
-      state.fetches.every((f) => !f.url.includes("/api/instances") && !f.url.startsWith("http://localhost:7778")),
+      state.fetches.every((f) => !f.url.includes("/api/instances") && !f.url.startsWith("http://127.0.0.1:7778")),
       "no crew is even asked",
     );
   }

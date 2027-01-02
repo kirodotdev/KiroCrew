@@ -1504,9 +1504,10 @@ whenever one exists, so a later message by someone else never changes the creato
 
 The slot holds it on `_attribution` (`attribution.slot_attribution`).
 `attribution.stamp_creator` records the creating actor where a session is
-created; `stamp_creator_if_fresh` records the sender of the first accepted user
+created, a person's fork included; `stamp_creator_if_fresh` records the sender of the first accepted user
 message of a slot no creation path stamped, and only when the slot holds no user
-turn yet. The metadata codec's `attribution` row writes it on both save forms and
+turn yet. A stored session that names no creator stays so, and it
+puts no command to run oneself in the decision tray. The metadata codec's `attribution` row writes it on both save forms and
 reads it back on every hydration purpose. No writer lists the key as owned, so a
 save that does not write it carries the stored value through
 `history.carry_unowned_metadata`, and the whole line is replaced atomically by the
@@ -2710,7 +2711,8 @@ session_key, revision, last}` and every accepted send pushes the same body as a
 running turn too, so a frame that lands after the press never raises it. A tab reads
 the send state for every open session whatever the capabilities, and a send whose
 revision was unknown at the press joins that read (`ensureSendRevision`, up to 1.5 s), then goes without a
-base. Since a send can wait for it, a session's first send-state read is a front read
+base. A composer send whose revision was known posts in the same run as the press: an `await`
+there lets React draw the whole page before the POST leaves. Since a send can wait for it, a session's first send-state read is a front read
 (`api/readGate.ts`): a page load has about thirty reads in line, and in line order a message
 sent in the first seconds left only after them, or after the 1.5 s. A session the send itself creates starts at revision 0. A frame or a read
 only raises the tab's revision; a `send_race` conflict answer replaces it with the

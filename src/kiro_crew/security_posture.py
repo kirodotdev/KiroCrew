@@ -1062,6 +1062,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The slot projection's per-slot memos: it calls the redactor the
         # projection hands it and caches the result, inside the same boundary.
         "dashboard/slot_row_memo.py",
+        # The commands a reply hands to the owner, read for the owner's view of that
+        # row: it calls the display redactor, inside the same boundary.
+        "dashboard/run_yourself_fence.py",
         "dashboard/state_parts/dashboard_services.py",
         "dashboard/state_parts/notification_log.py",
         "dashboard/state_parts/slot_directory.py",
@@ -1081,6 +1084,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/source_providers/chip_refresh.py",
         "dashboard/source_providers/review.py",
         "dashboard/source_providers/sanitize.py",
+        "dashboard/source_providers/titles.py",
         # Pre-redacts a persisted subagent record's retained text at the point it
         # is READ, because that is also the point it is clamped to its field caps
         # and the two have a required order: a value cut at the cap first loses

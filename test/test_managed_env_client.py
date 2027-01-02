@@ -372,6 +372,74 @@ def test_wait_running_gives_up(world, svc, monkeypatch):
     assert ei.value.kind == "timeout"
 
 
+# ---- a 404 marks a row deleted only under the sign-in it was created under ---------------------
+
+#: The ledger row's sign-in field (``guard.SIGN_IN_KEY``), spelled out so a test reads the
+#: stored shape.
+SIGN_IN = "signIn"
+
+
+def _row(guard, sid) -> dict:
+    return next(r for r in guard.ledger() if r["execEnvironmentId"] == sid)
+
+
+def _strip_sign_in(guard) -> None:
+    """A ledger written before rows kept the sign-in id."""
+    rows = guard.ledger()
+    for r in rows:
+        r.pop(SIGN_IN, None)
+    guard._write(guard_mod.LEDGER_NAME, {"sandboxes": rows})
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["bound-row", "legacy-row"])
+def test_a_404_under_another_sign_in_sends_the_delete_and_marks_nothing(world, svc, legacy):
+    client, guard, _, state, _ = world
+    sid = _own(client, svc)
+    if legacy:
+        _strip_sign_in(guard)
+    state["cred"] = Credential(TOKEN, "sign-in-b", ARN)
+    svc.answer("DeleteSandbox", 404, {"__type": "x#ResourceNotFoundException"})
+    sent = len(svc.requests)
+    with pytest.raises(GuardRefused) as ei:
+        client.delete_sandbox(sid)
+    assert ei.value.reason == "not_found_unconfirmed"
+    # The Delete still goes out, as before: the service decides.
+    assert svc.ops()[sent:] == ["DeleteSandbox"]
+    assert sid in guard.own_ids() and "deletedAt" not in _row(guard, sid)
+    assert "sign-in-a" not in ei.value.message and "sign-in-b" not in ei.value.message
+    assert TOKEN not in ei.value.message
+    # The row keeps the sign-in it was created under; a 404 binds nothing.
+    assert _row(guard, sid).get(SIGN_IN) == (None if legacy else "sign-in-a")
+    # Back under the sign-in that made it, the environment is still Crew's to manage.
+    state["cred"] = Credential(TOKEN, "sign-in-a", ARN)
+    assert client.stop_sandbox(sid)["status"] == "STOPPING"
+
+
+def test_a_404_under_the_creating_sign_in_still_reads_as_gone(world, svc):
+    client, guard, *_ = world
+    sid = _own(client, svc)
+    del svc.sandboxes[sid]  # deleted elsewhere
+    assert client.delete_sandbox(sid)["gone"] is True
+    assert "deletedAt" in _row(guard, sid)
+
+
+def test_a_delete_after_a_rotation_goes_out_and_a_success_marks(world, svc):
+    client, guard, _, state, _ = world
+    sid = _own(client, svc)
+    state["cred"] = Credential(TOKEN, "sign-in-a2", ARN)  # a refresh rotated the token
+    sent = len(svc.requests)
+    assert client.delete_sandbox(sid)["status"] == "DELETING"
+    assert svc.ops()[sent:] == ["DeleteSandbox"] and "deletedAt" in _row(guard, sid)
+
+
+def test_a_marked_row_reads_a_later_404_as_gone_under_any_sign_in(world, svc):
+    client, guard, _, state, _ = world
+    sid = _own(client, svc)
+    assert client.delete_sandbox(sid)["status"] == "DELETING"
+    state["cred"] = Credential(TOKEN, "sign-in-b", ARN)
+    assert client.delete_sandbox(sid)["gone"] is True
+
+
 # ---- state on disk -------------------------------------------------------------------------
 
 
