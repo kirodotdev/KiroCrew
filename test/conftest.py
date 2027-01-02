@@ -655,6 +655,7 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
     _forget_remote_crew_versions,
 )
 from conftest_resets_remote_share import _reset_remote_mcp_shares  # noqa: E402,F401
+from conftest_resets_remote_woken import _forget_remote_woken_bots  # noqa: E402,F401
 from conftest_resets_required_harness import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_required_harness_session_picks,
 )
@@ -1587,6 +1588,7 @@ def gateway_posts(request, _floor_monkeypatch):
     from kiro_crew import mcp_core, remote_turn
 
     _floor_monkeypatch.setattr(remote_turn, "_gateway_holds_a_record", lambda: False)
+    _floor_monkeypatch.setattr(remote_turn, "_gateway_limits", lambda _key: False)
     if getattr(request.module, "__name__", "") in _REAL_MCP_POST_MODULES:
 
         def _refuse_network(*args, **kwargs):

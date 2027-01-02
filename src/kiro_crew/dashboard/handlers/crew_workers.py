@@ -145,6 +145,12 @@ def _tree_workers(rows: Iterable[Mapping[str, Any]], root: str) -> list[Mapping[
     return crew_mode.workers_of(rows, root) or crew_mode.mate_workers_of(rows, root)
 
 
+async def bot_sessions(state: Any, root: str) -> list[str]:
+    """The slot keys of the Bot's chat *root*, also once it is closed, and of its workers."""
+    crew_mode.note_mate_root(root)
+    return [root, *(str(row.get("key")) for row in _tree_workers(await _stamped_rows(state), root))]
+
+
 def _dispatcher_of(row: Mapping[str, Any]) -> str:
     """The row's direct dispatcher, from whichever tree stamped it."""
     return str(

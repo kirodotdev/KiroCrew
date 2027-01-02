@@ -29,6 +29,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import crew_api_auth
 from kiro_crew.dashboard import local_authorization as la
+from kiro_crew.dashboard import remote_woken
 from kiro_crew.dashboard.crew_api_grant_requests import (
     _UNAVAILABLE,
     _error,
@@ -193,6 +194,7 @@ async def update_grant(request: web.Request) -> web.Response:
         # The pause is written and the record's lock let go; a turn the grant starts
         # from here finds no Bot it may run (``bots_a_turn_may_run``).
         try:
+            remote_woken.grant_ended(request.app.get("state"), grant_id, remote_woken.PAUSED)
             await stop_turns_of_grant(request, grant_id)
         except Exception:  # noqa: BLE001 - the pause itself has been written and audited
             logger.warning("could not stop the turns of a paused local grant", exc_info=True)
@@ -210,6 +212,7 @@ async def resume_grant(request: web.Request) -> web.Response:
     grant_id = request.match_info["grant_id"]
     subject = str(request["user"])
     try:
+        await asyncio.to_thread(remote_woken.keep_end, grant_id)
         view = await asyncio.to_thread(
             lambda: la.gateway_local_authorization().resume(grant_id, caller=subject)
         )
