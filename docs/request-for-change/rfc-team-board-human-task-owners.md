@@ -1,5 +1,6 @@
 ---
 title: Team board with human task owners, a shared Team Bot, and consented Bot-to-Bot requests -- built as an app first
+summary: "Nothing built; it changes no code. Verified at `9c3c6b58e9`: no board has a task owner (`conductor_board_contract.py`, `pipeline_board_contract.py`, `work_vocab.py`), `people_policy` has no hit in `src/`, a change card is confirmed by the dashboard owner only, and `ctx.crewmate` is off (`crewmate_sdk.py` `PREVIEW_ENABLED = False`). Proposes a Team Board app first, then the core gaps it needs. Tracking issue [#30572](https://github.com/kirodotdev/KiroCrew/issues/30572). Maintainer bolichen97 accepted the draft direction on 2027-01-01 for Phase 0 only, in [the decision on #30622](https://github.com/kirodotdev/KiroCrew/pull/30622#issuecomment-8295968375); Phases 1b and 1c wait on open questions 2 and 4."
 status: draft
 author: JiaDe-Wu
 created: 2026-11-06
@@ -16,8 +17,14 @@ superseded-by: []
 
 Status: draft. Nothing built; this document changes no code. Every code reference
 was read at `9c3c6b58e9`. It is the design behind
-[#30572](https://github.com/kirodotdev/KiroCrew/issues/30572) and asks for
-direction, not for acceptance of every phase.
+[#30572](https://github.com/kirodotdev/KiroCrew/issues/30572). Maintainer
+bolichen97 accepted the draft direction on 2027-01-01, for Phase 0 only, in
+[the decision on #30622](https://github.com/kirodotdev/KiroCrew/pull/30622#issuecomment-8295968375):
+Team Board is built as an app first, and Bot-to-Bot requests are app data records.
+Phases 1b and 1c are not accepted yet; they wait for Open questions 2 and 4.
+Phase 0 relies on `contributes.botChatServers`, a preview that is off by default:
+before Phase 0 ships, a measurement must show that the label the gateway sets
+names the right Bot in a real chat.
 
 ## Summary
 
