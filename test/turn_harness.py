@@ -201,23 +201,34 @@ class _VirtualTimeLoop(asyncio.SelectorEventLoop):
             self._counting = False
             _OffloadCount.release()
 
-    def _hold_for(self, job: concurrent.futures.Future[Any]) -> None:
-        """Hold virtual time until the thread doing *job* is done with it.
+    def _hold_for(
+        self,
+        job: concurrent.futures.Future[Any],
+        wrapped: asyncio.Future[Any] | None = None,
+    ) -> None:
+        """Hold virtual time until the thread doing *job* is done with it
+        and its result has reached *wrapped* on this loop.
 
-        Tied to the job, not to the future awaiting it: a cancelled await leaves
-        its job running on the thread, and virtual time must not move past work
-        that is still going on. A job its executor drops unstarted (a shutdown
-        that cancels pending work) is done the moment it is dropped.
+        Tied to both the job and the wrapped asyncio future: a cancelled await
+        leaves its job running on the thread, so virtual time must not move past
+        work that is still going on; conversely, if a pool thread marks *job*
+        done and is preempted before handing the result to the loop, *wrapped*
+        remains pending so virtual time must still wait for delivery. A job its
+        executor drops unstarted (a shutdown that cancels pending work) is done
+        the moment it is dropped.
         """
-        if job.done():
-            return
-        self._clock._hold(1)
+        if not job.done():
+            self._clock._hold(1)
 
-        def _finished(_job: concurrent.futures.Future[Any]) -> None:
-            with contextlib.suppress(RuntimeError):  # the loop has closed
-                self.call_soon_threadsafe(self._clock._hold, -1)
+            def _finished(_job: concurrent.futures.Future[Any]) -> None:
+                with contextlib.suppress(RuntimeError):  # the loop has closed
+                    self.call_soon_threadsafe(self._clock._hold, -1)
 
-        job.add_done_callback(_finished)
+            job.add_done_callback(_finished)
+
+        if wrapped is not None and not wrapped.done():
+            self._clock._hold(1)
+            wrapped.add_done_callback(lambda _fut: self._clock._hold(-1))
 
     async def shutdown_default_executor(self, timeout: float | None = None) -> None:
         # The join runs on a raw thread, not through an awaited future: count
@@ -271,7 +282,7 @@ def _counted_wrap_future(future: Any, *, loop: Any = None) -> Any:
         # After the real wrap, so the job's result reaches the loop BEFORE the
         # release of its hold: released first, the clock could jump to the next
         # timer in the gap before the result lands.
-        target._hold_for(future)
+        target._hold_for(future, wrapped)
     return wrapped
 
 
