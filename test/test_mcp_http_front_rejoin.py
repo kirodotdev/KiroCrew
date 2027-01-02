@@ -896,7 +896,7 @@ ANSWERED = "2024-11-05"
 
 def test_the_rejoin_handshake_is_the_engines_own_only_for_a_per_chat_server(monkeypatch):
     sent = {OLD: ENGINE, "bare": {"capabilities": {}}}
-    monkeypatch.setattr(http_front_carry, "init_of", lambda grant, sid: sent[sid])
+    monkeypatch.setattr(http_front_carry, "init_of", lambda grant, server, sid: sent[sid])
     grant = SimpleNamespace(
         rejoined=True, registers={"browser": {}, "fetch": {}}, per_chat={"browser": ()}
     )
