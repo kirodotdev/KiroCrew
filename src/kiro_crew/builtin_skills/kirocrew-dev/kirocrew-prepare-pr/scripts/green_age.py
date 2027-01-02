@@ -426,6 +426,66 @@ def _package_init_paths(package):
     return ("src" + GIT_SEP + rel, rel)
 
 
+def _module_paths(module):
+    rel = module.replace(".", GIT_SEP)
+    return ("src" + GIT_SEP + rel + ".py", rel + ".py") + _package_init_paths(module)
+
+
+def _literal_str_seq(node):
+    if isinstance(node, (ast.Tuple, ast.List)):
+        values = [elt.value for elt in node.elts if isinstance(elt, ast.Constant)]
+        if len(values) == len(node.elts) and all(isinstance(v, str) for v in values):
+            return values
+    return None
+
+
+def _facade_owners(text):
+    """Owner dotted names a mirrored facade module declares, or [].
+
+    A split module's facade calls ``_facade_mirror.install(module, owners)``
+    where ``owners`` is a literal tuple/list of dotted names or a module-level
+    name bound to one (``_OWNERS`` in ``cli_server.py``). A computed owner
+    list stays unmatched rather than guessed.
+    """
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            tree = ast.parse((text or "").lstrip("\ufeff"))
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return []
+    bound = {}
+    for node in tree.body:
+        targets = []
+        value = None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        seq = _literal_str_seq(value) if value is not None else None
+        if seq is not None:
+            for target in targets:
+                if isinstance(target, ast.Name):
+                    bound[target.id] = seq
+    owners = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if not (isinstance(func, ast.Attribute) and func.attr == "install"):
+            continue
+        if not (isinstance(func.value, ast.Name) and func.value.id.endswith("_facade_mirror")):
+            continue
+        arg = node.args[1] if len(node.args) > 1 else None
+        if arg is None:
+            arg = next((kw.value for kw in node.keywords if kw.arg == "owners"), None)
+        seq = _literal_str_seq(arg) if arg is not None else None
+        if seq is None and isinstance(arg, ast.Name):
+            seq = bound.get(arg.id)
+        if seq:
+            owners.extend(seq)
+    return owners
+
+
 def _imports_touch(imported, changed_dotted, read=None, _seen=None):
     """The changed module an import binds, or "" when none.
 
@@ -439,7 +499,9 @@ def _imports_touch(imported, changed_dotted, read=None, _seen=None):
     every changed file. That form still matches through its ``kiro_crew.X`` name.
     A deeper package still reaches the changed module when its ``__init__.py``,
     read through ``read``, imports toward it: a facade that re-exports a module
-    two levels down is a real dependency.
+    two levels down is a real dependency. A mirrored facade module likewise
+    reaches every owner module its ``_facade_mirror.install`` call declares,
+    even though those owners are siblings, not below it.
     """
     seen = set() if _seen is None else _seen
     for target in sorted(imported):
@@ -455,6 +517,22 @@ def _imports_touch(imported, changed_dotted, read=None, _seen=None):
                 for path in _package_init_paths(target):
                     text = read(path)
                     if text and _imports_touch(imported_modules(text, path), {changed}, read, seen):
+                        return changed
+    if read:
+        # A mirrored facade (``kiro_crew.cli_server``) serves names defined in
+        # owner modules that are not below it (``kiro_crew.cli_server_restart``),
+        # so neither direction above reaches them. Read each imported module
+        # and count it when its declared owners hold the changed module.
+        for target in sorted(imported):
+            if "." not in target:
+                continue
+            for changed in sorted(changed_dotted):
+                if ("facade", target, changed) in seen:
+                    continue
+                seen.add(("facade", target, changed))
+                for path in _module_paths(target):
+                    text = read(path)
+                    if text and changed in _facade_owners(text):
                         return changed
     return ""
 
