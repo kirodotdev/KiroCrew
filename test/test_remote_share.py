@@ -63,6 +63,11 @@ class Upstream:
     deleted: list[str] = field(default_factory=list)
     #: Answer ``notifications/initialized`` with this status (e.g. 429) when set.
     refuse_initialized: int = 0
+    #: Answer ``initialize`` 429 (a per-person session cap), with this Retry-After.
+    limit_initialize: bool = False
+    limit_retry_after: str = ""
+    #: The ``initialize`` messages it answered 429.
+    limited: list[dict] = field(default_factory=list)
     #: A legacy ``sse`` server: every POST is answered 405.
     legacy: bool = False
     #: Grant a session on ``initialize`` but answer it with no result (a cut-off body).
@@ -97,6 +102,13 @@ class Upstream:
             return web.Response(status=405)
         msg = json.loads(await request.read())
         sid = request.headers.get("Mcp-Session-Id", "")
+        if self.limit_initialize and msg.get("method") == "initialize":
+            self.limited.append(msg)
+            return web.json_response(
+                {"error": "mcp_limit_hit", "bound": "sessions_per_person"},
+                status=429,
+                headers={"Retry-After": self.limit_retry_after} if self.limit_retry_after else {},
+            )
         if self.refuse_initialized and msg.get("method") == "notifications/initialized":
             return web.json_response({"error": "too_many_sessions"}, status=self.refuse_initialized)
         self.seen.append({"session": sid, "msg": msg, "auth": request.headers.get("Authorization")})
@@ -622,6 +634,9 @@ def test_a_session_whose_handshake_was_refused_is_ended_not_left_holding_a_slot(
     assert "answered HTTP 429" in _lines(out)[0]["error"]["message"]
     assert s.upstream.deleted == ["s1"], "the granted session was ended"
     s.upstream.refuse_initialized = 0
+    # The 429 holds new requests for the backoff; past it the next runtime starts.
+    s.share._clock = _Clock()
+    s.share._clock.now = s.share._not_before + 1
     _runtime_b, out_b, _ = rt = _runtime(s.share_url)
     rt[0].send(_msg(id=1, method="initialize", params={}))
     assert "result" in _lines(out_b)[0]
@@ -1852,3 +1867,128 @@ def test_a_bridge_built_before_a_warm_pool_claim_sends_the_claiming_chats_key(mo
 
     asyncio.run(run())
     assert seen == [("POST", "chat-claimed"), ("DELETE", "chat-claimed-again")]
+
+
+class _Clock:
+    """A monotonic clock a test moves by hand."""
+
+    def __init__(self) -> None:
+        self.now = 1000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+def test_a_429_with_retry_after_holds_every_upstream_send_until_it_passes(servers):
+    """A hosted server that caps sessions per person answers 429 with
+    ``Retry-After: 60``. Runtimes started together each retry their ``initialize`` within
+    seconds; none of those may reach the server before 60 s have passed."""
+    s = servers(Upstream(limit_initialize=True, limit_retry_after="60"))
+    clock = s.share._clock = _Clock()
+    first, out, _ = _runtime(s.share_url)
+    first.send(_msg(id=1, method="initialize", params={}))
+    assert "answered HTTP 429" in _lines(out)[0]["error"]["message"]
+    assert len(s.upstream.limited) == 1
+    for waited in (1, 3, 30, 59.5):
+        clock.now = 1000.0 + waited
+        again, out_again, _ = _runtime(s.share_url)
+        again.send(_msg(id=1, method="initialize", params={}))
+        assert "answered HTTP 429" in _lines(out_again)[0]["error"]["message"]
+        assert len(s.upstream.limited) == 1, f"a retry reached the server after {waited} s"
+    # Past Retry-After and its jitter (at most a quarter more), the next try is sent.
+    s.upstream.limit_initialize = False
+    clock.now = 1000.0 + 60 * 1.25 + 1
+    late, out_late, _ = _runtime(s.share_url)
+    late.send(_msg(id=1, method="initialize", params={}))
+    assert "result" in _lines(out_late)[0], _lines(out_late)
+    assert len(s.upstream.limited) == 1 and s.upstream.sessions == ["s1"]
+
+
+def test_a_local_429_tells_the_runtime_how_long_is_left():
+    share = remote_share.SharedRemoteSession("https://x/mcp", "files", Tokens(), None)
+    clock = share._clock = _Clock()
+    share._limited("60")
+    clock.now += 20
+    with pytest.raises(remote_share._Refused) as refused:
+        share._refuse_if_limited()
+    left = int(refused.value.headers["Retry-After"])
+    assert refused.value.status == 429 and refused.value.local
+    assert 40 <= left <= 40 + 15, left
+
+
+def test_429s_in_a_row_back_off_exponentially_and_a_success_starts_over(monkeypatch):
+    """With no Retry-After (or a short one) the hold doubles per 429 in a row, up to the
+    cap, never under the server's Retry-After."""
+    monkeypatch.setattr(remote_share.random, "uniform", lambda a, b: 0.0)
+    share = remote_share.SharedRemoteSession("https://x/mcp", "files", Tokens(), None)
+    clock = share._clock = _Clock()
+    holds = []
+    for _ in range(10):
+        share._limited("1")
+        holds.append(share._not_before - clock.now)
+        clock.now = share._not_before
+    first = remote_share.LIMIT_BACKOFF_FIRST_SECS
+    assert holds[:4] == [first, first * 2, first * 4, first * 8]
+    assert max(holds) == remote_share.LIMIT_BACKOFF_MAX_SECS
+    share._limited("120")
+    assert share._not_before - clock.now == remote_share.LIMIT_BACKOFF_MAX_SECS
+    share._limit_streak = 0  # what a 2xx answer does
+    clock.now = share._not_before
+    share._limited("60")
+    assert share._not_before - clock.now == 60
+
+
+def test_a_retry_after_that_is_not_seconds_falls_back_to_the_backoff(monkeypatch):
+    monkeypatch.setattr(remote_share.random, "uniform", lambda a, b: 0.0)
+    for value in ("Wed, 21 Oct 2015 07:28:00 GMT", "", "nan", "-5"):
+        share = remote_share.SharedRemoteSession("https://x/mcp", "files", Tokens(), None)
+        clock = share._clock = _Clock()
+        share._limited(value)
+        assert share._not_before - clock.now == remote_share.LIMIT_BACKOFF_FIRST_SECS, value
+
+
+def test_a_closed_chat_ends_its_session_with_delete(servers):
+    """A chat's runtime that closes ends its MCP session. Through the share the
+    DELETE ends the runtime's own downstream session (the upstream one stays shared);
+    a runtime on its own bridge DELETEs its upstream session itself."""
+    from kiro_crew.kas_http_bridge import Bridge
+
+    s = servers()
+    shared, _out, _ = _runtime(s.share_url)
+    _start(shared)
+    assert len(s.share._callers) == 1
+    shared.close()
+    assert len(s.share._callers) == 0, "the share forgot the closed runtime"
+    assert s.upstream.deleted == [], "the shared upstream session stays for other chats"
+
+    out, err = io.BytesIO(), io.StringIO()
+    own = Bridge(
+        s.upstream_url, {"Authorization": f"Bearer {GOOD}"}, server="files", out=out, err=err
+    )
+    _start(own)
+    own.close()
+    assert s.upstream.deleted == ["s2"], s.upstream.deleted
+
+
+def test_a_long_retry_after_is_never_shortened(monkeypatch):
+    monkeypatch.setattr(remote_share.random, "uniform", lambda a, b: 0.0)
+    share = remote_share.SharedRemoteSession("https://x/mcp", "files", Tokens(), None)
+    clock = share._clock = _Clock()
+    share._limited("3600")
+    assert share._not_before - clock.now == 3600
+
+
+def test_during_a_hold_notifications_still_reach_the_server_and_new_requests_do_not(servers):
+    """The hold is for new requests only: a notification (a cancellation, a list change)
+    or an answer to a server request is still sent, so the server can finish its calls."""
+    s = servers()
+    bridge, out, _ = _runtime(s.share_url)
+    _start(bridge)
+    s.share._clock = _Clock()
+    s.share._limited("60")
+    bridge.send(_msg(method="notifications/roots/list_changed"))
+    seen = [m["msg"].get("method") for m in s.upstream.seen]
+    assert "notifications/roots/list_changed" in seen, seen
+    bridge.send(_msg(id=2, method="tools/list"))
+    assert "answered HTTP 429" in _lines(out)[-1]["error"]["message"]
+    assert [m["msg"].get("method") for m in s.upstream.seen].count("tools/list") == 0
