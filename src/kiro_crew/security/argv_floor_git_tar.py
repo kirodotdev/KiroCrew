@@ -24,7 +24,9 @@ no escape and stays allowed.  It FAILS CLOSED on a transport argument it cannot 
 A git/tar remote host, and a host named in such a command value, is refused only when it
 is a LITERAL self address (loopback names and addresses, this host's own cached
 names/addresses), with no DNS or hosts-file alias lookup, so a first-seen dotted remote
-such as ``github.com`` or a ProxyJump bastion is never pending-refused.  A remote host
+such as ``github.com`` or a ProxyJump bastion is never pending-refused, except while the
+first own-name read of a process that starts none at boot runs (off Linux; that read adds
+this host's fully qualified name, ``_own_fqdn_pending``).  A remote host
 holding an unquoted glob is refused when the glob can match a self name, since the shell
 may expand the word to one (``local*:x``); a quoted glob, and a glob that keeps no literal
 character (``*:*``), names no self host.  Globs are also read in the PROGRAM word (``g*t``)
@@ -104,6 +106,7 @@ from .argv_floor_git_tar_parallel import (  # noqa: F401
     _unmasked,
 )
 from .argv_floor_git_tar_programs import _FRAME_VERB_WORD_RE, _git_tar_verbs, _runs_git_tar_unseen
+from .argv_floor_hosts import _own_fqdn_window_open
 from .argv_floor_self import _SELF_FLOOR_MACHINERY_RE, _SELF_FLOOR_QUOTE_JUNK_RE
 from .argv_floor_ssh import (
     _ECHO_WORDS_MET,
@@ -261,7 +264,9 @@ def _command_value_dials_self(
     the ssh floor.  The literal read runs first, so a value naming only remote
     hosts -- ``ssh -o ProxyJump=bastion.example.com`` -- never reaches the ssh
     floor's DNS layer and is never pending-refused; one re-entered only because it
-    runs git or tar (``ssh -l git -J bastion.example.com``) is read with no DNS.  A
+    runs git or tar (``ssh -l git -J bastion.example.com``) is read with no DNS.
+    Off Linux before the canonical name is known every value is re-entered so, and
+    the ssh floor pending-checks only its destination slot (``_own_fqdn_window_open``).  A
     value too long for the literal read (``_GIT_TAR_WORD_CAP``) is refused unread
     (fail closed).  A carried value is re-entered with the *env* its caller
     passes, the environment the command it runs inherits (a caller with no
@@ -281,8 +286,13 @@ def _command_value_dials_self(
         if names_self is None:
             return True
         # A carried git or tar command is read even when it names no literal self
-        # host: ``git -c url.<base>.insteadOf=`` can rewrite a remote to one.
-        if not (names_self or _value_runs_git_or_tar(candidate)):
+        # host: ``git -c url.<base>.insteadOf=`` can rewrite a remote to one.  So
+        # is any value off Linux before the canonical name is known, so the ssh
+        # destination it dials gets the pending check (``_own_fqdn_window_open``),
+        # and only the dial floors read it: a value main never re-enters stays allowed
+        # for what else it holds (a ``git grep -e`` pattern read as a pager).
+        window_only = not (names_self or _value_runs_git_or_tar(candidate))
+        if window_only and not _own_fqdn_window_open():
             continue
         # The caller folds it into GIT_CONFIG_PARAMETERS; carried as numbered it re-supplies itself.
         kept = {
@@ -292,7 +302,9 @@ def _command_value_dials_self(
             and not name.startswith(("git_config_key_", "git_config_value_"))
         }
         inherited = _exported_environment(_env_for_reentry(kept, candidate))
-        if _reenter_floors(inherited + candidate, alias=alias, literal=not names_self):
+        if _reenter_floors(
+            inherited + candidate, alias=alias, literal=not names_self, dial_only=window_only
+        ):
             return True
     return False
 

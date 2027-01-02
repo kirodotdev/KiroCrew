@@ -559,16 +559,19 @@ _FLOOR_READ: "ContextVar[tuple[set[str] | None, list[tuple[str, str | None]] | N
 )
 
 
-def _reentered_floor_hit(command: str) -> "tuple[str, str | None] | None":
+def _reentered_floor_hit(
+    command: str, *, rules: "frozenset[str] | None" = None
+) -> "tuple[str, str | None] | None":
     """``_self_protection_floor_hit`` on a *command* another command runs.
 
     The git/tar floor's carried-command reader (``argv_floor_git_tar_carried``) re-enters the
     dispatcher here, with the row set of the read in progress, so a row the
     operator disabled stays off for carried commands too.  The hit is kept for
-    that read, which reports it under the inner row's own id and pattern.
+    that read, which reports it under the inner row's own id and pattern.  With
+    *rules*, only the floors under those rule ids run.
     """
     floor_enabled, reentered = _FLOOR_READ.get()
-    hit = _self_protection_floor_hit(command, command, floor_enabled)
+    hit = _self_protection_floor_hit(command, command, floor_enabled, rules=rules)
     if hit is not None and reentered is not None:
         reentered.append(hit)
     return hit
@@ -654,6 +657,7 @@ def _self_protection_floor_hit(
     floor_enabled: "set[str] | None",
     *,
     posix_shell_only: bool = False,
+    rules: "frozenset[str] | None" = None,
 ) -> "tuple[str, str | None] | None":
     """``(rule id, catalog pattern or None)`` of the first argv floor refusing *lower*.
 
@@ -663,7 +667,8 @@ def _self_protection_floor_hit(
     the command as submitted, for the credential-mint, kill, ssh and git/tar predicates. ``None`` for
     *floor_enabled* runs every row-backed floor.  A floor refusing *lower* because a
     command it carries was refused on re-entry (``_reentered_floor_hit``) reports
-    that inner hit, so the refusal names the row that matched.
+    that inner hit, so the refusal names the row that matched.  With *rules*, only
+    the floors under those rule ids run, so an earlier floor cannot shadow them.
     """
     _rules = _submodule("denied_rules")
     _argv = _submodule("argv_floor")
@@ -680,6 +685,8 @@ def _self_protection_floor_hit(
             ("sandbox-escape-ssh-self", _argv._reaches_self_over_ssh),
             ("sandbox-escape-git-tar-self", _argv._is_git_tar_to_self),
         ):
+            if rules is not None and rule_id not in rules:
+                continue
             pattern = _rules._SELF_PROTECTION_FLOOR_BY_ID.get(rule_id)
             if pattern is None or (floor_enabled is not None and pattern not in floor_enabled):
                 continue
@@ -704,6 +711,8 @@ def _self_protection_floor_hit(
                 return reentered[0] if reentered else (rule_id, pattern)
     finally:
         _FLOOR_READ.reset(read)
+    if rules is not None:
+        return None  # no subcommand floor is a dial floor
     # The self-management SUBCOMMAND floors have no catalog row (their
     # product-name-anywhere regex rows were deleted, see
     # ``_SELF_PROTECTION_UNGATED_FLOOR_IDS``), so there is no pattern to gate on

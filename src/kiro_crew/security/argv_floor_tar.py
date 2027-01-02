@@ -137,7 +137,9 @@ def _tar_archive_targets_self(operand: str) -> bool:
     # keeps the host-position read.
     pre, _, post = t.partition(":")
     host_position = bool(set(pre) & set("$`[") or set(post.replace("$((", "")) & set("$`@"))
-    return _host_is_self(host, dns_fallback=False, match_globs=False) or _operand_targets_self(
+    return _host_is_self(
+        host, dns_fallback=False, match_globs=False, fqdn_pending=True
+    ) or _operand_targets_self(
         t, host_position=host_position, dns=False, match_globs=False, file_operand=True
     )
 

@@ -228,6 +228,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.argv_floor_git_tar_carried import (  # noqa: F401
         _CARRIED_READ_CHAR_BUDGET,
+        _DIAL_RULES,
         _GIT_COMMAND_ENV_NAMES,
         _GIT_SSH_ENV_NAMES,
         _GIT_SSHCOMMAND_CONFIG_PREFIX,
@@ -278,6 +279,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.security.argv_floor_hosts import (  # noqa: F401
         _CLIENT_ROUTE,
         _DNS_CANDIDATE_RE,
+        _FQDN_PENDING_OFF,
         _GLOB_CHARS,
         _HOST_ROUTE_PROOF_WAIT_KEY,
         _HOST_ROUTE_PROOF_WAIT_SECS,
@@ -302,6 +304,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _NETLINK_MISS_WARN_AT,
         _NETLINK_MISSES,
         _NO_SUCH_NAME_ERRNOS,
+        _OWN_FQDN_PASS_ENDED,
+        _OWN_FQDN_READ,
         _OWN_HOST_NAMES_CACHE,
         _OWN_HOST_REFRESH_SECS,
         _OWN_HOST_RESOLVE_BACKOFF_SECS,
@@ -311,6 +315,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OWN_HOST_RESOLVE_NEXT_TRY,
         _OWN_HOST_RESOLVE_STAMP,
         _OWN_HOST_SETTLED,
+        _SKIP_MDNS_LOOKUPS,
         _fcntl,
         _glob_matches,
         _host_is_self,
@@ -323,6 +328,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _kernel_says_own_address,
         _netlink_publish_waited,
         _note_netlink_result,
+        _own_fqdn_candidates,
+        _own_fqdn_pending,
+        _own_fqdn_window_open,
         _own_host_names,
         _own_host_seed,
         _own_interface_addresses,
@@ -631,6 +639,8 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security.host_addresses import (  # noqa: F401
         _darwin_interface_addresses,
         _linux_netlink_addresses,
+        _resolver_search_domains,
+        _windows_computer_names,
         _windows_interface_addresses,
     )
     from kiro_crew.security.hosts_file import (  # noqa: F401

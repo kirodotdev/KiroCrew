@@ -1515,6 +1515,12 @@ BENIGN_OTHER_SPAWNS: frozenset[str] = frozenset(
         # shell or cwd, stdin DEVNULL, a 2 s timeout. Its output is parsed for two
         # keys and never run. Nothing from a request or an agent reaches it.
         "http_proxy.py::_macos_pac_script_url",
+        # The macOS resolver search domains behind the off-Linux own-name candidates:
+        # `/usr/sbin/scutil --dns` by absolute path (``http_proxy._SCUTIL``), fixed
+        # argv, no shell or cwd, a 5 s timeout. Only its ``search domain`` lines are
+        # parsed, into names compared with a remote host, never run. Nothing from a
+        # request or an agent reaches it.
+        "security/host_addresses.py::_resolver_search_domains",
     }
 )
 

@@ -204,6 +204,7 @@ def _operand_targets_self(
     dns: bool = True,
     match_globs: bool = True,
     file_operand: bool = False,
+    fqdn_pending: bool = False,
 ) -> bool:
     """True if *operand* names THIS machine as a connection target.
 
@@ -216,7 +217,8 @@ def _operand_targets_self(
     word that is not itself the destination (see
     ``_command_value_names_self_endpoint``).  ``match_globs=False`` passes
     the same to every host check, for an operand of a bare glob verb (see
-    ``_is_ssh_to_self``).
+    ``_is_ssh_to_self``).  ``fqdn_pending=True`` passes the same to every host
+    check, for a remote host word git or tar dials (``_own_fqdn_pending``).
 
     Resolves the host part the way the ssh family reads an operand: an
     optional ``ssh://``/``scp://``/``sftp://``/``rsync://`` scheme (authority
@@ -259,6 +261,7 @@ def _operand_targets_self(
         dns=dns,
         match_globs=match_globs,
         file_operand=file_operand,
+        fqdn_pending=fqdn_pending,
     ):
         return True
     for hint in _HOSTNAME_SUBSTITUTION_HINTS:
@@ -282,6 +285,7 @@ def _operand_targets_self(
             dns=dns,
             match_globs=match_globs,
             file_operand=file_operand,
+            fqdn_pending=fqdn_pending,
         ):
             return True
     # Bash substitutes a parameter default INTO the surrounding
@@ -298,6 +302,7 @@ def _operand_targets_self(
         dns=dns,
         match_globs=match_globs,
         file_operand=file_operand,
+        fqdn_pending=fqdn_pending,
     ):
         return True
     # A single integer literal inside arithmetic expansion is
@@ -313,6 +318,7 @@ def _operand_targets_self(
         dns=dns,
         match_globs=match_globs,
         file_operand=file_operand,
+        fqdn_pending=fqdn_pending,
     ):
         return True
     # An arithmetic expansion that SURVIVED normalization is an
@@ -342,6 +348,7 @@ def _operand_targets_self(
             dns=dns,
             match_globs=match_globs,
             file_operand=file_operand,
+            fqdn_pending=fqdn_pending,
         ):
             return True
     scheme_seen = False
@@ -359,7 +366,10 @@ def _operand_targets_self(
     # host position (or a scheme marked it as an authority) -- a plain word
     # here may be a local filename.
     if _host_is_self(
-        t, dns_fallback=dns and (host_position or scheme_seen), match_globs=match_globs
+        t,
+        dns_fallback=dns and (host_position or scheme_seen),
+        match_globs=match_globs,
+        fqdn_pending=fqdn_pending and (host_position or scheme_seen),
     ):
         return True
     if t.startswith("[") or "@[" in t:
@@ -375,7 +385,9 @@ def _operand_targets_self(
             # names ``::1``, which the plain colon split below would misread
             # as an empty host.  Userinfo marks the remainder as a host.
             after_userinfo = t[len(pre_colon.rsplit("@", 1)[0]) + 1 :]
-            if _host_is_self(after_userinfo, dns_fallback=dns, match_globs=match_globs):
+            if _host_is_self(
+                after_userinfo, dns_fallback=dns, match_globs=match_globs, fqdn_pending=fqdn_pending
+            ):
                 return True
         host = pre_colon
         if "@" in host:
@@ -393,15 +405,19 @@ def _operand_targets_self(
         # order: its ``@`` is path data (``far:/backup/a@b``).
         tail = t.rsplit("@", 1)[1]
         tail_dns = dns and (host_position or scheme_seen)
-        if _host_is_self(tail, dns_fallback=tail_dns, match_globs=match_globs):
+        tail_pending = fqdn_pending and (host_position or scheme_seen)
+        if _host_is_self(
+            tail, dns_fallback=tail_dns, match_globs=match_globs, fqdn_pending=tail_pending
+        ):
             return True
         tail_host = tail.partition(":")[0]
         if tail_host != tail and _host_is_self(
-            tail_host, dns_fallback=tail_dns, match_globs=match_globs
+            tail_host, dns_fallback=tail_dns, match_globs=match_globs, fqdn_pending=tail_pending
         ):
             return True
     return _host_is_self(
         host,
         dns_fallback=dns and (host_position or scheme_seen or host != t),
         match_globs=match_globs,
+        fqdn_pending=fqdn_pending and (host_position or scheme_seen or host != t),
     )

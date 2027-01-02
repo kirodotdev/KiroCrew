@@ -1520,6 +1520,7 @@ def _judge_ssh_to_self(
                             dns=not filename_glob,
                             match_globs=not glob_verb,
                             file_operand=verb in ("scp", "rsync"),
+                            fqdn_pending=positional_pending and not value_shadow,
                         ):
                             return True
                         if not value_shadow:
@@ -1650,13 +1651,18 @@ def _judge_ssh_to_self(
                     # it either way (fail-closed — see the docstring); only an
                     # UNSHADOWED operand consumes the ssh/sftp positional slot.
                     checkable = positional_pending or verb in ("scp", "rsync")
+                    destination = positional_pending and (
+                        not value_shadow or value_shadow_ambiguous
+                    )
                     if checkable and _operand_targets_self(
                         _unmask_separators(stripped),
-                        host_position=positional_pending
-                        and (not value_shadow or value_shadow_ambiguous),
+                        host_position=destination,
                         dns=not filename_glob,
                         match_globs=not glob_verb,
                         file_operand=verb in ("scp", "rsync"),
+                        # The destination slot: a literal read (a carried value)
+                        # has no DNS layer, so it takes the pending check.
+                        fqdn_pending=destination,
                     ):
                         return True
                     if _routing_option_value_targets_self(

@@ -425,10 +425,10 @@ class TestGitTarSelfExec:
             counts["following"] += len(following)
             return real_ext(operand, following)
 
-        def hit(command):
+        def hit(command, **kwargs):
             counts["reentries"] += 1
             counts["reentered_chars"] += len(command)
-            return real_hit(command)
+            return real_hit(command, **kwargs)
 
         monkeypatch.setattr(_argv_floor, "_git_ext_command", ext)
         monkeypatch.setattr(_deny_gate, "_reentered_floor_hit", hit)
