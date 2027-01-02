@@ -111,7 +111,7 @@ const DialogContent = React.forwardRef<
         // The sheet has no centring translate, so its slide-in from below is safe.
         variant === 'sheet' ? 'fixed inset-x-0 bottom-0 z-[101] flex w-full flex-col overflow-y-auto overscroll-contain rounded-t-2xl border-t border-border-strong bg-bg-elevated p-safe pt-0 text-text shadow-2xl outline-hidden duration-200 data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:slide-in-from-bottom-4' : [
         'fixed left-1/2 top-1/2 z-[101] flex w-[calc(100%-max(4rem,var(--safe-area-x)+var(--safe-area-x)))] -translate-x-1/2 -translate-y-1/2',
-        'flex-col overflow-hidden rounded-xl border border-border bg-card shadow-2xl outline-hidden',
+        'flex-col overflow-hidden rounded-[var(--container-radius)] border border-border bg-card shadow-2xl outline-hidden',
         // The centering is the `translate` property (from `-translate-x-1/2
         // -translate-y-1/2` above) and the enter/exit keyframe animates
         // `transform`, so the zoom plays around the centred position. Do NOT add

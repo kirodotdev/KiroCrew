@@ -18,11 +18,12 @@ import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useSidePanelDock } from '../../hooks/useSidePanelDock'
 import { useReducedMotion } from '../../hooks/useReducedMotion'
 import { SIDE_PANEL_HEIGHT_KEY, SIDE_PANEL_WIDTH_KEY, loadSidePanelDim, ownDim, saveSidePanelDim } from './sidePanelWidth'
-import { SIDE_PANEL_MOTION_MS, sidePanelDimTransition } from './sidePanelMount'
-import { safeAreaSideX, useSafeAreaSideX } from '../../lib/safeAreaSideX'
+import { SIDE_PANEL_MOTION_MS, sidePanelDimTransition, writePanelHint } from './sidePanelMount'
+import { useSafeAreaSideX } from '../../lib/safeAreaSideX'
+import { GAP_PX, PANE_COLLAPSE_BELOW_W, PANE_MIN_W, paneCeiling, paneDefaultWidth } from './workLayout'
 
 /** Panel minimum width (also the resize handle's lower clamp). */
-export const SIDE_PANEL_MIN_W = 320
+export const SIDE_PANEL_MIN_W = PANE_MIN_W
 /**
  * Worst-case static budget for the space left of the panel: the nav rail at
  * its EXPANDED width plus a working chat-pane minimum. Used only for the
@@ -56,9 +57,8 @@ export const CHAT_PANE_DEFAULT_MIN_W = 560
  * laptop-sized window the panel gives way before the chat does. It never goes
  * below `SIDE_PANEL_MIN_W`.
  */
-export function sidePanelDefaultWidth(rowW: number): number {
-  const share = Math.round(rowW * SIDE_PANEL_DEFAULT_SHARE)
-  return Math.max(SIDE_PANEL_MIN_W, Math.min(SIDE_PANEL_DEFAULT_MAX_W, share, rowW - CHAT_PANE_DEFAULT_MIN_W))
+export function sidePanelDefaultWidth(containerW: number): number {
+  return paneDefaultWidth(containerW)
 }
 
 /**
@@ -86,9 +86,10 @@ export function sidePanelFillWidth(
   // The floor is the window's, then the insets come off: a floor applied
   // after them would make the panel wider than its padded overlay.
   if (isMobile) return Math.max(SIDE_PANEL_MIN_W, winW) - insetX
-  const chatAvail = winW - insetX - railW - sidebarW
-  if (chatAvail >= SIDE_PANEL_MIN_W + CHAT_PANE_MIN_W) return undefined
-  return Math.max(SIDE_PANEL_MIN_W, chatAvail)
+  // Desktop never fills the chat: the panel gives way to the chat down to its own minimum, and
+  // below that the work container shows one view at a time (`workLayout.ts`, ONE_VIEW_BELOW).
+  void railW; void sidebarW
+  return undefined
 }
 
 /**
@@ -115,7 +116,7 @@ export function sidePanelEffectiveWidth(
 
 /** The panel's size state, for `SidePanel`. Each input is the `SidePanel` prop
  *  of the same name, with its default applied (see `SidePanelProps`). */
-export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth }: {
+export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth, onCollapse }: {
   slot: string
   slotOwner?: string
   persistSlot?: string
@@ -125,6 +126,8 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
   canDockBottom: boolean
   expanded?: boolean
   fillWidth?: number
+  /** Called when a drag ends under half the minimum width: the panel closes, and its last width is kept. */
+  onCollapse?: () => void
 }) {
   // Resizable width (the actbar grid column is auto-sized, so the panel owns
   // its own width), remembered PER CHAT rather than once for the panel (see
@@ -211,12 +214,14 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
   // width wasted up to 236px), the chat pane's minimum, and whatever sibling
   // column the host adds via `extraReserveW`.
   const railW = useRailWidth()
-  const reserveW = railW + CHAT_PANE_MIN_W + extraReserveW
   const [winW, setWinW] = useState(() => window.innerWidth)
-  const maxW = winW - useSafeAreaSideX() - reserveW
-  // A host with no resting width of its own (the chat page) rests at a share of
-  // the row the chat and the panel split, so it follows the window.
-  const fallbackW = defaultWidth ?? sidePanelDefaultWidth(maxW + CHAT_PANE_MIN_W)
+  // C: the work container's width (window - rail - gaps - the docked list). The ceiling is 75% of it,
+  // and never so wide that the chat keeps less than CHAT_MIN_W; the resting width is 40% of it.
+  const containerW = winW - useSafeAreaSideX() - railW - 2 * GAP_PX - (extraReserveW > 0 ? extraReserveW + GAP_PX : 0)
+  const maxW = paneCeiling(containerW)
+  const maxWRef = useRef(maxW); maxWRef.current = maxW
+  const onCollapseRef = useRef(onCollapse); onCollapseRef.current = onCollapse
+  const fallbackW = defaultWidth ?? sidePanelDefaultWidth(containerW)
   const width = useMemo(
     () => ownDim(widthBySlot, widthSlot) ?? loadSidePanelDim({ base: widthBase, slot: widthSlot, min: MIN_W, fallback: fallbackW }),
     [widthBySlot, widthSlot, widthBase, MIN_W, fallbackW],
@@ -252,6 +257,10 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
   }, [])
   const effectiveWidth = sidePanelEffectiveWidth({ fillWidth, isMobile, expanded, width, maxW })
   const effectiveHeight = Math.max(MIN_H, Math.min(height, maxH))
+  // Remember the column the chat page should reserve on the next load (see `readPanelHint`).
+  useEffect(() => {
+    if (!isBottom && !isMobile && typeof effectiveWidth === 'number') writePanelHint(effectiveWidth + GAP_PX)
+  }, [isBottom, isMobile, effectiveWidth])
   // While the user drags the resize handle, every mousemove shifts the whole
   // panel's viewport position (the handle is on the LEFT edge; the right edge
   // is pinned to the window). Framer's layout projection on each Reorder.Item
@@ -324,6 +333,7 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
   // move has painted would store the previous frame's number. This holds what
   // the pointer produced, whatever has or has not rendered in between.
   const dragWRef = useRef(0)
+  const collapseRef = useRef(false)
   const panelResize = usePointerDrag({
     threshold: 0,
     onStart: () => {
@@ -332,6 +342,7 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
       const w0 = grabbedDim('width', widthRef.current)
       startWRef.current = w0
       dragWRef.current = w0
+      collapseRef.current = false
     },
     onMove: ({ dx }) => {
       // Left-edge handle with the right edge pinned: dragging left (dx < 0) widens.
@@ -339,8 +350,9 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
       // preview-expand toggle use (the chat keeps its minimum) — not a viewport
       // fraction on top of it. A 70% cap sat well under that reserve on wide
       // windows and read as an arbitrary stop.
-      const max = window.innerWidth - safeAreaSideX() - reserveW
-      const w = Math.max(MIN_W, Math.min(startWRef.current - dx, max))
+      const raw = startWRef.current - dx
+      collapseRef.current = raw < PANE_COLLAPSE_BELOW_W
+      const w = Math.max(MIN_W, Math.min(raw, maxWRef.current))
       dragWRef.current = w
       setWidth(w)
     },
@@ -351,7 +363,11 @@ export function useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defau
       // A host's own `widthKey` takes the drag alone, whatever the slot.
       const ownKey = widthKeyRef.current
       const target = ownKey ? '' : releaseSlot()
-      const w = dragWRef.current
+      // Dragged under half the minimum: close the panel and keep the width it had, so reopening restores it.
+      const collapsing = collapseRef.current
+      collapseRef.current = false
+      const w = collapsing ? startWRef.current : dragWRef.current
+      if (collapsing) onCollapseRef.current?.()
       saveSidePanelDim({ base: ownKey || SIDE_PANEL_WIDTH_KEY, slot: target, value: w })
       setWidthBySlot(m => ({ ...m, [target]: w }))
       setDragSlot(null)

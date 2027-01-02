@@ -1027,6 +1027,25 @@ the phone the chat page also builds the drawer's kept session list at the first 
 moment after it mounts (`SessionsSidebarChrome`), so the first pull adopts a list that
 already exists rather than building it inside the gesture.
 
+## Container narrowing
+
+`C` is the work container's width: the window minus the rail, the gaps and the docked list.
+Rules in `src/pages/chat/workLayout.ts`; the table of container types is in
+[page-layout](page-layout.md#container-types).
+
+1. The side panel defaults to 40% of `C` (320 to 560). A person can drag it up to 75% of `C`;
+   dragging under 160 closes it, and opening it again restores the last width.
+2. The chat keeps at least 480; the panel gives way first, down to 320.
+3. The sessions list folds to its rail button and flyout when `C` is under 800 with the panel
+   open, or under 480 with it closed (`useListAutoFold`).
+4. Under `C` 720 the work container shows one view, the chat by default. The Chat | Side panel |
+   Sessions switch (`WorkViewSwitch`) shows the panel or the list in its place. Nothing overlays the
+   chat. Narrowing the window never switches to the panel; only a person opening the panel while
+   already in one view does (`viewAfterPanelEdge`).
+5. A fine pointer (mouse, trackpad) keeps the desktop layout down to 480px; touch-first devices
+   and anything under 480px use the phone layout (`widthIsPhone` in `useIsMobile.ts`). Tailwind's
+   `md:` starts at 480px for that form (`data-fine-pointer-desktop` on `<html>`).
+
 ## Horizontal insets below the breakpoint
 
 Padding stacks, and the eye reads the SUM. On a wide viewport a page gutter plus a card

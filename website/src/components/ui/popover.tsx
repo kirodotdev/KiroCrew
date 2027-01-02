@@ -88,7 +88,7 @@ const PopoverAnchor = PopoverPrimitive.Anchor
  *  the primitive from outside. */
 const POPOVER_VARIANTS = {
   default: 'rounded-md p-4 shadow-md',
-  list: 'rounded-2xl p-1.5 shadow-lg',
+  list: 'rounded-md p-1.5 shadow-md',
 } as const
 
 // Portals into the owning pane's overlay root, so content opened in the local

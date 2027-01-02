@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react'
 import { appPathname } from '@/lib/basePath'
 import { runLayoutFormChange } from '@/lib/layoutFormTransition'
 import { TOUCH_LAYOUT_CHANGED_EVENT, touchFirstForm } from '@/lib/touchLayoutForm'
+import { phoneByWidth } from '@/lib/phoneWidth'
 
 /* Exported for the top-bar rung-budget test: the <640px icon-only rung base in
    index.css needs the desktop readouts to be unreachable below the pill's
@@ -49,7 +50,12 @@ let attachedMql: MediaQueryList | null = null
 // listeners below re-read both, so a rotation or a desktop-site reload lands.
 function readLive() {
   if (viewportless()) return committed ?? touchFirstForm() ?? false
-  return touchFirstForm() ?? currentMql()?.matches ?? false
+  return touchFirstForm() ?? widthIsPhone()
+}
+
+/** The width rule alone: under 768px, but a fine primary pointer keeps the desktop form down to 480px. */
+export function widthIsPhone(): boolean {
+  return phoneByWidth(currentMql()?.matches ?? false)
 }
 
 // A document with no viewport at all reports 0x0 and matches the narrow query:
@@ -73,6 +79,10 @@ function markForm(phone: boolean) {
   if (typeof document === 'undefined') return
   const form = phone && !appPathname().startsWith('/embed/') ? 'phone' : 'desktop'
   if (document.documentElement.dataset.layoutForm !== form) document.documentElement.dataset.layoutForm = form
+  // The desktop form drawn for a fine pointer: Tailwind's `md:` then starts at 480px, not 768px.
+  const fine = form === 'desktop' && !appPathname().startsWith('/embed/') && typeof window.matchMedia === 'function' && window.matchMedia('(pointer: fine)').matches
+  if (fine) document.documentElement.dataset.finePointerDesktop = ''
+  else delete document.documentElement.dataset.finePointerDesktop
 }
 markForm(readLive())
 

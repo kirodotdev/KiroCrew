@@ -1,5 +1,16 @@
 /* ── Design tokens ── */
 /* Shared across all themes */
+:where(:root) {
+  /* The one gap between containers, and between a container and the window edge (DAE 4px grid). */
+  --g: 4px;
+  /* Corner of every docked container: work, list, dock, card (DAE --radius-lg). */
+  --container-radius: 10px;
+  /* The canvas the containers sit on. Chrome (header, rail) and flat pages use it. */
+  --app-bg: var(--bg);
+  /* The user's own message bubble. A derived fallback for every theme; Kiro sets its own values in
+     theme-palettes.css. Zero specificity, so any palette that defines --bubble wins. */
+  --bubble: color-mix(in srgb, var(--card) 88%, var(--text));
+}
 :root {
   /* Top safe-area inset, consumed by the safe-area utilities in
      tailwind-theme.css (p-safe / top-safe / top-safe-offset-* / top-safe-or-*).

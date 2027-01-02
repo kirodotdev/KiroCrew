@@ -287,7 +287,7 @@ function ResizableNavRail({ label, layoutWidth, children }: {
     : Math.max(MIN_NAV_WIDTH, Math.min(MAX_NAV_WIDTH, layoutWidth - NAV_PANE_MIN_WIDTH))
   const rail = useColumnResize(NAV_WIDTH_KEY, loadNavWidth, MIN_NAV_WIDTH, max)
   return (
-    <nav aria-label={label} style={{ width: rail.width }} className="relative shrink-0 border-r border-border bg-bg pt-1 pb-3 px-3 flex flex-col">
+    <nav aria-label={label} style={{ width: rail.width }} className="relative shrink-0 pt-1 pb-3 px-3 flex flex-col">
       {children}
       {/* The grip straddles the rail's right border. With no room to widen
         * the rail there is nothing to drag, so no grip; a drag in flight keeps

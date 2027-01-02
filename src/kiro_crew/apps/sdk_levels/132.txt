@@ -1,0 +1,2 @@
+#63432
+ui.pages[].frame: "container" has the host draw the work-container frame around an app page; absent or "none" draws nothing, as before.

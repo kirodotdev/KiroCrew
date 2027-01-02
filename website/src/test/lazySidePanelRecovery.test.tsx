@@ -57,13 +57,13 @@ describe('side panel chunk recovery', () => {
   })
 
   it('sizes the loading frame at the resting width the loaded panel takes', () => {
-    // A 1440 window, the expanded 236 rail and a 260 sidebar: the row is 944,
-    // so the panel rests at 378, never at a fixed 460 while its chunk loads.
+    // A 1440 window, the 54 slim rail, two 4px gaps and a 260 sidebar plus its gap: C is 1114,
+    // so the panel rests at 40% of C (446), never at a fixed 460 while its chunk loads.
     const width = window.innerWidth
     window.innerWidth = 1440
     try {
       render(<LazySidePanel {...props} fillWidth={undefined} extraReserveW={260} />)
-      expect(screen.getByTestId('side-panel-loading').style.width).toBe('378px')
+      expect(screen.getByTestId('side-panel-loading').style.width).toBe('446px')
     } finally {
       window.innerWidth = width
     }

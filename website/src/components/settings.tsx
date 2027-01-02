@@ -700,7 +700,7 @@ export const SETTINGS_CARD_STAGGER_MS = 60
  * ring is drawn inside it, where the box's `overflow-hidden` cannot cut it.
  */
 const SETTINGS_BOX_CLASS =
-  'rounded-xl overflow-hidden border border-[var(--border)] bg-[var(--card)] empty:hidden '
+  'rounded-[var(--container-radius)] overflow-hidden border border-[var(--border)] bg-[var(--card)] empty:hidden '
   + '[&>*]:px-4 [&>*]:py-3 [&>:where(:not(:first-child))]:border-t [&>:where(:not(:first-child))]:border-[var(--border)] [&_[data-settings-card]]:mb-0 '
   + '[&>:is(a,button):focus-visible]:outline-offset-[-2px] [&>:is(a,button):first-child:focus-visible]:rounded-t-[inherit] [&>:is(a,button):last-child:focus-visible]:rounded-b-[inherit]'
 

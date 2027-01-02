@@ -186,8 +186,8 @@ Two different filters run, and they disagree by design:
   selectors touching `iframe`/`script`/`.token`/`[data-auth]`.
 - **Runtime** = allowlist, the real boundary. Only rules targeting these
   surfaces survive; EVERYTHING else is silently dropped at apply time:
-  `body` (and `body::before/::after`), `button.primary`, `.topbar`, `.sidebar`,
-  `.chat-container`, `.message-bubble`, `.input-area`, `.code-block`.
+  `body` (and `body::before/::after`), `button.primary`, `.topbar`, `.rail`, `.chat-box`,
+  `.sidebar`, `.chat-container`, `.message-bubble`, `.input-area`, `.code-block`.
   No descendant/child/sibling combinators, no ids, no attribute selectors
   (one leading `[data-theme="…"]` scoping prefix is allowed and stripped).
 

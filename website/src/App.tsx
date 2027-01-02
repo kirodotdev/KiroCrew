@@ -644,7 +644,7 @@ export default function App() {
     <div
       ref={shellRef}
       data-testid="dashboard-shell"
-      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-bg p-safe-shell ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
+      className={`relative z-[1] h-full grid ${shellEntered ? '' : 'animate-rise'} overflow-hidden bg-app-bg p-safe-shell ${isMacElectron ? `mac-electron ${macFullscreen ? 'mac-fullscreen' : ''}` : ''} ${isWinElectron ? 'win-electron' : ''} ${isLinuxFramelessElectron ? 'linux-electron' : ''} ${isMobile ? 'grid-cols-[minmax(0,1fr)] grid-rows-[minmax(42px,auto)_minmax(0,1fr)]' : bottomDock ? 'grid-rows-[42px_minmax(0,1fr)_auto]' : 'grid-rows-[42px_minmax(0,1fr)]'}`}
       // Retire the entrance animation once it has played, so re-showing this
       // pane cannot replay it. Guarded on BOTH the keyframe name and the event
       // target: `animationend` bubbles, and descendants (banners, cards) use
@@ -654,7 +654,7 @@ export default function App() {
         if (e.target === e.currentTarget && e.animationName === 'rise') setShellEntered(true)
       }}
       style={{
-        gridTemplateAreas: isMobile ? '"topbar" "content"' : bottomDock ? '"topbar topbar" "nav content" "nav actbar"' : '"topbar topbar topbar" "nav content actbar"',
+        gridTemplateAreas: isMobile ? '"topbar" "content"' : bottomDock ? '"topbar topbar" "nav content" "nav actbar" "nav dock"' : '"topbar topbar topbar" "nav content actbar" "nav dock dock"',
         ...(!isMobile && {
           gridTemplateColumns: bottomDock
             ? `${focusActive ? 0 : railWidthFor({ isMobile, collapsed: effectiveCollapsed })}px minmax(0,1fr)`
@@ -713,6 +713,18 @@ export default function App() {
           instead of sitting below the header row. Empty (0 width) when the
           panel is closed or on non-chat routes. */}
       {!isMobile && <div id="activity-bar-slot" className="h-full min-h-0 min-w-0" style={{ gridArea: 'actbar' }} />}
+      {/* The bottom terminal is a Dock: its own row under the rail's right edge, spanning the list, the chat and
+          the side panel, so opening it pushes all three up. Maximised, it takes the whole area right of the rail. */}
+      {!isMobile && terminalEnabled && !terminalPoppedOut && terminalPosition === 'bottom' && (
+        <div
+          data-dock-slot=""
+          className={`min-w-0 min-h-0 flex flex-col ${terminalFullscreen ? 'relative z-[51]' : ''}`}
+          style={terminalFullscreen ? { gridRow: '2 / -1', gridColumn: '2 / -1' } : { gridArea: 'dock' }}
+          {...hiddenChromeProps(contentCovered && !terminalFullscreen)}
+        >
+          <BottomTerminalPanel />
+        </div>
+      )}
 
       {/* Skip to content — visible only on focus for keyboard users */}
       <a href="#main-content" className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-[9999] focus:px-4 focus:py-2 focus:rounded-lg focus:bg-accent focus:text-accent-fg focus:text-sm focus:font-medium">{i18nT('app.skip_to_content')}</a>
@@ -934,7 +946,7 @@ export default function App() {
         {/* App-wide docked terminal panel — renders beside <main> (right) or
             below it (bottom). The detached bar (popped-out state) always renders
             below the flex wrapper as a full-width strip regardless of position. */}
-        {terminalEnabled && !terminalPoppedOut && (
+        {terminalEnabled && !terminalPoppedOut && (isMobile || terminalPosition !== 'bottom') && (
           // Inert under the reconnecting view like <main>. A maximized panel
           // (z-[51]) paints above that view's z-40, so it is left alone.
           <div className="contents" {...hiddenChromeProps(contentCovered && !terminalFullscreen)}>

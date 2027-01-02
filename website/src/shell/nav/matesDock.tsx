@@ -332,7 +332,7 @@ export function DockMatesSection({ collapsed, isMobile, sectionOpen, onToggleSec
   const dragged = dragId ? ordered.find(m => m.name === dragId) : undefined
 
   return (
-    <div data-testid="dock-mates" aria-busy={reorder.busy} className="shrink-0 flex flex-col gap-0.5 px-2 [&_.app-icon-nav]:opacity-100">
+    <div data-testid="dock-mates" aria-busy={reorder.busy} className="shrink-0 flex flex-col gap-0.5 pl-2 pr-1 [&_.app-icon-nav]:opacity-100">
       {collapsed
         ? <div aria-hidden="true" className="h-px bg-border mx-2 my-2" />
         : (

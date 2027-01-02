@@ -342,11 +342,11 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     expect(paneCovered(document)).toBe(false)
   })
 
-  it('opens FILLING the chat column when the rail + sidebar leave too little', async () => {
+  it('never fills the chat column on a narrow desktop window: the container shows one view instead', async () => {
     renderWithSlot()
-    resizeTo(800) // 800 - 236 - 260 = 304 < 640
+    resizeTo(800)
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
-    expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '320')
+    expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '')
     expect(screen.queryByTestId('action-error')).toBeNull()
     // #23564: filling needs no mark. It squeezes the transcript to zero width,
     // which the on-screen backstop sees (its matrix covers that box), and a
@@ -354,14 +354,14 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     expect(paneCovered(document)).toBe(false)
   })
 
-  it('Put in composer closes a panel that fills the chat column, and leaves one beside the chat open', async () => {
+  it('Put in composer leaves the panel open on a narrow desktop window too, since it never fills the chat', async () => {
     const { store } = renderWithSlot()
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     fireEvent.click(await screen.findByTestId('put-pin'))
     expect(store.getState().chat.activityOpen).toBe(true)
-    resizeTo(800) // 800 - 236 - 260 = 304 < 640: the panel fills the chat column
+    resizeTo(800)
     fireEvent.click(await screen.findByTestId('put-pin'))
-    expect(store.getState().chat.activityOpen).toBe(false)
+    expect(store.getState().chat.activityOpen).toBe(true)
   })
 
   it('offers no Put in composer in Split View, whose pane composers are not the single-chat draft', async () => {
@@ -410,7 +410,7 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
     }
   })
 
-  it('switches an already-open panel from beside to fill on resize, without remounting it', async () => {
+  it('keeps an already-open panel beside the chat on resize, without remounting it', async () => {
     renderWithSlot()
     fireEvent.click(await screen.findByLabelText('Open activity panel'))
     const before = await screen.findByTestId('side-panel')
@@ -419,7 +419,7 @@ describe('ChatPage — session-header activity toggle (relocated from the top ba
 
     resizeTo(800)
     const after = await screen.findByTestId('side-panel')
-    expect(after).toHaveAttribute('data-fill-width', '320')
+    expect(after).toHaveAttribute('data-fill-width', '')
     expect(screen.queryByTestId('action-error')).toBeNull()
     // Same DOM node: the mode change must not tear the panel down (live PTYs).
     expect(after).toBe(before)
@@ -670,10 +670,10 @@ describe('ChatPage — activity panel in an embedded chat frame', () => {
   })
 
   it('keeps the sidebar in the arithmetic for a companion chat in the main window', async () => {
-    // 900 - rail 74 - sidebar 260 = 566 < 640: the narrow companion still fills.
+    // A desktop companion never fills: the panel gives way to the chat instead.
     setWindowWidth(900)
     act(() => { setRailWidth(74) })
     renderEmbedded('/apps/papyrus', '/apps/papyrus')
-    expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '566')
+    expect(await screen.findByTestId('side-panel')).toHaveAttribute('data-fill-width', '')
   })
 })

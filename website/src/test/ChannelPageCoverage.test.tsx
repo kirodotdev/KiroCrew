@@ -850,8 +850,8 @@ describe('ChannelPage — close channel', () => {
 
   it('returns to the narrow channel list after confirming the selected channel close', async () => {
     const originalMatchMedia = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : originalMatchMedia(query))
     try {
       await renderPage()
@@ -871,8 +871,8 @@ describe('ChannelPage — close channel', () => {
 
   it('returns to the narrow list when channel_closed arrives before the close response', async () => {
     const originalMatchMedia = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : originalMatchMedia(query))
     let finishClose: () => void = () => {}
     vi.mocked(api).channelClose = vi.fn().mockReturnValue(new Promise<void>(resolve => { finishClose = resolve }))
@@ -897,8 +897,8 @@ describe('ChannelPage — close channel', () => {
   it('returns to the narrow list, not to a fallback channel, when channel_closed beats the close response', async () => {
     mockApi([channelOf(), channelOf({ id: 'ch2', topic: 'Other rollout' })])
     const originalMatchMedia = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : originalMatchMedia(query))
     let finishClose: () => void = () => {}
     vi.mocked(api).channelClose = vi.fn().mockReturnValue(new Promise<void>(resolve => { finishClose = resolve }))
@@ -922,8 +922,8 @@ describe('ChannelPage — close channel', () => {
   it('returns to the narrow list when the closed channel was a fallback shown after the selected one was closed elsewhere', async () => {
     mockApi([channelOf(), channelOf({ id: 'ch2', topic: 'Other rollout' })])
     const originalMatchMedia = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : originalMatchMedia(query))
     try {
       await renderPage()

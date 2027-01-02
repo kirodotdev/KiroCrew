@@ -131,7 +131,7 @@ describe('focus mode — shell layout', () => {
     // Not focus mode: the rows come from the Tailwind class and the style object
     // must not override them.
     expect(shell.style.gridTemplateRows).toBe('')
-    expect(shell.style.gridTemplateColumns).toMatch(/^236px /)
+    expect(shell.style.gridTemplateColumns).toMatch(/^216px /)
     expect(screen.queryByTestId('focus-peek-top')).toBeNull()
     expect(screen.queryByTestId('focus-peek-rail')).toBeNull()
     const content = document.querySelector('[style*="grid-area: content"]') as HTMLElement
@@ -228,7 +228,7 @@ describe('focus mode — shell layout', () => {
     expect(header.style.pointerEvents).toBe('none')
 
     const rail = document.querySelector('nav.focus-chrome-rail') as HTMLElement
-    expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+    expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
     expect(rail.style.pointerEvents).toBe('none')
 
     expect(screen.getByTestId('focus-peek-top')).toBeTruthy()
@@ -615,7 +615,7 @@ describe('focus mode — shell layout', () => {
 
     const rail = document.querySelector('nav.focus-chrome-rail') as HTMLElement
     const header = document.querySelector('header.topbar') as HTMLElement
-    expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+    expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
 
     // In-window travel near the edge is not an exit.
     await act(async () => {
@@ -623,7 +623,7 @@ describe('focus mode — shell layout', () => {
         bubbles: true, relatedTarget: document.body, clientX: 4, clientY: 400,
       }))
     })
-    expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+    expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
 
     // Out through the LEFT edge → the rail opens immediately, no dwell.
     await act(async () => {
@@ -680,7 +680,7 @@ describe('focus mode — shell layout', () => {
       // Now it genuinely travels away.
       leave()
       act(() => { reply?.(true) })
-      expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+      expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
 
       // The window losing focus hides it immediately — the user is in another
       // app, which is not a distance question — and releases the poll. The same
@@ -689,7 +689,7 @@ describe('focus mode — shell layout', () => {
       leave()
       expect(rail.style.transform).toBe('translateX(0)')
       act(() => { window.dispatchEvent(new Event('blur')) })
-      expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+      expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
       expect(stops).toBeGreaterThan(0)
     } finally {
       vi.useRealTimers()
@@ -716,7 +716,7 @@ describe('focus mode — shell layout', () => {
       act(() => { vi.advanceTimersByTime(10_000) })
       expect(rail.style.transform).toBe('translateX(0)')
       act(() => { window.dispatchEvent(new Event('blur')) })
-      expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+      expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
     } finally {
       vi.useRealTimers()
     }
@@ -742,7 +742,7 @@ describe('focus mode — shell layout', () => {
       // all, including zero, because the open is scheduled either way.
       fireEvent.mouseEnter(strip)
       act(() => { vi.advanceTimersByTime(100) })
-      expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+      expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
 
       act(() => { vi.advanceTimersByTime(50) })
       expect(rail.style.transform).toBe('translateX(0)')
@@ -848,11 +848,11 @@ describe('focus mode — shell layout', () => {
 
     const rail = screen.getByRole('navigation', { name: 'Main navigation' })
     const shell = screen.getByTestId('dashboard-shell')
-    expect(shell.style.gridTemplateColumns).toMatch(/^74px /)
+    expect(shell.style.gridTemplateColumns).toMatch(/^54px /)
 
     await act(async () => { fireEvent.click(toggle) })
-    // Collapsed overlay: 74px track minus the rail's 16px of margin.
-    expect(rail.style.width).toBe('58px')
+    // Collapsed overlay: the 54px track minus the 8px inset.
+    expect(rail.style.width).toBe('46px')
 
     vi.useFakeTimers()
     try {
@@ -861,12 +861,12 @@ describe('focus mode — shell layout', () => {
       expect(rail.style.transform).toBe('translateX(0)')
       act(() => { fireEvent.click(screen.getByLabelText('Expand sidebar')) })
       // Expanded, still shown, and the preference written.
-      expect(rail.style.width).toBe('220px')
+      expect(rail.style.width).toBe('208px')
       expect(rail.style.transform).toBe('translateX(0)')
       expect(localStorage.getItem('mc-nav')).toBe('0')
 
       act(() => { fireEvent.click(screen.getByLabelText('Collapse sidebar')) })
-      expect(rail.style.width).toBe('58px')
+      expect(rail.style.width).toBe('46px')
       expect(localStorage.getItem('mc-nav')).toBe('1')
     } finally {
       vi.useRealTimers()

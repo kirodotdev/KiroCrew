@@ -399,9 +399,13 @@ class TestAllowlistParity:
     # Non-color properties the built-in theme blocks set that are deliberately
     # NOT theme-pack surface: font/radius tokens are injected as fixed defaults
     # by buildCustomThemeCss, and the search-highlight trio is an internal
-    # find-in-page surface (see website/docs/theming-contract.md).
+    # find-in-page surface (see website/docs/theming-contract.md). `--app-bg` and
+    # `--bubble` are shell tokens a built-in theme derives from its own colors; a
+    # pack restyles the canvas and bubbles through the stable class hooks instead.
     _EXCLUDED_THEME_BLOCK_VARS = frozenset(
         {
+            "--app-bg",
+            "--bubble",
             "--font-body",
             "--mono",
             "--radius-sm",

@@ -147,6 +147,11 @@ const SessionGridView = lazyRetry(() => import('../components/SessionGridView'),
   scope: 'session-grid',
   askAgent: false,
 })
+import WorkViewSwitch, { type WorkView } from './chat/page/WorkViewSwitch'
+import { GAP_PX, ONE_VIEW_BELOW, viewAfterPanelEdge, workWidthWithoutList, useWindowWidth } from './chat/workLayout'
+import { useRailWidth } from '../hooks/useRailWidth'
+import { readPanelHint } from './chat/sidePanelMount'
+import { useSafeAreaSideX } from '../lib/safeAreaSideX'
 
 /**
  * Horizontal room the chat pane reclaims (negative margin) while the desktop
@@ -156,11 +161,10 @@ const SessionGridView = lazyRetry(() => import('../components/SessionGridView'),
 const COLLAPSED_PANE_RECLAIM_PX = 8
 /**
  * Leading clearance for the open-session strip while the desktop sessions
- * sidebar is collapsed. The pane's reclaimed margin moves the toggle's
- * container-space right edge (x + size) that much farther into the strip; the
- * final 4px keeps the first tab visibly separate from the control.
+ * sidebar is collapsed: the toggle's right edge (x + size) inside the chat
+ * card, plus 4px so the first tab stays visibly separate from the control.
  */
-const COLLAPSED_SESSION_TABS_INSET = TOGGLE_RECT.x + TOGGLE_RECT.size + COLLAPSED_PANE_RECLAIM_PX + 4
+const COLLAPSED_SESSION_TABS_INSET = TOGGLE_RECT.x + TOGGLE_RECT.size + 4
 /**
  * Human-readable reason from a rejected thunk. `unwrap()` rejects with RTK's
  * SERIALIZED error — a plain object, never an `Error` instance — so an
@@ -1203,7 +1207,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     closeSidebar, chatContainerRef, containerH, activitySlot, refreshActivitySlot, hasTaskDashboard, sidePanelWantsMount, inlineSidePanelShowing, drawerDragging, revealSourceLink, previewExpanded, sidebarOpen,
     sidebarOnScreen, flyoutTriggerRef, flyoutSurfaceRef, flyoutEligible, flyout, expandFrom, expandSidebar,
   } = useSessionsDrawer({
-    embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address, splitMode, crewWindow, activityOpen, showActionError, githubSourceHostsRef, hasBrowserTab,
+    embedded, embedMode, dispatch, navigate, navigationType, location, isMobile, filteredSlots, personSlots, slotsLoaded, activeSlot, address, splitMode, crewWindow, activityOpen, sidebarWidth, showActionError, githubSourceHostsRef, hasBrowserTab,
     hasLiveAppTab, jiraSourceHostsRef, bitbucketServerSourceHostsRef, gerritSourceHostsRef, selectSource, setRevealedSources, setSourceDismissed, sourceHostsRef, tabsCtl, drawerPopRef, chatFolders, setSidebarPinned, sidebarPinned, sidebarPinnedRef,
     sidebarAutoHidden, toggleAct, openingSince: openingSession?.startedAt,
   })
@@ -1323,6 +1327,45 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       onPromote={promote} promoting={promoting} onOpenSearch={search.open}
     />
   )
+  // One view at a time: below ONE_VIEW_BELOW the work container shows the chat, or the panel or
+  // the list in its place, chosen by the switch (never an overlay on the chat).
+  const oneViewWinW = useWindowWidth()
+  const oneViewRailW = useRailWidth()
+  const oneViewInsetX = useSafeAreaSideX()
+  const workW = workWidthWithoutList(oneViewWinW, oneViewInsetX, oneViewRailW)
+  const oneView = !isMobile && !embedded && !popout && embedMode !== 'chat' && embedMode !== 'sessions' && workW < ONE_VIEW_BELOW
+  const [workView, setWorkView] = useState<WorkView>('chat')
+  // The reserved panel column (`readPanelHint`) is held until the real panel returns, or 2.5s pass.
+  const [panelHintExpired, setPanelHintExpired] = useState(false)
+  useEffect(() => {
+    const t = setTimeout(() => setPanelHintExpired(true), 2500)
+    return () => clearTimeout(t)
+  }, [])
+  useEffect(() => { if (!oneView) setWorkView('chat') }, [oneView])
+  // Opening the panel from its own toggle (or a link that opens it) shows it in the box's place;
+  // closing it brings the chat back. Without this, a panel opened while the chat view is up stays hidden.
+  // A window resize that crosses into one-view (or the phone form) keeps the chat as the main view:
+  // the panel's own open/close edge right after it is the layout's, not a toggle (viewAfterPanelEdge).
+  const layoutChangedAt = useRef(0)
+  useEffect(() => { layoutChangedAt.current = Date.now() }, [oneView, isMobile])
+  const wasPanelOpen = useRef(activityOpen)
+  useEffect(() => {
+    const was = wasPanelOpen.current
+    wasPanelOpen.current = activityOpen
+    const next = viewAfterPanelEdge(oneView, was, activityOpen, workView, Date.now() - layoutChangedAt.current)
+    if (next) setWorkView(next)
+  }, [activityOpen, oneView, workView])
+  useEffect(() => {
+    if (!oneView) return
+    const root = document.documentElement
+    root.style.setProperty('--work-w', `${workW}px`)
+    return () => { root.style.removeProperty('--work-w') }
+  }, [oneView, workW])
+  const pickWorkView = (next: WorkView) => {
+    if (next === 'panel' && !activityOpen) toggleAct()
+    if (next === 'list' && !sidebarOpen) window.dispatchEvent(new Event('toggle-pin-chat-sidebar'))
+    setWorkView(next)
+  }
   return (
     <PinnedMemoryRevealContext.Provider value={revealPinnedMemory}>
     {/* A file link's menu pops the file out for the chat this page's side panel opens it for. */}
@@ -1330,7 +1373,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     <ChatPageFrame
       embedded={embedded} activeSlot={activeSlot} chatConfig={chatConfig} jiraSourceHosts={jiraSourceHosts} runInTerminalScope={runInTerminalScope} activitySlot={activitySlot}
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
+      workView={oneView ? workView : undefined}
+      panelHintW={!isMobile && !embedded && !popout && !oneView && !panelHintExpired ? readPanelHint() : 0}
     >
+      {oneView && <WorkViewSwitch value={workView} onChange={pickWorkView} left={oneViewRailW + GAP_PX} width={workW} />}
       <SessionsSidebarChrome
         embedMode={embedMode} mode={mode} activeSlot={activeSlot} titleSlot={titleSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
         mobileNavRail={mobileNavRail} surfaceUnreadSlots={surfaceUnreadSlots} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot} topbarSpinner={!pinned && pageWalkShown && titleInTopbar ? olderSpinner : null}
@@ -1354,7 +1400,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
 
       {/* Chat pane */}
       {embedMode !== 'sessions' && (
-      <div ref={setChatPaneEl} data-chat-scope="" onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : ''}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile && !(splitMode && splitFeatureEnabled) ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
+      <div ref={setChatPaneEl} data-chat-scope="" data-container={embedded || popout ? undefined : 'chat'} onPointerDownCapture={launchedDraftInteracted} onKeyDownCapture={launchedDraftInteracted} onInputCapture={launchedDraftInteracted} onChangeCapture={launchedDraftInteracted} className={`relative flex flex-col ${embedded || popout ? 'bg-bg ' : 'chat-box md:bg-card md:border md:border-border md:rounded-[var(--container-radius)] '}min-w-0 min-h-0 h-full overflow-hidden ${(activityOpen && !activitySlot) || search.isOpen ? 'flex-[1_1_60%]' : 'flex-1'}`} style={{ transition: 'flex 0.2s', ...(!sidebarOpen && !isMobile && !(splitMode && splitFeatureEnabled) && (embedded || popout) ? { marginLeft: -COLLAPSED_PANE_RECLAIM_PX } : {}), '--mc-content-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).messages, '--mc-input-width': chatColumnWidth(CONTENT_WIDTH[chatConfig.contentWidth], chatConfig.contentWidth, chatConfig.messageFontSize, isMobile).input } as React.CSSProperties}>
         <ChatPaneChrome
           embedded={embedded} activeSlot={activeSlot} connected={connected} dispatch={dispatch} isMobile={isMobile} navigate={navigate} provider={provider} setVoiceRecoverySlot={setVoiceRecoverySlot}
           switchSlotGone={switchSlotGone} retryOpen={retryOpen} titleInTopbar={titleInTopbar} undeletableHistory={undeletableHistory} unresumableResume={unresumableResume} crewWindow={crewWindow} messages={messages}

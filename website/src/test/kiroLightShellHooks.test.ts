@@ -43,7 +43,6 @@ const css = readIndexCss()
 
 /** hook class -> the source that must render it, and the regex proving it does */
 const HOOKS: Record<string, { file: string[]; carries: RegExp }> = {
-  'focus-chrome-rail': { file: ['shell', 'nav', 'navRail.tsx'], carries: /className="focus-chrome-rail / },
   // Carried by the shared list-shell recipe, which both the sessions sidebar and
   // the members roster mount (pinned below) — one string, two cards.
   'sidebar-inner': { file: ['components', 'listShell.ts'], carries: /export const LIST_SHELL_CLS = 'sidebar sidebar-inner / },
@@ -135,7 +134,7 @@ describe('kiro-light shell hooks', () => {
   it('kiro-light gives the borderless bg-card surfaces an edge the white canvas would otherwise erase', () => {
     expect(css).toMatch(/\[data-theme="kiro-light"\] \.user-bubble\{background-color:var\(--bg-hover\)\}/)
     expect(css).toMatch(
-      /\[data-theme="kiro-light"\] \.focus-chrome-rail,\[data-theme="kiro-light"\] \.sidebar-inner\{background-color:var\(--panel\)\}/,
+      /\[data-theme="kiro-light"\] \.sidebar-inner\{background-color:var\(--card\)\}/,
     )
   })
 })

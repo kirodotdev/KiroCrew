@@ -15,7 +15,7 @@
  *  "Stable hooks") and `sidebar-inner` the kiro-light shell hook (index.css) that
  *  steps the card back to `--panel` on the white canvas — both must lead the
  *  string; `src/test/kiroLightShellHooks.test.ts` anchors on that. */
-export const LIST_SHELL_CLS = 'sidebar sidebar-inner bg-bg-elevated border border-border rounded-xl shadow-sm'
+export const LIST_SHELL_CLS = 'sidebar sidebar-inner bg-card border border-border rounded-[var(--container-radius)]'
 
 /** Header row: title and actions centred on one line 23px from the panel top
  *  (1px card border + mt-0.5, then centred in the 40px row) — the shared

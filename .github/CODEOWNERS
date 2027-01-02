@@ -26,6 +26,9 @@ website/docs/**/*.md
 /README.md
 /CONTRIBUTING.md
 
+# The container types table is a design decision; the design team reviews changes to it.
+website/docs/page-layout.md             @kirodotdev/sync-team-kiro-crew-ux
+
 # RFCs record product decisions and still need a human review.
 docs/request-for-change/                @kirodotdev/kirocrew-pr-review @KiroCrewCaptain
 

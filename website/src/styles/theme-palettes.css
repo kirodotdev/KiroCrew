@@ -549,6 +549,7 @@
 }
 
 [data-theme="kiro-dark"]{
+  --bubble:#28242e;
   --bg:#19161d;--bg-accent:#1c1922;--bg-elevated:#211d25;--bg-hover:#28242e;
   --card:#211d25;--card-fg:#f2f1f4;--card-hl:rgba(255,255,255,.04);
   --panel:#211d25;--panel-strong:#28242e;
@@ -574,6 +575,8 @@
   color-scheme:dark;
 }
 [data-theme="kiro-light"]{
+  --bubble:#dcdadf;
+  --app-bg:#f2f1f4;
   --bg:#ffffff;--bg-accent:#f5f5f5;--bg-elevated:#ffffff;--bg-hover:#f0f0f0;
   --card:#ffffff;--card-fg:#19161d;--card-hl:rgba(0,0,0,.03);
   --panel:#fafafa;--panel-strong:#f5f5f5;

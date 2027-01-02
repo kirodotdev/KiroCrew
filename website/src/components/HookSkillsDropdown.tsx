@@ -96,7 +96,7 @@ export default function HookSkillsDropdown({
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions -- container-level Escape dismissal, which IS the keyboard path, not a mouse-only affordance
     <div
       ref={dropdownRef}
-      className="fixed z-50 bg-bg-elevated border border-border rounded-lg shadow-xl p-1 w-[min(18rem,calc(100vw-16px))] overflow-y-auto"
+      className="fixed z-50 bg-bg-elevated border border-border rounded-lg shadow-md p-1 w-[min(18rem,calc(100vw-16px))] overflow-y-auto"
       style={{
         ...(up ? { bottom: window.innerHeight - rect.top + 4 } : { top: rect.bottom + 4 }),
         maxHeight: Math.min(15 * rootFont, up ? above : below),

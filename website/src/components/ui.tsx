@@ -50,7 +50,7 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
         {lede && <div className="-mt-1 mb-2 px-4 [&>p]:m-0">{lede}</div>}
         {/* A caller's style (a hero background) paints the box, not the
             transparent wrapper around the heading and the box. */}
-        <div data-settings-box="" className="rounded-xl overflow-hidden border border-border bg-card px-4 py-3" style={style}>{body}</div>
+        <div data-settings-box="" className="rounded-[var(--container-radius)] overflow-hidden border border-border bg-card px-4 py-3" style={style}>{body}</div>
       </div>
     )
   }
@@ -78,7 +78,7 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
   const ownsY = owned.some((c) => /^(?:p|py)-/.test(c))
   const inset = [ownsX ? '' : 'px-2 md:px-5', ownsY ? '' : 'py-5'].filter(Boolean).join(' ')
   return (
-    <div className={twMerge(`card-glow border border-border bg-card rounded-lg ${inset} mb-4 animate-rise shadow-sm transition-all`, className)} {...rest}>
+    <div className={twMerge(`card-glow border border-border bg-card rounded-[var(--container-radius)] ${inset} mb-4 animate-rise transition-all`, className)} {...rest}>
       {children}
     </div>
   )

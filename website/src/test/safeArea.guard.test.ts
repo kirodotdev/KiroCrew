@@ -389,7 +389,7 @@ describe('side-rail utilities split the side insets', () => {
 
   it('the app shell uses p-safe-shell, not p-safe', () => {
     const app = readFileSync(join(SRC, 'App.tsx'), 'utf8')
-    const shell = stringLiterals(app).find(l => l.includes('overflow-hidden bg-bg') && l.includes('relative z-[1] h-full grid'))
+    const shell = stringLiterals(app).find(l => l.includes('overflow-hidden bg-app-bg') && l.includes('relative z-[1] h-full grid'))
     expect(shell, 'dashboard-shell class literal not found').toBeDefined()
     expect(shell).toMatch(/(?:^|\s)p-safe-shell(?=\s|$)/)
     expect(shell).not.toMatch(/(?:^|\s)p-safe(?=\s|$)/)

@@ -346,7 +346,8 @@
  * other. Scoped to the glass classes: platforms with working backdrop-filter
  * never match this query and keep the glass look. */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-  .topbar-glass,.glass-surface{ background:var(--bg) !important }
+  .glass-surface{ background:var(--bg) !important }
+  .topbar-glass{ background:var(--app-bg) !important }
   /* The Liquid Glass pane (components/ui/liquid-glass.tsx) solidifies to the
      elevated surface and drops its effect layers, so the composer and the
      Settings capsule keep an opaque, delimited box. */
@@ -414,7 +415,8 @@
    are in the @supports-not block above and the mirror block below. */
 @media (prefers-reduced-transparency: reduce){
   .topbar-glass,.glass-surface{ backdrop-filter:none !important; -webkit-backdrop-filter:none !important }
-  .topbar-glass,.glass-surface{ background:var(--bg) !important }
+  .glass-surface{ background:var(--bg) !important }
+  .topbar-glass{ background:var(--app-bg) !important }
   .liquid-glass{ background:var(--bg-elevated) !important }
   .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
   .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
@@ -435,7 +437,8 @@
    lose the high-contrast --text pane edge to the weaker --border one. */
 @media not (prefers-contrast: more){
   html[data-reduce-transparency="on"] .topbar-glass,html[data-reduce-transparency="on"] .glass-surface{ backdrop-filter:none !important; -webkit-backdrop-filter:none !important }
-  html[data-reduce-transparency="on"] .topbar-glass,html[data-reduce-transparency="on"] .glass-surface{ background:var(--bg) !important }
+  html[data-reduce-transparency="on"] .glass-surface{ background:var(--bg) !important }
+  html[data-reduce-transparency="on"] .topbar-glass{ background:var(--app-bg) !important }
   html[data-reduce-transparency="on"] .liquid-glass{ background:var(--bg-elevated) !important }
   html[data-reduce-transparency="on"] .liquid-glass{ outline:1px solid var(--border) !important; outline-offset:-1px }
   html[data-reduce-transparency="on"] .liquid-glass:focus-visible{ outline:2px solid var(--accent) !important; outline-offset:var(--lg-focus-offset, 2px) !important }
@@ -445,7 +448,9 @@
   html[data-reduce-transparency="on"] .liquid-glass>[data-liquid-glass-layer]{ display:none !important }
 }
 @media (prefers-contrast: more){
-  .glass-surface,.topbar-glass{ background:var(--bg) !important; border:1px solid var(--text) !important }
+  .glass-surface{ background:var(--bg) !important; border:1px solid var(--text) !important }
+  /* The header is a bar, not a box: contrast mode gives it one line under it, not a frame. */
+  .topbar-glass{ background:var(--app-bg) !important; border:0 !important; border-bottom:1px solid var(--text) !important }
   .liquid-glass{ background:var(--bg-elevated) !important }
   /* The material draws no edge, so contrast mode gives every pane one (an
      outline: no layout shift). The picked chip and the incognito chip keep their
@@ -462,3 +467,6 @@
   .liquid-glass>[data-liquid-glass-layer]{ display:none !important }
 }
 
+
+/* More contrast: the header keeps one line under it, in the app setting as under the OS one. */
+[data-theme^="highcontrast"] .topbar-glass{ border-bottom:1px solid var(--text) }

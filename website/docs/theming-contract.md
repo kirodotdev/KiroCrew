@@ -167,6 +167,15 @@ sparse packs declaring no ink clear 4.5:1 on every tile, that a pack without the
 key gets no mapping, and that no stylesheet rule reassigns a `--tile-*` hue for
 a custom theme.
 
+## Containers
+
+Which surface is a container, its fill, corner, gap and shadow level are set by the table in
+[page-layout § Container types](page-layout.md#container-types). A theme pack sets the tokens
+(`--card`, `--bg`, `--border`, `--shadow-md`, `--shadow-lg`; built-in themes also set `--app-bg`
+and `--bubble`, which a pack cannot) and may restyle the rail and
+the chat box through the `.rail` and `.chat-box` hooks. A pack does not add or remove an edge on a
+container.
+
 ## Adding a new color role
 
 When you genuinely need a new color role, add the variable to **both** sides in
@@ -400,11 +409,13 @@ boundary, not a style suggestion: `scopeOverridesCss` in
 `src/hooks/themeCss.ts` DROPS every rule whose selector group does not pass, so a
 rule aimed at anything else never reaches the document.
 
-**Six class hooks** (`_ALLOWED_CLASSES`):
+**Eight class hooks** (`_ALLOWED_CLASSES`):
 
 | Class | Where it is applied |
 |---|---|
 | `topbar` | the header shell (`shell/topbar/shellHeader.tsx`) |
+| `rail` | the left navigation rail (`shell/nav/navRail.tsx`): flat on the app background by default, so a pack may tint it, border it or add a gradient |
+| `chat-box` | the chat card that holds the transcript, composer and the right-docked side panel (`ChatPage.tsx`) |
 | `sidebar` | the conversation-list cards: the chat session list (`ChatSidebar.tsx`) and the Crew Members roster (`members/MembersPageRoster.tsx`), both via `LIST_SHELL_CLS` in `components/listShell.ts` |
 | `chat-container` | the chat scroll region (`pages/chat/TranscriptScrollShell.tsx`) |
 | `message-bubble` | a user or assistant turn (`pages/chat/UserMessage.tsx`, `pages/chat/AssistantMessage.tsx`), the pinned card that stands in for a user turn (`pages/chat/PinnedPrompt.tsx`), and a Bot's live typing bubble (`components/chat/CrewmateLiveActivity.tsx`) |

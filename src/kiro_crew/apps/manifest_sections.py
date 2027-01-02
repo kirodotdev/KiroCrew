@@ -337,6 +337,10 @@ class UIPage:
     # The query parameter this page reads a file's absolute path from, so the file
     # viewer's "Open in <app>" can hand it one (seam level 21; app-kit-platform.md).
     opensPathParam: str = ""  # noqa: N815
+    # The frame the host draws around this page: "none" (today's look, the default) or
+    # "container" (the Work-container box: card fill, 1px border, 10px corners, a gap around
+    # it, and the app-background token reads as the card colour inside).
+    frame: str = "none"
 
     def opens_path_param_errors(self) -> list[str]:
         """``opensPathParam`` must sit in a link unencoded: ``website/src/apps/pathOpener.ts``.
@@ -365,6 +369,8 @@ class UIPage:
             d["mountFunction"] = self.mountFunction
         if self.opensPathParam:
             d["opensPathParam"] = self.opensPathParam
+        if self.frame != "none":
+            d["frame"] = self.frame
         return d
 
     @classmethod
@@ -378,6 +384,9 @@ class UIPage:
             entryPoint=str(data.get("entryPoint", "")),  # noqa: N815
             mountFunction=str(data.get("mountFunction", "mount")),  # noqa: N815
             opensPathParam=str(data.get("opensPathParam", "")),  # noqa: N815
+            # Anything but the exact value "container" reads as no frame, so a hand-edited
+            # manifest never fails install over a look.
+            frame="container" if data.get("frame") == "container" else "none",
         )
 
 

@@ -475,8 +475,8 @@ describe('CrewRooms', () => {
 
   it('hides the empty pane on a phone, where the list is the whole page', async () => {
     const wide = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : wide(query))
     onTestFinished(() => media.mockRestore())
     setup({ preview: false, localRooms: false })
@@ -515,8 +515,8 @@ describe('CrewRooms', () => {
 
   it('goes back to the room list on a narrow layout when the open room\'s crew stops showing', async () => {
     const wide = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : wide(query))
     onTestFinished(() => media.mockRestore())
     // The list column, which holds New: hidden while a room is open.
@@ -545,8 +545,8 @@ describe('CrewRooms', () => {
 
   it('keeps a crew room opened on a narrow layout while a local room\'s close was pending', async () => {
     const wide = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : wide(query))
     onTestFinished(() => media.mockRestore())
     // The list column, which holds New: hidden while a room is open.
@@ -664,8 +664,8 @@ describe('CrewRooms', () => {
 
   it('re-reads a room whose post landed while a narrow layout\'s Back hid it only once it is open again', async () => {
     const wide = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : wide(query))
     onTestFinished(() => media.mockRestore())
     // The list column, which holds New: hidden while a room is open.
@@ -1034,8 +1034,8 @@ describe('CrewRooms', () => {
 
   it('opens a room on its newest message when it is shown again: a crew room whose first read landed behind a narrow layout\'s Back, and the local room after a crew room', async () => {
     const wide = window.matchMedia.bind(window)
-    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)'
-      ? { matches: true, media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
+    const media = vi.spyOn(window, 'matchMedia').mockImplementation(query => query === '(max-width: 767px)' || query === '(pointer: fine)'
+      ? { matches: query === '(max-width: 767px)', media: query, addEventListener: vi.fn(), removeEventListener: vi.fn() } as unknown as MediaQueryList
       : wide(query))
     onTestFinished(() => media.mockRestore())
     // The list column, which holds New: hidden while a room is open.

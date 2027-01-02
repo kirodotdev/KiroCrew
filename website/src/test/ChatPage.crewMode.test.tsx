@@ -260,7 +260,7 @@ describe('Conductor mode on ChatPage', () => {
   it('keeps the crew badge clear of the stationary sessions toggle', async () => {
     await renderWith({ messages: [{ role: 'user', content: 'do part 2' }], agent: 'kirocrew-worker', agentKind: 'template', createdBy: 'root-1', crewRoot: 'root-1', slotKeys: ['slot-a', 'root-1'] })
     expect(screen.getByRole('button', { name: 'Show sessions sidebar' })).toBeInTheDocument()
-    expect(screen.getByTestId('crew-worker-header')).toHaveClass('pl-[60px]')
+    expect(screen.getByTestId('crew-worker-header')).toHaveClass('pl-[52px]')
     // The breadcrumb is plain text: no ghost badge, no accent text.
     expect(within(screen.getByTestId('crew-worker-header')).queryByTestId('crew-ghost-badge')).toBeNull()
     expect(screen.getByTestId('crew-worker-header').querySelector('.crew-grad-text')).toBeNull()

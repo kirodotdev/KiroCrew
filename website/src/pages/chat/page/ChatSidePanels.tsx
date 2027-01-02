@@ -9,7 +9,7 @@ import type { ChatNavigationData } from '../../../hooks/useChatNavigation'
 import type { SidePanelDock } from '../../../hooks/useSidePanelDock'
 import type { ChatSlot } from '../../../types'
 import type { PullRequestLink } from '../../../utils/pullRequestLinks'
-import { shouldMountSidePanel, isSidePanelHidden, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
+import { shouldMountSidePanel, isSidePanelHidden, personHasInteracted, writePanelHint, SIDE_PANEL_DOCK_TRANSITION, type SidePanelDockMotion } from '../sidePanelMount'
 import type { useChatPageResourcesController } from '../useChatPageResourcesController'
 import type { ChatHistoryHostActions } from '../../../components/chatHistorySearch/ChatHistorySearch'
 import type { SidePanelLeadingTab, SideTerminalAsk } from '../SidePanel'
@@ -144,7 +144,7 @@ function ChatSidePanels({
   // The render that hands a settled drag back to the column must not run the
   // column's width reveal: the column already stands at the panel's width.
   const wasDeskSliding = useRef(false)
-  const instantPlacement = deskSlide || wasDeskSliding.current
+  const instantPlacement = deskSlide || wasDeskSliding.current || !personHasInteracted()
   useEffect(() => { wasDeskSliding.current = deskSlide })
   const dispatch = useAppDispatch()
   const activeTab = tabsCtl.tabs.find(t => t.id === tabsCtl.activeId)
@@ -161,6 +161,9 @@ function ChatSidePanels({
   const closePanel = useCallback(() => { if (activityOpen) toggleAct() }, [activityOpen, toggleAct])
   const { retireSlide } = trackpad
   const mountInput = { activityOpen, hasLiveAppTab, hasBrowserTab, hasTaskDashboard }
+  // A closed panel leaves no hint for the next load (an open one writes its width from its size hook).
+  const panelOpenNow = shouldMountSidePanel(mountInput) && !isSidePanelHidden(mountInput)
+  useEffect(() => { if (!panelOpenNow && personHasInteracted()) writePanelHint(0) }, [panelOpenNow])
   const historyTab = useChatHistorySearchTab({ search, isMobile, activityOpen, tabsCtl })
   const { close: closeSearch, focusNonce } = search
   // The chat's history search as the panel's leading tab, only while it is
@@ -301,7 +304,7 @@ function ChatSidePanels({
               // window onto the panel as wide as its visible part, the panel
               // pinned at its left edge, so the panel's edge and the chat's
               // follow the fingers. Swaps in and out with no reveal of its own.
-              initial={deskSlide ? false : sidePanelDockAnim.initial}
+              initial={deskSlide || !personHasInteracted() ? false : sidePanelDockAnim.initial}
               animate={deskSlide ? DESK_SLIDE_MOTION.animate : instantPlacement ? { ...sidePanelDockAnim.animate, transition: INSTANT } : sidePanelDockAnim.animate}
               exit={deskSlide ? DESK_SLIDE_MOTION.exit : sidePanelDockAnim.exit}
               transition={SIDE_PANEL_DOCK_TRANSITION}
@@ -313,6 +316,7 @@ function ChatSidePanels({
                 : sidePanelDock === 'bottom' ? 'w-full overflow-visible flex flex-col justify-end' : 'h-full overflow-visible flex justify-end'}
               style={!deskSlide && isSidePanelHidden(mountInput) ? { display: 'none' } : undefined}
               data-testid="side-panel-column"
+              data-panel-docked={isSidePanelHidden(mountInput) && !deskSlide ? undefined : sidePanelDock === 'bottom' ? 'bottom' : 'right'}
               data-sliding={deskSlide ? 'true' : undefined}
               // A native Browser view (useNativeBrowser) is a layer over the
               // panel's last reported rect, and a slide moves the panel without

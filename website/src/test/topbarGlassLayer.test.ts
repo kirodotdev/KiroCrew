@@ -25,9 +25,9 @@ import { readIndexCss } from './indexCssSource'
 // very declarations being asserted, so a raw-text match would hit the comment.
 const css = async () => readIndexCss().replace(/\/\*[\s\S]*?\*\//g, '')
 
-// Anchor on the declaration only the base rule carries; `.topbar-glass` also
+// Anchor on the promotion only the base rule carries (the header no longer blurs: it is flat); `.topbar-glass` also
 // appears in a dozen platform-scoped and focus-mode rules that must not match.
-const GLASS_RULE = /\.topbar-glass\{[^}]*backdrop-filter:blur\(18px\)[^}]*\}/
+const GLASS_RULE = /\.topbar-glass\{[^}]*transform:translateZ\(0\)[^}]*\}/
 
 describe('topbar glass compositing layer', () => {
   it('promotes the glass to its own layer so a contained subtree cannot strand its backdrop', async () => {

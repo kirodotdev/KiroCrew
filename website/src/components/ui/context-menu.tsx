@@ -134,7 +134,7 @@ const ContextMenuContent = React.forwardRef<
         // `overflow-hidden`. Radix already flips the menu above the anchor when
         // that side has more room; this handles the case where neither side is
         // tall enough.
-        'z-[9999] min-w-[8rem] max-h-[var(--radix-context-menu-content-available-height)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-lg',
+        'z-[9999] min-w-[8rem] max-h-[var(--radix-context-menu-content-available-height)] overflow-y-auto overscroll-contain rounded-md border border-border bg-bg-elevated p-1 text-text shadow-md',
         // Entry animation only. Radix suspends unmount until an exit animation
         // finishes, and the still-mounted dismissable layer consumes the next
         // pointer-down — so an exit animation makes an immediate re-open (here,
@@ -292,7 +292,7 @@ const ContextMenuSubContent = React.forwardRef<
         ref={ref}
         {...trustRoot}
         className={cn(
-          'z-[9999] min-w-[8rem] max-h-[var(--radix-context-menu-content-available-height)] overflow-y-auto overscroll-contain rounded-lg border border-border bg-bg-elevated p-1 text-text shadow-lg',
+          'z-[9999] min-w-[8rem] max-h-[var(--radix-context-menu-content-available-height)] overflow-y-auto overscroll-contain rounded-md border border-border bg-bg-elevated p-1 text-text shadow-md',
           'data-[state=open]:animate-in data-[state=open]:fade-in-0 data-[state=open]:zoom-in-95',
           className
         )}

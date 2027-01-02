@@ -144,7 +144,7 @@ export default function ModelEffortDropdown({
       aria-label={i18nT('components.modelEffortDropdown.model_list')}
       tabIndex={-1}
       onKeyDown={event => routeModelPickerKeys(event, ime.claimKey, onListKeyDown)}
-      className="fixed z-[9999] flex flex-col bg-bg-elevated border border-border rounded-xl shadow-xl overflow-hidden animate-slide-up"
+      className="fixed z-[9999] flex flex-col bg-bg-elevated border border-border rounded-xl shadow-md overflow-hidden animate-slide-up"
       style={{ width, maxHeight, bottom: window.innerHeight - anchorRect.top + 4, left }}
     >
           {/* Body column scrolls once the cap (space above the chip) drops

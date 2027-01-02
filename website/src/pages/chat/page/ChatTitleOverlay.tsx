@@ -173,7 +173,7 @@ export default function ChatTitleOverlay({
             row on every width (on a phone it sits under the shell bar), so whose
             worker this is and the way back are always on screen. */}
         {breadcrumbRoot && currentSlot && (
-          <div className={`relative pr-rail-offset-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[60px]' : 'pl-rail-offset-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
+          <div className={`relative pr-rail-offset-4 ${!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && !sidebarOpen ? 'pl-[52px]' : 'pl-rail-offset-4'} pt-[9px] pb-2 flex items-center bg-bg border-b border-border`} data-testid="crew-worker-header">
             {/* Keyed by member: a reopen-failed notice belongs to the member it was about. */}
             <CrewWorkerBreadcrumb key={currentSlot.key} root={breadcrumbRoot} worker={currentSlot} mate={!!currentMateRoot}
               // The session menu (Reload session among its rows): no sidebar row lists a Crew
@@ -221,7 +221,7 @@ export default function ChatTitleOverlay({
               side) and only fades. left-[52px] = the collapsed pane's
               view of container x 44 (button 8+28 + 8px gap). */}
           {!isMobile && embedMode !== 'chat' && filteredSlots.length > 0 && (
-            <span aria-hidden="true" className={`absolute left-[52px] top-[13px] w-px h-5 bg-border transition-opacity ${sidebarOpen ? 'opacity-0 duration-100' : 'opacity-100 duration-150 delay-[90ms]'}`} />
+            <span aria-hidden="true" className={`absolute left-[44px] top-[13px] w-px h-5 bg-border transition-opacity ${sidebarOpen ? 'opacity-0 duration-100' : 'opacity-100 duration-150 delay-[90ms]'}`} />
           )}
           {embedMode !== 'chat' && isMobile && mobileSessionsToggle}
           {headerColorStyle && <span className="chat-header-dot" aria-hidden="true" />}

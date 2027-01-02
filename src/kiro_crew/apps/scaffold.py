@@ -601,6 +601,8 @@ def scaffold_app(
                     "route": f"/apps/{name}",
                     "label": display_name,
                     "icon": "Package",
+                    # The host draws the work-container frame around the page.
+                    "frame": "container",
                 }
             ],
         }

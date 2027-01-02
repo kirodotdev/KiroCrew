@@ -403,7 +403,7 @@ describe('focus mode — macOS window drag strip', () => {
 
     const rail = document.querySelector('nav.focus-chrome-rail') as HTMLElement
     const header = document.querySelector('header.topbar') as HTMLElement
-    expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+    expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
 
     // In-window travel near the edge (relatedTarget is an element, not null)
     // must NOT summon anything — only a genuine exit does.
@@ -412,7 +412,7 @@ describe('focus mode — macOS window drag strip', () => {
         bubbles: true, relatedTarget: document.body, clientX: 4, clientY: 400,
       }))
     })
-    expect(rail.style.transform).toBe('translateX(calc(-100% - 12px))')
+    expect(rail.style.transform).toBe('translateX(calc(-100% - 8px))')
 
     // Out through the LEFT edge → the rail opens immediately, no dwell. Not the
     // header: clientY is deep in the window, so this was not a top-edge exit.

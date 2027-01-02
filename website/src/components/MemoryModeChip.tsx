@@ -107,7 +107,7 @@ export function MemoryModeChip({ memoryMode, onSwitchMode, switching = false, di
         <div
           ref={popRef}
           data-testid="memory-mode-popover"
-          className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-xl p-2 flex flex-col sm:flex-row gap-2 max-w-[calc(100vw-16px)]"
+          className="fixed z-[9999] bg-bg-elevated border border-border rounded-xl shadow-md p-2 flex flex-col sm:flex-row gap-2 max-w-[calc(100vw-16px)]"
           // Hidden for the one layout pass before it is measured, so it never flashes at 0,0.
           style={pos ? { bottom: pos.bottom, left: pos.left } : { bottom: 0, left: 0, visibility: 'hidden' }}
         >

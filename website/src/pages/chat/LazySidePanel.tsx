@@ -73,6 +73,7 @@ function SidePanelFrame({ sized, slot, slotOwner, persistSlot, widthKey, default
     <div
       ref={rootRef}
       data-testid="side-panel-loading"
+      data-dock={isBottom ? 'bottom' : 'right'}
       className={`shrink-0 flex flex-col bg-bg overflow-hidden relative p-3 ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
