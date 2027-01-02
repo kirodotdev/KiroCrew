@@ -36,6 +36,8 @@ def _fresh(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     # (conftest_resets_memory_index).
     _floor_monkeypatch.setattr(mii, "_lock", mii.LoopBoundLock())
     _floor_monkeypatch.setattr(store_index, "_backend_installs", 0)
+    # The suite floor turns the install off; these tests drive it.
+    _floor_monkeypatch.delenv(mii.SKIP_INSTALL_ENV, raising=False)
 
 
 def _present(monkeypatch: pytest.MonkeyPatch, *answers: bool) -> list[bool]:

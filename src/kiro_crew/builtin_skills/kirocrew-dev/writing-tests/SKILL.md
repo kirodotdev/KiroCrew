@@ -314,7 +314,9 @@ naming the shape; the contract line holds the detail and its numbers. The helper
       `node`/interpreter child starts once per module, its deadline half the test's timeout
       ([class 6](../../../../../docs/system-specs/common/testing-conventions.md#6-a-hang-is-a-lost-run-not-a-failed-test))
 - [ ] D9: listeners bind port 0 and report the port ([Rules](../../../../../docs/system-specs/common/testing-conventions.md#rules))
-- [ ] D10: loopback only, the network stubbed at the product's seam
+- [ ] D10: loopback only, the network stubbed at the product's seam; no real
+      `pip`/`uv`/`npm` install
+      ([no installs](../../../../../docs/system-specs/common/testing-conventions.md#no-test-installs-a-package))
       ([side effects](../../../../../docs/system-specs/common/testing-conventions.md#side-effects-what-a-full-run-does-to-the-host-and-how-to-see-it))
 - [ ] D11: globals through `monkeypatch`, no in-process reload, evictions restored
       ([class 4](../../../../../docs/system-specs/common/testing-conventions.md#4-order-dependence-and-shared-state))
