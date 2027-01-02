@@ -423,6 +423,9 @@ export interface ChatSlot extends TurnIdentityFields {
   participants?: PublicPrincipal[]
   /** How many people the gateway's capped `participants` list dropped. */
   participants_dropped?: number
+  /** A person has an open draft in the session. Only the rows of
+   *  `GET /api/chat/slots` say so: a draft lapses with no event to push. */
+  owner_drafting?: boolean
   /** True on a Crew Mode root: a root session running a conductor template
    *  (`crew_mode.stamp_rows`). The session list styles and filters on it. */
   crew_mode_root?: boolean
