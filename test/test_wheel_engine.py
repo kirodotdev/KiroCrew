@@ -696,6 +696,25 @@ class TestRealHttpResponse:
 
 
 class TestRunHelper:
+    @pytest.mark.parametrize(
+        "module, stderr, expected",
+        [
+            ("venv", b"", "apt install python3.13-venv"),
+            ("venv", b"disk full", "disk full"),
+            ("pip", b"", ""),
+        ],
+    )
+    def test_only_venv_uses_stdout_when_stderr_is_empty(
+        self, monkeypatch: pytest.MonkeyPatch, module: str, stderr: bytes, expected: str
+    ) -> None:
+        calls = _stub_children(
+            monkeypatch, lambda _argv: (1, b"apt install python3.13-venv", stderr)
+        )
+        with pytest.raises(WheelUpdateError) as exc:
+            wheel_engine._run(["python", "-I", "-m", module, "env"], 5, "build")
+        assert calls[0][1].get("want_stdout", False) is (module == "venv")
+        assert str(exc.value) == "build exited 1" + (f": {expected}" if expected else "")
+
     def test_nonzero_exit_carries_stderr_detail(self, monkeypatch: pytest.MonkeyPatch) -> None:
         _stub_children(monkeypatch, lambda _argv: (3, b"", b"broken pipe"))
         with pytest.raises(WheelUpdateError, match="exited 3.*broken pipe"):

@@ -563,6 +563,21 @@ class TestProbePythonAgainstRealProcesses:
         path.chmod(0o755)
         return str(path)
 
+    @pytest.mark.parametrize("scheme, hint", [("deb_system", True), ("posix_prefix", False)])
+    def test_missing_ensurepip_only_names_a_package_on_debian_python(
+        self, scheme: str, hint: bool, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        setup = (
+            "import sys, sysconfig\n"
+            f"sysconfig.get_scheme_names = lambda: ({scheme!r},)\n"
+            "sys.modules['ensurepip'] = None\n"
+        )
+        monkeypatch.setattr(prov, "_PROBE_SNIPPET", setup + prov._PROBE_SNIPPET)
+        reason = prov._probe_python(sys.executable)
+        assert reason and "ensurepip" in reason
+        package = f"apt install python{sys.version_info.major}.{sys.version_info.minor}-venv"
+        assert (package in reason) is hint
+
     def test_a_working_interpreter_passes(self) -> None:
         assert prov._probe_python(sys.executable) is None
 
@@ -632,12 +647,18 @@ class TestProbePythonAgainstRealProcesses:
         assert reason is not None and reason.startswith("exit 1")
         assert f"lib{module}.so.6" in reason
 
+    @pytest.mark.parametrize("missing_ensurepip", [False, True])
     def test_an_interpreter_below_the_floor_is_refused(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self, missing_ensurepip: bool, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        monkeypatch.setattr(
-            prov, "_PROBE_SNIPPET", prov._PROBE_SNIPPET.replace("(3, 12)", "(9, 99)")
-        )
+        snippet = prov._PROBE_SNIPPET.replace("(3, 12)", "(9, 99)")
+        if missing_ensurepip:
+            snippet = (
+                "import sys, sysconfig\n"
+                "sysconfig.get_scheme_names = lambda: ('deb_system',)\n"
+                "sys.modules['ensurepip'] = None\n"
+            ) + snippet
+        monkeypatch.setattr(prov, "_PROBE_SNIPPET", snippet)
         assert prov._probe_python(sys.executable) == "older than 3.12"
 
     def test_a_missing_file_is_refused_not_raised(self, tmp_path: Path) -> None:

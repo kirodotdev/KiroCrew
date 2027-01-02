@@ -188,15 +188,27 @@ _PROBE_TIMEOUT_S = 60
 #: and the provision steps do not carry one.
 _PROBE_DROPPED_ENV = ("LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH", "PYTHONHOME", "PYTHONPATH")
 
+#: Debian Python publishes the deb_system install scheme. Only its split
+#: ensurepip package gets an apt hint, using the version of the candidate.
 #: Runs INSIDE the throwaway venv: the version floor, ``ensurepip``, which
 #: the pip path needs and a stripped bundled interpreter (the desktop app's)
 #: does not ship, and the C extensions the gateway imports at boot. Those link
 #: libraries outside libpython (``libffi``, ``libssl``, ``libsqlite3``) that a
 #: relocatable build may find only through its launcher's library path.
-_PROBE_SNIPPET = (
-    "import sys, ensurepip, ctypes, ssl, sqlite3; "
-    f"sys.exit(0 if sys.version_info[:2] >= {MIN_PYTHON!r} else 3)"
-)
+_PROBE_SNIPPET = f"""\
+import sys
+if sys.version_info[:2] < {MIN_PYTHON!r}:
+    sys.exit(3)
+try:
+    import ensurepip
+except ModuleNotFoundError as exc:
+    import sysconfig
+    if exc.name != "ensurepip" or "deb_system" not in sysconfig.get_scheme_names():
+        raise
+    version = f"{{sys.version_info.major}}.{{sys.version_info.minor}}"
+    sys.exit(f"{{exc}} (apt install python{{version}}-venv)")
+import ctypes, ssl, sqlite3
+"""
 
 
 def _python_in(venv_dir: Path) -> Path:
@@ -740,8 +752,8 @@ def _pump(stream, tail: "collections.deque[str] | None") -> None:
     itself. Reads are bounded by :data:`_STEPERR_READ_CAP`, so a newline-free
     blob cannot become one unbounded allocation here.
 
-    *tail* is a deque for the stream whose last lines name a failure (stderr)
-    and ``None`` for the one that does not (stdout). Blank pieces are forwarded
+    *tail* keeps diagnostics from stderr and, for venv only, stdout.
+    Other stdout streams get no tail. Blank pieces are forwarded
     but never remembered -- they pad a diagnosis, they are never the diagnosis.
     """
     while True:
@@ -803,10 +815,13 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         errors="replace",
     )
     # Daemon so an undrainable pipe (see _STEPERR_DRAIN_S) cannot hold up
-    # interpreter exit either. stdout gets no tail: the tail names a failure, and
-    # naming it from stdout is the defect this relay exists to remove.
+    # interpreter exit either. Debian's venv prints its missing-package remedy
+    # on stdout. Keep that stream separate so stderr always takes precedence.
+    venv_tail: collections.deque[str] | None = (
+        collections.deque(maxlen=_STEPERR_TAIL) if cmd[1:3] == ["-m", "venv"] else None
+    )
     pumps = [
-        threading.Thread(target=_pump, args=(proc.stdout, None), daemon=True),
+        threading.Thread(target=_pump, args=(proc.stdout, venv_tail), daemon=True),
         threading.Thread(target=_pump, args=(proc.stderr, tail), daemon=True),
     ]
     for pump in pumps:
@@ -837,15 +852,15 @@ def _run(cmd: list[str], cwd: Path, env: dict[str, str] | None = None) -> int:
         _say(f"  step pid={proc.pid} killed on interrupt")
         raise
     if rc != 0:
-        _last_failed_step = (idx, list(tail))
+        _last_failed_step = (idx, list(tail or venv_tail or ()))
     return rc
 
 
 def _fail(msg: str | None = None) -> bool:
     """Name the step whose failure ends provisioning; always returns ``False``.
 
-    Says *msg* when given, then re-emits the stderr tail of the most recent
-    failed step as ``::steperr::<idx>::<line>`` markers, so the dashboard can
+    Says *msg* when given, then re-emits the diagnostic tail of the most
+    recent failed step as ``::steperr::<idx>::<line>`` markers, so the dashboard can
     name the failure from the stream diagnostics arrive on rather than from the
     last line of a merged pipe. Called only where a non-zero exit is terminal --
     a step whose failure the caller recovers from by falling back is never named

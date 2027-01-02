@@ -34,6 +34,35 @@ def _fresh_failure_state(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 class TestRunRelaysBothStreams:
+    @pytest.mark.parametrize(
+        "module, stderr, expected",
+        [
+            ("venv", "", "apt install python3.13-venv"),
+            ("venv", "disk full", "disk full"),
+            ("pip", "", ""),
+        ],
+    )
+    def test_only_venv_uses_stdout_when_stderr_is_empty(
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capfd: pytest.CaptureFixture[str],
+        module: str,
+        stderr: str,
+        expected: str,
+    ) -> None:
+        step = SimpleNamespace(
+            stdout=io.StringIO("apt install python3.13-venv\n"),
+            stderr=io.StringIO(stderr),
+            wait=lambda: 1,
+        )
+        monkeypatch.setattr(prov.subprocess, "Popen", lambda *_args, **_kwargs: step)
+        assert prov._run(["python", "-m", module, "env"], tmp_path) == 1
+        prov._fail()
+        lines = capfd.readouterr().err.splitlines()
+        markers = [line.split("::", 3)[-1] for line in lines if line.startswith("::steperr::")]
+        assert markers == ([expected] if expected else [])
+
     def test_a_failed_step_reports_its_stderr_tail_not_its_last_stdout_line(
         self, tmp_path: Path, capfd: pytest.CaptureFixture[str]
     ) -> None:
