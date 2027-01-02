@@ -480,6 +480,9 @@ class CopilotLaunch(ProcessAdapter):
             copilot_repo_config_issue, session._spawn_work_dir or ctx.work_dir
         )
         if repo_issue:
+            # A refused spawn removes the launch file an earlier spawn of this session
+            # left, as the preflight refusal below does: it carries a session credential.
+            await session._discard_copilot_mcp_config()
             # A fact about the folder, so a retry refuses the same way: every surface
             # shows the remedy rather than a generic "try again".
             raise AcpToolGateUnroutable(repo_issue, transient=False, user_worded=True)
