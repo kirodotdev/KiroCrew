@@ -1675,10 +1675,17 @@ def bind_session_execution(
     therefore takes the live-only restricted branch and writes no store identity.
 
     ``unless_bound=True`` skips the persistent merge when line 0 already holds every
-    field it would write, after every check this bind makes. It reads no row, so a bare
-    ``\\r`` row stays as it is until a write rewrites the file, and a chat with a row
-    that is not UTF-8 keeps its file. Only a plain chat's turn, which binds on every
-    admission, passes it; every other caller keeps the merge's row checks.
+    field it would write, after every check this bind makes. It runs none of the merge's
+    row checks, so a bare ``\\r`` row stays as it is until a write rewrites the file,
+    and a chat with a row that is not UTF-8 keeps its file. A metadata read finds the
+    chat's last state line through ``history_state_places``, which searches the whole
+    file once when the file does not match its note, as after a replacement without
+    ``history_state_places.replaced``. A plain chat's turn reads the record without the
+    lock first, in its admission and at the start of this bind
+    (``read_session_execution``), so that search falls on the skip's read under the
+    lock only when the mismatch arises between this bind's own read and the lock. Only
+    a plain chat's turn, which binds on every admission, passes it; every other caller
+    keeps the merge's row checks.
     """
     from kiro_crew.history import ConversationLog
 

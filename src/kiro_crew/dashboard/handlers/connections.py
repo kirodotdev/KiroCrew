@@ -723,6 +723,8 @@ async def api_connections_mint_state(request: web.Request) -> web.Response:
         payload["rejected_endpoint"] = view["rejected_endpoint"]
     if view.get("port"):
         payload["port"] = view["port"]
+    if view.get("config_file"):
+        payload["config_file"] = view["config_file"]
     if view.get("not_saved"):
         # A ``granted`` sign-in the KAS engine keeps in memory only; the card
         # says it was not saved.

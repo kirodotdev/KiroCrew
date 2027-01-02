@@ -1124,8 +1124,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   message), it is a plain message, and the running Slack server read it from Slack
   itself: off its socket, or from Slack's history when it reads what was said
   while no socket was open (a backfill). The
-  gateway runs on Linux and the Slack server is the Python one: elsewhere, and
-  with the Rust build, no message is proven live. Anything else, a message the
+  Slack server is the Python one: with the Rust build no message is proven live, on
+  any system. The proof works on Linux, macOS and Windows and covers less on the last
+  two (What the proof covers on each system, below). Anything else, a message the
   server journaled before a restart included, still arrives, as an untrusted
   turn (Delivery, below).
   The chat's Trust counts however it was set: a Bot that has no mode set opens
@@ -1156,20 +1157,23 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   (`EventsShim._take`) writes `live`, `workspace` and `vouched` itself, over
   whatever the event holds, from what the server answers beside the events, and
   only for an answer the server it started vouched for:
-  - **Secret.** Linux only. Each start, the host makes a socket pair and passes
-    one end to the server (`CHANNEL_PROOF_FD`, `pass_fds`). The Python Slack
-    server's first act (`kirocrew_channel_kit.owner.host_secret`) is to make itself non-dumpable and
-    read that back from the kernel; only then does it make a 32-byte secret,
-    write it once to that end and close it. The host reads exactly 32 bytes and
-    then the end of the stream (`ServerProcess._take_secret`), within the start
-    wait, and keeps the secret for that start only. A sandboxed chat shares the
-    process table and the data home: it can read a dumpable same-user process's
-    `/proc/<pid>/environ` and open its pipes and files, but not its sockets, and
-    nothing of a non-dumpable one. So the secret is never in an environment, a
-    file, a pipe or an answer, and it does not exist before the server is closed
-    to such a reader. A server that fails either `prctl`, a short or long write,
-    an end left open, another platform, and the Rust build (the descriptor is
-    closed before the `exec`) leave the start without a secret.
+  - **Secret.** Each start, the host makes a private channel and passes one end to the
+    server (`proof_channel.open_channel`, `CHANNEL_PROOF_FD`): a socket pair on Linux
+    and macOS, a pipe with one client, taken before the start, on Windows, whose handle is the
+    only one the server inherits besides its standard ones (`handle_list`). The Python
+    servers' first act (`kirocrew_channel_kit.owner.host_secret`) is to make a 32-byte
+    secret, write it once to that end and close it. On Linux the server first makes
+    itself non-dumpable and reads that back from the kernel, and makes no secret when it
+    cannot. The host reads exactly 32 bytes (`ServerProcess._take_secret`), within the
+    start wait, and keeps the secret for that start only. On Linux and macOS the end of
+    the stream must follow them. On Windows it is not waited for: a virtual
+    environment's `python.exe` starts the real one and keeps a copy of the handle for as
+    long as that runs. The secret is never in an environment, a file or an answer. A
+    sandboxed chat on Linux shares the process table and could open another process's
+    pipe through `/proc`, but not its sockets, so the channel there stays a socket pair.
+    A failed `prctl`, a short or long write, an end left open (Linux and macOS), any
+    other system, and the Rust build (the descriptor is closed before the `exec`) leave
+    the start without a secret.
   - **MAC.** A stream opened to a server that handed over a secret carries a
     fresh 32-hex nonce in the request's `params._meta["io.kirocrew/nonce"]` and every notification carries
     `_meta["io.kirocrew/mac"]` = `shim.frame_mac(secret, nonce, n, method, params)`:
@@ -1221,12 +1225,30 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
 
   So a message read back from the journal or `inbox.json` after a server
   restart, and every event of a server that
-  hands over no secret (the Rust build, any server off Linux) starts an
+  hands over no secret (the Rust build) starts an
   untrusted turn. So does an entry that does not talk to the chat app itself
   (no `CHANNEL_REAL=1`): one pointed at a loopback stand-in hears whatever
   answers on that port. A post an app made under a person's own id is a bot's
   post (`socket_feed.message_update` reads the event's `bot_id`, `app_id` and
   `bot_profile`).
+
+  **What the proof covers on each system.** Only a message from the very process the
+  host started counts, on every system. Another process that takes the server's port,
+  holds a bot's key, or sends an old frame again is not believed. What differs is the
+  server's own memory, which only Linux lets a process close to its user's others:
+  - **Linux:** no other process of the user can forge a message from inside the sandbox,
+    a debugger included.
+  - **macOS:** the same, except by attacking the memory of the server or the gateway.
+  - **Windows:** no program can forge a message by using the network, the files or the
+    keys. A program that attacks the server's memory or handles can.
+
+  An ordinary chat on Windows runs with no sandbox, so there the last sentence is about
+  chats too. Such a chat can already get the owner's own dashboard credential
+  ([windows-install](../../guides/windows-install.md#kiro-sandbox-delegation-and-the-unsandboxed-exec-opt-in)),
+  so the proof is not the weakest point. The masked harnesses run at Low integrity, which
+  Windows gives no right over the server (`test_channel_host_proof_real_sandbox.py`).
+  Root, an administrator, and a program outside the sandbox that edits `config.json` are
+  out of scope everywhere.
 
   The owner's id only picks the label on the line the model reads
   (`deliver.owner_message`, `event_text(owner=...)`): it never decides what a
@@ -1293,7 +1315,9 @@ chat app -> server queue (cursor, sender allow list) --events/stream--> events s
   operator's `confirm_tools` off the loop and runs the gate once more, uncounted, with
   governance failing closed: a refusal there is the call's and takes the refusal
   path, and a check that could not be evaluated only keeps the grant away. Not for a
-  call a Bot limit holds or an organisation's `ask` rule names. A yes is an approval
+  call a Bot limit holds or an organisation's `ask` rule names, and never in a local
+  grant's chat (`crew_api_app_turn.grant_of`): its channel reply waits for the owner
+  like every other call it makes. A yes is an approval
   that still fires the PreToolUse hooks and writes an `auto_approved` audit row with
   `tier: channel_reply`. Only `send_message` and `reply_in_thread`, with a verified
   MCP identity and trusted, unredacted arguments (read through the harness
@@ -1789,6 +1813,43 @@ it keeps; the time lives in cron instead of the inbox store.
   `webhook_connection` action `remove`, the one agent path that ends a connection;
   `cancel` takes no connection id and answers a `wht_` id as any unknown id. Delivery is
   not touched.
+- **Webhook messages (`channel_servers.webhook_wake_inbox`, off by default).** A choice under
+  `channel_servers.webhook_inbox`: in force only while both are on
+  (`webhook_wake_inbox_boot.switched_on`, the one test the start and its mark make). With both on,
+  `POST /api/hooks/send` writes each message for a chat or Bot to this inbox (only a local
+  `{path, account}` entry; any other takes the old path) as a `kiro.webhook.message` row
+  signed with no right (`follows=False`, `own=False`) whose `text` is a fixed line and whose
+  data names only the id, the connection's `wht_` id, its cut mark and, under
+  `held_text.HELD_KEY`, a reference of kind `webhook` to its own id. That kind is registered
+  with `held_text` as handing its rows over itself (`webhook_wake_inbox_boot.register_held`,
+  at every gateway start, whatever the switches say), so the shared readers never read, hold
+  or show such a row; one they let go with no hand-over takes its text with it, only for the
+  inbox it was kept for. The text, label,
+  frame and admission sit first in `webhooks/wake-texts.db`, hidden with the tokens
+  (`dashboard/webhook_wake_inbox.py`). The Receiver and the Bot handler hand such a row to
+  that module before anything else (`webhook_wake_inbox_boot.takes`), which settles it by
+  the webhook inbox's rules (queue card, transcript, drops, connection, bell), through the
+  one settle routine both stores use (`dashboard/webhook_settle.settle`; each store passes
+  only its text lookup, its let go, its slot opening, its is-it-this-chat test and what a
+  missing text means), and delivers
+  it with today's webhook frame and rights; the row never shares a turn (`Row.alone`), is
+  never folded or counted as a wake, and at the head of a busy chat goes in as its webhook
+  card (`Batcher._webhook_card`). The batch never drops one as already run: the chat's row
+  in memory is no proof it is saved, so the hand-over saves it before it lets the row go.
+  A row that cannot be checked (the signing key is unreadable) waits. A Bot's message
+  needs the Bot handler, so this module joins one when MCP event subscriptions did not
+  (`ensure_bot_reader`). Any wait of such a row holds only the webhook rows behind it
+  (`Row.holds_kind`, `WEBHOOK_KIND`), never a schedule, nudge loop or event of the same
+  signed kind, on the idle look, a hand-over that raised included (set aside, its tries
+  counted, parked at the last); a look in which only such a wait held a webhook row answers
+  False, so the reader retries with its short backoff. The busy look hands over only a row
+  `takes` accepts. A texts file that cannot be read is not gone: only a missing one is. With
+  its side not up and no `wake-texts.db` at all, a row ends once, recorded lost. A row
+  acked with no hand-over (`Batcher._drop`, a deleted Bot's `BotInbox._drop_all`) takes
+  its text with it (`webhook_wake_inbox_boot.texts_gone`). The connection and cut mark a
+  row is delivered under are the hidden record's; the row's unsigned copies only name it.
+  An older build shows the fixed line, untrusted. Tests: `test/test_webhook_wake_inbox.py`,
+  `test/test_wake_batch.py`.
 - **A kept pause.** The gateway sets one such one-time schedule itself: the rest of a
   conductor's `wait` that a queued message ended (`dashboard/kept_pause.py`,
   [learn-cron-dashboard](learn-cron-dashboard.md), "A conductor's kept pause"). Its job is
@@ -1988,6 +2049,25 @@ it keeps; the time lives in cron instead of the inbox store.
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **A minute missed at a start.** With `channel_servers.missed_minute_at_start` on (off by
+  default, read from the boot's own record, `dev_switches_at_start`), the engine's first start
+  in a process works out, once, on a worker after the engine has started (so a local schedule
+  reads the host's zone), the latest cron minute of each enabled chat schedule (not a loop, a
+  quiet-time or a stop schedule, nor one of a chat that is gone) that began less than 10 minutes
+  before the gateway's boot and no later than that count, after the job was made, after its last
+  run ended and after it was last turned from off to on (`CronJob.enabled_at`, written in the
+  same save as `enabled` by `_enable_job_locked`, so every route that turns a job on counts), and that the engine's own `is_due` would run at that minute (a backoff, a skip date, a
+  spring-forward minute of the occurrence that already ran)
+  (`scheduling/missed_minutes.py`). That minute is owed for 10 minutes after the boot: the
+  engine's tick asks only whether the job still owes it. With the switch on, every scheduled fire
+  of a chat's cron schedule names its event by the latest matching minute at or before the fire
+  (`scheduled_minute`), so a late tick's catch-up and a later start's owed minute are one event,
+  and the minute is dropped once that event is claimed, found ended, or refused at a scheduled
+  fire. A Run now neither takes nor drops it, refused or not. A schedule whose time changed since
+  the start owes nothing, nor one turned from off to on after it (`Owed.owes` reads the job's
+  `enabled_at`). A kill or a second start in the window sends the same id again, or finds it
+  ended.
+  Off, a first tick catches up no minute and a fire names its event as before.
 - **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
   "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
   milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a
@@ -2040,7 +2120,9 @@ it keeps; the time lives in cron instead of the inbox store.
 **Rights.** When a turn sets a schedule, the gateway signs a grant for it
 (`wake_rights.sign_grant`): the inbox, the job's name, its text and time rule, and what
 that turn may pass on (`setter_follows`, and the running turn has the
-call open, `agent_sdk/open_calls.py`, as #59436 does): the chat's mode when it followed it,
+call open, `agent_sdk/open_calls.py`, as #59436 does; a claude chat with its own client and no
+session handle keeps that record in `acp/chat_open_calls.py`, and another backend's keeps none; on both, a claude call counts only
+once its own update names the session and only for the request that names its own call id (`claudecode/toolUseId`), and no call counts once its turn ended): the chat's mode when it followed it,
 `LISTED` when it was a listed sender's own turn (Whose message, above;
 `deny_override.turn_is_listed_senders`), else nothing. The answer is read again once the grant
 is signed, for a schedule and for a resource subscription: text of someone else that entered
@@ -2115,9 +2197,19 @@ inbox stays and is tried again. Its rows end through the source's `gone` check. 
 subscribe that names a server its own chat does not have is refused naming it: its kit's and its
 workers' servers are never used, so until the gateway-owned `kirocrew-watch` server lands a Bot
 has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
-while `mcp_gateway.event_subscriptions.enabled` is. Known limit: rows are listed and cancelled
-by the session that made them; after a memory-store generation change the older rows still
-wake the Bot.
+while `mcp_gateway.event_subscriptions.enabled` is. A `to="bot"` row is owned by the Bot's
+`bot_id` alone (`channel_host/bot_id.py`, `events/bot_rows.py`): `agents.<name>.bot_id`, a
+random value each create writes (a Bot made before `bot_id` gets one at its first subscribe),
+kept through a rename and never reused. The same Bot lists and cancels it from any of its
+session keys; another Bot, or one that adopted a deleted Bot's kept memory and so has its
+`member_id`, never does. The row sends nothing once its owner is not the `bot_id` of the Bot
+at its address, and a wake of it already in the Bot's inbox carries the owner
+(`data.owner`), so the handler drops it there too (`foreign`, given the inbox's address,
+checked at the first look, in a batch and at the turn's start). A Bot still there whose
+`bot_id` cannot be read, or shares it with another entry, keeps its rows and wakes: they
+wait. This `bot_id` is not Slack's or WeCom's bot id. Known limit: a row made before owners is still
+its session's, so after a memory-store generation change it still wakes the Bot and cannot be
+listed or cancelled from the new thread.
 
 **Held text** (`channel_host/held_text.py`). The inbox file is readable inside the sandbox
 (`sandbox_leaves.py`: `channel-host` is read-only, not hidden), so a sender whose text came
@@ -2155,9 +2247,11 @@ restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ### A conductor patrol wake handed over in process (`channel_host/patrol_wake.py`)
 
-This is step 6H of #59689: the conductor patrol can run on the Event side. A patrol wake never
-goes through the inbox above. An older build's Receiver would start an untrusted turn for an event it
-cannot verify, so the wake waits only in the Event runner's own outbox. The runner hands it over in
+Part of #59689. A patrol wake never goes through the inbox above. An older build's Receiver would
+start an untrusted turn for an event it cannot verify, so the wake waits only in the Event side's
+own outbox (`events/patrol_outbox.py`). Its one sender is the patrol's keeper
+(`channel_host/patrol_keep.py`, with `channel_servers.patrol_wake_outbox` on; see
+[monitor-architecture](monitor-architecture.md) "A patrol wake kept on disk"), which hands it over in
 process with `patrol_wake.hand`, which delivers it through the patrol's own turn starter,
 `GatewayOrchestrator._fire_dashboard_nudge(loop, briefs=...)`. So the turn is today's: the same
 `nudge` row, text, cycle header, crew/member admission (`_dashboard_mode_admits`), and steer into a
@@ -2187,7 +2281,8 @@ Around the fire, `hand` checks, in order:
      empty.
 
 **The sent mark.** The sender keeps a durable mark per charge (`patrol_wake.SentMark`), and `hand`
-takes it as an argument. The mark is written at the turn's last gate before the model (the completion
+takes it as an argument. The keeper keeps it on the wake's outbox row (`PatrolOutbox.mark`), naming
+the charge's loop and fingerprint. The mark is written at the turn's last gate before the model (the completion
 hook's authorization, before `begin_turn`) and before a steer starts:
 1. The mark is written and waited for.
 2. Then checks 1 to 3 run again, since a stop can land during the write.
@@ -2210,8 +2305,9 @@ A floor on a busy conductor, and a chat still restoring, never reach the gate an
 
 A charge with a mark is not sent again, with one exception below. When a start finds a mark and no
 saved row or runnable queue entry for it (a kill between the mark and the row), `hand` answers
-`marked_unseen`. The sender then settles the charge and reads the current board once, at once, which
-charges anything still unanswered afresh with its own briefs.
+`marked_unseen`. The sender then settles the charge and owes one plain patrol turn at once, in which
+the conductor reads the board (the kernel already counts those items as reported, so a board read
+alone would be quiet).
 
 Known limits:
 - **The one exception to "not sent again".** A late steer acknowledgment can make the same briefs
@@ -2219,7 +2315,7 @@ Known limits:
   acknowledgment deadline: the steer answers unavailable and the mark is cleared, though the model may
   have the text.
 - **A cancel during the steer's retraction wait** leaves a mark on a wake not sent. The next
-  hand-over answers `marked_unseen`, and the board read covers it.
+  hand-over answers `marked_unseen`, and the plain patrol turn after it covers it.
 
 With `briefs` given, the fire answers the typed `MonitorDispatchResult`. An idle turn counts as
 dispatched only once it started. Its row is written at acceptance, as an owed final turn's is
@@ -2242,8 +2338,8 @@ reset, an older run's entry still waiting in the queue can stand in for a new ch
 and its text points the conductor at `work_ledger_read`.
 
 The wake itself (`PatrolWake`, `Fingerprint`) is plain data in `events/patrol_wake_record.py`, so the
-Event side can keep it without importing the gateway's side. Nothing in this build hands a wake over
-yet. Tests: `test/test_patrol_wake.py`.
+Event side can keep it without importing the gateway's side. Tests: `test/test_patrol_wake.py`
+(the one sender is pinned there), `test/test_patrol_keep.py`.
 
 ## Tool approvals
 
@@ -2514,6 +2610,34 @@ without that mark is hand-written, listed read-only, and never edited or removed
 from the page. A write from anywhere but the gateway's own machine is refused
 (`403 local_only`), as every channel settings save is.
 
+**The Channels tab** (`dashboard.feature_previews.bot_channels_tab`, default off).
+While it is on, the card has a Channels tab between Goals and Profile
+(`website/src/pages/members/BotChannelsTab.tsx`, its pages in
+`BotChannelPages.tsx`) and the Profile tab has no Channels group, so a connection is
+never editable in two places; off, the card is as above. The tab lists the same
+connections the read returns, one row each, then one Connect row per chat app the
+Bot does not have yet, also when it has none. A row pushes the connection's page
+over the card: its status row (the door to **Connection settings**: tokens, the
+Slack owner id, the connection's restart and its removal), one list of the people it
+hears (the entry's one `allow_senders`, which covers direct messages and channels
+alike, with each Slack sender's name and role as the read gives them) and, on Slack,
+its channels: **Chosen channels** with the listed ids, or **All channels** (an empty
+list). Only what the entry does today is drawn. Each edit sends only what it changes:
+`add_senders` / `remove_senders`, and `add_conversations` / `remove_conversations`,
+which `build_entry` applies under the config lock to the list as it is then, so
+nothing else in the entry moves. Taking out the last channel is refused
+`400 last_conversation` (an empty list is every channel, so it would widen the
+Bot), and the page offers no remove on it; **All channels** asks first and saves
+`allow_conversations: []`. While the preview is on, `parse_request` and
+`build_entry` take `senders_optional=True`: a save may list nobody, for Slack too,
+and such a connection hears nobody, a one-to-one direct message included, since
+the inbox drops every sender no Bot lists (`dropped_sender`). The Connect page asks
+only for the tokens (and over the relay one channel id) and saves
+`allow_senders: []`, so a new connection hears nobody until a person is added on
+its page. Off, a Slack save with no sender is still refused
+`400 missing_allow_senders`. Tests: `test/test_bot_channels_tab.py`,
+`website/src/pages/members/BotChannelsTab.test.tsx`.
+
 While a host runs, a save or a remove is applied at once (`boot.apply_config`). A
 change saved any other way (a hand edit, an agent's settings change) is applied the
 same way by the gateway's config applier (`boot.apply_saved_servers`), on a task of
@@ -2562,13 +2686,24 @@ environment (a new token can change its tools); one owed a reload for a server
 still down gets it when that server comes back by itself, once no turn, sub-agent
 or background job holds the chat, or at the next apply. The read's `live` says a
 host runs. Its `proves_live` comes from
-`host.proves_live()` (the same `_HANDS_SECRET` used to start a server). The WeCom
-Trust notes in the dialog and Permissions page appear only when it is true and
-the connection is valid, not denied, held or refused, and has neither a changed
-Bot ID nor rejected credentials. A new connection still shows the dialog note;
-waiting for a restart does not hide either note. A missing `proves_live` hides
-both WeCom notes. Any Slack connection shows the Permissions page's Slack note. Each
-non-refused connection then has its own Restart button, `POST
+`proof_channel.proves_live()` (the same answer that gives a server its channel at each
+start: yes on Linux, macOS and Windows). The WeCom
+Trust notes in the dialog, beside **Add**, in the Channels tab's Add person dialog and
+on the Permissions page appear only when
+it is true and the connection is valid, not denied, held or refused, and has neither a
+changed Bot ID nor rejected credentials. A `preview_off` hold counts as waiting for a
+restart once the current WeCom preview and MCP events are on. The dialog, Add
+person and **Add** notes also require that preview now; the Permissions note does not, since a running
+connection keeps running until a restart. The dialog judges the latest row with the
+same `entry` (or the row it opened with if none matches) as a save of what is typed
+would leave it: a typed Bot ID or Secret answers rejected credentials, a typed Bot ID
+also a changed or already used one. Its form edits still use the row it opened with.
+The Permissions page leaves out a connection whose row says `real: false` (no
+`CHANNEL_REAL=1`), since its messages always ask. A new connection
+still shows the dialog note. Waiting for a restart does
+not hide the notes. A missing `proves_live` hides every WeCom note. Any Slack
+connection shows the Permissions page's Slack note. Each non-refused connection
+then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name
 through the apply and its result. Entries sharing that connection restart together.
@@ -2756,7 +2891,15 @@ the base on.
   one-time setup is done. Show me how", linking the configuration docs' "Chat inbox for
   events" command, which names the inbox the local schedules already use
   (`schedule-wakes.db`, account `crew`); while the status read is pending or failed those
-  two rows take no "on" and show no setup line; or, on an LTS build, which starts no chat
+  two rows take no "on" and show no setup line. The webhook messages row
+  (`channel_servers.webhook_wake_inbox`) is drawn nested under the webhook inbox row as a
+  choice under it: held while that one is off ("Needs “Messages from other programs wait
+  safely for a busy chat” on", or saved on, "Saved on, but off until … is on"), the waiting-
+  updates row's pattern, and showing only that first missing step. It reads its own status,
+  `dev_switches_local_wake_inbox` (`webhook_wake_inbox_boot.local_inbox`, the test its start
+  makes: a chat inbox on this computer, the lazy default included, schedules on), and shows
+  the same setup line, once, while it is false (or, while an inbox runs on another
+  computer, "Not with this chat inbox: it works only with one on this computer."); or, on an LTS build, which starts no chat
   inbox, no webhook inbox and no quiet-time schedule, "Not in this edition: this edition
   does not run it." on the four rows that need one (1, 3, 4 and 5). An LTS row is drawn locked like the dependent row; saved
   on, it says "Not in this edition: this edition does not run it. It is still saved on;

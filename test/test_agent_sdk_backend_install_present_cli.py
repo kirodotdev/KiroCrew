@@ -26,11 +26,11 @@ def _clean_cache():
 
 
 @pytest.mark.parametrize("host, found", [("/usr/local/bin/codex", True), (None, False)])
-def test_host_codex_resolves_reads_the_spawn_resolver(monkeypatch, host, found):
-    """The row's "CLI found" comes from the resolver the spawn hands ``CODEX_PATH`` from."""
+def test_host_codex_resolves_reads_the_spawn_lookup(monkeypatch, host, found):
+    """The row's "CLI found" comes from the lookup the spawn starts from."""
     from kiro_crew.agent_sdk.drivers import acp as driver
 
-    monkeypatch.setattr(codex_harness, "_resolve_host_codex", lambda: host)
+    monkeypatch.setattr(codex_harness, "_find_host_codex", lambda: host)
     assert driver.host_codex_resolves() is found
 
 
@@ -45,7 +45,7 @@ def test_a_missing_adapter_says_whether_the_host_codex_was_found(monkeypatch, ho
 
 def test_an_installed_adapter_does_not_look_for_the_host_codex(monkeypatch):
     _stub_resolvers(monkeypatch)
-    monkeypatch.setattr(codex_harness, "_resolve_host_codex", MagicMock(side_effect=AssertionError))
+    monkeypatch.setattr(codex_harness, "_find_host_codex", MagicMock(side_effect=AssertionError))
     state = probe.probe_backend(ACP_BACKEND_CODEX)
     assert state.installed == probe.INSTALLED
     assert state.present_components == ()

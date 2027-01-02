@@ -67,6 +67,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 from kiro_crew.cli_commands_usage import _MONEY_DECIMALS, _UNATTRIBUTED_LABEL, _figure
 from kiro_crew.config.sections import TASK_KINDS
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.usage_rows import (
     _effort_of,
     _parse_row_day,
@@ -268,8 +269,11 @@ def print_view(
         + (["Limit"] if by_tier else [])
         + ["Credits", "Per clean", "Median"]
     )
+    # A stored model name can carry terminal control codes: it prints on one line with none of
+    # them live, and a tab in it shows as \x09, so the columns after it stay in place. An effort
+    # has the shape of a level, and a kind and a tier are on closed lists.
     table = [header] + [
-        [row["model"] or _UNATTRIBUTED_LABEL]
+        [safe_terminal_line(row["model"] or _UNATTRIBUTED_LABEL).replace("\t", "\\x09")]
         + ([row["effort"] or _UNATTRIBUTED_LABEL] if by_effort else [])
         + ([row["task_kind"] or _UNATTRIBUTED_LABEL] if by_kind else [])
         + ([row["routed_tier"] or _UNATTRIBUTED_LABEL] if by_tier else [])

@@ -275,6 +275,9 @@ class MemoryFiles(Protocol):
     under one tenure (today's history file and its index entry publish together).
     An implementation whose :meth:`replace_if` is already atomic may return a
     no-op context manager.
+
+    Every read returns the text without the UTF-8 byte-order marks it starts with (a
+    Windows "UTF-8 with BOM" save), so no mark reaches a prompt.
     """
 
     def read_entry(

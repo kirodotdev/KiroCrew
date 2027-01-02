@@ -580,6 +580,7 @@ def test_a_grant_ending_mid_turn_leaves_reads_unasked(grant, agent_sequence):
         if answers:
             return "reply"
         gateway.gw.cron_svc.get_job = {job.id: job}.get
+        gateway.gw.cron_svc.get_job_async = AsyncMock(return_value=job)
         provider = MagicMock()
         provider.approve_tool = AsyncMock(return_value=True)
         provider.reject_tool = AsyncMock(return_value=True)
@@ -618,3 +619,75 @@ def test_a_grant_ending_mid_turn_leaves_reads_unasked(grant, agent_sequence):
         gateway.fire(job)
 
     assert answers == [(True, []), (True, []), (False, ["write"])]
+
+
+# ── an edit another process made ─────────────────────────────────────
+
+
+@pytest.mark.parametrize("agent_sequence", [[], ["alpha", "beta"]], ids=["single", "multi"])
+@pytest.mark.parametrize("mode", [job_modes.TRUST, job_modes.READS])
+@pytest.mark.parametrize("store", ["edited", "unreadable"])
+def test_a_running_job_reads_an_edit_another_process_made_at_its_next_call(
+    tmp_path, agent_sequence, mode, store
+):
+    """The CLI writes the store itself; the scheduler's own record still has the grant."""
+    from unittest.mock import AsyncMock, patch
+
+    from test_cron_sequence_delivery import _Gateway, _job
+
+    from kiro_crew import llm_helpers
+    from kiro_crew.cron import CronService
+    from kiro_crew.hooks import HookManager
+
+    scheduler = CronService(base_dir=tmp_path)
+    stored = scheduler.add_job(name="j", message="m", every_secs=3600, approval_mode=mode)
+    job = _job(agent_sequence, approval_mode=mode)
+    job.id = stored.id
+    asked: list[str] = []
+    answers: list[bool] = []
+
+    async def _prompt(event):
+        asked.append(event.request_id)
+        return False
+
+    async def _call(kwargs, request_id):
+        provider = MagicMock()
+        provider.approve_tool = AsyncMock(return_value=True)
+        provider.reject_tool = AsyncMock(return_value=True)
+        # A read only the job's grant answers.
+        event = _memory_call(request_id, "memory_recall")
+        answers.append(
+            await llm_helpers._resolve_permission(
+                provider,
+                event,
+                kwargs["approval_policy"],
+                HookManager(),
+                on_tool_approval=kwargs["on_tool_approval"],
+                session_key=kwargs["session_key"],
+                agent="kirocrew",
+                trust_reads=kwargs["trust_reads"],
+                auto_holds=kwargs["auto_holds"],
+            )
+        )
+
+    async def _turn(_client, _message, **kwargs):
+        if answers:
+            return "reply"
+        gateway.gw.cron_svc.get_job = scheduler.get_job
+        gateway.gw.cron_svc.get_job_async = scheduler.get_job_async
+        await _call(kwargs, "before")
+        if store == "edited":
+            other = CronService(base_dir=tmp_path)
+            await asyncio.to_thread(other.update_job, stored.id, approval_mode="")
+        else:
+            gateway.gw.cron_svc.get_job_async = AsyncMock(side_effect=OSError("unreadable"))
+        assert scheduler.get_job(stored.id).approval_mode == mode
+        await _call(kwargs, "after")
+        return "reply"
+
+    gateway = _Gateway(_turn)  # type: ignore[arg-type]
+    gateway.gw._interactive_approval = MagicMock(return_value=_prompt)
+    with patch("kiro_crew.sel.sel", lambda: MagicMock()):
+        gateway.fire(job)
+
+    assert (answers, asked) == ([True, False], ["after"])

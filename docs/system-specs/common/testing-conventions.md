@@ -1261,6 +1261,20 @@ platform from the host. The macOS shards were skipped on that pull request. Afte
 the merge, `test_rss_relief_stops_the_heaviest_job_even_when_it_is_the_newer_one`
 was red on macOS shard 12 of unrelated pull requests (#61051).
 
+One flag is not the whole platform. A test that sets `IS_WINDOWS` to True on a Mac
+still has `IS_MACOS` True, so code that asks for macOS first runs the real macOS
+branch. If the test also replaced `subprocess.Popen` itself, that branch's own spawn
+lands in the fake. Set every platform flag the path reads, and replace the spawn in
+the module under test only (D11). For pod tests, `_systemd_backend` in
+`test/pod_helpers.py` sets both flags and keeps the host's service manager out.
+
+MEASURED: #63587 made `pod_context` ask the service manager for engine pins. The
+`test_exec_in_pod_on_windows_*` tests in `test/test_pod_self_contained.py` set only
+`IS_WINDOWS` and replaced `subprocess.Popen` with a fake that takes `(args, env)`. On
+macOS, `launchctl getenv` reached that fake: `_popen() got an unexpected keyword
+argument 'text'`, four tests red on three pull requests (run 53109720689), while
+Linux stayed green.
+
 AutoSDE rule: `a-platform-branch-pins-the-tests-that-reach-it` in `AUTOSDE.yaml`.
 
 ### A status test pins the cached runtime result it does not test
@@ -1971,6 +1985,18 @@ It also pins the other real host paths a test must not reach: the subagent regis
 running gateway sweeps stray entries there as orphans), the 610MB embedding-model
 download, and the agent-state sidecar.
 
+It also hides the `KIROCREW_*` names that a developer's shell, or a shell a gateway or
+agent started, exports and that change what a test reads, such as
+`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin. `_SHELL_OVERRIDES` in
+`test/conftest_floor_home.py` lists them, and `_isolate_kirocrew_home` clears each one
+for the test; a test of one sets it itself with `monkeypatch`. They are also dropped
+once when the rootdir conftest loads that part: a module- or session-scoped fixture is
+set up before that clear, a gateway it starts copies the environment, and some of the
+names are read at import. A name that another process reads from a process's
+environment to find it stays off the list, such as `KIROCREW_POD_RUN_ID`, by which
+`pod down` finds a pod run's processes; a test it changes clears it itself. The legacy
+SSO probe name is cleared beside the profile pin in `_reset_platform_context` instead.
+
 The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
 imported by a file outside the checkout, a `--noconftest` run or a plain script, where
 `config.json` is the developer's live one. So a helper that saves a config or writes under
@@ -2412,6 +2438,24 @@ changed name that is neither restored by the harness nor listed with a reason
 in `_KNOWN_SECOND_BOOT_CHANGES` fails there. When startup grows a home-derived
 global, that test names it; put it on the reset list, or on the known list
 with its reason, in the same PR.
+
+The witness only sees what its own host and timing reach, so a green CI run does
+not prove the list complete. A Linux host whose namespace sandbox works creates
+the sealed keystone files (`denied_commands.json` as `{}`) at a boot's first
+spawn, and a global that caches one changes there and nowhere else. The
+`config_history` group (`config_history`, `bots_missing` and
+`config_history_note`) has one list, `config_history_fresh_values`, which both the
+unit suite's per-test reset and the harness apply, so a global added to it reaches
+both:
+
+```python
+# WRONG: the unit suite's per-test guard gains a global, this copy does not.
+bots_missing._known = bots_missing._seen = None
+
+# RIGHT: both layers read the list (test/conftest_resets_config_history.py).
+for module, name, value in config_history_fresh_values():
+    setattr(module, name, value)
+```
 
 A global that startup fills from a job it hands to an executor and never joins
 (`loop.run_in_executor`, `asyncio.to_thread` it does not await) needs both: the
@@ -3505,9 +3549,11 @@ tests; the classes below are what the rest was made of.
   child it spawns; with no companion installed that profile FAILS CLOSED, and 150+
   builtin-app tests were red (every governance-gated route 500, every gated
   notification dropped) while `test/` was green. The pin is a rootdir autouse fixture
-  now (`_reset_platform_context`). The rule generalises: anything an operator's shell
-  can export that changes what production resolves is pinned at the ROOTDIR, and
-  `test_host_isolation_floor.py` asserts it for every testpath.
+  now (`_reset_platform_context`). That fixture also clears the legacy SSO probe name
+  through `profile._LEGACY_SSO_PROBE_ENV`, so a test that lifts the pin to resolve the
+  profile does not read a deployed launcher's opt-in. The rule generalises: anything
+  an operator's shell can export that changes what production resolves is pinned at
+  the ROOTDIR, and `test_host_isolation_floor.py` asserts it for every testpath.
 - **A metric emitted at import builds the recorder from the operator's config.**
   `ToolHookResult.allow()` as a module-level DEFAULT ARGUMENT ran during collection,
   before any pin existed; the recorder's first build read the real `config.json`
@@ -3920,7 +3966,11 @@ about the code. Each is a hermeticity gap, and each has one fix:
   (89 added this pass — the conftest skips them only when the probe fails); tests that
   need a directory that resolves elsewhere use `make_dir_link` (a junction) and keep their
   Windows coverage; a test that needs a 240-character leaf probes the path first and skips
-  on the host that cannot hold it.
+  on the host that cannot hold it. An existing test gets no long-path skip or list entry
+  (`a-ratchet-may-only-tighten`): where its path is long only because of the names or the
+  temp folder it picks, shorten the names or take a shorter folder from
+  `tmp_path_factory.mktemp` until the path stays under 260 characters with a short temp
+  root, and keep what the test checks.
 - **`"python3"` is not on PATH on Windows.** Spawn the interpreter as `sys.executable`; a
   literal name fails with cmd's 9009 and every verdict downstream reads as a plain failure.
 - **A distribution can rewrite `sys.executable` outside a virtual environment.** Homebrew's
@@ -5308,6 +5358,34 @@ async def sleep(self, secs: float) -> None:
 
 Where there is no task to hold, await an `asyncio.Event` the work sets (from a thread,
 through `loop.call_soon_threadsafe`).
+
+**A turn counter runs only across the code whose turns it counts.** A ticker
+(`while True: turns += 1; await asyncio.sleep(0)`) proves that a long on-loop pass yields.
+Left running over an `asyncio.to_thread` step in the same call, it spins the loop for that
+whole step, as above, and `assert turns >= n` passes on the turns counted there, with or
+without the yields under test. Start the ticker when the thread work returns. Measured on
+`test_desktop_agent_sessions_whole_roster.py`, 8 cores with branch coverage on the C
+tracer: the threaded file reads take 0.22 s alone and 17.5 s beside the ticker, which
+counts 1.38 million turns against a bar of 500. Over 24 runs, 2 workers, starting the
+ticker when the reads return takes the test's longest call from 24.5 s to 1.8 s.
+
+```python
+# WRONG: read_roster reads files on a thread while the ticker spins beside it
+ticking = asyncio.ensure_future(_tick())
+await das.read_roster(state)
+
+# RIGHT: the ticker starts when the reads are done and sees only the slicing loop
+listed = das._listed
+ticking: list[asyncio.Future[None]] = []
+
+async def _listed(*args: Any) -> Any:
+    answer = await listed(*args)
+    ticking.append(asyncio.ensure_future(_tick()))
+    return answer
+
+monkeypatch.setattr(das, "_listed", _listed)
+await das.read_roster(state)
+```
 
 **A scripted stream that ends at once races any task its events start.** The stream
 loop schedules a held peer steer's boundary flush as a TASK on a tool result
@@ -7218,6 +7296,46 @@ each to under 3 s. The other cannot filter: reading statements only took it from
 
 After filtering, plant one violation per assertion in a scratch module under
 `src/kiro_crew/`, see every test go red, and delete the module.
+
+### Ask an expensive source once per test, not once per item
+
+A helper that looks like a lookup can rebuild everything on each call. A managed
+MCP server's `tools/list` builds every descriptor, so a sum that calls it per tool
+pays that once per tool.
+
+```python
+# Wrong: one full tools/list for every tool in the sum
+cost = sum(
+    _schema_tokens(f"{server}::{name}", _served_tools(server)[name])
+    for name in _served_tools(server)
+)
+
+# Right: one tools/list, then read each descriptor from it
+cost = sum(_schema_tokens(f"{server}::{name}", tool) for name, tool in _served_tools(server).items())
+```
+
+### A fake that never changes makes a wait for change run to its deadline
+
+Product code that walks until a window settles runs until its time is up when the
+staged tree stays the same, and a test that sends hundreds of actions pays that
+for each. Set the wait's length to zero in the test that only reads the outcome;
+the tests of the wait itself keep the real one. For a test that is about the
+deadline, see [Production deadlines are not test
+boundaries](#production-deadlines-are-not-test-boundaries).
+
+```python
+# Wrong: every click that is sent polls an unchanging fake tree for WAIT_SECS
+for there in lives:
+    _dispatch(TOOL_CLICK, **call)
+
+# Right: the wait has nothing to see here
+monkeypatch.setattr(what_changed, "WAIT_SECS", 0)
+```
+
+Measured on an eight-vCPU Linux host, `-n0` with `--cov --cov-branch`, three runs
+each, call time: the per-tool `tools/list` sum took 75 s, and 0.8 s once it
+listed each server once; one case of the unchanging-tree click test took 81 s and
+about 3 s with the wait at zero.
 
 ### Verify an optimization did not weaken the test
 

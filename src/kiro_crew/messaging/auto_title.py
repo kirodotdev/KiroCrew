@@ -82,6 +82,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.label_guard import (
     NAMING_PROMPT_OPENING,
     TITLE_MAX_WORDS,
@@ -578,13 +579,16 @@ async def _stream_title(client: Any, prompt: str, *, source: str) -> str:
             # The surface refused, not a person: say so before the wire, or the
             # model reads "User denied tool execution" and may title the chat
             # after a refusal nobody made.
+            _why = "this title-naming turn is tool-free by contract; answer from the prompt alone"
+            reject_kwargs = host_reject_kwargs(event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
             await _steer_host_deny(
                 client,
                 event,
-                "this title-naming turn is tool-free by contract; answer from the prompt alone",
+                _why,
                 cause=DENY_CAUSE_SURFACE_POLICY,
+                reason_sent=bool(reject_kwargs),
             )
-            await client.reject_tool(event.request_id)
+            await client.reject_tool(event.request_id, **reject_kwargs)
         elif event.kind == EVENT_COMPLETE:
             break
     # kiro-cli's [STEERING steer-…] ack is protocol, not the title.

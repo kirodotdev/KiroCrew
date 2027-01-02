@@ -132,7 +132,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
   const [columnRef, phone] = useDetailsInPlace<HTMLDivElement>()
   // The in-place sign-in reuses the Connections mint engine, so it follows the
   // `connections_ui` escape hatch: with the flag false there are no Connections
-  // cards, and chat is again the only authorize prompt (see useConnectionsUi).
+  // cards, and chat is the only authorize prompt but for a refused one Crew holds.
   const connectionsUi = useConnectionsUiEnabled()
   const [savedView] = useState(loadListView)
   const [mcpFilter, setMcpFilter] = useState(savedView.q)

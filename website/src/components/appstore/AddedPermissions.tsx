@@ -108,7 +108,7 @@ function AddedDesktop({ desktop }: { desktop: NonNullable<AddedPermissionSet['de
  * person, so a new declaration leaves it to the terminal's list; one that changed is named
  * here as the manifest has it.
  */
-function AddedLaunch({ launch }: { launch: Item }) {
+function AddedLaunch({ launch, title }: { launch: Item; title: string }) {
   const agents = strings(launch.agents)
   const names = agents.join(', ')
   const folder = typeof launch.folder === 'string' ? launch.folder : ''
@@ -125,7 +125,7 @@ function AddedLaunch({ launch }: { launch: Item }) {
     ...Object.fromEntries(gains),
   }).filter(([, value]) => value !== undefined).map(([name, value]) => `${name}: ${Array.isArray(value) ? value.join(', ') : value === '' ? '""' : String(value)}`)
   return (
-    <Box Icon={MessagesSquare} heading={i18nT('components.appstore.trustAppModal.chat_launch_heading')}>
+    <Box Icon={MessagesSquare} heading={title}>
       {agents.length > 0 && line(folder
         ? i18nT('components.appstore.trustAppModal.chat_launch_desc', { agents: names, folder })
         : i18nT('components.appstore.trustAppModal.chat_launch_desc_unfiled', { agents: names }))}
@@ -139,7 +139,7 @@ function permissionLine(app: string, family: string, value: unknown): ReactNode 
   switch (family) {
     case 'chatLaunch':
       if (!value || typeof value !== 'object') break
-      return <AddedLaunch launch={value as Item} />
+      return <AddedLaunch launch={value as Item} title={title} />
     case 'chatSlots':
       return <Box Icon={MessagesSquare} heading={title}>{line(i18nT('components.appstore.trustAppModal.chat_slots_desc'))}</Box>
     case 'hiddenSessions':

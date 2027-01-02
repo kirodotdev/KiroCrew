@@ -121,6 +121,7 @@ async def maybe_start_teams(orch: "GatewayOrchestrator") -> "TeamsClient | None"
         # gates, so this records nothing an ordinary message would not have.
         client.on_route = transport.note_route
         dispatcher.client = client
+        client.waiting = lambda: dispatcher.waiting
         client.on_close = _client_close_hook(dispatcher)
 
         if orch.dashboard_state is not None:

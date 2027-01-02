@@ -232,7 +232,7 @@ class TestRoundTrip:
             "recording": {"enabled": True, "max_session_mb": 200, "max_total_mb": 1024},
             "run": {"max_ops": 0, "max_repeats": 0, "max_minutes": 0},
             # Unset: ``None``, which a build before it reads as its own 15 minutes.
-            "windows": {"max_open": 4, "idle_minutes": None},
+            "windows": {"max_open": 12, "idle_minutes": None},
         }
 
     def test_the_retired_first_run_flag_is_dropped_on_save(self, cfg_home):

@@ -4,7 +4,9 @@
  *
  * Serves the dev build itself (vite in-process, loopback, ephemeral port).
  *
- * Frames per theme (dark, light), element-scoped: panel-<expect>-<theme>.png.
+ * Frames per theme (dark, light), element-scoped: panel-<expect>-<theme>.png, and
+ * with `--expect=after` move-<lang>-<theme>.png and move-partial-<theme>.png, the
+ * move-to-background notice.
  * The bar's rows change only in their native hover title, which no screenshot
  * holds, so it is read instead. `--expect=before` asserts what main draws: no
  * command box, and the env-var row's title the cut name alone. `--expect=after`
@@ -58,6 +60,19 @@ for (const theme of ['dark', 'light']) {
     expect(`[${theme}] the bar row's title has the command under the name`, /^export PATH=[^\n]*\nexport PATH=/.test(title) && title.endsWith(ENV_JOB))
   }
   await page.locator('[data-scene="panel"]').screenshot({ path: resolve(OUT, `panel-${EXPECT}-${theme}.png`) })
+  for (const lang of EXPECT === 'after' ? ['en', 'ja'] : []) {
+    await page.goto(`${origin}/capture/background-task-command.html?scene=move&theme=${theme}&lang=${lang}`, { waitUntil: 'networkidle' })
+    const text = (await page.locator('[data-scene="move"]').innerText()).trim()
+    expect(`[${theme}] the move notice leads with its count (${lang})`, lang === 'en' ? /1 of 3 running tasks moved/.test(text) : /3 件のうち 1 件/.test(text))
+    expect(`[${theme}] no space between full-width sentences (${lang})`, !text.includes('。 '))
+    await page.screenshot({ path: resolve(OUT, `move-${lang}-${theme}.png`), clip: { x: 0, y: 0, width: 1280, height: 240 } })
+  }
+  if (EXPECT === 'after') {
+    await page.goto(`${origin}/capture/background-task-command.html?scene=move-partial&theme=${theme}`, { waitUntil: 'networkidle' })
+    const text = (await page.locator('[data-scene="move"]').innerText()).trim()
+    expect(`[${theme}] with none waiting, the notice says the rest could not move`, /1 of 3 running tasks moved/.test(text) && /The rest couldn't be moved/.test(text) && !/waiting/.test(text))
+    await page.screenshot({ path: resolve(OUT, `move-partial-${theme}.png`), clip: { x: 0, y: 0, width: 1280, height: 240 } })
+  }
   expect(`[${theme}] no page errors`, errors.length === 0)
   if (errors.length) console.log(errors.join('\n'))
   await ctx.close()

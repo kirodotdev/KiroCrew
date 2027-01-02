@@ -867,7 +867,11 @@ request on both servers, innermost, so a row holds whatever its handler checks (
 session delete routes make no owner check of their own). It answers 403 `owner_only`, in
 the Crew API's error shape under `/v1/crew`, and audits the refusal under the row's
 action. The owner gate reads the same table (`teammate_access.is_owner_only_for_teammates`),
-so a handler that asks it gets the same answer. Two kinds of request pass on:
+so a handler that asks it gets the same answer. Outside `/v1/crew` the owner gate's 403
+(`_shared_access._owner_denial_response`) repeats its `code` in an `X-Crew-Refusal`
+header, and the dashboard carries that on `ApiError.refusal`: a run's job list hides on
+it even when its read deadline cut the body, while a 403 that names neither (a proxy's
+sign-in page) stays a failed read. Two kinds of request pass on:
 
 * a row with `held_in`, whose handler refuses a teammate itself because the path cannot
   decide it: `routes_invites._owner_refusal` also admits this machine's own tailnet user,
@@ -3246,15 +3250,16 @@ through `tailscale serve` (preferred) or the tailnet address directly (only when
 `dashboard.tailscale.trust_identity` on and `dashboard.tailscale.allowed_logins`
 listing each person (section 2). Without that opt-in every remote caller is Unknown.
 Per-person containment needs Linux with cgroup v2, a `systemd --user` session and the
-cpu, memory and pids controllers delegated to the user slice; anything else runs with
-admission counts only and reports it.
+memory and pids controllers delegated to the user manager; anything else runs with
+admission counts only and reports it. Without the cpu controller the CPU limits alone are
+not enforced, and the report says so.
 
 Supported profiles.
 
 | Profile | Admission | Containment | `hard_limits` |
 |---|---|---|---|
 | macOS, Windows, Linux without delegation | counts and queues | `unavailable` | refuses all work, by design |
-| Linux, cgroup v2, delegated user slice | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
+| Linux, cgroup v2, delegated user manager | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
 | Unrestricted host root | counts and queues | `best_effort` | not adversarial containment |
 
 Start, stop and configure. Start with `kirocrew gateway` (or the installed service)

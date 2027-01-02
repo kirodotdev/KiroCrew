@@ -19,9 +19,19 @@ from dataclasses import replace
 from itertools import count, islice
 from typing import Any
 
-from kiro_crew.computer_use import card_control
+from kiro_crew.computer_use import (
+    card_control,
+    enable_state,
+)
 from kiro_crew.computer_use import index as snapshot_index
-from kiro_crew.computer_use import line_breaks, point_click, render, structured, what_changed
+from kiro_crew.computer_use import (
+    line_breaks,
+    point_click,
+    policy,
+    render,
+    structured,
+    what_changed,
+)
 from kiro_crew.computer_use.atspi_actions import ACTION_SHOWMENU
 from kiro_crew.computer_use.backend import platform_id_for_current_os
 from kiro_crew.computer_use.desktop_agent import items, never
@@ -43,6 +53,7 @@ from kiro_crew.computer_use.types import (
     MAX_ANCESTOR_PRESS_HOPS,
     MOUSE_BUTTON_RIGHT,
     PLATFORM_LINUX,
+    PLATFORM_MACOS,
     PLATFORM_WINDOWS,
     TOOL_CLICK,
     TOOL_DRAG,
@@ -57,8 +68,6 @@ from kiro_crew.computer_use.types import (
     Snapshot,
 )
 
-#: Stands for a window this session has no live reading of.
-_NOT_READ = AppRef(name="", pid=0)
 _TOOLBARS = frozenset({"toolbar", "tool bar", "menubar", "menu bar"})
 _PAGE = frozenset({"webarea"})
 _WEB = frozenset({*_PAGE, "document"})  # what holds a page's links, on Windows too
@@ -145,6 +154,25 @@ def _is_button(rec: ElementRec) -> bool:
     return items.kind_of(rec.short_role) in items.PRESSED
 
 
+def _of_a_mac(records: tuple[ElementRec, ...]) -> bool:
+    """Whether the window of *records* is a Mac's. For one that nobody read the system tells."""
+    if not records:
+        return platform_id_for_current_os() == PLATFORM_MACOS
+    return records[0].role.startswith("AX")
+
+
+def _judged(rec: ElementRec, at_point: bool) -> ElementRec:
+    """*rec* by what tells what a press of it does. No text in it passes for a name, and a sentence
+    beside a sign that only speaks of an act, as a "?" has one, tells no more than the sign. Nor does
+    any text beside one for a click *at_point*: :func:`may_go_to` asks each that is there now.
+    """
+    if rec.beside_sign and (at_point or items.is_headline(rec.value)):
+        # A sign that was its value is not kept, so "?" stands for it. With no name at all the press
+        # would go by what is around the button.
+        rec = replace(rec, title=rec.title or "?", value="", described=False)
+    return replace(rec, title=card_control.own_title(rec))
+
+
 def _is_frame(rec: ElementRec) -> bool:
     return rec.short_role in _FRAMES or rec.subrole in what_changed.DIALOG_SUBROLES
 
@@ -153,10 +181,9 @@ def _commits_in(snap: Snapshot, tool: str, args: Mapping[str, Any]) -> bool:
     """Whether the call commits something in this reading. The one judge of a call, both when the
     engine asks about it and when its turn comes."""
     tool, args = _as_click(tool, args)
-    # The whole window, also what the reply had no room for. No text in it passes for a name.
-    records = tuple(
-        replace(rec, title=card_control.own_title(rec)) for rec in snap.walked or snap.elements
-    )
+    # The whole window, also what the reply had no room for.
+    at_point = args.get(ARG_X) is not None
+    records = tuple(_judged(rec, at_point) for rec in snap.walked or snap.elements)
     window = structured.export(replace(snap, elements=records, walked=()))
     if tool in (TOOL_CLICK, TOOL_PERFORM_ACTION) and args.get(ARG_ELEMENT_INDEX) is None:
         x, y, bounds = args.get(ARG_X), args.get(ARG_Y), snap.window_bounds
@@ -180,6 +207,12 @@ def _commits_on(
     click goes on to *hops* of what is around its element."""
     number = args.get(ARG_ELEMENT_INDEX)
     clicks, key = tool in (TOOL_CLICK, TOOL_PERFORM_ACTION), str(args.get(ARG_KEY) or "")
+    if items.has_logo_key(key) and platform_id_for_current_os() in (
+        PLATFORM_LINUX,
+        PLATFORM_WINDOWS,
+    ):
+        return False  # the system's own, but on a Mac the command key
+    key = items.on_a_mac(key) if _of_a_mac(records) else key
     if items.commits_in_mail(window.bundle_id, key):
         return True
     meant = (
@@ -197,12 +230,20 @@ def _commits_on(
         rows = tuple(row for row in window.rows if row.index == rec.index)
         return next(iter(items.of_window(replace(window, rows=rows))), None)
 
+    signs = {str(rec.index) for rec in records if rec.beside_sign}
+
     def commits_pressed(item: "items.Item | None") -> bool:
-        others = [one for one in shown if item and one.key != item.key]
+        if item and item.key in signs:  # by the text beside it, where that begins with the act
+            return never.begins_with_an_act(item.name)
+        # No other button agrees to what such a text says.
+        others = [one for one in shown if item and one.key != item.key and one.key not in signs]
         return item is not None and items.waits_for_a_click(item, others, window.title)
 
     rec = None if at is None else records[at]
     item = None if rec is None else item_of(rec)
+    # A page or a list that has the focus is known. A button with no name can be any, and a field
+    # whose name can be its text can be one that sends.
+    known = rec is not None and not rec.unread and (item is not None or not _is_button(rec))
     page = _inside(records, _PAGE)
     mac = rec is not None and rec.role.startswith("AX")
     if tool == TOOL_PERFORM_ACTION and item and item.types:
@@ -228,27 +269,33 @@ def _commits_on(
         pressed = (one for one in (rec, *filter(can_press, outer)) if not _is_frame(one))
         return any(commits_pressed(item_of(one)) for one in pressed)
     chat = items.is_chat(window.bundle_id)
-    # Known, a page or a list that has the focus is no button. One with no name can be any.
-    elsewhere = rec is None or (item is None and _is_button(rec))
-    if rec and item and tool == TOOL_PRESS_KEY and items.presses_focus(key) and not item.types:
-        if item.kind == "link" and items.is_space(key) and rec.index in _inside(records, _WEB):
+    if rec and tool == TOOL_PRESS_KEY and items.presses_focus(key) and not (item and item.types):
+        kind = item.kind if item else items.kind_of(rec.short_role)
+        if kind == "link" and items.is_space(key) and rec.index in _inside(records, _WEB):
             return False  # it scrolls the page
-        if item.kind in _BUTTONS:
+        if kind in _BUTTONS:  # also one with no name, as a click on it
             # On a Mac Return presses the window's own button, whichever has the focus. In a page
-            # it presses the one focused, but on a closed list it sends the form.
-            own = mac and (rec.index not in page or item.kind == "menu button")
+            # it presses the one focused, but on a closed list it sends the form. In a menu it
+            # takes the item.
+            own = mac and kind != "menu item"
+            own = own and (rec.index not in page or kind == "menu button")
             if commits_pressed(item) or not (own and items.presses_default(key)):
                 return commits_pressed(item)
             item, chat = None, False
     key = "return" if tool == TOOL_TYPE_TEXT else key
-    if item and item.types and rec and rec.unread and items.presses_default(key):
-        elsewhere = True  # its name can be its text, so it can be a field that sends
     bars = _inside(records, _TOOLBARS)
-    # Return presses no button of a toolbar, but a text of several lines can have its Send there.
-    # Only the Mac tells such a text from a field of one line.
+    # Return presses no button of a toolbar, but a text of several lines can have its Send there,
+    # and a shortcut that sends reaches it. Only the Mac tells such a text from a field of one line.
     lines = item and item.types and (item.kind == "text area" or not mac)
+    lines = lines or not items.presses_default(key)
     beside = [one for one in shown if int(one.key) not in bars or (lines and never.sends(one.name))]
-    return items.key_waits(key, item, beside, window.title, chat=chat, elsewhere=elsewhere)
+    if known and items.presses_default(key):  # Return takes a button with a sign only for a Send
+        beside = [
+            one for one in beside if one.key not in signs or never.begins_with_a_sending(one.name)
+        ]
+    if tool == TOOL_TYPE_TEXT:  # what it writes before the line break can switch a button on
+        beside = [replace(one, off=False) for one in beside]
+    return items.key_waits(key, item, beside, window.title, chat=chat)
 
 
 def _presses(tool: str, args: Mapping[str, Any]) -> bool:
@@ -377,25 +424,43 @@ def may_go_to(
     texts = [text for text in dict.fromkeys((hit.title, *hit.texts)) if text]
     now = _with_now(snap, here, role, texts)
     known = point_click.matches(snap.walked or snap.elements, hit)
+    at = {ARG_X: point[0], ARG_Y: point[1]}
     return not (
-        _commits_in(now, TOOL_CLICK, {ARG_X: point[0], ARG_Y: point[1]})
-        or any(_commits_in(snap, TOOL_CLICK, {ARG_ELEMENT_INDEX: rec.index}) for rec in known)
+        _commits_in(now, TOOL_CLICK, at)
+        or any(_commits_in(snap, TOOL_CLICK, {**at, ARG_ELEMENT_INDEX: rec.index}) for rec in known)
     )
+
+
+def _may_look(app: AppRef) -> bool:
+    """Whether *app* may be read now: Computer Use is on, and the operator's lists allow the app.
+    Right before the press the dispatch has asked both, but nobody has when a call is judged."""
+    state = enable_state.load_state()
+    if not enable_state.is_enabled(state):
+        return False
+    lists, verify = enable_state.load_policy_config(state), get_shared_service().anchor_verifier()
+    return policy.check_app(app, lists, verify_anchor=verify) is None
 
 
 def commits(session_key: str, tool: str, args: Mapping[str, Any]) -> bool:
     """Whether *tool* with *args*, as validated, commits something for the person, by the reading
-    or by what is at its point now: its own last check would stop it there again and again.
+    or by what is at its point now: its own last check would stop it there again and again. Where
+    that may not be looked at, the reading alone tells, and the call is refused when it comes.
     """
     if not _presses(tool, args):
         return False
-    read = _windows(session_key, args) or (Snapshot(app=_NOT_READ),)
+    # Of a window that was not read the app's name is known, which can be one of a chat.
+    not_read = AppRef(name="", pid=0, bundle_id=str(args.get(ARG_APP) or ""))
+    read = _windows(session_key, args) or (Snapshot(app=not_read),)
     _tool, start = _as_click(tool, args)
     x, y = start.get(ARG_X), start.get(ARG_Y)
     at = None if x is None or y is None else (x, y)
     return any(
         _commits_in(snap, tool, args)
-        or (at is not None and not may_go_to(get_shared_service(), snap.app, at, snap))
+        or (
+            at is not None
+            and _may_look(snap.app)
+            and not may_go_to(get_shared_service(), snap.app, at, snap)
+        )
         for snap in read
     )
 

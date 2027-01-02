@@ -314,6 +314,11 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         logger.warning("Deferred cron removals held: grant-epoch bump failed", exc_info=True)
         self._pending_removals |= pending
         return []
+    consumed = [
+        job
+        for job in self._jobs
+        if job.id in to_remove and self._fired_runs.get(job.id) is not None
+    ]
     # A Done()/delete_after_run job that self-removes retires its principal
     # just as a CLI remove does, so its children are released in the SAME
     # save (see _remove_job_rows).
@@ -358,6 +363,10 @@ def _drain_pending_removals_locked(self: CronService) -> list[str]:
         # store-unreadable case: surface it rather than reporting a quiet
         # no-op tick after the disk refused the write.
         raise
+    from kiro_crew.cron_service import run_mode
+
+    for job in consumed:
+        run_mode.consumed(job)
     for jid in to_remove:
         self._fired_runs.pop(jid, None)
         logger.info("Removed deferred one-shot cron job %s", jid)

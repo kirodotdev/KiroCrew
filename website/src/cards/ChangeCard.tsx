@@ -83,18 +83,16 @@ function safeHttpUrl(value: string): string {
 }
 
 
-/** The widen warning; an import card names the servers it would run unasked, and a
- *  card that trusts an app to run code says that, as its row does. */
+/** The widen warning of a kind with no words of its own (`widenNote`, `widenAck`); an
+ *  import card names the servers it would run unasked. */
 function widenText(card: Card): string {
   const row = card.kind === 'crewmate.import' ? card.changes.find(c => c.field === 'template_auto_approve') : undefined
   const servers = row ? reachNames(row.after) : ''
   if (servers) return i18nT('components.changeCards.risk_widen_import', { servers })
-  const name = card.changes.some(c => c.field === 'app_trust') ? selfChangeName(card) : ''
-  if (name) return i18nT('components.changeCards.risk_widen_trust_app', { name })
   return i18nT('components.changeCards.risk_widen')
 }
 
-interface ChangeCardProps {
+export interface ChangeCardProps {
   card: Card
   store: (c: Card | null) => void
   refresh: () => void
@@ -226,8 +224,10 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
   // reads `risk: 'code_exec'` while still expanding auto-approval. `risk ===
   // 'widen'` always implies the flag for every other kind.
   const widen = card.widen === true || card.risk === 'widen'
-  // The consent box in the kind's own words, which then stands for the warning.
+  // The consent box in the kind's own words, which then stands for the warning,
+  // unless the kind also has a warning that says what the box does not.
   const ackText = card.risk === 'widen' ? spec?.widenAck?.(card) ?? null : null
+  const widenNote = card.risk === 'widen' ? spec?.widenNote?.(card) : undefined
   // Applying a widen card is the machine owner's (`OWNER_RULES` change_card.widen_press).
   const widenHeld = useOwnerOnlyAction('change_card.widen_press') && widen
   const acknowledged = !widen || ackRevision === card.revision
@@ -377,7 +377,7 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
   const leadFields = spec?.leadFields ?? []
   const lead = leadFields.flatMap(f => rows.filter(c => c.field === f))
   // A trust row naming only the app says what the widen warning, or the consent box
-  // standing for it, says above it (see widenText, `widenAck`), so that carries it
+  // standing for it, says above it (see `widenNote`, `widenAck`), so that carries it
   // alone; one naming a repository stays.
   const trusted = card.risk === 'widen' ? selfChangeName(card) : ''
   const saidByWarning = (c: CardChange) => !!trusted && c.field === 'app_trust' && c.after === trusted
@@ -478,10 +478,10 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
             {(card.risk === 'widen' || card.risk === 'code_exec') && (
               <div className="mt-3 rounded-md border border-warn/30 bg-warn-subtle px-3 py-2 text-[13px] leading-5 text-text" data-testid="change-card-risk">
                 {/* A consent box in the kind's own words says the warning itself. */}
-                {!ackText && (
+                {(!ackText || widenNote) && (
                   <div className="flex items-start gap-2">
                     <AlertTriangle size={14} className="mt-[3px] shrink-0 text-warn" aria-hidden="true" />
-                    <span className="min-w-0 [overflow-wrap:anywhere]">{card.risk === 'widen' ? widenText(card) : (spec?.riskNote?.(card) ?? i18nT('components.changeCards.risk_code_exec'))}</span>
+                    <span className="min-w-0 [overflow-wrap:anywhere]">{card.risk === 'widen' ? widenNote ?? widenText(card) : (spec?.riskNote?.(card) ?? i18nT('components.changeCards.risk_code_exec'))}</span>
                   </div>
                 )}
                 {/* What the press does, read beside the warning, before any code. */}
@@ -489,7 +489,7 @@ export default function ChangeCard({ card, store, refresh, remove, slot }: Chang
                   <p className="m-0 mt-1 pl-[22px]" data-testid="change-card-press-note">{spec.pressNote(card)}</p>
                 )}
                 {widen && (
-                  <label className={`${ackText ? '' : 'mt-1 '}flex min-h-11 items-center gap-2 cursor-pointer`}>
+                  <label className={`${ackText && !widenNote ? '' : 'mt-1 '}flex min-h-11 items-center gap-2 cursor-pointer`}>
                     <input
                       type="checkbox"
                       aria-label={ackText ?? i18nT('components.changeCards.risk_widen_ack')}

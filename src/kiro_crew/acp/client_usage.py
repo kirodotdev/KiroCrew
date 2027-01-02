@@ -320,6 +320,10 @@ def _codex_compaction_event(self: AcpClient, msg: JsonRpcMessage) -> AcpEvent | 
     if status_type == "failed":
         compaction_summary.forget(self, msg)
         title = compaction_failure_detail(update)
+        if self.memory_mode == "persistent":
+            logger.warning(
+                "Compaction failed: %s", compaction_failure_detail(update, with_raw=True)
+            )
     elif status_type == "completed" and native:
         # The card folds a native compaction's summary as it folds kiro-cli's.
         title = compaction_summary.completed_summary(self, msg)

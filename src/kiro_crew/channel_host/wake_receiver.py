@@ -543,6 +543,13 @@ class WakeReceiver:
         address: str = "",
     ) -> NotNow | None:
         """*address* is the inbox *message* came from."""
+        from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+        if await webhook_wake_inbox_boot.takes(chat.inbox, message.event):
+            # A webhook message: handed over as the webhook path does, never as a wake-up.
+            from kiro_crew.dashboard import webhook_wake_inbox
+
+            return await webhook_wake_inbox.receive_chat(chat, message)
         state = self._wakes._orch.dashboard_state
         store_id = message.delivery_id
         signed = await asyncio.to_thread(wake_rights.event_follows, chat.inbox, message.event)
@@ -712,8 +719,15 @@ def _own_words(message: Message, crew: bool) -> str:
 
 def build(orch: Any, entry: dict[str, Any]) -> ChatWakes:
     """*orch*'s chat wakes on the store *entry*, with their Receiver joined (``reader``)."""
+    from kiro_crew.dashboard import dev_switches_at_start
+
     wakes = ChatWakes(orch, entry)
     WakeReceiver(wakes)
+    # Read from the boot's own record, as Settings shows it: a restart switch.
+    wakes.missed_at_start = dev_switches_at_start.started_on(chat_wakes.MISSED_SWITCH)
+    wakes.started_at = dev_switches_at_start.started_at() or 0.0
+    state = orch.dashboard_state
+    wakes.is_gone = lambda chat: chat_gone.is_gone(state, chat, chat_gone.GONE_SECS)
     return wakes
 
 

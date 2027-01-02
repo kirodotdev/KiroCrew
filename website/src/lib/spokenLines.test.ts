@@ -63,6 +63,24 @@ describe('spokenLines: what plays', () => {
     expect(playedSince(0)).toContain('Line 1.')
   })
 
+  it('a line sounds as late as the loudspeaker plays it, and is surely over where the browser says how late', () => {
+    noteAudible('Line 1.', 1_000, 700)
+    noteAudible('Line 2.', 2_000, 700)
+    expect(playedSince(2_700)).toEqual(['Line 1.', 'Line 2.'])
+    expect(playedSince(2_701)).toEqual(['Line 2.'])
+    expect(linesSince(0).map(({ from, over }) => [from, over])).toEqual([[1_700, 2_700], [2_700, null]])
+    noteAudible(null, 3_000)
+    expect(linesSince(0).map(({ over }) => over)).toEqual([2_700, null])
+  })
+
+  it('a line ends with a player that may have waited for the loudspeaker, and is surely over as late as that one is', () => {
+    noteAudible('Line 1.', 1_000, 700)
+    noteAudible('Line 2.', 2_000, 700, true)
+    expect(playedSince(2_000)).toEqual(['Line 1.', 'Line 2.'])
+    expect(playedSince(2_001)).toEqual(['Line 2.'])
+    expect(linesSince(0).map(({ from, over }) => [from, over])).toEqual([[1_700, 2_700], [2_700, null]])
+  })
+
   it('the same line noted again while it plays is one stretch', () => {
     noteAudible('Only line.', 1_000)
     noteAudible('Only line.', 1_200)
@@ -150,6 +168,16 @@ describe('spokenLines: a reply that played to its end', () => {
     noteAudible(null, 2_000)
     noteVoiceIdle(2_000)
     expect(heard).toEqual([{ last: 'Which one should I open?', at: 2_000 }])
+  })
+
+  it.each([[false, 2_700], [true, 2_000]])('ended as its last line did in a loudspeaker 700 ms late, whose player waited for it: %s, at %i ms', (waited, at) => {
+    listen()
+    noteSpoken('Which one should I open?')
+    noteReplyComplete()
+    noteAudible('Which one should I open?', 1_000, 700)
+    noteAudible(null, 2_000, 700, waited)
+    noteVoiceIdle(2_000)
+    expect(heard).toEqual([{ last: 'Which one should I open?', at }])
   })
 
   it('a reply none of whose lines played is told nothing, and takes no earlier reply\'s line or stop', () => {

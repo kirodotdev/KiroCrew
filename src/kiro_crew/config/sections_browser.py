@@ -353,7 +353,7 @@ class BrowserWindowsConfig:
     """``browser.windows``: how many chats browse at once, each in a window of its own."""
 
     max_open: int = field(
-        default=4,
+        default=12,
         metadata=_meta(
             "Most chat windows at once",
             "Each chat browses in a browser window of its own, and chats in different "
@@ -364,7 +364,9 @@ class BrowserWindowsConfig:
             "taken over by you is never closed for it, nor is one on your own screen that had a "
             "step in the last 15 minutes or shows something unsent. With none to close, the chat "
             "waits up to about two minutes, then is told the browser is busy. Each window costs "
-            "memory, about as much as one open tab.",
+            "memory, about as much as one open tab. While your computer is short of memory and "
+            "this is left at its default, a window past the fourth opens only for one that "
+            "closes.",
         ),
     )
     idle_minutes: int | None = field(

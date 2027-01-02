@@ -245,6 +245,12 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "channel_servers.loops_on_schedule",
             # When a schedule's wake is judged against policy.
             "channel_servers.wake_policy_at_claim",
+            # Whether other programs' messages wait on disk and run unattended later.
+            "channel_servers.webhook_wake_inbox",
+            # Whether a schedule missed just before a start still wakes its chat, late.
+            "channel_servers.missed_minute_at_start",
+            # Whether a conductor's patrol wake waits on disk and is sent after a restart.
+            "channel_servers.patrol_wake_outbox",
         ),
     ),
     OwnerRule(

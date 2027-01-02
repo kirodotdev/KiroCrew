@@ -74,16 +74,17 @@ async def turn_pre_tool_block(
     from kiro_crew import hooks as hooks_mod
     from kiro_crew.agent_sdk.capabilities import capabilities_of
     from kiro_crew.agent_sdk.spec_hooks import turn_spec_hooks
+    from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
 
     if not agent_id and capabilities_of(provider).crew_fires_spec_hooks:
         # turn_spec_hooks would read the session's own agent in its place.
-        return _NO_AGENT_REFUSAL
+        return HostSaid(_NO_AGENT_REFUSAL, DENY_CAUSE_CHECK_FAILED)
     agents = [agent_id] + ([also_agent_id] if also_agent_id not in ("", agent_id) else [])
     specs = [await turn_spec_hooks(provider, agent) for agent in agents]
     if any(spec.unreadable for spec in specs):
         from kiro_crew.tool_permission import SPEC_HOOKS_UNREADABLE
 
-        return SPEC_HOOKS_UNREADABLE
+        return HostSaid(SPEC_HOOKS_UNREADABLE, DENY_CAUSE_CHECK_FAILED)
     spec_hooks = specs[0].hooks
     if len(specs) > 1:
         # Off the loop: the read-back stats a hook's script, maybe on a mapped drive.

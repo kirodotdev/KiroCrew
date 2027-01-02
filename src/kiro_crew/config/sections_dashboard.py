@@ -165,6 +165,10 @@ FEATURE_PREVIEW_FLAGS: tuple[str, ...] = (
     # Has server behavior: dashboard.handlers.automations answers GET /api/automations
     # (the read-only Automations tab of Customize) only while it is on.
     "automations",
+    # Has server behavior: dashboard.handlers.bot_channels lets a connection's save
+    # list no sender (it then hears nobody) only while it is on. The rest is the
+    # Bot card's Channels tab (website/src/pages/members/BotChannelsTab.tsx).
+    "bot_channels_tab",
     "bot_chat_app_tools",
     # Has server behavior: kiro_crew.channel_host.bot_messaging.preview_on gates bot
     # messaging whole: its server's start, its /v1/crew/bot-messaging routes and its tools.
@@ -843,10 +847,14 @@ class DashboardConfig:
             "Local Preview Origins",
             "Loopback origins the browser tool and the side panel's Preview tab may open, "
             "each written host:port with host localhost, 127.0.0.1 or [::1] "
-            "(e.g. localhost:5173 for a Vite dev server). The tab is for previewing "
+            "(e.g. localhost:5173 for a Vite dev server). For the browser tool only, an "
+            "entry may also name a dev host (myapp.test:80) or a private-network IPv4 "
+            "address (10.0.0.1:80). The tab is for previewing "
             "your own dev server; the agent never drives it, and an outside address "
             "is answered with 'Open this in your Chrome, or ask Kiro'. Empty (the "
-            "default) keeps every loopback, private and link-local address refused. "
+            "default) leaves the browser tool only the loopback and private IPv4 "
+            "addresses the owner names in a chat, such as 'open localhost:5173', "
+            "for that chat. "
             "The port is required and matched exactly, so one entry opens one dev "
             "server and never the rest of the machine; the gateway's own port is "
             "refused even when listed. Entries in any other shape are dropped; at "

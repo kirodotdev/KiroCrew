@@ -178,6 +178,17 @@ afterEach(() => {
 })
 
 describe('a closed chat the user picked', () => {
+  it('has its message box in a part that a phone keyboard moves, in the pane and outside the box moved with it', async () => {
+    const store = renderChatPage()
+    await waitFor(() => expect(header('Origin')).toBe(true))
+    const resume = pickClosed(store)
+    const part = openingBox().closest('[data-keyboard-cover]')
+    expect(part?.closest('[data-keyboard-chat-viewport]')).toBeTruthy()
+    // In there it would be moved twice.
+    expect(part!.closest('[data-keyboard-slide]')).toBeNull()
+    await resume.refuse()
+  })
+
   it('heads the pane from the click, and nothing there acts on the chat being left', async () => {
     const resume = deferredResume()
     const store = renderChatPage()

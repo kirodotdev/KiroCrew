@@ -13,7 +13,8 @@ notification log's and member event log's single writers, which a loop-side
 notification delivery and member row submit to, and the two thread pools inside the
 path resolver's ``SubprocessPoolExecutor``, which its ``submit`` and its Windows
 pipe reads use, and those of cron tool calls, sub-agent replays, chat searches,
-crew-log primes, each terminal's reads, each state import's upload and Feishu's replies.
+crew-log primes, an engine's commands, each terminal's reads, each state import's upload
+and Feishu's replies.
 
 These tests hold that lock on a helper thread until the test releases it, so a
 start of any length is simulated without a sleep. A loop whose pool takes the lock
@@ -48,6 +49,7 @@ from terminal_handler_helpers import (  # noqa: F401 -- the autouse fixture regi
 from kiro_crew import enqueue_only_pool, eventlog_hooks, executors
 from kiro_crew import platform_compat_offloop_spawn as offloop
 from kiro_crew import taskq
+from kiro_crew.acp import tool_commands
 from kiro_crew.crew_log import slot_prime
 from kiro_crew.dashboard import (
     chat_history_cached,
@@ -180,7 +182,8 @@ async def test_member_event_log_appends_run_while_another_thread_holds_the_pool_
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "pool", ["mc-crontools", "mc-replay", "chat-search-cache", "crew-log-slot-prime"]
+    "pool",
+    ["mc-crontools", "mc-replay", "mc-toolcmds", "chat-search-cache", "crew-log-slot-prime"],
 )
 async def test_a_loop_call_waits_for_no_worker_start(
     pool: str, monkeypatch: pytest.MonkeyPatch
@@ -193,6 +196,10 @@ async def test_a_loop_call_waits_for_no_worker_start(
     async def replay() -> str:
         replays = await subagent_replay_scope.replay_pool()
         return await asyncio.get_running_loop().run_in_executor(replays, work)
+
+    async def commands() -> str:
+        reads = await tool_commands.read_pool()
+        return await asyncio.get_running_loop().run_in_executor(reads, work)
 
     primed: list[str] = []
 
@@ -211,6 +218,7 @@ async def test_a_loop_call_waits_for_no_worker_start(
     module, attr = {
         "mc-crontools": (cron_tools_pool, "_pool"),
         "mc-replay": (subagent_replay_scope, "_replay_pool"),
+        "mc-toolcmds": (tool_commands, "_read_pool"),
         "chat-search-cache": (chat_history_cached, "_executor"),
         "crew-log-slot-prime": (slot_prime, "_executor"),
     }[pool]
@@ -219,6 +227,7 @@ async def test_a_loop_call_waits_for_no_worker_start(
     ask = {
         "mc-crontools": lambda: cron_tools_pool.run_cron_tool_call(work),
         "mc-replay": replay,
+        "mc-toolcmds": commands,
         "chat-search-cache": lambda: chat_history_cached._update_task(store, None, "chat-1"),
         "crew-log-slot-prime": prime,
     }[pool]

@@ -537,6 +537,29 @@ class TestHandleYolo:
         assert _audit_rows(_real_sel, "slack.yolo_mode") == []
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("lifetime", ["expires in 6h", "off"])
+    async def test_a_failed_renew_reports_the_current_lifetime(self, _yolo_env, lifetime):
+        _yolo_env.is_active.return_value = True
+        _yolo_env.renew.return_value = SimpleNamespace(renewed=False, ttl=0)
+        respond = AsyncMock()
+        with patch("kiro_crew.slack.events.describe_grant_lifetime", return_value=lifetime):
+            await ev._handle_yolo(_make_orch(), "U_OWNER", "renew", respond)
+        text = respond.call_args[0][0]
+        if lifetime == "off":
+            assert "not active" in text and "still" not in text
+        else:
+            assert f"still *ON* ({lifetime})" in text
+
+    @pytest.mark.asyncio
+    async def test_renew_names_settings_while_yolo_is_off_there(self, _yolo_env, monkeypatch):
+        monkeypatch.setattr(chat_yolo, "settings_served", lambda: True)
+        monkeypatch.setattr(chat_yolo, "scope", lambda: chat_yolo.SCOPE_OFF)
+        _yolo_env.renew.return_value = SimpleNamespace(renewed=False, ttl=0)
+        respond = AsyncMock()
+        await ev._handle_yolo(_make_orch(), "U_OWNER", "renew", respond)
+        assert respond.call_args[0][0] == chat_yolo.YOLO_OFF_REPLY
+
+    @pytest.mark.asyncio
     @pytest.mark.parametrize("arg", ["renew", ""])
     async def test_the_cli_grant_is_not_slacks(self, _yolo_env, _real_sel, arg):
         """``gateway --approval yolo``'s grant reads as off in Slack and is not renewed."""

@@ -3,7 +3,8 @@
 :func:`sanitize_spec_env` drops the keys a config may not set on a process Kiro Crew
 spawns: loader and interpreter channels, and the reserved ``KIROCREW_`` namespace.
 :func:`emit_env` normalizes a declared ``env`` for a file another process launches
-servers from, and :func:`expand_spec_args` resolves home and login-name references.
+servers from, :func:`expand_spec_args` resolves home and login-name references, and
+:func:`spec_launch_command` answers the program a saved command starts.
 
 ``kiro_crew.env`` re-exports these names and stays their import path. Its
 ``spec_env_path`` is read at call time, so a patch on that module reaches
@@ -359,6 +360,19 @@ def expand_spec_args(args: Any, *, server: str | None = None) -> Any:
         _expand_env_placeholders(a, source=source, server=server) if isinstance(a, str) else a
         for a in args
     ]
+
+
+def spec_launch_command(command: Any, *, server: str | None = None) -> Any:
+    """The program a saved *command* starts: names expanded, then a moved runtime followed.
+
+    In that order, because ``platform_compat.current_bundle_command`` follows only an
+    absolute path, and one saved under ``${HOME}`` is absolute once expanded. The spec
+    rebuild, the probe, its lock and its fingerprint share this step, so they agree on
+    the file. A non-string passes through. Blocking: filesystem stats.
+    """
+    if not isinstance(command, str):
+        return command
+    return platform_compat.current_bundle_command(expand_spec_args([command], server=server)[0])
 
 
 def windows_twin_fills(source: Mapping[str, str]) -> dict[str, str]:

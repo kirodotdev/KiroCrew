@@ -13,21 +13,24 @@ import { registerModuleStateReset } from '../../lib/moduleStateReset'
 import { noDrafts, useCommandCenter, type CommandCenterDrafts, type DraftState } from '../../pages/chat/command-center/useCommandCenter'
 import type { ChatSlot, Notification } from '../../types'
 import { buildInboxItems, type InboxItem } from './notificationInboxModel'
-import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey } from './inboxBriefModel'
+import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey, waitNames } from './inboxBriefModel'
 import { inboxWire } from './remoteInboxWire'
-import { mergeRemote, remoteRemovable, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
+import { mergeRemote, remoteRemovable, remoteWaitNames, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
 import { remoteInboxKey, settleRemote, useRemoteInbox } from './useRemoteInbox'
 
 /** Take one crew's waits off its own list. The ones it had no room to remember stay. */
 async function dismissWaits(crew: RemoteCrew, waits: readonly RemoteInboxItem[]): Promise<{ full: boolean }> {
-  // Each wait names at most two ids (`dismissIds`).
-  const step = DISMISS_BATCH / 2
-  for (let at = 0; at < waits.length; at += step) {
-    const batch = waits.slice(at, at + step)
-    const { dismissed } = await inboxWire(crew).post('api/notifications/inbox/dismiss', { ids: batch.flatMap(item => item.remote.dismissIds) }) as { dismissed?: unknown }
-    const took = Array.isArray(dismissed) ? batch.filter(item => dismissed.includes(item.remote.dismissId)) : batch
-    settleRemote(took.map(item => item.id))
-    if (took.length < batch.length) return { full: true }
+  // A roll-up is off once all its requests are; any other wait by its own id.
+  const own = ({ remote }: RemoteInboxItem) => remote.crewCount === undefined ? [remote.dismissId] : remote.dismissIds
+  const ids = waits.flatMap(item => item.remote.dismissIds)
+  const taken = new Set<unknown>()
+  for (let at = 0; at < ids.length; at += DISMISS_BATCH) {
+    const batch = ids.slice(at, at + DISMISS_BATCH)
+    const { dismissed } = await inboxWire(crew).post('api/notifications/inbox/dismiss', { ids: batch }) as { dismissed?: unknown }
+    for (const id of Array.isArray(dismissed) ? dismissed : batch) taken.add(id)
+    settleRemote(waits.filter(item => own(item).every(id => taken.has(id))).flatMap(remoteWaitNames))
+    const sent = new Set(batch)
+    if (waits.some(item => own(item).some(id => sent.has(id) && !taken.has(id)))) return { full: true }
   }
   return { full: false }
 }
@@ -52,16 +55,14 @@ async function dismissRemote(items: readonly RemoteInboxItem[]): Promise<{ full:
 /** One removal: the rows it hides, and what the gateway is told, both as they were at the press. */
 interface Removal { id: number; hides: ReadonlySet<string>; ids: string[]; notes: string[]; remote: RemoteInboxItem[]; chats: boolean }
 
-/** What a removal hides *item* by: the ids of the wait it shows, so the next wait in the same
- *  chat is listed; a note by its row. The first is the item's own. */
-const hiddenBy = (item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] => {
-  const ids = dismissIdsFor(item, slotByKey)
-  return ids.length ? ids : [item.id]
-}
+/** What a removal hides with *item*: the ids of the wait it shows, so the next wait in the same
+ *  chat is listed, and a note by its row. */
+const hiddenBy = (item: InboxItem, slotByKey: ReadonlyMap<string, ChatSlot>): string[] =>
+  [...waitNames(item, slotByKey), ...dismissIdsFor(item, slotByKey)]
 
 /** The list without the items *removals* hide. */
 const without = <T extends InboxItem>(items: readonly T[], removals: readonly Removal[], slotByKey: ReadonlyMap<string, ChatSlot>): readonly T[] =>
-  removals.length ? items.filter(item => !removals.some(r => r.hides.has(hiddenBy(item, slotByKey)[0]))) : items
+  removals.length ? items.filter(item => !removals.some(r => waitNames(item, slotByKey).every(name => r.hides.has(name)))) : items
 
 /**
  * The bell's inbox: the list (`buildInboxItems`) and what its rows need from the

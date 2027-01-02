@@ -121,48 +121,6 @@ def grant_rows(grants: dict[str, Any]) -> list[dict[str, Any]]:
     ]
 
 
-def without_unasked_grants(changes: Any, snap: Any) -> Any:
-    """An install card's stored *changes* less the grant rows of families its snapshot's
-    manifest asks nothing of: the rows a build that listed every family stored, as
-    :func:`grant_rows` builds them now. *changes* unchanged when it is not a list."""
-    if not isinstance(changes, list) or not isinstance(snap, dict):
-        return changes
-    row = snap.get("row")
-    raw = row.get("grants") if isinstance(row, dict) else None
-    grants: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    fields = (GRANT_FIELD, INSTALL_GRANT_FIELD)
-    return [
-        c
-        for c in changes
-        if not (
-            isinstance(c, dict)
-            and c.get("field") in fields
-            and c.get("label") in grants
-            and not asks_for_something(str(c["label"]), grants[c["label"]])
-        )
-    ]
-
-
-def python_text_grants(changes: list[dict[str, Any]], snap: Any) -> list[dict[str, Any]]:
-    """An install card's *changes* with each grant row of an object its snapshot's
-    manifest asks for (``chatLaunch``) in Python's ``str`` of that object: the rows a
-    build that wrote no JSON for an object stored."""
-    from kiro_crew.change_card_catalog_plans import _display
-
-    row = snap.get("row") if isinstance(snap, dict) else None
-    raw = row.get("grants") if isinstance(row, dict) else None
-    grants: dict[str, Any] = raw if isinstance(raw, dict) else {}
-    fields = (GRANT_FIELD, INSTALL_GRANT_FIELD)
-    return [
-        (
-            {**c, "after": _display(str(grants[str(c.get("label"))]))}
-            if c.get("field") in fields and isinstance(grants.get(str(c.get("label"))), dict)
-            else c
-        )
-        for c in changes
-    ]
-
-
 def trust_row(name: str, repository: str) -> dict[str, Any]:
     """The row naming the trust grant a press makes: its repository, or the app (local)."""
     from kiro_crew.change_card_catalog_plans import _display
@@ -502,5 +460,4 @@ __all__ = [
     "legacy_trust_changes",
     "tool_rows",
     "trust_preview",
-    "without_unasked_grants",
 ]

@@ -1,7 +1,7 @@
 import { useState, useRef, useCallback, useEffect, useMemo } from 'react'
 import { usePaneOnline } from '../lib/offlineReading'
 import { useOutageFailure } from '../hooks/useOutageFailure'
-import KeyboardChatViewport from './chat-input/KeyboardChatViewport'
+import KeyboardChatViewport, { KeyboardGround, KeyboardSlide } from './chat-input/KeyboardChatViewport'
 import { conductorDefaultPicker, crewApprovalDecidableHere, crewModeRoot, crewRootOf, showsAsCrewMode } from '../lib/crewMode'
 import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
@@ -1091,7 +1091,8 @@ export default function ChatPane({
     // The bar's entrance slides it up without a resize, so measure once it lands.
     el.addEventListener('animationend', measure)
     ro.observe(el)
-    // The list inside too: at the cap the box keeps its size while the list grows.
+    // The list's wrapper too: at the cap the box keeps its size while the list grows,
+    // and the wrapper stays when the keyed list inside is swapped for another Bot's.
     if (el.firstElementChild) ro.observe(el.firstElementChild)
     botDockObserverRef.current = ro
   }, [])
@@ -1321,6 +1322,7 @@ export default function ChatPane({
         {/* The scroller (theming hook 'chat-container', overflow contract,
             sentinels/spacers) is ChatMessageList's virtualized mount — see
             TranscriptScrollShell for the style contract it enforces. */}
+        <KeyboardSlide>
         <ChatProjectDirCtx.Provider value={paneProjectDir}>
           <ChatRunsHereCtx.Provider value={paneChatRunsHere}>
           <RunInTerminalOriginSlot.Provider value={slotKey}>
@@ -1489,7 +1491,8 @@ export default function ChatPane({
             No z-index on purpose: the dock paints over the scroller because
             it follows it in DOM order. `right: dockGutter` keeps the
             scrollbar column clear. */}
-        <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root">
+        <div ref={dockRef} className="absolute left-0 bottom-0 pointer-events-none" style={{ right: dockGutter }} data-testid="composer-dock-root" data-keyboard-dock="">
+        <KeyboardGround />
         <JumpToBottomButton visible={!isAtBottom && messages.length > 0} onClick={scrollToBottom} unreadCount={unreadCount} />
 
         <div className="dock-inert" data-testid="composer-status-stack">
@@ -1510,7 +1513,9 @@ export default function ChatPane({
             // the empty strip beside a short bar passes the wheel to the transcript.
             // Hidden, not unmounted, while withheld: a Stop in flight keeps its result.
             <div ref={markOverflowing} hidden={!backgroundTasks} className="max-h-[50svh] overflow-y-auto pt-1 dock-inert" data-testid="bot-activity-dock-scroll">
-              <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
+              <div className="dock-inert">
+                <ActivityDock key={slotKey} slot={slotKey} showSubagents={false} showTasks panelLinks={false} />
+              </div>
             </div>
           )
           : <SubagentProgressBar slot={slotKey} />}
@@ -1882,6 +1887,7 @@ export default function ChatPane({
         {appControls.host}
         </div>
         </div>
+        </KeyboardSlide>
 
         <ChatPaneAgentMenu paneSlot={paneSlot} models={pickerModels} actions={pickerActions} navigate={navigate} />
 

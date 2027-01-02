@@ -398,21 +398,6 @@ def rebuild_record(rec: dict[str, Any]) -> dict[str, Any] | None:
 
         if _rows_match(legacy_trust_changes(fields["changes"]), rec.get("changes")):
             fields["changes"] = rec["changes"]
-    from kiro_crew.change_card_app_kinds import KIND_APP_INSTALL
-
-    if kind == KIND_APP_INSTALL:
-        # A card stored when it listed every family the manifest names, ``"network":
-        # false`` as allowed too, is the same card without those rows, and one stored
-        # when an object grant (``chatLaunch``) read as Python's text is the same card
-        # with that text: each is kept, and shows the current rows. Its install step is
-        # unchanged.
-        from kiro_crew.change_card_app_plans import python_text_grants, without_unasked_grants
-
-        stored = without_unasked_grants(rec.get("changes"), before)
-        if _rows_match(fields["changes"], stored) or _rows_match(
-            python_text_grants(fields["changes"], before), stored
-        ):
-            rec = {**rec, "changes": fields["changes"]}
     # A card stored before its env and headers rows named their entries is the
     # same card without ``PAIR_NAMES_KEY``: it is kept, and shows the current rows.
     if _rows_match(fields["changes"], rec.get("changes")):

@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { act } from '@testing-library/react'
 import { deliver, disarmForSend, endHandsFreeSessionCase, field, flush, mount, openSession, resetHandsFreeSessionCase, say, startsPlaying, stopsPlaying, voice } from '../../test/handsFreeSessionSetup'
-import { LATE_WORDS_MS, ROLL_AFTER_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
+import { BARGE_IN_LEVEL, ECHO_TAIL_MS, LATE_WORDS_MS, ROLL_AFTER_MS, SOUND_WITHOUT_WORDS_MS, SPEECH_ONSET_LEVEL } from './handsFree'
 
 const provider = vi.hoisted(() => ({ reads: false }))
 vi.mock('../../lib/duplexVoice', () => ({ beginVoiceSession: () => {}, endVoiceSession: () => {}, duplexSession: () => true, duplexLive: () => true, duplexReads: () => provider.reads, onListeningOff: () => () => {}, dropDuplex: () => {} }))
@@ -51,4 +51,22 @@ it('compares nothing by its letters: that was measured with the local recognizer
   act(() => view.result.current.onEndpoint())
   await flush()
   expect(deliver.mock.calls).toEqual([['Open Contracts.']])
+})
+
+it('takes no words for the person\'s by how long they sounded: that was measured with the local recognizer only', async () => {
+  const view = mount()
+  await openSession(view)
+  startsPlaying(view, 'Close the back door.')
+  act(() => { vi.advanceTimersByTime(1_000) })
+  act(() => voice.setLevel(BARGE_IN_LEVEL))
+  act(() => { vi.advanceTimersByTime(500) })
+  stopsPlaying(view)
+  act(() => { vi.advanceTimersByTime(ECHO_TAIL_MS + 100) })
+  act(() => voice.setLevel(0))
+  act(() => { vi.advanceTimersByTime(700) })
+  act(() => voice.setPartial("Don't close the back door."))
+  field.current = "Don't close the back door."
+  act(() => view.result.current.onEndpoint())
+  await flush()
+  expect(deliver).not.toHaveBeenCalled()
 })

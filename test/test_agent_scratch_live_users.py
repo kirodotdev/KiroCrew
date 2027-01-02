@@ -49,6 +49,9 @@ _SWEEP_ONCE = (
     f"import sys; sys.path.insert(0, {str(_SRC)!r})\n"
     "from kiro_crew import agent_scratch as sc\n"
     "sc.drop_own_inherited_scratch_env()\n"
+    # No process of the host that it cannot read holds the tree.
+    "from kiro_crew import agent_scratch_hidden\n"
+    "agent_scratch_hidden.possible_user = lambda hidden, tree: None\n"
     "print(sc.sweep_dead_scratch(now=float(sys.argv[1])))\n"
 )
 

@@ -25,8 +25,9 @@ import { findOptionMarkers, stripOptionMarkers } from '../../app-sdk/protocol/op
 import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { hasKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { i18nT } from '../../i18n/t'
-import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
-import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from './ComputerUseLiveCard'
+import { browserLiveAnchor, isBrowserToolMessage } from './browserLiveRow'
+import { isComputerUseToolMessage } from './computerUseRow'
+import { BrowserLiveCard, ComputerUseLiveCard, SubagentLiveCard, liveCardLoading } from './lazyLiveCards'
 import { desktopLiveAnchor, itemOfRun, turnHoldsCall, type PlacedCard, type TurnLive } from './turnLiveCards'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
@@ -900,7 +901,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     if (browserLive && browserLiveSessionKey && i === browserLive.after) {
       out.push(
         <div key={`browser-live-${browserLive.anchor.key}`}>
-          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} />
+          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} loading={!turn.complete ? liveCardLoading : null} />
         </div>,
       )
     }
@@ -911,7 +912,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       const running = k === desktopCards.length - 1 && ((!turn.complete && turnHoldsCall(items, isComputerUseToolMessage)) || !!live?.desktopHeld)
       out.push(
         <div key={`computer-use-live-${anchor.key}`}>
-          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={running ? liveCardLoading : null} />
         </div>,
       )
     })

@@ -1270,14 +1270,21 @@ one (`test/test_mcp_probe_stale_error.py`).
   read whatever the handshake answered (`_record_crew_custody`), so a server
   that admits an anonymous handshake and asks for OAuth only on tool calls
   carries both on its `ok` row, which the page then shows as **Sign in
-  needed** too. The
-  same server whose anonymous `tools/list` answers HTTP 401 keeps its `error` status
-  (`tools/list: HTTP 401`) and carries both fields, so the page reads **Can't
+  needed** too. A
+  server whose anonymous probe fails for any reason (HTTP 401 or 429 on `tools/list`, a
+  refused `initialize`, a timeout) keeps its `error` status and carries both fields
+  (`_finish_probe`), so the page reads **Can't
   connect** and offers **Sign in** as the fix. A custody read that raises leaves the fields unset and
   never changes the probe's result. A fresh sign-in writes a new revision, which clears it. The
-  record is in gateway memory, so after a restart the row reads Signed in until
-  the next refused call. The refusal itself tells the chat to sign in again on
-  the MCP Servers page, or to sign in there when no grant was marked refused. The listing reads Crew's custody and
+  record is saved under `connections/refused-grants/` in the data home, one empty file
+  named for the grant and its revision (never a token), so it survives a restart. The listing
+  reads it for a row no probe has told about too, such as a quarantined one. The refusal itself tells the chat to sign in again on
+  the MCP Servers page, or to sign in there when no grant was marked refused.
+  With `connections_ui` off it names that page for a card's refused grant too, and the row
+  keeps its Sign in again, since no chat can renew it; where no grant is stored it says to
+  turn `connections_ui` on first. While ordinary chats run on a harness Crew's sign-in
+  does not serve, neither page offers it, so the text first names the harnesses on
+  offer that it does serve (`_harness_step`). The listing reads Crew's custody and
   grant live, not from the probe cache: custody through the bridge's own
   routing (`crew_oauth.routed_slug`), and `authGrantPresent` from Crew's vault
   under the key that routing names (the owner key for an MCP Servers page
@@ -2085,6 +2092,34 @@ in one sentence with a failed MCP sync, and leaves the names out when the list
 is empty. The route answers only once the background relaunch is done, so the
 button reads "Restarting…" until then.
 
+### A command inside the desktop app's runtime
+
+The universal macOS app keeps its runtime in `backend-dist/kirocrew-backend-arm64`
+(or `-x64`), and it updates onto its host's single-arch build, which keeps it in
+`backend-dist/kirocrew-backend`. A server saved with the app's own `python3.12` by
+absolute path then names a removed file. `platform_compat.current_bundle_command`
+(the rule is in `moved_bundle_command`, which an MCP helper loads only for a missing
+absolute path and a gateway loads early, in `late_imports`)
+answers the same file in the running runtime, only when the saved path is missing, it
+sits in a runtime directory of this app's `backend-dist` (the names in `served_dist`,
+the directory compared by file identity), and the running runtime holds an executable
+at the same relative path; every other command comes back unchanged. The saved line
+(`mcp.json`, `additions.json`) is not rewritten, so each reader of it applies the rule,
+after expanding the home and login names a saved command may use (`${HOME}/...`;
+`env.spec_launch_command` does both):
+
+- the command step the spec rebuild and the change-card checks share
+  (`mcp_sources._resolve_spec_command`), so a card that kept the saved line still
+  matches the launch it approves, and the merge of a per-template addition;
+- the test that a rendered alias is its store entry's server (`mcp_sources._same_launch`),
+  on both sides, so the first rebuild after the update keeps the alias and its grants;
+- the `mcp_servers` policy (`mcp_server_policy.server_items`), which judges the file that
+  starts: a rule that names only the removed path does not admit its replacement;
+- the MCP page's probe, with its per-process lock (`same_process_lock`) and the binary
+  fingerprint of a shareability measurement (`evaluate.identity_for`);
+- the page's comparison of `mcp.json` with the agent spec, so a followed command does
+  not read as out of sync.
+
 ### Per-template MCP additions
 
 A server the user approves for an agent template on a change card is recorded in
@@ -2113,7 +2148,10 @@ own spec. One record keyed by template name.
   when, and the card id. The caller builds the entry; the record only stores it.
   For a managed server (such as the Settings sets) the merge launches the current
   invocation instead of the stored one (`with_managed_launch`): the stored line names
-  the installed version's runtime, which an upgrade removes.
+  the installed version's runtime, which an upgrade removes. Any other server saved
+  with the desktop app's own runtime (its bundled `python3.12`, say) follows a
+  renamed runtime directory the same way: see
+  [A command inside the desktop app's runtime](#a-command-inside-the-desktop-apps-runtime).
 - **No trust.** `autoApprove`, `allowedTools` and every key outside `ENTRY_KEYS` are
   refused on write and skipped on read. A merge adds the server and its `@server`
   mount in `tools`, never a grant, so its tools prompt until the user grants them
@@ -6348,7 +6386,8 @@ operation through the gateway's Browser Harness supervisor to the agent's own
 browser, and re-checks `capabilities.browse` governance on every call: a denial
 refuses outright and never falls back to another driver. It accepts public
 HTTP(S) navigation only, plus the operator-listed
-`dashboard.browser_local_origins`; `type` refuses a password field; while the
+`dashboard.browser_local_origins` and a local `host:port` the owner named in that
+chat; `type` refuses a password field; while the
 person has taken the live card over, an op is held until they hand the browser
 back and then runs, and returns `user_in_control` only after
 `browser_harness.budgets.HOLD_TIMEOUT_S` (10 minutes) with the person still in
@@ -8390,7 +8429,9 @@ each live session (`claim._SENT_CLAIMS`, dropped with the session's agent bindin
 at teardown) and sends them again once a daemon it spawned is serving
 (`GatewayManager._replay_bindings_when_ready`: `claim.replay_claims`, then
 `claim.replay_agent_bindings`). The frame is replayed as built, with the runtime's
-start token read when the claim was made, so a recycled pid is not named.
+start token read when the claim was made, so a recycled pid is not named. A frame the daemon refused or reset is sent
+again, and only that one, with backoff for up to a minute
+([the lifecycle spec](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
 A claim carries a session key or gatewayd discards it, so every provider is told
 which session it serves when it is CONSTRUCTED rather than only at `rekey()`: that
@@ -9164,6 +9205,17 @@ waits on it only when no thread can start; `abandon` returns `None` (nothing has
 collect's reply was lost with no pending answer since, when it answers that the
 outcome is unknown, since the lost reply may have started the run. A lost reply to
 the first post answers the same.
+`artifact_get` and `artifact_revert` park while they read a body, which can take
+minutes while the gateway masks a large one (`artifact_body_read.BodyRead`):
+the read, and `artifact_get`'s own masking pass, run on the `artifact-read` pool
+(4 daemon threads started on the first read, with the caller's context copied onto it). The read starts in the
+call's first step, so a call the loop refuses never holds a reader, and each step only looks whether the read
+is done. An idle step-pool thread keeps no reference to the call it last ran, so a
+finished read's body is freed. A cancel drops a read that has not started; one that
+started runs to its end and its answer is dropped. The revert's write runs in the
+step that sees the read done, so a revert cancelled during its read writes nothing;
+from the moment that step begins the write the revert reports `committed()`, so a
+cancel that lands during it is too late and the call is answered and audited as it ran.
 The loop registers it
 and runs the deferred's short `step()` whenever its `due_at()` has passed. On
 POSIX the loop sleeps until the soonest `due_at()`, at most 1 s and at least
@@ -9187,7 +9239,8 @@ gateway delays other steps
 and nothing else. `notifications/cancelled` for a parked call drops it with no
 response and runs its `cancel()` hook (the countdown card is retired, the
 question card withdrawn); a cancel that lands mid-step discards that step's
-result. Cancel hooks run with the call's caller identity and tenant nonce installed,
+result, unless the call's `DeferredTool.committed()` says the step began a write
+a cancel cannot take back, when the call is settled as it ran. Cancel hooks run with the call's caller identity and tenant nonce installed,
 and the parked table is bounded by `DEFERRED_PARKED_MAX`; overflow is cancelled,
 SEL-audited as `failed`, and answered with a retryable `-32000` busy error.
 The SEL `completed`/`failed` row `call_tool_with_logging` writes for a

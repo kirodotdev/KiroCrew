@@ -1120,6 +1120,18 @@ config/display label. `MemoryStoreConfig.owner_member_id` and the database's
 is descriptive display metadata, never execution authority. Templates and
 projects cannot select a member's memory.
 
+`bot_id` is a Bot's own id, `bot_` and a UUID v4 as 32 hex characters (#55167), read at each use
+(no applier); any other form reads as unknown. It holds no slug, no
+`member_id` and no person. `persist_member_config` writes a new one on every create, an
+adopt included, so a Bot that adopts a kept store never shares the deleted Bot's, and keeps
+the stored value on every update, so a rename or an edit written from a read made before it
+keeps it. Two entries holding one `bot_id` (one copied by hand) own nothing until one is
+changed. It is not Slack's or WeCom's bot id, nor the Crew API's `{bot_id}` path segment,
+which is the Bot's name. A Bot made before `bot_id` gets one from
+`channel_host/bot_id.py` at its first MCP event subscription,
+only while its entry has none (or the empty one a whole-record save writes) and it owns no
+subscription; a value this build did not write is never written over ([bot-subscription-parity](bot-subscription-parity.md)).
+
 The template-picker roster withholds `member_id`; the full configuration view
 applies the same credential and exfiltration redaction to this hand-editable
 string as other member fields. Stored identity values remain unchanged.
@@ -1359,7 +1371,8 @@ names that test; every other report-only row gives its plain reason:
 | `telemetry.retention_days` | 0 -> 30, #22397 | reports | 0 is the documented "no age limit"; adopting prunes metric shards older than 30 days, which cannot be undone (carries a `note`) |
 | `telemetry.max_total_mb` | 0 -> 100, #22397 | reports | 0 is the documented "no size limit"; adopting prunes the oldest metric shards past 100 MB, which cannot be undone (carries a `note`) |
 | `instances.enabled` | false -> true, #39300 | reports | false is the owner's way to keep this gateway from opening SSH or SSM tunnels to remote crews; adopting would open them without consent. Its `note` says what the setting does and how to turn it on |
-| `browser.windows.idle_minutes` | 15 -> unset, 0.19.0 | adopts | -- (only in a `config.json` whose stamp (`applies`) names 0.19.0 or a build before it; every whole-config save of those wrote the 15, and holding it closes a chat's browser window with an unsent form in it; every other number is the owner's and stays, and so does a 15 that `config set` or Settings writes, which acks it, or one set after the one-shot adoption) |
+| `browser.windows.idle_minutes` | 15 -> unset, #63328 | adopts | -- (only in a `config.json` whose stamp (`applies`) names 0.19.0 or a build before it; every whole-config save of those wrote the 15, and holding it closes a chat's browser window with an unsent form in it; every other number is the owner's and stays, and so does a 15 that `config set` or Settings writes, which acks it, or one set after the one-shot adoption) |
+| `browser.windows.max_open` | 4 -> 12, #63591 | adopts | -- (the files and the writes of the row above: the same saves wrote the 4, and holding it tells the fifth chat that the browser is busy, now that no window closes by itself; every other number is the owner's and stays, and so does a 4 that `config set` writes from now on. Replaced once, with the restore command in the load-path warning: a 4 somebody chose before, the same bytes as the materialized default) |
 | `memory.index.mode` | "off" -> "on", 0.16.0 | adopts | -- (only in a `config.json` whose `meta.lastTouchedVersion` stamp (`applies`) names a build before 0.16.0, its dev, rc, insider and nightly pre-releases included: those builds materialized the old default (main said 0.16.0 and still shipped `off`), and holding it makes every recall on a large store read the whole store. An `off` that a 0.16.0 release or later wrote, a hand-written one with no stamp, one that `config set`, a Settings save or `kirocrew config defaults --keep` acknowledged, and one set after the one-shot adoption are kept. `config defaults` holds every load it makes before it runs, so they adopt nothing and write nothing back, and `--keep` reaches the stored value. The gateway's stamp refresh keeps the old stamp while the adoption is due; a delta writer or a `save()` that lands between a deferred load and the adoption still restamps the file, and its `off` is then kept. The ledger is written before the config, so a failure after the ledger write (a disk error between the two writes) is not retried; `doctor` and `kirocrew config defaults` still list the drift and `--adopt` applies it. Replaced once, with the restore command in the load-path warning: a pre-0.16 owner's deliberate `off` (the same bytes as the materialized default); a hand edit to `off` on a file still stamped pre-0.16, made before the first load; and, on a pre-release built after this change, an `off` nobody acknowledged. The base `off` is removed even where `config.local.json` supplies `off`; the overlay still runs. A stable 0.16.0 promoted from a candidate's rc-stamped bytes (`release.yml` `promote_mode`) carries the same pre-release limit) |
 | `memory.lesson_origin_gate` | "off" -> "enforce", #48470 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test: `refresh_config_meta_stamp` restamps `config.json` on every gateway start and holds only for an auto-adopting row, so a stamp-gated report would end before anyone answered it. A stored `off` is reported until `--keep` acknowledges it or the value changes. Its `note` names the rollback and what `off` lets through |
 | `memory.fact_origin_gate` | "off" -> "enforce", #53167 | reports | `off` is the gate's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` lets through |
@@ -2251,7 +2264,9 @@ each carry a machine-readable `code`: `file_field_required` (400),
 detail; a manifest that is not a JSON object, or not decodable text, is one), `invalid_components` (400, a `?components=` value other than `memory`),
 `memory_only_merge_only` (400, a Replace asked for memory only or given a memory
 bundle), `import_archive_too_large` (413), `auth_required` (401), a 409 with the
-refusal's own code, and `export_failed` / `import_failed` / `preview_failed`
+refusal's own code (`export_database_unverified` names the database an export would lack
+and what is in the way, by names inside the data home; `plan_export` finds it before the
+first byte, with and without chats), and `export_failed` / `import_failed` / `preview_failed`
 (500, opaque prose). A 4xx carries an actionable detail; a coded 5xx does not, so
 the dashboard's `PortabilityTab` `refusalText` shows its own localized fallback for
 a coded 5xx and the server's text otherwise.
@@ -4715,7 +4730,7 @@ The schema is the source of truth: a key needs a restart exactly when
 directions. Regenerated from that call, every marked path:
 
 - `agent.jail`, `agent.task_store_journal_mode`
-- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`
+- `channel_servers.wakes`, `channel_servers.webhook_inbox`, `channel_servers.loops_on_schedule`, `channel_servers.wake_policy_at_claim`, `channel_servers.webhook_wake_inbox`, `channel_servers.missed_minute_at_start`, `channel_servers.patrol_wake_outbox`
 - `dashboard.auto_open_browser`, `dashboard.cautious_boot`, `dashboard.entry_port`, `dashboard.loop_stall_exit_after_secs`, `dashboard.restore_sessions`, `dashboard.shared_crew.ssm`, `dashboard.shared_crew.ssm_port`, `dashboard.shared_crew.tailnet_direct`, `dashboard.shared_crew.tailnet_direct_https_port`, `dashboard.url`
 - `instances.enabled`, `instances.tunnel_base_port`
 - `memory.embed_model_id`, `memory.embed_model_path`, `memory.embedding_dim`, `memory.embedding_provider`, `memory.ollama_allow_remote`, `memory.ollama_auth`, `memory.ollama_aws_profile`, `memory.ollama_aws_region`, `memory.ollama_aws_service`, `memory.ollama_model`, `memory.ollama_url`

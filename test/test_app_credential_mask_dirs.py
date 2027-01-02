@@ -279,10 +279,7 @@ class TestSpawnPrep:
     def test_a_spawn_inside_a_keep_data_uninstall_leaves_the_kept_data_whole(
         self, home, tmp_path, monkeypatch
     ):
-        """The uninstall moves ``data/`` back by rename once the app tree is gone.
-
-        A spawn in that window must not make a ``data/`` for the move to land inside.
-        """
+        """A spawn once the app's files are gone finds ``data/`` in place and masks it there."""
         from kiro_crew.apps import manager_uninstall
         from kiro_crew.apps.manager import install_app, uninstall_app
 
@@ -297,15 +294,15 @@ class TestSpawnPrep:
         removed_then_spawned: list[list[str]] = []
         remove_tree = manager_uninstall._rmtree_app_dir
 
-        def remove_then_spawn(dest: Path) -> None:
-            remove_tree(dest)
+        def remove_then_spawn(dest: Path, **kwargs: bool) -> None:
+            remove_tree(dest, **kwargs)
             removed_then_spawned.append(sandbox._materialize_declared_mask_dirs())
 
         monkeypatch.setattr(manager_uninstall, "_rmtree_app_dir", remove_then_spawn)
         assert uninstall_app("demo", keep_data=True).ok
         assert removed_then_spawned == [[]]
         assert (data / "state" / "pat").read_text(encoding="utf-8") == "token"
-        assert not (data / ".demo-data-tmp").exists()
+        assert not (home / "apps" / ".demo-data-tmp").exists()
 
     def test_a_file_at_the_data_dir_refuses(self, home):
         _install(home, ["state/"], data=False)

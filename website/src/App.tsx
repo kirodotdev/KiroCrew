@@ -36,7 +36,6 @@ import { Lightbox } from './components/MarkdownRenderer'
 const GoLinkPage = lazy(() => import('./guide/GoLinkPage'))
 const ConnectPage = lazy(() => import('./pages/ConnectPage'))
 const SessionsPage = lazy(() => import('./pages/SessionsPage'))
-import LogsPage from './pages/LogsPage'
 // Lazy: /members is a standalone surface not needed at startup, and the main
 // chunk sits at its size budget — the import() boundary keeps the page (and
 // its drawer/roster tree) out of the initial bundle.
@@ -149,9 +148,8 @@ const LibraryPage = lazy(() => import('./pages/apps/LibraryPage'))
 
 // Every page below is reached only through its own route, so each rides an
 // on-demand chunk instead of the app-core chunk the chat route has to parse on
-// first load. Pages another eager module imports statically stay eager above
-// (LogsPage via the chat ActivityViewer): a lazy boundary there would not move
-// their code.
+// first load.
+const LogsPage = lazyPage(() => import('./pages/LogsPage'))
 const ArtifactDetailPage = lazyPage(() => import('./pages/ArtifactDetailPage'))
 // An artifact popout window's frame; it holds ArtifactDetailPage.
 const ArtifactPopoutFrame = lazyPage(() => import('./pages/ArtifactPopoutFrame'))

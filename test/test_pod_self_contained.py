@@ -12,13 +12,15 @@ from __future__ import annotations
 import argparse
 import contextlib
 import os
-import subprocess
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
+from pod_helpers import _systemd_backend  # noqa: F401 -- the autouse fixture registers by import
 
 from kiro_crew.pod import provision as prov
 from kiro_crew.pod import runtime as rt
+from kiro_crew.pod import runtime_boot
 from kiro_crew.pod.config import PodConfig
 
 
@@ -171,8 +173,6 @@ def test_exec_in_pod_execs_the_pods_binary_with_the_pod_env(tmp_path, monkeypatc
 
 def test_exec_in_pod_keeps_inherited_signal_ignores_across_the_exec(tmp_path, monkeypatch):
     """The pod's command starts with the ignores its launcher asked for, not the released handler."""
-    from kiro_crew.pod import runtime_boot
-
     cfg = _pod_cfg(tmp_path)
     checkout = _provisioned_checkout(tmp_path)
     monkeypatch.setattr(rt, "read_env_file", lambda c, n: {"CHECKOUT": str(checkout)})
@@ -232,7 +232,8 @@ def _windows_exec(tmp_path, monkeypatch, child: object):
             raise child
         return child
 
-    monkeypatch.setattr(subprocess, "Popen", _popen)
+    # Only the spawn in runtime_boot: subprocess.Popen itself belongs to the whole worker.
+    monkeypatch.setattr(runtime_boot, "subprocess", SimpleNamespace(Popen=_popen))
     rc = rt.exec_in_pod(cfg, "wt-feature", ["cron", "list"])
     seen.update(events=events, cfg=cfg, checkout=checkout)
     return rc, seen

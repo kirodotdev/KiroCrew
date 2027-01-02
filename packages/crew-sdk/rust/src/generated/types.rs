@@ -3903,6 +3903,8 @@ pub enum CreateOwnerRemoteGrantRequestScopesItem {
     BotsManage,
     #[serde(rename = "owner:read")]
     OwnerRead,
+    #[serde(rename = "bots:restart")]
+    BotsRestart,
 }
 impl ::std::convert::TryFrom<&str> for CreateOwnerRemoteGrantRequestScopesItem {
     type Error = self::error::ConversionError;
@@ -3925,6 +3927,7 @@ impl ::std::fmt::Display for CreateOwnerRemoteGrantRequestScopesItem {
             Self::ApprovalsAnswer => f.write_str("approvals:answer"),
             Self::BotsManage => f.write_str("bots:manage"),
             Self::OwnerRead => f.write_str("owner:read"),
+            Self::BotsRestart => f.write_str("bots:restart"),
         }
     }
 }
@@ -3936,6 +3939,7 @@ impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestScopesItem {
             "approvals:answer" => Ok(Self::ApprovalsAnswer),
             "bots:manage" => Ok(Self::BotsManage),
             "owner:read" => Ok(Self::OwnerRead),
+            "bots:restart" => Ok(Self::BotsRestart),
             _ => Err("invalid value".into()),
         }
     }
@@ -4845,7 +4849,7 @@ pub struct Event {
     pub response: ::std::option::Option<::std::string::String>,
     #[doc = "Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss."]
     pub seq: i64,
-    #[doc = "Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others."]
+    #[doc = "Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, decision_card.requested, decision_card.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others."]
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
     /// Fields the spec does not list, as the server sent them.
@@ -8075,9 +8079,93 @@ impl ::std::convert::From<InputText> for MessageItemContentItem {
     PartialEq,
 )]
 pub struct MessageItemCrew {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub decision_card: ::std::option::Option<MessageItemCrewDecisionCard>,
     #[doc = "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ts: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct MessageItemCrewDecisionCard {
+    #[doc = "choose, reply or decline."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub action: ::std::option::Option<::std::string::String>,
+    #[doc = "Null for reply and decline."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub answer_id: ::std::option::Option<::std::string::String>,
+    #[doc = "The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub answered_by: ::std::option::Option<MessageItemCrewDecisionCardAnsweredBy>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub card_id: ::std::option::Option<::std::string::String>,
+    #[doc = "Null for reply and decline."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub open_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub title: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct MessageItemCrewDecisionCardAnsweredBy {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub name: ::std::option::Option<::std::string::String>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,

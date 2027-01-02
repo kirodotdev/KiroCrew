@@ -92,6 +92,14 @@ def _perm(command: str | None = "ls") -> dict:
     }
 
 
+def _assert_host_refused(chat_rt, request_id: int) -> None:
+    """The one answer is the reject option, with Crew's own reason for the step's model."""
+    [(answered, result)] = chat_rt.responses
+    assert answered == request_id
+    assert result["outcome"] == {"outcome": "selected", "optionId": "no"}
+    assert result["_meta"]["kiro"]["rejectionReason"].startswith("Not the user: Kiro Crew refused")
+
+
 async def _started(tmp_path, router=None):
     if router is None:
         router, _ = _router()
@@ -401,7 +409,7 @@ async def test_denied_command_is_rejected_without_reaching_a_person(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     sink.on_step_request(12, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 12)
     assert router.approvals() == []
 
 
@@ -600,7 +608,7 @@ async def test_trust_never_overrides_the_deny_rules(tmp_path):
     )
     sink.on_step_request(29, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(29, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 29)
     # Nothing was auto-approved; the refusal itself is audited.
     assert [a["outcome"] for a in audited] == ["auto_rejected"]
 
@@ -955,7 +963,7 @@ async def test_full_queue_rejects(tmp_path):
     await async_wait_until(lambda: router.approvals())
     sink.on_step_request(2, "step-1", PERM, _perm())
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(2, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 2)
 
 
 @pytest.mark.asyncio
@@ -1613,7 +1621,7 @@ async def test_a_deny_rule_refusal_leaves_an_audit_record(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     sink.on_step_request(12, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 12)
     [record] = audited
     assert record["outcome"] == "auto_rejected"
     assert record["request_id"] == "12"
@@ -1630,7 +1638,7 @@ async def test_a_refusal_still_goes_out_when_its_audit_fails(tmp_path):
     router, chat_rt, sink, _ = await _started(tmp_path, router)
     sink.on_step_request(13, "step-1", PERM, _perm("rm -rf ~/work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(13, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 13)
 
 
 @pytest.mark.asyncio
@@ -1692,7 +1700,7 @@ async def test_a_native_command_meets_the_deny_rules(tmp_path):
     )
     sink.on_step_request(40, "step-1", PERM, _native("rm -rf ./work"))
     await async_wait_until(lambda: chat_rt.responses)
-    assert chat_rt.responses == [(40, {"outcome": {"outcome": "selected", "optionId": "no"}})]
+    _assert_host_refused(chat_rt, 40)
     assert [a["outcome"] for a in audited] == ["auto_rejected"]
 
 
