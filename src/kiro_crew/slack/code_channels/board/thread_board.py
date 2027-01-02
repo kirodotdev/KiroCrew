@@ -79,6 +79,10 @@ async def drain() -> None:
     """Wait for every scheduled refresh (shutdown, tests)."""
     while _tasks:
         await asyncio.gather(*list(_tasks.values()), return_exceptions=True)
+        # A finished task leaves _tasks through its done callback, which the
+        # loop runs a pass later; gather of finished tasks never yields, so
+        # without this the loop above spins and the callback never runs.
+        await asyncio.sleep(0)
 
 
 def reset_for_tests() -> None:

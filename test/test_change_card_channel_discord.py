@@ -1037,3 +1037,22 @@ async def test_a_card_is_not_redrawn_in_a_discord_conversation_disconnected_sinc
     assert len(_card_posts(w)) == 1
     assert w.cli.edits == []
     assert posts.shown(card["id"]).revision == 1
+
+
+async def test_drain_returns_when_a_finished_redraw_is_still_registered() -> None:
+    """drain() entered between a redraw finishing and its discard callback
+    running must still return: gather of a finished task never yields, so
+    drain has to let the loop run the callback that empties _tasks."""
+
+    async def _done() -> None:
+        return None
+
+    task = asyncio.create_task(_done())
+    await task
+    posts._tasks.add(task)
+    asyncio.get_running_loop().call_soon(posts._tasks.discard, task)
+    try:
+        await asyncio.wait_for(posts.drain(), 5)
+    finally:
+        posts._tasks.discard(task)
+    assert task not in posts._tasks

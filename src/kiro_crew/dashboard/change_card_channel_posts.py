@@ -301,6 +301,10 @@ async def drain() -> None:
     """Wait for every running redraw (tests)."""
     while _tasks:
         await asyncio.gather(*list(_tasks), return_exceptions=True)
+        # A finished task leaves _tasks through its done callback, which the
+        # loop runs a pass later; gather of finished tasks never yields, so
+        # without this the loop above spins and the callback never runs.
+        await asyncio.sleep(0)
 
 
 async def stop(_app: Any = None) -> None:
