@@ -78,7 +78,11 @@ NEVER_LEDGER = (
 #: The lane files whose every test may skip on the lane's Linux runner, each with why. A
 #: file that runs no test is red otherwise (:func:`census`), and a row whose file runs a
 #: test is red until it is dropped.
-ALL_SKIP: dict[str, str] = {}
+ALL_SKIP: dict[str, str] = {
+    "test/integration/test_chat_back_after_kill_fabric.py": (
+        "opt-in (KIROCREW_INTEGRATION=1): the integration job of ci.yml runs it, off and on"
+    ),
+}
 
 
 #: The ledgered files whose difference is met in a fixture, so the row's red is an error at
