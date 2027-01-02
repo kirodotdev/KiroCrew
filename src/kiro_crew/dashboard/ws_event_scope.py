@@ -490,6 +490,8 @@ _UNATTRIBUTED_NOTIFICATION_EVENTS = frozenset(
         "notification_ack",
         "notification_unack",
         "notification_dismiss",
+        # {ts, repeats, repeated_at}: a count and two times, and no source either.
+        "notification_repeat",
         "notifications_clear",
     }
 )
@@ -548,6 +550,7 @@ _GLOBAL_EVENT_DECLARATIONS: dict[str, str] = {
     "notification_ack": "notification",
     "notification_unack": "notification",
     "notification_dismiss": "notification",
+    "notification_repeat": "notification",
     "notifications_clear": "notification",
     # Channel mute/priority metadata only ({muted, priority}) -- same domain as
     # the notification events themselves, so it rides the same declaration.

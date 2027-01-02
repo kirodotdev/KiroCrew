@@ -36,3 +36,16 @@ export function keyboardStart(now: number, last: number, tapped: number, lead: n
   const due = tapped + lead + LEAD_SPARE_MS
   return now + FRAME_MS >= due ? { starts: due, sure: false } : undefined
 }
+
+/** Calls *tell* once, in the frame that tells. Returns the way to stop looking. */
+export function watchKeyboardStart(tapped: number, lead: number, most: number, tell: (starts: number, sure: boolean) => void): () => void {
+  let last = tapped
+  const look = () => {
+    const now = performance.now(), told = keyboardStart(now, last, tapped, lead)
+    last = now
+    if (told) tell(told.starts, told.sure)
+    else if (now - tapped < most) frame = requestAnimationFrame(look)
+  }
+  let frame = requestAnimationFrame(look)
+  return () => cancelAnimationFrame(frame)
+}

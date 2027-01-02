@@ -388,6 +388,10 @@ export type Capabilities = {
         chat_queue?: boolean;
         client_tools?: boolean;
         /**
+         * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: whether the decision cards of the Bots can be read and answered at /v1/crew/owner/decision-cards. It is true only to the machine owner, and only while the decision_cards Feature Preview is on.
+         */
+        decision_cards?: boolean;
+        /**
          * Whether POST /v1/files can be used (phase 2).
          */
         file_uploads?: boolean;
@@ -861,7 +865,7 @@ export type CreateOwnerRemoteGrantRequest = {
      */
     expires_in_days?: number;
     kind: 'owner_remote';
-    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read'>;
+    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read' | 'bots:restart'>;
 };
 
 /**
@@ -1114,7 +1118,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'question.requested' | 'question.resolved' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'question.requested' | 'question.resolved' | 'decision_card.requested' | 'decision_card.resolved' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
 };
 
 export type EventPage = {
@@ -1847,6 +1851,33 @@ export type MessageItem = {
  */
 export type MessageItemCrew = {
     /**
+     * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+     */
+    decision_card?: {
+        /**
+         * choose, reply or decline.
+         */
+        action?: string;
+        /**
+         * Null for reply and decline.
+         */
+        answer_id?: string | null;
+        /**
+         * The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+         */
+        answered_by?: {
+            id?: string;
+            name?: string;
+        } | null;
+        card_id?: string;
+        /**
+         * Null for reply and decline.
+         */
+        label?: string | null;
+        open_id?: string;
+        title?: string;
+    };
+    /**
      * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
      */
     ts?: string | null;
@@ -2314,7 +2345,7 @@ export type OwnerBotGoals = {
     };
     slug: string;
     /**
-     * On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says.
+     * On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01).
      */
     spend?: {
         [key: string]: unknown;
@@ -2723,6 +2754,208 @@ export type OwnerCardDecision = {
  */
 export type OwnerCardList = {
     cards: Array<OwnerCard>;
+};
+
+/**
+ * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out.
+ */
+export type OwnerDecisionCard = {
+    answers: Array<OwnerDecisionCardChoice>;
+    /**
+     * One number before and after: name, now and to.
+     */
+    big?: {
+        [key: string]: unknown;
+    };
+    bot: string;
+    /**
+     * type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+     */
+    chart?: {
+        [key: string]: unknown;
+    };
+    /**
+     * The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+     */
+    chat: string;
+    created_at: Timestamp;
+    expires_at: Timestamp;
+    has_page: boolean;
+    id: string;
+    images?: Array<{
+        caption?: string;
+        height: number;
+        /**
+         * Read it at the card's pictures route.
+         */
+        name: string;
+        width: number;
+    }>;
+    /**
+     * Open set.
+     */
+    kind: string;
+    /**
+     * The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+     */
+    look?: {
+        [key: string]: unknown;
+    };
+    object: 'decision_card';
+    /**
+     * Names this open of the card. A Bot that opens the card again gives it another one.
+     */
+    open_id: string;
+    subtitle?: string;
+    /**
+     * The question.
+     */
+    title: string;
+};
+
+export type OwnerDecisionCardAnswer = {
+    /**
+     * choose takes answer_id, reply takes text, decline is no answer.
+     */
+    action: 'choose' | 'reply' | 'decline';
+    /**
+     * choose only.
+     */
+    answer_id?: string;
+    /**
+     * As the card gave it.
+     */
+    chat: string;
+    /**
+     * True only after the person confirmed an answer marked final in a step of its own.
+     */
+    confirm_final?: boolean;
+    /**
+     * As the card gave it.
+     */
+    open_id: string;
+    /**
+     * reply only: the person's own words.
+     */
+    text?: string;
+    /**
+     * While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits.
+     */
+    when_busy?: 'steer' | 'queue';
+};
+
+export type OwnerDecisionCardAnswered = {
+    /**
+     * Whether the chat had this answer before the request.
+     */
+    already: boolean;
+    card_id: string;
+    object: 'decision_card.answer';
+    state: 'answered';
+};
+
+/**
+ * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers.
+ */
+export type OwnerDecisionCardChoice = {
+    effect?: string;
+    /**
+     * It cannot be taken back. Ask the person once more, then send it with confirm_final.
+     */
+    final: boolean;
+    has_picture: boolean;
+    hint?: string;
+    id: string;
+    label: string;
+    recommended: boolean;
+};
+
+/**
+ * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them.
+ */
+export type OwnerDecisionCardDetail = {
+    /**
+     * The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image.
+     */
+    answer_pictures?: {
+        [key: string]: {
+            data_url?: string;
+            name?: string;
+        };
+    };
+    answers: Array<OwnerDecisionCardChoice>;
+    /**
+     * An SVG drawn behind the card. Show it as an image, never as markup of the client's own page.
+     */
+    art?: string;
+    /**
+     * One number before and after: name, now and to.
+     */
+    big?: {
+        [key: string]: unknown;
+    };
+    bot: string;
+    /**
+     * type and the rows or values to draw: checks, changes, scale or timeline. Open set.
+     */
+    chart?: {
+        [key: string]: unknown;
+    };
+    /**
+     * The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open.
+     */
+    chat: string;
+    created_at: Timestamp;
+    expires_at: Timestamp;
+    has_page: boolean;
+    id: string;
+    images?: Array<{
+        caption?: string;
+        height: number;
+        /**
+         * Read it at the card's pictures route.
+         */
+        name: string;
+        width: number;
+    }>;
+    /**
+     * Open set.
+     */
+    kind: string;
+    /**
+     * The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them.
+     */
+    look?: {
+        [key: string]: unknown;
+    };
+    object: 'decision_card';
+    /**
+     * Names this open of the card. A Bot that opens the card again gives it another one.
+     */
+    open_id: string;
+    page?: {
+        /**
+         * Whether it is a drawing and not only text.
+         */
+        drawn: boolean;
+        /**
+         * A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or leave it out and say that the card has a page that is not shown.
+         */
+        html: string;
+    };
+    subtitle?: string;
+    /**
+     * The question.
+     */
+    title: string;
+};
+
+export type OwnerDecisionCardList = {
+    data: Array<OwnerDecisionCard>;
+    first_id?: string | null;
+    has_more: boolean;
+    last_id?: string | null;
+    object: 'list';
 };
 
 /**
@@ -8800,6 +9033,10 @@ export type GetOwnerBotHealthErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -9262,6 +9499,10 @@ export type CreateOwnerBotRestartErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -9494,6 +9735,275 @@ export type DecideOwnerCardResponses = {
 };
 
 export type DecideOwnerCardResponse = DecideOwnerCardResponses[keyof DecideOwnerCardResponses];
+
+export type ListOwnerDecisionCardsData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path?: never;
+    query?: {
+        /**
+         * Start after this card id. It must be in the list.
+         */
+        after?: string;
+        limit?: number;
+    };
+    url: '/v1/crew/owner/decision-cards';
+};
+
+export type ListOwnerDecisionCardsErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type ListOwnerDecisionCardsError = ListOwnerDecisionCardsErrors[keyof ListOwnerDecisionCardsErrors];
+
+export type ListOwnerDecisionCardsResponses = {
+    /**
+     * The open cards
+     */
+    200: OwnerDecisionCardList;
+};
+
+export type ListOwnerDecisionCardsResponse = ListOwnerDecisionCardsResponses[keyof ListOwnerDecisionCardsResponses];
+
+export type GetOwnerDecisionCardData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id of its row in the list.
+         */
+        card_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/decision-cards/{card_id}';
+};
+
+export type GetOwnerDecisionCardErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * decision_card_not_found: no open card has that id; a draft counts as none
+     */
+    404: Error;
+    /**
+     * decision_card_answering: the card's answer is being sent or waits in the chat's queue
+     */
+    409: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerDecisionCardError = GetOwnerDecisionCardErrors[keyof GetOwnerDecisionCardErrors];
+
+export type GetOwnerDecisionCardResponses = {
+    /**
+     * The card
+     */
+    200: OwnerDecisionCardDetail;
+};
+
+export type GetOwnerDecisionCardResponse = GetOwnerDecisionCardResponses[keyof GetOwnerDecisionCardResponses];
+
+export type AnswerOwnerDecisionCardData = {
+    body: OwnerDecisionCardAnswer;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id of its row in the list.
+         */
+        card_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/decision-cards/{card_id}/answer';
+};
+
+export type AnswerOwnerDecisionCardErrors = {
+    /**
+     * invalid_request: the body does not fit. decision_answer_invalid: the card has no such answer. decision_final_unconfirmed: the answer is final and confirm_final is not true. Nothing was sent and the card stays open.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * decision_card_not_found: no open card has that id; a draft counts as none
+     */
+    404: Error;
+    /**
+     * decision_card_answering: an answer to this card is being sent. decision_card_answered: the chat has another answer to it.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * unsupported_media_type: the body is not declared as JSON
+     */
+    415: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type AnswerOwnerDecisionCardError = AnswerOwnerDecisionCardErrors[keyof AnswerOwnerDecisionCardErrors];
+
+export type AnswerOwnerDecisionCardResponses = {
+    /**
+     * The answer is saved. It says nothing of what the Bot does with it.
+     */
+    200: OwnerDecisionCardAnswered;
+};
+
+export type AnswerOwnerDecisionCardResponse = AnswerOwnerDecisionCardResponses[keyof AnswerOwnerDecisionCardResponses];
+
+export type GetOwnerDecisionCardPictureData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+    };
+    path: {
+        /**
+         * The card's id, the id of its row in the list.
+         */
+        card_id: string;
+        /**
+         * A name of the card's images or answer_pictures.
+         */
+        name: string;
+    };
+    query?: never;
+    url: '/v1/crew/owner/decision-cards/{card_id}/pictures/{name}';
+};
+
+export type GetOwnerDecisionCardPictureErrors = {
+    /**
+     * 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. Accepted amendment, 2026-12-22: to a remote owner credential also token_revoked: its grant was revoked, or stopped working while the request was read.
+     */
+    401: Error;
+    /**
+     * 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. Accepted amendment, 2026-12-22: a remote owner credential gets it on a route outside its list, insufficient_scope on a listed route whose scope it lacks and for a Bot field or a Bot no scope lets it change, and grant_paused while its grant is paused.
+     */
+    403: Error;
+    /**
+     * decision_card_not_found: no open card has that id; a draft counts as none
+     */
+    404: Error;
+    /**
+     * decision_card_answering: the card's answer is being sent or waits in the chat's queue
+     */
+    409: Error;
+    /**
+     * capability_unavailable: the decision_cards Feature Preview is off
+     */
+    422: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable. For embed-credential endpoints: no quota headers.
+     */
+    503: Error;
+};
+
+export type GetOwnerDecisionCardPictureError = GetOwnerDecisionCardPictureErrors[keyof GetOwnerDecisionCardPictureErrors];
+
+export type GetOwnerDecisionCardPictureResponses = {
+    /**
+     * The picture
+     */
+    200: Blob;
+};
+
+export type GetOwnerDecisionCardPictureResponse = GetOwnerDecisionCardPictureResponses[keyof GetOwnerDecisionCardPictureResponses];
 
 export type ListOwnerGrantRequestsData = {
     body?: never;

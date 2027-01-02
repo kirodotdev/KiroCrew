@@ -16,6 +16,7 @@ import { buildInboxItems, type InboxItem } from './notificationInboxModel'
 import { dismissedNotes, dismissIdsFor, joinInboxExtras, waitKey, waitNames } from './inboxBriefModel'
 import { inboxWire } from './remoteInboxWire'
 import { mergeRemote, remoteRemovable, remoteWaitNames, type RemoteCrew, type RemoteInboxItem } from './remoteInboxModel'
+import type { KindMuted } from './MuteKindButton'
 import { remoteInboxKey, settleRemote, useRemoteInbox } from './useRemoteInbox'
 
 /** Take one crew's waits off its own list. The ones it had no room to remember stay. */
@@ -183,6 +184,8 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     answered.current = null
     return !notes.some(n => `approval-row:${n.ts}` === id && rowPhase(marks, n.ts).phase === 'retired')
   }, [notes, marks])
+  // The last kind of note muted from a card. Its card leaves with the note, so the list says it.
+  const [kindMuted, setKindMuted] = useState<KindMuted | null>(null)
   const [settleFailed, setSettleFailed] = useState<Record<string, true>>({})
   const settleNote = useCallback((n: Notification, id: string) => {
     const { ts } = n
@@ -292,6 +295,8 @@ export function useNotificationInbox(drafts?: CommandCenterDrafts) {
     extrasFailed: extrasRead.isError && !extrasRead.data,
     settleNote,
     settleFailed,
+    kindMuted,
+    setKindMuted,
     markAnswered,
     answerFailed,
     wasAnswered,

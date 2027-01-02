@@ -103,6 +103,8 @@ def _deny_all(_session_key: str) -> bool:
 
 
 _owner_check: Callable[[str], bool] = _deny_all
+#: The same question for an engine about to start (:func:`session_env`).
+_start_check: Callable[[str], bool] = _deny_all
 
 #: Whether the engine this gateway runs sends its verdict as a permission request.
 #: ``None`` until read (:func:`refresh_engine_support`); read as no.
@@ -111,14 +113,18 @@ _ENGINE_SUPPORT: list[bool | None] = [None]
 _SEEN_UNCHECKED: list[bool] = [False]
 
 
-def register_owner_check(check: Callable[[str], bool]) -> None:
+def register_owner_check(
+    check: Callable[[str], bool], at_start: Callable[[str], bool] | None = None
+) -> None:
     """Install the answer to "may this session's approve-for-me stay on?".
 
     *check* gets the session key and runs on the event loop, so it must only read
-    memory. Until one is installed, and whenever it raises, the answer is no.
+    memory. *at_start* answers for an engine about to start, and is *check* when not
+    given. Until one is installed, and whenever it raises, the answer is no.
     """
-    global _owner_check
+    global _owner_check, _start_check
     _owner_check = check
+    _start_check = at_start or check
 
 
 def reset_owner_check() -> None:
@@ -157,10 +163,14 @@ def engine_supported() -> bool:
 
 def may_stay_on(session_key: str) -> bool:
     """Whether *session_key* may hold approve-for-me on (fail closed)."""
+    return _answers(_owner_check, session_key)
+
+
+def _answers(check: Callable[[str], bool], session_key: str) -> bool:
     if not engine_supported():
         return False
     try:
-        return bool(_owner_check(session_key))
+        return bool(check(session_key))
     except Exception:
         logger.warning("approve-for-me owner check raised; holding the session off", exc_info=True)
         return False
@@ -282,12 +292,14 @@ def enable(env: MutableMapping[str, str]) -> None:
 def session_env(session_key: str, extra_env: dict[str, str] | None) -> dict[str, str] | None:
     """*extra_env* for a session about to start: with ``enforce`` only when it may be on.
 
-    The value is part of the session's process key, so an opted-in session never
-    shares a process with one that is not. Any inherited switch value in
-    *extra_env* is dropped first, so only the owner's leave can put it there.
+    The engine reads the switch once, so the answer is *at_start*'s
+    (:func:`register_owner_check`): a turn that may not hold the option on can start an
+    engine whose later turns may. The value is part of the session's process key, so an
+    opted-in session never shares a process with one that is not. Any inherited switch
+    value in *extra_env* is dropped first, so only the owner's leave can put it there.
     """
     env = {k: v for k, v in (extra_env or {}).items() if k != CLASSIFIER_MODE_ENV}
-    if session_key and may_stay_on(session_key):
+    if session_key and _answers(_start_check, session_key):
         enable(env)
     if env == (extra_env or {}):
         return extra_env

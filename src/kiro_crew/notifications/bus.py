@@ -207,6 +207,9 @@ _RESERVED_NOTE_KEYS = frozenset(
         "acked",
         "quiet",
         "replaced",
+        # How often an unread note was said, and when last: counted by the sink.
+        "repeats",
+        "repeated_at",
         # Set by the delivery sink, or by a gateway producer through the payload
         # field, on a note from or about an Incognito or Temporary chat, so an
         # export can leave it out; meta must not forge it.

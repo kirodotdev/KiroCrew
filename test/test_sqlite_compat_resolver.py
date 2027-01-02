@@ -179,6 +179,7 @@ STDLIB_CONNECT_SITES = {
     "events/ledger_shadow_store.py": (
         "the patrol shadow's wake records, which only the shadow and its report open"
     ),
+    "events/patrol_outbox.py": "the patrol wakes kept on disk, which only the gateway opens",
     "onboarding_scan.py": "a private snapshot of another agent's database",
     "portable_events/store.py": "the inbox database, which only this store opens",
     "research_lab_state.py": (

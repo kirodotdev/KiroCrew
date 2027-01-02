@@ -7,6 +7,7 @@ engine is sent of those words, is held in ``test_kas_approve_for_me.py``.
 
 from __future__ import annotations
 
+import json
 import time
 from types import SimpleNamespace
 from typing import Any, Callable
@@ -20,6 +21,7 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
 from kiro_crew.dashboard import chat_runner, deny_override, turn_own_words
 from kiro_crew.hooks import HOOK_EVENT_USER_PROMPT_SUBMIT
 from kiro_crew.prompt_segments import (
@@ -118,6 +120,18 @@ async def test_punctuation_the_prompt_writes_in_ascii_does_not_lose_the_words():
     record = await _turn(words)
     assert '"old" isn\'t needed -- thanks...' in _prompts(record)[0]
     assert _vouched(record) == {words}
+
+
+@pytest.mark.asyncio
+async def test_a_prompt_the_check_reads_whole_carries_the_words_too(monkeypatch):
+    """The session can still put a block before it, and decides on the prompt it sends."""
+    monkeypatch.setattr(turn_own_words, "check_reads_whole", lambda _text: True)
+    assert _vouched(await _turn()) == {WORDS}
+
+
+def test_the_room_kept_for_what_is_added_later_holds_the_sign_in_block():
+    names = tuple(f"{'a' * 40}-{i}" for i in range(40))
+    assert len(json.dumps(sign_in_started_block(names))) < len(turn_own_words._ADDED_LATER)
 
 
 @pytest.mark.asyncio
@@ -284,7 +298,8 @@ async def test_the_words_are_all_or_nothing_so_a_no_is_never_left_out():
 def test_words_outside_a_user_segment_are_not_put_on_the_prompt(monkeypatch):
     monkeypatch.setattr(turn_own_words, "asked_words", lambda _turn: WORDS)
     injected = SegmentedPrompt([(SOURCE_INJECTED, WORDS), (SOURCE_USER, "hello")])
-    turn = SimpleNamespace(slot=SimpleNamespace(_asked_words="x"))
+    slot = SimpleNamespace(_asked_words="x", _typed_for_check=None)
+    turn = SimpleNamespace(slot=slot, _queued_entries=(), _directive_user_origin=False)
     assert turn_own_words.with_asked_words(turn, injected) is injected
     assert injected.own_words == "" and turn.slot._asked_words == ""
     plain = turn_own_words.with_asked_words(turn, WORDS)

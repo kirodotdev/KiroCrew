@@ -14,6 +14,7 @@ from conftest import make_dir_link, requires_symlinks
 from kiro_crew import platform_compat
 from kiro_crew import seed as seed_mod
 from kiro_crew.gateway_lock import LOCK_FILENAME, GatewayLock, GatewayLockError
+from kiro_crew.gateway_system_guard import GUARD_FILENAME
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 _NO_ANCHOR = pytest.mark.skipif(platform_compat.IS_WINDOWS, reason="no home anchor on Windows")
@@ -126,7 +127,7 @@ def test_seed_replace_wipes_a_home_whose_lock_only_records_a_dead_pid(
     seed_mod.seed("empty", replace=True)
 
     fixture = {p.name for p in (seed_mod._fixtures_root() / "empty").iterdir()}
-    assert {p.name for p in home.iterdir()} - {LOCK_FILENAME} == fixture
+    assert {p.name for p in home.iterdir()} - {LOCK_FILENAME, GUARD_FILENAME} == fixture
     GatewayLock(home).acquire().release()
 
 

@@ -4337,7 +4337,12 @@
       "couldnt_copy_the_path_label": "コピーできませんでした：パス {{label}}",
       "closed_session_open_failed": "{{name}} を開けませんでした。",
       "closed_session_try_again": "再試行",
-      "unclosed_diff_warning": "ここで書式が崩れました。返信の残りがこの diff 内に表示される場合があります。"
+      "unclosed_diff_warning": "ここで書式が崩れました。返信の残りがこの diff 内に表示される場合があります。",
+      "callout_note": "注記",
+      "callout_tip": "ヒント",
+      "callout_important": "重要",
+      "callout_warning": "警告",
+      "callout_caution": "注意"
     },
     "markdownToc": {
       "contents": "目次",
@@ -4501,6 +4506,8 @@
         "skill_set_aside_body": "組み込みスキル「{{name}}」と一致しなかったため、その名前は組み込み版が使うことになりました。あなたのコピーは {{path}} に移動され、読み込まれなくなりました。もう一度使うには、そのフォルダーの名前を、どの組み込みスキルも使っていない名前に変更し、先頭のドットを外してください。",
         "kas_telemetry_unconfirmed_title": "{{productName}} が KAS にテレメトリをオフにするよう依頼しました",
         "kas_telemetry_unconfirmed_body": "kiro-cli のテレメトリがオフになっているため、{{productName}} は KAS エンジンにも、自身のテレメトリをオフにするよう依頼しました。KAS はこれに対する確認を返さないため、{{productName}} は反映されたかどうかを確かめられません。",
+        "unattended_tasks_on_kas_title": "アプリが無人で実行するタスクは Kiro Agent を使うようになりました",
+        "unattended_tasks_on_kas_body": "{{app}} などのアプリが無人で実行するタスクは、「設定 → エージェントハーネス」で選んだエージェントではなく、Kiro Agent を使います。チャットは選んだエージェントのままです。",
         "bots_follow_settings_harness_title": "Bot は {{harness}} を使うようになりました",
         "bots_follow_settings_harness_body": "Bot は、専用のエージェントが設定されていない限り、Kiro Agent ではなく「設定 → エージェントハーネス」で選んだエージェント（{{harness}}）を使うようになりました。Bot の次のメッセージから新しい会話が始まります。Bot を Kiro Agent のままにするには、Bot ページでその Bot の「プロフィール → 設定」にある「エージェントハーネス」を設定してください。",
         "terminal_exited_title": "ターミナルが異常終了しました",
@@ -4657,6 +4664,20 @@
       },
       "notificationCard": {
         "from_app": "{{name}} から"
+      },
+      "muteKind": {
+        "button": "今後これを通知しない",
+        "covers": "「{{kind}}」の通知をすべてオフにします。",
+        "covers_crew": "{{crew}} の「{{kind}}」の通知をすべてオフにします。",
+        "covers_like": "「{{title}}」など、この種類の通知をすべてオフにします。設定では {{kind}} と表示されます。",
+        "covers_like_crew": "{{crew}} の「{{title}}」など、この種類の通知をすべてオフにします。そちらの設定では {{kind}} と表示されます。",
+        "done": "「{{kind}}」は今後通知しません。「設定 > 通知」で元に戻せます。",
+        "done_crew": "{{crew}} の「{{kind}}」は今後通知しません。{{crew}} の「設定 > 通知」で元に戻せます。",
+        "done_like": "「{{title}}」のような通知は今後届きません。「設定 > 通知」の {{kind}} で元に戻せます。",
+        "done_like_crew": "{{crew}} の「{{title}}」のような通知は今後届きません。{{crew}} の「設定 > 通知」の {{kind}} で元に戻せます。",
+        "failed": "この種類の通知をオフにできませんでした。もう一度お試しください。",
+        "crew_old": "ここからオフにするには、{{crew}} の更新が必要です。",
+        "repeated_other": "{{n}}回 · {{time}}"
       },
       "notificationInbox": {
         "approve_leads_to": "今回のみ承認：この呼び出しが今すぐ実行されます。次に承認が必要な呼び出しでは、また確認されます。",
@@ -7250,6 +7271,7 @@
       "select_the_only_one_app": "この一覧で唯一のアプリ「{{name}}」の ⋯ メニューを開いてください。メニューを開くとガイドが続きます。"
     },
     "changeCards": {
+      "card_load_failed": "このカードを読み込めませんでした。ゲートウェイへの接続を確認してから、もう一度お試しください。",
       "added": "追加",
       "apply_fallback": "適用",
       "becomes": "変更後",
@@ -13327,7 +13349,6 @@
         "crew_api_data": "Crew API 経由のアーティファクト",
         "crew_api_data_desc": "アーティファクトが読み込めないときはオフにしてください。",
         "kas_subagents_permissions": "承認なしで実行できるのは、チャットが実行できるものだけです。",
-        "kas_background_jobs_cost": "ジョブが終わるたびにターンが始まり、クレジットを使います。",
         "kas_auto_background": "長いコマンドを自動でバックグラウンドに移す",
         "kas_auto_background_load_failed": "このスイッチを読み込めませんでした。",
         "kas_auto_background_save_failed": "スイッチを保存できませんでした。もう一度お試しください。",
@@ -17063,6 +17084,7 @@
         "session_favorites_remove": "お気に入りを削除",
         "session_favorites_more": "{{favorite}} のその他の操作",
         "background_compaction": "長いチャットをバックグラウンドで圧縮",
+        "auto_background_cost": "移したコマンドが終わるか長く続くと、エージェントがもう一度返信することがあります。1 回のコストは返信約 1 回分です。",
         "background_compaction_cost": "要約のたびにクレジットを使います。",
         "failed_to_save_background_compaction": "バックグラウンド圧縮を保存できませんでした",
         "optimize_before_sending_note": "最適化したメッセージごとにモデル呼び出しが 1 回増えます。",
@@ -17259,10 +17281,15 @@
         "needs_webhook_inbox": "「他のプログラムからのメッセージが、忙しいチャットを安全に待つ」をオンにする必要があります。このスイッチはその下の選択肢です。",
         "needs_webhook_inbox_saved_on": "オンとして保存済みですが、「他のプログラムからのメッセージが、忙しいチャットを安全に待つ」がオンになるまで動きません。",
         "webhook_wake_inbox_not_local": "このチャット受信箱では使えません。このコンピューター上の受信箱でだけ動きます。",
-        "loops_on_schedule": "再起動後もチャットの Loop チェックインを動かし続ける",
-        "loops_on_schedule_effect": "オフにして変わるのは新しいものだけです。",
+        "loops_on_schedule": "再起動後もチャットのループを動かし続ける",
+        "loops_on_schedule_effect": "オフでは、再起動で新しいループが止まり、ループを再開を押すまで待つことがあります。",
+        "loops_on_schedule_owner_only": "下のループのスイッチを変更できるのは、この Crew のオーナーだけです。",
         "wake_policy_at_claim": "待っている予約メッセージを再確認",
         "wake_policy_at_claim_effect": "オンにすると、許可されなくなったものは実行されません。",
+        "missed_minute_at_start": "{{productName}} の停止中に逃した繰り返しメッセージを送る",
+        "missed_minute_at_start_effect": "オンにすると、{{productName}} 起動前の10分以内に予定されていたものが遅れて一度届きます。オフにすると、飛ばされます。",
+        "patrol_wake_outbox": "{{productName}} の再起動で途切れた作業報告を再送する",
+        "patrol_wake_outbox_effect": "オンの場合、作業を任せるダッシュボードのチャットは再起動後も報告を受け取ります。Slack と Discord は対象外です。",
         "failed_to_confirm": "「{{name}}」が保存されたか確認できませんでした。",
         "lts_unavailable": "このエディションにはありません：このエディションでは実行されません。",
         "lts_saved_on": "このエディションにはありません：このエディションでは実行されません。オンとして保存されたままです。オフにするを押すと、保存された値が消去されます。",
@@ -18283,6 +18310,13 @@
         "distribution_refresh_rejected_detail": "前回のポリシー更新はソースにより拒否されました。",
         "distribution_refresh_unreachable_detail": "前回のポリシー更新はソースに到達できませんでした。",
         "denied_commands_load_failed": "拒否コマンドのルールを読み込めませんでした。一覧が空なのは読み込みに失敗したためで、ルールがないからではありません。",
+        "coder_token_title": "セッションに Coder ワークスペースのトークンの使用を許可する",
+        "coder_token_when": "セッションの git push や git pull が「CODER_AGENT_URL must be set」で失敗するときだけオンにします。",
+        "coder_token_risk": "セッションが実行するものはすべて、このトークンと、Coder があなたの Git アカウント用に使う別の SSH キーをコピーできるようになります。",
+        "coder_token_row_label": "Coder ワークスペースのトークン",
+        "coder_token_allow": "Coder トークンを許可",
+        "coder_token_revoke": "Coder トークンの許可を取り消す",
+        "coder_token_save_failed": "Coder トークンの設定を保存できませんでした。",
         "ssh_agent_section": "SSH エージェント",
         "ssh_agent_title": "セッションに SSH 鍵の使用を許可する",
         "ssh_agent_risk": "セッションが、GitHub や SSH キーで入れるあらゆるサーバーで、あなたとしてコードをプッシュしたりコミットに署名したりできるようになります。",
@@ -20411,6 +20445,7 @@
       "roster_load_failed": "Bot を読み込めませんでした。",
       "roster_load_failed_ask": "{{productName}} に聞く（チャットが開きます）",
       "roster_load_retry": "もう一度試す",
+      "roster_refresh_failed": "Bot を更新できませんでした。これは最後に読み込んだ一覧です。",
       "search_members": "Bot を検索…",
       "add_member": "新しい Bot",
       "import_from_file": "ファイルからインポート",
@@ -21898,7 +21933,8 @@
       "dictation_panel": "ディクテーションパネル",
       "max_tree_nodes": "最大ツリーノード数",
       "slide_to_send": "右上にスライドで送信",
-      "streaming": "ストリーミング"
+      "streaming": "ストリーミング",
+      "loop_check_ins": "再起動後もチャットの Loop チェックインを動かし続ける"
     }
   },
   "store": {
@@ -23644,6 +23680,24 @@
     "type_reply": "返信を入力",
     "typed_placeholder": "あなたの返信…",
     "viewing": "表示中",
-    "your_reply": "あなたの返信"
+    "your_reply": "あなたの返信",
+    "command_allow_title": "このコマンドを許可しますか？",
+    "command_allowed": "許可済み",
+    "command_hidden": "コマンド（シークレットは非表示）",
+    "command_lines": "{{n}} 行",
+    "command_locked": "コマンドの原文",
+    "command_more": "ほかに {{n}} 件が待機中",
+    "command_more_below": "下に続きがあります",
+    "command_open_chat": "チャットを開く",
+    "command_reading": "リクエストを読み込み中",
+    "command_rejected": "却下済み",
+    "command_said": "{{name}} より: <words/>",
+    "command_trusted": "信頼済み",
+    "tool_allow_title": "このツール呼び出しを許可しますか？",
+    "tool_locked": "リクエストの原文",
+    "tool_request": "リクエスト",
+    "command_asks": "{{name}} が実行しようとしています",
+    "tool_asks": "{{name}} が次の操作をしようとしています",
+    "tool_hidden": "リクエスト（シークレットは非表示）"
   }
 }

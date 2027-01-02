@@ -4,7 +4,7 @@
 // returns; a row opens the connection's page over the card, by mouse or keyboard,
 // and each edit on it sends only the ids it adds or removes.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import type { MemberRosterRow } from '../../api/client'
 import { api } from '../../api/client'
@@ -248,6 +248,32 @@ describe('round-one review cases', () => {
     const dialog = await screen.findByTestId('bot-channel-person-dialog')
     expect(dialog.textContent).toContain(i18nT('pages.membersPage.bot_channels_senders_trust_hint', { trust: i18nT('components.approvalModePicker.trust_label') }))
     expect(dialog.textContent).toContain(i18nT('pages.membersPage.bot_channels_senders_bot_limit_hint'))
+  })
+
+  it.each([
+    { proves_live: true, state: {}, shown: true },
+    { proves_live: true, state: { held: 'preview_off' as const }, shown: true },
+    { proves_live: false, state: {}, shown: false },
+    { proves_live: true, state: { denied: true }, shown: false },
+  ])('the WeCom Trust note follows the Profile dialog, on the tab, the page and Add person: %o', async ({ proves_live, state, shown }) => {
+    const hint = i18nT('pages.membersPage.bot_channels_wecom_senders_trust_hint', { trust: i18nT('components.approvalModePicker.trust_label') })
+    vi.mocked(api.botChannels).mockResolvedValue({
+      ...READ, proves_live, connections: [{ ...WECOM, ...state, refused_senders: [{ id: 'lisi', at: 1_798_200_000 }] }],
+    })
+    const user = userEvent.setup()
+    card()
+    await user.click(screen.getByRole('tab', { name: 'Channels' }))
+    const list = await screen.findByTestId('bot-channels-tab-list')
+    expect(list.textContent?.includes(hint)).toBe(shown)
+    await user.click(within(list).getByTestId('bot-channel-wecom'))
+    const page = await screen.findByTestId('bot-channel-page')
+    expect(page.textContent?.includes(hint)).toBe(shown)
+    await user.click(within(page).getByTestId('bot-channel-add-person'))
+    const dialog = await screen.findByTestId('bot-channel-person-dialog')
+    expect(dialog.textContent?.includes(hint)).toBe(shown)
+    // Turned off now, the save is refused: no note before it.
+    act(() => setPreviewFlag(PREVIEW_WECOM_V2, false))
+    expect(document.body.textContent).not.toContain(hint)
   })
 
   it('All channels asks with a line saying what it clears', async () => {

@@ -546,5 +546,5 @@ def test_a_log_report_is_an_earlier_workers_only_before_the_bind_or_by_another_w
 
 def test_the_work_and_workstreams_savepoints_from_before_the_bind_clear_retire():
     base = projection._FOLD_STATE_VERSION_BASE
-    assert projection._FOLDS["work"].state_version == base + 6
-    assert projection._FOLDS["workstreams"].state_version == base + 9
+    assert projection._FOLDS["work"].state_version == base + 7
+    assert projection._FOLDS["workstreams"].state_version == base + 10

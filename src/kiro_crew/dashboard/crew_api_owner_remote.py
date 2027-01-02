@@ -70,10 +70,14 @@ ROUTES: Final[Mapping[str, frozenset[tuple[str, str]]]] = MappingProxyType(
                 ("GET", "/v1/crew/info"),
             }
         ),
+        "bots:restart": frozenset({("POST", _BOT + "/restart"), ("GET", _BOT + "/health")}),
     }
 )
 SCOPES: Final = tuple(ROUTES)
 LISTED: Final = frozenset(key for keys in ROUTES.values() for key in keys)
+#: Scopes given only together with ``bots:manage``: they reach only the Bots the credential
+#: made, and without it there are none.
+NEEDS_MANAGE: Final = frozenset({"bots:restart"})
 
 #: The Bot fields this credential may set. Every other field, one added later included,
 #: is refused: a field may run a command, add a tool or name a folder.

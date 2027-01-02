@@ -10,11 +10,13 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from kiro_crew import session, session_pid
+from kiro_crew.testing.ids import unallocatable_pids
 
 pytestmark = pytest.mark.usefixtures("sessions_hold_their_runtimes")
 
@@ -186,6 +188,30 @@ class TestGetSessionRssMb:
             ),
         ):
             assert session_pid.get_session_rss_mb(100) >= 1
+
+    @pytest.mark.parametrize("own_pages", [0, 2560], ids=["nothing-readable", "readable"])
+    def test_a_linux_host_that_reads_no_process_warns_once(
+        self, monkeypatch, caplog, own_pages: int
+    ) -> None:
+        """A tree of a gone process reads 0 as well: only the gateway's own record tells."""
+        gone = unallocatable_pids(1)[0]
+        monkeypatch.setattr(session_pid.sys, "platform", "linux")
+        monkeypatch.setattr(session_pid, "_rss_ceiling_inert_warned", False)
+        monkeypatch.setattr(
+            session_pid,
+            "_read_rss_pages",
+            lambda pid, proc_root=None: own_pages if pid == os.getpid() else 0,
+        )
+        with caplog.at_level("WARNING", logger=session_pid.logger.name):
+            assert session_pid._rss_mb_from_tree(gone, {}) == 0
+            assert session_pid._rss_mb_from_tree(gone, {}) == 0
+        warned = [
+            r.getMessage()
+            for r in caplog.records
+            if r.name == session_pid.logger.name and "cannot measure" in r.getMessage()
+        ]
+        assert len(warned) == (0 if own_pages else 1)
+        assert all("/proc cannot be read" in line for line in warned)
 
     def test_rss_mb_from_tree_uses_shared_map(self) -> None:
         # _rss_mb_from_tree consumes a prebuilt map (no /proc scan of its own).

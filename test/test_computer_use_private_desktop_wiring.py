@@ -402,6 +402,25 @@ def test_a_window_the_driver_reads_ends_the_line(no_owner: Path, monkeypatch, re
     assert svc.live_block(session_key="chat-1") == ("" if read else "no_desktop_session")
 
 
+def test_a_call_after_the_driver_read_a_window_looks_for_no_desktop(
+    no_owner: Path, monkeypatch
+) -> None:
+    _keystone(no_owner)
+    looks: list[int] = []
+    made = pd.Owner(pd.Ports(no_desktop=lambda: bool(looks.append(1)), gateway=lambda: False))
+    monkeypatch.setattr(pd, "get_shared", lambda: made)
+    backend = LinuxBackend()
+    monkeypatch.setattr(backend, "_frames_lane", lambda: True)
+    monkeypatch.setattr(backend, "_frame_snapshot", lambda _app, _req: DriverResult(ok=True))
+    monkeypatch.setattr(backend, "session_refusal_for_call", lambda: None)
+    svc = service.ComputerUseService(backend=backend)
+    app = AppRef(name="gedit", pid=UNALLOCATABLE_PID)
+    for _ in range(3):
+        backend.snapshot(app, SnapshotRequest(max_nodes=50))
+        assert svc.session_refusal_for_call() is None
+    assert looks == []
+
+
 def test_the_live_view_and_the_offer_share_one_look(no_owner: Path, monkeypatch) -> None:
     _keystone(no_owner)
     looks: list[int] = []

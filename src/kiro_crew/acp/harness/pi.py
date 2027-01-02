@@ -171,6 +171,10 @@ _ENV_PI_GATE_SESSION = "KIROCREW_PI_GATE_SESSION"
 # the OEM page: an environment value reaches cmd whole.
 _ENV_PI_LAUNCH_DIR = "KIROCREW_PI_LAUNCH_DIR"
 
+# Windows: the Node the ``.cmd`` launcher runs pi's script under. From the environment
+# for the same reason: a user's Node folder may hold a character the OEM page lacks.
+_ENV_PI_NODE = "KIROCREW_PI_NODE"
+
 # Names the per-session MCP handoff file in the child's environment. The PATH
 # travels in the environment, never the servers: an element's ``env`` can carry a
 # credential, and the agent's own shell tool prints this process's environment.
@@ -351,7 +355,8 @@ def _pi_node_choice(session: ProcessSession, pi_bin: str, wrap: ProbeWrap) -> Pi
     run it off the loop.
     """
     env = {**os.environ, **session._agent_env_for_spawn(), **session._extra_env}
-    floor = _pi_node_floor(pi_bin)
+    # Windows reads no floor: there the choice only names the Node by full path.
+    floor = (0, 0, 0) if platform_compat.IS_WINDOWS else _pi_node_floor(pi_bin)
     if floor is None:
         return PiNodeChoice()
     return choose_pi_node(
@@ -360,6 +365,7 @@ def _pi_node_choice(session: ProcessSession, pi_bin: str, wrap: ProbeWrap) -> Pi
         env_mod.augmented_path(env.get("PATH", "")),
         cwd=session._spawn_work_dir,
         wrap=wrap,
+        pathext=env.get("PATHEXT", ""),
     )
 
 
@@ -627,15 +633,20 @@ def _pi_gate_launcher_body(pi_bin: str, extension_path: str, program: tuple[str,
     so the harness process is the one the adapter meant to start plus Crew's gate.
     A shell script on POSIX; a ``.cmd`` on Windows, where the adapter itself uses a
     shell for exactly that extension. *program*, when given, is what runs in place
-    of *pi_bin* -- ``(node, pi's script)`` when pi's shebang would find a Node below
-    pi's floor (:func:`~kiro_crew.acp.harness.pi_node.choose_pi_node`, POSIX only).
-    The ``.cmd`` first changes into the folder ``KIROCREW_PI_LAUNCH_DIR`` names, when
-    the environment sets one (:func:`_pi_launch_dir`).
+    of *pi_bin* -- ``(node, pi's script)``, when pi's shebang would find a Node below
+    pi's floor or *pi_bin* is npm's Windows shim
+    (:func:`~kiro_crew.acp.harness.pi_node.choose_pi_node`). The ``.cmd`` takes that
+    Node from ``KIROCREW_PI_NODE``, and first changes into the folder
+    ``KIROCREW_PI_LAUNCH_DIR`` names, when the environment sets one
+    (:func:`_pi_launch_dir`).
     """
     if platform_compat.IS_WINDOWS:
-        pi_lit, ext_lit = _pi_cmd_literal(pi_bin), _pi_cmd_literal(extension_path)
+        run = f'"{_pi_cmd_literal(program[-1] if program else pi_bin)}"'
+        if program:
+            run = f'"%{_ENV_PI_NODE}%" {run}'
+        ext_lit = _pi_cmd_literal(extension_path)
         cd = f'if defined {_ENV_PI_LAUNCH_DIR} cd /d "%{_ENV_PI_LAUNCH_DIR}%"\r\n'
-        return f'@echo off\r\n{cd}"{pi_lit}" %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
+        return f'@echo off\r\n{cd}{run} %* {_PI_EXTENSION_FLAG} "{ext_lit}"\r\n'
     run = " ".join(shlex.quote(part) for part in (program or (pi_bin,)))
     return f'#!/bin/sh\nexec {run} "$@" {_PI_EXTENSION_FLAG} {shlex.quote(extension_path)}\n'
 
@@ -1052,6 +1063,7 @@ def _verify_pi_gate(
     *,
     worker: bool = False,
     launch_dir: str = "",
+    node: str = "",
 ) -> tuple[str, str]:
     """Ask the harness's own command registry whether Crew's gate extension loaded.
 
@@ -1100,10 +1112,13 @@ def _verify_pi_gate(
     env.pop(_ENV_PI_MCP_GRANT_ONLY, None)
     if worker:
         env[_ENV_PI_MCP_GRANT_ONLY] = "1"
-    # And starts pi in the folder its session will (*launch_dir*).
+    # And starts pi in the folder its session will (*launch_dir*), under its Node (*node*).
     env.pop(_ENV_PI_LAUNCH_DIR, None)
     if launch_dir:
         env[_ENV_PI_LAUNCH_DIR] = launch_dir
+    env.pop(_ENV_PI_NODE, None)
+    if node:
+        env[_ENV_PI_NODE] = node
     try:
         # In its own process group, so a timeout ends everything the probe started.
         completed = platform_compat.run_killing_tree_on_timeout(
@@ -1171,6 +1186,8 @@ class PiLaunch(ProcessAdapter):
         self._worker = False
         # The folder the Windows launcher starts pi in (:func:`_pi_launch_dir`).
         self._launch_dir = ""
+        # The Node it runs pi's script under, when that is npm's shim's.
+        self._node = ""
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask, resolve both components, check pi's version, seal and verify the gate."""
@@ -1244,7 +1261,8 @@ class PiLaunch(ProcessAdapter):
         # here rather than left to the read-back: a pi under too old a Node dies at
         # module load, and the read-back can name only an exit code. When a Node
         # that meets the floor is beside pi or later on the PATH, the launcher runs
-        # pi under it instead. After the preflight, because each ``node --version``
+        # pi under it instead. On Windows it names the Node npm's shim would look up
+        # in the project folder first. After the preflight, because each ``node --version``
         # is a child in the agent's directory, confined by the same mask.
         node_choice = await asyncio.to_thread(
             _pi_node_choice, session, pi_bin, _pi_probe_wrap(ctx.sandbox_mode, hidden, expose)
@@ -1252,11 +1270,7 @@ class PiLaunch(ProcessAdapter):
         if node_choice.issue:
             raise AcpError(node_choice.issue)
         if node_choice.argv:
-            logger.info(
-                "pi: the Node.js its shebang finds is below pi's engine floor; "
-                "launching pi under %s",
-                node_choice.argv[0],
-            )
+            logger.info("pi: launching pi under %s, chosen by Kiro Crew", node_choice.argv[0])
         # The gate, and the READ-BACK that is what this harness's Routing member
         # promises. pi runs no gate of its own, so Crew's extension is loaded into
         # it through a launcher the adapter is told to run in place of ``pi``.
@@ -1305,6 +1319,7 @@ class PiLaunch(ProcessAdapter):
             _ensure_pi_gate_launcher, pi_bin, extension_path, node_choice.argv
         )
         self._launch_dir = await asyncio.to_thread(_pi_launch_dir, session._spawn_work_dir)
+        self._node = node_choice.argv[0] if platform_compat.IS_WINDOWS and node_choice.argv else ""
         # Wrapped in the SAME sandbox with the SAME credential mask as the session
         # spawn, for the same reason the opencode read-back is: this child is the
         # agent itself, loading extensions out of the operator's own directories,
@@ -1328,6 +1343,7 @@ class PiLaunch(ProcessAdapter):
                 extension_path,
                 worker=self._worker,
                 launch_dir=self._launch_dir,
+                node=self._node,
             )
         finally:
             if readback_cleanup:
@@ -1383,6 +1399,9 @@ class PiLaunch(ProcessAdapter):
             env.pop(_ENV_PI_LAUNCH_DIR, None)
             if self._launch_dir:
                 env[_ENV_PI_LAUNCH_DIR] = self._launch_dir
+            env.pop(_ENV_PI_NODE, None)
+            if self._node:
+                env[_ENV_PI_NODE] = self._node
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()

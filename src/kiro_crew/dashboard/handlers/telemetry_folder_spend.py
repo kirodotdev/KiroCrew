@@ -3,7 +3,7 @@
 ``cost_breakdown`` cannot see folders, so it hands back every session's spend
 under ``slot_spend`` and :func:`_with_folder_spend` rolls it up by the folder
 each session is filed in. A closed session's folder comes from the history
-listing index (:meth:`ConversationLog.list_sessions_indexed`), which already
+listing index (:meth:`ConversationLog.indexed_rows_for_stems`), which already
 holds each transcript's ``folder_id`` and ``cron_run``.
 """
 
@@ -161,16 +161,23 @@ def _indexed_folders(
     # reaches ``handlers/__init__`` and so this module.
     from kiro_crew.dashboard.session_control import _bounded_folder_id
 
+    # Only the transcripts these keys could occupy are looked up, so the cost
+    # follows the window's sessions and not every session ever listed.
+    candidates_of: dict[str, tuple[str, ...]] = {}
+    stems: set[str] = set()
+    for slot_key in keys:
+        try:
+            candidates = tuple(transcripts(slot_key))
+        except Exception:  # pragma: no cover — a key shape no rule recognises
+            continue
+        candidates_of[slot_key] = candidates
+        for transcript_key in candidates:
+            stems.update(transcript_stems(transcript_key))
     try:
-        listing = conversation_log.list_sessions_indexed()
+        rows = conversation_log.indexed_rows_for_stems(stems)
     except Exception:
         logger.debug("no session listing for the folder roll-up", exc_info=True)
         return {}, frozenset()
-    rows: dict[str, dict[str, Any]] = {}
-    for row in listing:
-        stem = row.get("key") if isinstance(row, dict) else None
-        if isinstance(stem, str) and stem:
-            rows.setdefault(ConversationLog._canonical_key(stem), row)
 
     def row_for(transcript_key: str) -> dict[str, Any] | None:
         for stem in transcript_stems(transcript_key):
@@ -181,11 +188,7 @@ def _indexed_folders(
 
     found: dict[str, str] = {}
     own_runs: set[str] = set()
-    for slot_key in keys:
-        try:
-            candidates = transcripts(slot_key)
-        except Exception:  # pragma: no cover — a key shape no rule recognises
-            continue
+    for slot_key, candidates in candidates_of.items():
         for transcript_key in candidates:
             row = row_for(transcript_key)
             if row is None or _is_untabbed_cron_run(transcript_key, row):

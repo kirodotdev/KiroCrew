@@ -12,7 +12,7 @@ import { useAgents } from '../hooks/useAgents'
 import { useFilteredDropdown } from '../hooks/useFilteredDropdown'
 import { useAnchoredTriggerRect } from '../hooks/useAnchoredTriggerRect'
 import { useAvailableModelsQuery } from '../hooks/useAvailableModels'
-import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
+import { effortToCarry, filterInteractiveModels, legacyCodexEffort, modelIdToSend, modelWithoutEffort, shouldSeparateModelEffort, switchGroupedModel, useModelPickerConfigured, useModelPickerHiddenModelsQuery } from '../hooks/useInteractiveModels'
 import { effortInForce, effortOffOnAuto, modelSupportsEffort, selectionCapabilitiesFailed } from '../lib/effort'
 import { JEV_ROUTE_MODEL, jevRouteOffered, withJevRoute } from '../lib/jevRoute'
 import { useListboxKeyboard } from '../hooks/useListboxKeyboard'
@@ -265,12 +265,13 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
 
 type PickerModels = ReturnType<typeof useChatPanePickerModels>
 
-export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly }: {
+export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, advertisedModels, agentDD, modelDD, templatesOnly }: {
   slotKey: string
   paneSlot: PaneSlot
   dispatch: AppDispatch
   queryClient: QueryClient
   codexPairModels: PickerModels['codexPairModels']
+  advertisedModels: PickerModels['ownModelsQuery']['data']
   agentDD: PickerModels['agentDD']
   modelDD: PickerModels['modelDD']
   /** The pane's chat is a conductor mode root while a conductor is the default agent (`conductorDefaultPicker`); ChatPane gates the opener. */
@@ -353,6 +354,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
         inFlightEffort !== null,
         codexPairModels,
       )
+      const sentModel = modelIdToSend(paneSlot?.model || '', paneSlot?.reasoning_effort || '', name, carriedEffort, inFlightEffort !== null, codexPairModels, advertisedModels)
       await switchGroupedModel(carriedEffort, async level => {
         let normalizedModel: string | undefined
         await performSlotSwitch('reasoning_effort', slotKey, level,
@@ -371,17 +373,17 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
         // latest-request-wins adjudication, hung-request timeout, and exactly
         // one store write on the authoritative value (#4523) — the pane must
         // not depend on the coalesced slots rebroadcast to see its own pick.
-        await performSlotSwitch('model', slotKey, name,
+        await performSlotSwitch('model', slotKey, sentModel,
           async () => {
             // Effort first on the wire (see switchGroupedModel); a refused
             // effort aborts this pick before anything is sent.
             await afterEffort
-            const r = await api.chatSlotModel(slotKey, name)
+            const r = await api.chatSlotModel(slotKey, sentModel)
             // A pick taken during a response is committed now and applies
             // from the next message; the store write below shows it at once,
             // so this line is what tells the user the running reply keeps its model.
-            if (r?.deferred) dispatch(setAgentSwitchNotice(modelSwitchDeferredMessage(r.model ?? name)))
-            return r?.model ?? name
+            if (r?.deferred) dispatch(setAgentSwitchNotice(modelSwitchDeferredMessage(r.model ?? sentModel)))
+            return r?.model ?? sentModel
           },
           // The routing flag is written from the REQUEST, not from the response's
           // `model`: the gateway resolves the sentinel to `auto`, so the stored
@@ -403,7 +405,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       // eslint-disable-next-line no-console
       console.error('[ChatPane] switchModel failed', e)
     }
-  }, [codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, setSwitchError, slotKey, paneOnline])
+  }, [advertisedModels, codexPairModels, dispatch, paneSlot?.model, paneSlot?.reasoning_effort, queryClient, setSwitchError, slotKey, paneOnline])
 
   // Roving-focus keyboard nav for the pickers (mirrors ChatPage / StyledSelect):
   // ArrowUp/Down across options, Enter/Space select, Escape/Tab close + return

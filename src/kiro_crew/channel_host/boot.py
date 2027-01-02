@@ -76,6 +76,8 @@ host_shared: dict[str, dict[str, Any]] = {}
 _apply: Callable[[Collection[str]], Awaitable[list[str]]] | None = None
 #: Set while a host runs: whether its server of that name listens now.
 _listens: Callable[[str], bool] | None = None
+#: Set while a host runs: its :meth:`~kiro_crew.channel_host.host.ChannelHost.ui_call`.
+_ui_call: Callable[[str, str, dict[str, Any]], Awaitable[dict[str, Any]]] | None = None
 #: How long :func:`apply_config` waits for a server it touched to listen: a little
 #: over one start's own wait (``host.START_WAIT_SECS``). A start that fails ends it sooner.
 APPLY_WAIT_SECS = 35.0
@@ -330,6 +332,15 @@ def server_listening(name: str) -> bool:
     folder the host cannot write), so one alone never says a connection runs.
     """
     return _listens is not None and _listens(name)
+
+
+async def ui_call(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    """Call UI tool *tool* of the running host's server *server* with the host's UI
+    key. ``RuntimeError`` while no host runs, ``OSError`` while that server does not."""
+    call = _ui_call
+    if call is None:
+        raise RuntimeError("no channel host runs")
+    return await call(server, tool, args)
 
 
 def granted_servers_listen(bot: str) -> bool:
@@ -590,7 +601,7 @@ async def _start_channel_host(
     from kiro_crew.mcp_gateway.secret_uri import resolve_secret_uris
     from kiro_crew.slack.events_inbound import TrustedBotTurnLedger
 
-    global _apply, _listens
+    global _apply, _listens, _ui_call
     home = data_home()
     from kiro_crew.channel_host.slack_relay import relay_entry
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
@@ -1276,6 +1287,11 @@ async def _start_channel_host(
         )
 
     _listens = listens
+
+    async def ui(server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        return await host.ui_call(server, tool, args)
+
+    _ui_call = ui
     applying = asyncio.Lock()
     #: Bots whose chat is owed a reload once their servers listen.
     owed: set[str] = set()
@@ -1501,7 +1517,7 @@ async def _start_channel_host(
         _apply = apply
 
     async def _run() -> None:
-        global _apply, _listens
+        global _apply, _listens, _ui_call
         try:
             await host.run()
         except asyncio.CancelledError:
@@ -1513,6 +1529,8 @@ async def _start_channel_host(
                 _apply = None
             if _listens is listens:
                 _listens = None
+            if _ui_call is ui:
+                _ui_call = None
             if regroup is not None:
                 regroup.cancel()
                 await asyncio.gather(regroup, return_exceptions=True)
@@ -1541,9 +1559,10 @@ async def stop_channel_host(orch: Any) -> None:
     from kiro_crew.channel_host.bot_messaging_boot import stop_bot_messaging
 
     global host_entries, host_denied, host_grants, host_shared, host_held, host_held_by
-    global _apply, _listens
+    global _apply, _listens, _ui_call
     _apply = None
     _listens = None
+    _ui_call = None
     await stop_bot_messaging(orch)
     task = getattr(orch, "_channel_host_task", None)
     if task is not None and not task.done():

@@ -249,6 +249,9 @@ class TestOurOrphanPids:
                 return tmp_path / self.name / child
 
         class _Proc:
+            def __str__(self) -> str:
+                return str(tmp_path)
+
             def iterdir(self) -> list[_Entry]:
                 return [_Entry(p.name) for p in sorted(tmp_path.iterdir())]
 

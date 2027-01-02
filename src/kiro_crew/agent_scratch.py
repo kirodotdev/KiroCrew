@@ -1644,7 +1644,8 @@ def _convert_quarantined(path: Path, name: str, now: float, cap: int) -> bool:
 def _log_kept(name: str, user: int, owned: bool, now: float, *, seen: bool = True) -> None:
     """Log that the sweep keeps tree *name* because live pid *user* still uses it.
 
-    Not *seen*: the pid only may use it, because what it uses cannot be read.
+    Not *seen*: the pid only may use it, because what it uses cannot be read. The line
+    names no pid for ``agent_scratch_hidden.UNLISTED``, a process only assumed to exist.
 
     A WARNING the first time the sweep keeps it for *user*, and again once
     :data:`_KEPT_REWARN_SECONDS` have passed; DEBUG on the hourly sweeps
@@ -1661,13 +1662,17 @@ def _log_kept(name: str, user: int, owned: bool, now: float, *, seen: bool = Tru
     )
     warned_at = last[2] if quiet and last is not None else now
     _KEPT_WARNED[name] = (user, started, warned_at, seen)
+    use = f"live pid {user} " + (
+        "still uses it" if seen else "cannot be inspected and may still use it"
+    )
+    if not user:
+        use = "a live process that /proc does not list may still use it"
     logger.log(
         logging.DEBUG if quiet else logging.WARNING,
-        "agent-scratch: keeping %r: %s, but live pid %d %s",
+        "agent-scratch: keeping %r: %s, but %s",
         name,
         "its owners are dead" if owned else "it has no owner record",
-        user,
-        "still uses it" if seen else "cannot be inspected and may still use it",
+        use,
     )
 
 
@@ -1765,9 +1770,10 @@ def sweep_dead_scratch(now: float | None = None, *, only: str | None = None) -> 
     removed = 0
     users: dict[str, int] | None = None
     hidden: list[tuple[int, float | None]] = []  # live, but not readable
-    grace = 0.0 if only else _UNOWNED_GRACE_SECONDS  # an owned dir's idle wait
     from kiro_crew import agent_scratch_sweep_memo as sweep_memo  # imports this module
 
+    # An owned dir's idle wait. A kill has none: a write just made can read as ahead of the clock.
+    grace = -sweep_memo._STAMP_SLACK_SECONDS if only else _UNOWNED_GRACE_SECONDS
     # This sweep's holds, and what earlier ones read; a memo hit only ever keeps a tree.
     wake = sweep_memo.Wake(root, entries, reference, grace, only)
     for entry in entries:

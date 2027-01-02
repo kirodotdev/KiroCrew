@@ -312,7 +312,7 @@ def _quoted_assignment_scripts(text_lower: str) -> "list[str]":
         walk = _shell_payload_walk(text, literal_single_quotes=literal) if "=" in text else []
         for source, _ in walk:
             tokens = n._self_tokens(source, resolve=False) if "=" in source else []
-            for payload in n._nested_shell_payloads(tokens, allow_join=False):
+            for payload in n._frame_payloads(tuple(tokens), False, None)[0]:
                 script = _decode_printf_escapes(payload)
                 if (
                     n._LOCAL_ASSIGN_RE.match(payload)

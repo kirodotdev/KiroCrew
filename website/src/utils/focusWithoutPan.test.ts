@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { focusWithoutPan, takeover, watchFieldTaps } from './focusWithoutPan'
+import { focusInPlace, focusWithoutPan, takeover, watchFieldTaps } from './focusWithoutPan'
 
 describe('focusing a tapped field without moving the page', () => {
   let field: HTMLTextAreaElement
@@ -65,10 +65,31 @@ describe('focusing a tapped field without moving the page', () => {
     expect(onTap).not.toHaveBeenCalled()
   })
 
+  it('is focused from code as any other field once the phone did not play along', () => {
+    vi.stubGlobal('CSS', { supports: () => true })
+    const focus = vi.spyOn(field, 'focus').mockImplementationOnce(() => {})
+    focusInPlace(field)
+    expect(focus).toHaveBeenCalledTimes(2)
+    expect(document.activeElement).toBe(field)
+    expect(field.style.transform).toBe('')
+    expect(takeover.trusted).toBe(false)
+  })
+
   it('does nothing in browsers that do not pan', () => {
     watch(false)
     expect(press(field).defaultPrevented).toBe(false)
     expect(onTap).not.toHaveBeenCalled()
+  })
+
+  it.each([[true, '-2000px'], [false, '']])('focused from code, is out of sight only where the page would pan (%s)', (ios, away) => {
+    vi.stubGlobal('CSS', { supports: () => ios })
+    let seen = 'none'
+    field.addEventListener('focus', () => { seen = field.style.transform })
+    focusInPlace(field)
+    expect(document.activeElement).toBe(field)
+    expect(seen).toBe(away && `translateY(${away})`)
+    vi.advanceTimersToNextFrame()
+    expect(field.style.transform).toBe('')
   })
 
   it('is out of sight only while it takes focus, and still gets its mouse events', () => {

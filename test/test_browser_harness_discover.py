@@ -449,3 +449,19 @@ def test_edges_own_policy_off_skips_edge_on_windows(
     assert facts.policy_off is False
     picked = choose_browser(None, "win32", facts=facts, kiro_chromium=_KIRO)
     assert (picked.kind, picked.headless) == (kind, False)
+
+
+@pytest.mark.parametrize("kind", ["user_chrome", "edge"])
+def test_a_program_on_path_counts_only_where_the_browser_was_found_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    tail = discover._CHROME_WIN_TAIL if kind == "user_chrome" else discover._EDGE_WIN_TAIL
+    folders = [tmp_path / "a", tmp_path / "b"]
+    monkeypatch.setattr(discover, "_app_paths", lambda program: [])
+    for root in discover._WIN_INSTALL_ROOTS:
+        monkeypatch.setenv(root, str(tmp_path / root))
+    monkeypatch.setenv("PATH", os.pathsep.join(map(str, folders)))
+    on_path = [_program(folder / tail.name) for folder in folders]
+    assert list(discover.windows_programs(kind)) == on_path[:1]
+    installed = [_program(tmp_path / root / tail) for root in discover._WIN_INSTALL_ROOTS]
+    assert list(discover.windows_programs(kind)) == installed

@@ -117,6 +117,19 @@ def initial(name: str) -> Checkpoint:
     return Checkpoint(name=name, last_seq=0, state=fold_spec.start())
 
 
+def carry_state_fields(name: str, state: Mapping[str, Any]) -> dict[str, str]:
+    """*state* as the fields of a ``session/carried`` entry, which
+    :func:`carried_state` reads back: the fold's ``carried_apart`` keys go in a field of
+    their own, left out while each still has its default."""
+    apart = dict(_FOLDS[name].carried_apart)
+    kept = {key: value for key, value in state.items() if key not in apart}
+    fields = {"state": json.dumps(kept, ensure_ascii=False)}
+    added = {key: state[key] for key in apart}
+    if added != apart:
+        fields["state_added"] = json.dumps(added, ensure_ascii=False)
+    return fields
+
+
 def carried_state(entry: Entry, name: str, slot: str) -> "dict[str, Any] | None":
     """The state *entry* carries for the *name* fold of *slot*, or ``None``.
 
@@ -140,16 +153,19 @@ def carried_state(entry: Entry, name: str, slot: str) -> "dict[str, Any] | None"
     data = entry.data
     if not isinstance(data, Mapping) or data.get("fold") != name or data.get("slot") != slot:
         return None
-    encoded = data.get("state")
-    if not isinstance(encoded, str):
+    encoded, encoded_added = data.get("state"), data.get("state_added", "{}")
+    if not isinstance(encoded, str) or not isinstance(encoded_added, str):
         return None
     try:
-        state = json.loads(encoded)
+        state, added = json.loads(encoded), json.loads(encoded_added)
     except (ValueError, RecursionError):
         return None
-    if not isinstance(state, dict):
+    if not isinstance(state, dict) or not isinstance(added, dict):
         return None
-    state = {**dict(_FOLDS[name].carried_defaults), **state}
+    fold_spec = _FOLDS[name]
+    # Copied: the steps after this edit the state, and a default map is no one slot's.
+    defaults = copy.deepcopy(dict(fold_spec.carried_defaults + fold_spec.carried_apart))
+    state = {**defaults, **state, **added}
     if not _state_matches_fold(name, state):
         return None
     return state

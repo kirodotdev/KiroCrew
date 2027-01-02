@@ -1,13 +1,13 @@
 ---
 title: Decision cards, a Bot's question that every dashboard tab shows in one tray
-summary: "Accepted 2026-12-29 by maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)) and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)). Lands with the gateway's code in the same PR, [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on top of it, behind the `decision_cards` Feature Preview, off by default. Answers [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Measured with both PRs applied, on top of `8e6e0e5300`: a Bot opens, lists and withdraws its own cards with the `decision_card` tools (`mcp_mate_decision_cards.py`); `DecisionCardStore` (`dashboard/decision_cards.py`) keeps them signed in `decision-cards/decision_cards.json` and a log beside it, hidden from sandboxed agent code; `DecisionTrayMount` draws one tray on every page of the main window; an answer is one `POST /api/chat` with `origin: \"decision_card\"` into the card's own chat, never an approval. Off, a card's own routes answer `404 decision_cards_preview_off` and no card is opened, listed, answered or settled. Section 7 (command cards: a command that waits for approval, or one to run oneself, shown in the tray) was accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)); nothing of it is built."
+summary: "Accepted 2026-12-29 by maintainers buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8192371857)) and bolichen97 ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/51247#issuecomment-8202412093)). Lands with the gateway's code in the same PR, [#51247](https://github.com/kirodotdev/KiroCrew/pull/51247), and the dashboard's in a second PR on top of it, behind the `decision_cards` Feature Preview, off by default. Answers [#51244](https://github.com/kirodotdev/KiroCrew/issues/51244). Measured with both PRs applied, on top of `8e6e0e5300`: a Bot opens, lists and withdraws its own cards with the `decision_card` tools (`mcp_mate_decision_cards.py`); `DecisionCardStore` (`dashboard/decision_cards.py`) keeps them signed in `decision-cards/decision_cards.json` and a log beside it, hidden from sandboxed agent code; `DecisionTrayMount` draws one tray on every page of the main window; an answer is one `POST /api/chat` with `origin: \"decision_card\"` into the card's own chat, never an approval. Off, a card's own routes answer `404 decision_cards_preview_off` and no card is opened, listed, answered or settled. Section 7 (command cards: a command that waits for approval, or one to run oneself, shown in the tray) was accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)); of it, the card for a command that waits for approval and the Bot's picture and colours are built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)), and the card for a command to run oneself is not."
 status: accepted
 author: buluoray
 created: 2026-12-21
 last-audited: 2026-12-28
 audited-at: 8e6e0e5300
 doc-pr: 51247
-implementation-prs: [51247]
+implementation-prs: [51247, 63645]
 tracking-issues: [51244]
 supersedes: []
 superseded-by: []
@@ -24,7 +24,9 @@ superseded-by: []
 - Amended 2026-12-30: the height of a whole card, and a drawing that is drawn a little smaller. Accepted 2026-12-30 by
   maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63047#issuecomment-8239790740)).
 - Amended 2026-12-31: command cards (section 7), and the lines elsewhere that name them. Accepted 2026-12-31 by
-  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)). Not built yet.
+  maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)).
+  The card for a command that waits for approval is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)); the one for a command to run
+  oneself is not built yet.
 - Code facts are measured with both PRs applied, on top of `8e6e0e5300` (main, 2026-12-28).
 
 ## Summary
@@ -364,6 +366,13 @@ answer's row names the card. A card goes from `sending` back to open only when n
 it, or it was dropped while it waited (`reopen_discarded`). It is finished once that row is in the chat's transcript on
 disk (`settle_sending`). Its Bot may also withdraw it, and it may expire.
 
+*(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154)* **From the owner's own client.** The machine owner can also read and answer the same
+cards at `/v1/crew/owner/decision-cards` ("Decision cards without the dashboard" in [RFC: Crew API](rfc-crew-api.md)). That
+answer makes the send above inside the gateway, with the same checks, so one place still decides. Three
+things differ from the browser's send: only the machine owner may make it, not a Shared Crew teammate;
+an `Idempotency-Key` is not read; and while the preview is off the owner gets `422
+capability_unavailable`. Its body has a field, `confirm_final`, for an answer with `final` true.
+
 ### 6. Restart, withdraw and expiry
 
 - **Restart.** Open cards load back from the file and its log. The gateway settles `sending` cards at startup from the chat's
@@ -378,8 +387,9 @@ disk (`settle_sending`). Its Bot may also withdraw it, and it may expire.
 
 ### 7. Command cards
 
-Accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)). **No code of this section is on main yet.**
-Each sentence below says how command cards work once they are built. Until then the tray shows decision cards only.
+Accepted 2026-12-31 by maintainer buluoray ([sign-off](https://github.com/kirodotdev/KiroCrew/pull/63483#issuecomment-8273537776)). The card for a command
+that waits for approval, with the Bot's picture and colours, is built ([#63645](https://github.com/kirodotdev/KiroCrew/pull/63645)). **The card for a command to run
+oneself is not built yet:** what is said of it below is how it works once it is.
 
 The tray also shows two kinds of card that are not decision cards. No app or tool can open or withdraw one. The words
 of a reply open only the second kind, and the next message in that chat ends it. No Bot, app or tool can change the
@@ -461,7 +471,7 @@ decision card is still never for a tool approval, a permission or a credential.
   (`is_owner_dashboard_request`). An app token is refused on all of them. The caller is checked first, so a caller
   that is not let in gets the same `403` for a real card id and an unknown one, and no store, transcript or chat is
   read for it. The Bot routes accept only an attested Bot chat (`_caller_thread`).
-  - *(not built yet)* The route that takes a command's picture accepts only an attested Bot chat (`_caller_thread`).
+  - The route that takes a command's picture accepts only an attested Bot chat (`_caller_thread`).
     The route that gives a card its picture and colours checks the caller as the owner's list does (`_owner_refusal`).
 - **The answer is only a message.** It goes through the one chat send path, into the chat that opened the card.
   While that chat is busy and has an open approval, permission prompt or question it is queued for a later turn, never
@@ -536,6 +546,9 @@ Every route, the `decision_card` origin, the three tools and `command_picture` a
 the two routes that read an answered card from its chat, which find none until a card was answered. A Dashboard card's
 send (`origin: "dashboard_card"`) is unchanged and still needs the per-Bot switch. `has_open_decision` and the
 `waiting` fold do not count decision cards.
+
+*(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154)* The Crew API routes and events are additions. No route, event or step of the
+dashboard changes.
 
 ## Alternatives considered
 

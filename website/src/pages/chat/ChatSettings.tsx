@@ -452,6 +452,8 @@ export interface DashboardConfig {
   default_memory_mode: MemoryMode
   /** The All chats mode (`dashboard.default_approval_mode`); `off` opens new chats on Normal. */
   default_approval_mode?: 'off' | 'normal' | 'trust_reads' | 'approve_for_me' | 'trust'
+  /** `config.local.json` sets the mode, so no save takes effect; absent on an older gateway. */
+  default_approval_mode_pinned?: boolean
   /** New chats start in conductor mode where it is offered (`dashboard.new_chat_crew_mode`). */
   new_chat_crew_mode?: boolean
   /** New chats open in the previous chat's working directory (`dashboard.new_chat_previous_project`). */

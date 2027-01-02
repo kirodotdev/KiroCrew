@@ -277,7 +277,7 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     image_note = _render_image_note(snap)
     room = TREE_RESPONSE_BUDGET - (reply_length(image_note) + 2 if image_note else 0)
     body, shown = _redacted_tree(snap, room, text_limit=text_limit)
-    if len(shown) < len(snap.elements):
+    if len(shown) < len(snap.elements) or snap.truncated or snap.depth_truncated:
         image_note = image_note.replace(TREE_COMPLETE_CLAIM, "")
     # The image note is appended AFTER the redaction pass, deliberately. This order
     # is load-bearing: ``TestScreenshotNoteStaysOutsideRedaction`` in
@@ -935,7 +935,7 @@ def _render_image_note(snap: Snapshot) -> str:
         return NO_CAPTURE_ROUTE_CUT_NOTE if cut else NO_CAPTURE_ROUTE_NOTE
     if snap.has_secure:
         return SECURE_WINDOW_NOTE
-    if not snap.image_path and cut and requested:
+    if not snap.image_path and cut and snap.walk_stop != walk_stop.UNSEEN and requested:
         return walk_stop.window_note(snap)
     if snap.page_unseen and requested:
         return PAGE_UNSEEN_NOTES[snap.page_unseen]

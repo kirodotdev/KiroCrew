@@ -170,9 +170,9 @@ def test_the_lint_job_fetches_enough_history_to_scope_the_diff() -> None:
     so it is accepted too. Fetching the event's base SHA alone is NOT: the merge
     ref is recomputed when the base moves, so HEAD^1 is routinely newer than
     base.sha and `--is-ancestor` against that one commit correctly says no. The
-    deepening step also unshallows if the base moved past its window, so the
+    step also unshallows if its bounded fetches did not reach HEAD^1, so the
     accepted shape is never worse than full history -- it just stops paying for
-    it on the runs that do not need it.
+    it on the runs that do not need it (`test_backend_lint_diff_base.py` runs it).
     """
     workflow = yaml.safe_load(CI.read_text(encoding="utf-8"))
     job = workflow["jobs"]["backend-lint"]
@@ -197,8 +197,8 @@ def test_the_lint_job_fetches_enough_history_to_scope_the_diff() -> None:
         "${{ github.base_ref || github.event_name == 'push' && github.ref_name || 'main' }}"
     )
     assert '--unshallow origin "$BASE_BRANCH"' in runs, (
-        "the bounded deepening must unshallow when the base moved past its "
-        "window, so a stale PR is never scoped worse than under full history"
+        "the step must unshallow when its bounded fetches did not reach HEAD^1, "
+        "so a stale PR is never scoped worse than under full history"
     )
 
 

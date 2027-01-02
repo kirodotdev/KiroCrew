@@ -49,7 +49,7 @@ if TYPE_CHECKING:
         PdfExtraction,
         SandboxUnavailableError,
         _DocSegments,
-        _is_live_memory_store_file,
+        _is_live_store_file,
         _PathProbeBusy,
         _probe_busy_response,
         _refuse_if_unverified,
@@ -578,9 +578,9 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
             if _grep_fenced(full):
                 continue
             # Never opened here: closing this process's descriptor would drop the
-            # memory store's locks on it. It is binary, so ripgrep (a child process,
+            # store's locks on it. It is binary, so ripgrep (a child process,
             # whose close cannot touch them) reports nothing from it either.
-            if _is_live_memory_store_file(full):
+            if _is_live_store_file(full):
                 continue
             try:
                 raw = safe_read_prefix(full, _GREP_MAX_FILE_BYTES + 1, canonical_gate=True)

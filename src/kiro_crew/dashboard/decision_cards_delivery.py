@@ -284,23 +284,29 @@ async def _landed(state: Any, rec: dict[str, Any]) -> bool | None:
         return None
 
 
-def given_answer(slot: Any, card_id: Any, open_id: Any) -> dict[str, Any] | None:
+def given_answer(
+    slot: Any, card_id: Any, open_id: Any, *, settled: bool = False
+) -> dict[str, Any] | None:
     """The answer *slot* took to this open of the card, wherever it stands in the chat.
 
-    Its row, its queue entry or its steer no turn has read yet: each names the card
+    Its queue entry, its steer no turn has read yet, or its row: each names the card
     (``decision_cards_gate.mark_row``). The answered face it carries; ``None`` when the
     chat holds none.
+
+    With *settled* the store does not hold this open, so the row of a steer no turn read
+    is no answer: a dropped one leaves that row, and the card opened again for it.
     """
     if slot is None or not card_id or not open_id:
         return None
-    metas = [row.get("meta") for row in reversed(slot.messages) if row.get("role") == "user"]
-    metas += [entry.get("meta") for entry in slot._queue]
-    metas += list(slot._steer_attachment_meta.values())
-    for meta in metas:
+    waiting = [entry.get("meta") for entry in slot._queue]
+    waiting += slot._steer_attachment_meta.values()
+    rows = [row.get("meta") for row in reversed(slot.messages) if row.get("role") == "user"]
+    for at, meta in enumerate(waiting + rows):
         if (
             isinstance(meta, dict)
             and meta.get(CARD_ID_META_KEY) == card_id
             and meta.get(CARD_OPEN_META_KEY) == open_id
+            and (at < len(waiting) or not settled or _reached_the_turn(meta))
         ):
             face = meta.get(CARD_FACE_META_KEY)
             return face if isinstance(face, dict) else {}

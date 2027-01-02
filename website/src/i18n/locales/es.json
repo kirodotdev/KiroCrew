@@ -4495,7 +4495,12 @@
       "couldnt_copy_the_path_label": "No se pudo copiar la ruta {{label}}.",
       "closed_session_open_failed": "No se pudo abrir {{name}}.",
       "closed_session_try_again": "Reintentar",
-      "unclosed_diff_warning": "El formato se rompió aquí. El resto de la respuesta puede aparecer dentro de este diff."
+      "unclosed_diff_warning": "El formato se rompió aquí. El resto de la respuesta puede aparecer dentro de este diff.",
+      "callout_note": "Nota",
+      "callout_tip": "Consejo",
+      "callout_important": "Importante",
+      "callout_warning": "Advertencia",
+      "callout_caution": "Precaución"
     },
     "markdownToc": {
       "contents": "Contenido",
@@ -4667,6 +4672,8 @@
         "skill_set_aside_body": "No coincidía con la habilidad integrada \"{{name}}\", así que la versión integrada tomó ese nombre. Tu copia se movió a {{path}} y ya no se carga. Para volver a usarla, cambia el nombre de esa carpeta por uno que no use ninguna habilidad integrada, sin el punto inicial.",
         "kas_telemetry_unconfirmed_title": "{{productName}} le pidió a KAS que desactivara la telemetría",
         "kas_telemetry_unconfirmed_body": "Tu telemetría de kiro-cli está desactivada, así que {{productName}} le pidió al motor KAS que también desactivara su telemetría. KAS no lo confirma, así que {{productName}} no puede comprobar que haya surtido efecto.",
+        "unattended_tasks_on_kas_title": "Las tareas sin supervisión de las apps ahora usan Kiro Agent",
+        "unattended_tasks_on_kas_body": "Las tareas sin supervisión de {{app}} y otras apps usan Kiro Agent, no el agente elegido en Ajustes → Harness del agente. Tus chats conservan ese agente.",
         "bots_follow_settings_harness_title": "Los Bots ahora usan {{harness}}",
         "bots_follow_settings_harness_body": "Los Bots ahora usan el agente elegido en Configuración → Harness del agente ({{harness}}), no Kiro Agent, salvo que un bot tenga su propio agente. El próximo mensaje de un bot inicia una conversación nueva. Para mantener un bot en Kiro Agent, configura Harness del agente en su Perfil → Ajustes en la página Bots.",
         "terminal_exited_title": "El terminal se cerró de forma anómala",
@@ -4829,6 +4836,22 @@
       },
       "notificationCard": {
         "from_app": "De {{name}}"
+      },
+      "muteKind": {
+        "button": "No recordarme esto más",
+        "covers": "Desactiva todas las notificaciones de «{{kind}}».",
+        "covers_crew": "Desactiva todas las notificaciones de «{{kind}}» en {{crew}}.",
+        "covers_like": "Desactiva todas las notificaciones de este tipo, como «{{title}}». En Configuración aparece como {{kind}}.",
+        "covers_like_crew": "Desactiva en {{crew}} todas las notificaciones de este tipo, como «{{title}}». En su Configuración aparece como {{kind}}.",
+        "done": "No volverás a recibir recordatorios de «{{kind}}». Puedes reactivarlos en Configuración > Notificaciones.",
+        "done_crew": "No volverás a recibir recordatorios de «{{kind}}» de {{crew}}. Puedes reactivarlos en {{crew}}, en Configuración > Notificaciones.",
+        "done_like": "No volverás a recibir notificaciones como «{{title}}». Puedes reactivarlas en Configuración > Notificaciones, en {{kind}}.",
+        "done_like_crew": "No volverás a recibir notificaciones como «{{title}}» de {{crew}}. Puedes reactivarlas en {{crew}}, en Configuración > Notificaciones, en {{kind}}.",
+        "failed": "No se pudo desactivar este tipo de recordatorio. Inténtalo de nuevo.",
+        "crew_old": "{{crew}} necesita una actualización para que puedas desactivar esto desde aquí.",
+        "repeated_one": "{{n}} vez · {{time}}",
+        "repeated_many": "{{n}} veces · {{time}}",
+        "repeated_other": "{{n}} veces · {{time}}"
       },
       "notificationInbox": {
         "approve_leads_to": "Aprobar una vez: esta llamada se ejecuta ahora. La próxima llamada que necesite aprobación volverá a preguntar.",
@@ -7520,6 +7543,7 @@
       "select_the_only_one_app": "Abre el menú ⋯ de “{{name}}”, la única app de esta lista. La guía sigue en cuanto su menú esté abierto."
     },
     "changeCards": {
+      "card_load_failed": "No se pudo cargar esta tarjeta. Comprueba la conexión con el gateway y vuelve a intentarlo.",
       "added": "Añadido",
       "apply_fallback": "Aplicar",
       "becomes": "pasa a",
@@ -14021,7 +14045,6 @@
         "crew_api_data": "Artefactos mediante la Crew API",
         "crew_api_data_desc": "Desactívalo si los artefactos no cargan.",
         "kas_subagents_permissions": "Sin aprobación, ejecutan solo lo que el chat puede.",
-        "kas_background_jobs_cost": "Cada trabajo que termina inicia un turno, que gasta créditos.",
         "kas_auto_background": "Mover automáticamente los comandos largos a segundo plano",
         "kas_auto_background_load_failed": "No se pudo cargar este interruptor.",
         "kas_auto_background_save_failed": "No se pudo guardar el interruptor. Inténtalo de nuevo.",
@@ -17969,6 +17992,7 @@
         "session_favorites_remove": "Quitar favorito",
         "session_favorites_more": "Más acciones para {{favorite}}",
         "background_compaction": "Compactar los chats largos en segundo plano",
+        "auto_background_cost": "Cuando un comando movido termina o tarda mucho, el agente puede responder otra vez. Cada vez cuesta más o menos lo mismo que una respuesta.",
         "background_compaction_cost": "Cada resumen usa créditos.",
         "failed_to_save_background_compaction": "No se pudo guardar la compactación en segundo plano",
         "optimize_before_sending_note": "Cada mensaje optimizado usa una llamada más al modelo.",
@@ -18165,10 +18189,15 @@
         "needs_webhook_inbox": "Necesita \"Mensajes de otros programas en espera segura para un chat ocupado\" activado: es una opción dentro de ese interruptor.",
         "needs_webhook_inbox_saved_on": "Guardado como activado, pero desactivado hasta que \"Mensajes de otros programas en espera segura para un chat ocupado\" esté activado.",
         "webhook_wake_inbox_not_local": "No con esta bandeja de chats: solo funciona con una en este equipo.",
-        "loops_on_schedule": "Mantener los seguimientos Loop de un chat tras un reinicio",
-        "loops_on_schedule_effect": "Desactivarlo solo cambia los nuevos.",
+        "loops_on_schedule": "Mantener los bucles de un chat activos tras un reinicio",
+        "loops_on_schedule_effect": "Desactivado, un reinicio puede pausar un bucle nuevo hasta que pulses Reanudar el bucle.",
+        "loops_on_schedule_owner_only": "Solo el propietario de esta Crew puede cambiar el interruptor de bucles de abajo.",
         "wake_policy_at_claim": "Volver a comprobar mensajes programados que esperan",
         "wake_policy_at_claim_effect": "Activado, el que ya no está permitido nunca se ejecuta.",
+        "missed_minute_at_start": "Enviar un mensaje repetido perdido mientras {{productName}} estaba detenido",
+        "missed_minute_at_start_effect": "Activado, uno que tocaba en los 10 minutos antes de iniciar {{productName}} llega una vez, tarde. Desactivado, se omite.",
+        "patrol_wake_outbox": "Reenviar informes de trabajo cortados por un reinicio de {{productName}}",
+        "patrol_wake_outbox_effect": "Activado, los chats del panel que reparten trabajo conservan sus informes tras un reinicio. Los de Slack y Discord no.",
         "failed_to_confirm": "No se pudo confirmar que “{{name}}” se guardó.",
         "lts_unavailable": "No está en esta edición: esta edición no lo ejecuta.",
         "lts_saved_on": "No está en esta edición: esta edición no lo ejecuta. Sigue guardado como activado; Desactivar borra ese valor guardado.",
@@ -19225,6 +19254,13 @@
         "distribution_refresh_rejected_detail": "La fuente rechazó la última actualización de la política.",
         "distribution_refresh_unreachable_detail": "La última actualización de la política no pudo conectar con la fuente.",
         "denied_commands_load_failed": "No se pudieron cargar las reglas de comandos denegados. Las listas están vacías porque falló la lectura, no porque no haya reglas.",
+        "coder_token_title": "Permitir que las sesiones usen el token de tu espacio de trabajo de Coder",
+        "coder_token_when": "Actívalo solo si git push o git pull falla en una sesión con «CODER_AGENT_URL must be set».",
+        "coder_token_risk": "Cualquier cosa que ejecute una sesión podría copiar el token y la clave SSH aparte que Coder usa para tu cuenta de Git.",
+        "coder_token_row_label": "El token de tu espacio de trabajo de Coder",
+        "coder_token_allow": "Permitir token de Coder",
+        "coder_token_revoke": "Dejar de permitir token de Coder",
+        "coder_token_save_failed": "No se pudo guardar el ajuste del token de Coder.",
         "ssh_agent_section": "Agente SSH",
         "ssh_agent_title": "Permitir que las sesiones usen tus claves SSH",
         "ssh_agent_risk": "Una sesión podría subir código o firmar commits en tu nombre en GitHub y en cualquier servidor que abran tus claves SSH.",
@@ -21385,6 +21421,7 @@
       "roster_load_failed": "No se pudieron cargar tus Bots.",
       "roster_load_failed_ask": "Preguntar a {{productName}} sobre esto (abre un chat)",
       "roster_load_retry": "Inténtalo de nuevo",
+      "roster_refresh_failed": "No se pudieron actualizar tus Bots. Esta es la última lista cargada.",
       "search_members": "Buscar Bots…",
       "add_member": "Nuevo Bot",
       "import_from_file": "Importar desde archivo",
@@ -22958,7 +22995,8 @@
       "dictation_panel": "Panel de dictado",
       "max_tree_nodes": "Máximo de nodos del árbol",
       "slide_to_send": "Desliza arriba a la derecha para enviar",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Mantener los seguimientos Loop de un chat tras un reinicio"
     }
   },
   "store": {
@@ -24736,6 +24774,24 @@
     "type_reply": "Escribir respuesta",
     "typed_placeholder": "Tu respuesta…",
     "viewing": "Viendo",
-    "your_reply": "Tu respuesta"
+    "your_reply": "Tu respuesta",
+    "command_allow_title": "¿Permitir este comando?",
+    "command_allowed": "Permitido",
+    "command_hidden": "Comando, secretos ocultos",
+    "command_lines": "{{n}} líneas",
+    "command_locked": "Comando exacto",
+    "command_more": "{{n}} más en espera",
+    "command_more_below": "Hay más abajo",
+    "command_open_chat": "Abrir chat",
+    "command_reading": "Leyendo esta solicitud",
+    "command_rejected": "Rechazado",
+    "command_said": "{{name}} dice: <words/>",
+    "command_trusted": "De confianza",
+    "tool_allow_title": "¿Permitir esta llamada a la herramienta?",
+    "tool_locked": "Solicitud exacta",
+    "tool_request": "Solicitud",
+    "command_asks": "{{name}} quiere ejecutar",
+    "tool_asks": "{{name}} quiere hacer",
+    "tool_hidden": "Solicitud, secretos ocultos"
   }
 }

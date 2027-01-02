@@ -220,6 +220,8 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "channel_servers.loops_on_schedule": {"type": "bool", "resettable": True},
     "channel_servers.wake_policy_at_claim": {"type": "bool", "resettable": True},
     "channel_servers.webhook_wake_inbox": {"type": "bool", "resettable": True},
+    "channel_servers.missed_minute_at_start": {"type": "bool", "resettable": True},
+    "channel_servers.patrol_wake_outbox": {"type": "bool", "resettable": True},
     # Task Runner's switch (Settings > Display > Sidebar). Every start reads it, so no restart.
     "taskrunner.enabled": {"type": "bool"},
     # Default model for new sessions. Membership can NOT be validated against a

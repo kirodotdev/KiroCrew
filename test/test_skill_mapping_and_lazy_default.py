@@ -280,17 +280,16 @@ class TestTheFamiliesLineNamesTheRowsActuallyOmitted:
 
     def test_an_oversized_early_row_does_not_shift_the_families_line(self, tmp_path, opened):
         skills_dir = tmp_path / "skills"
-        # A row carries the skill's PATH, so a deeply nested key makes a row too
-        # long to admit while shorter later rows still fit. Nested rather than one
-        # long segment: a single name over 255 bytes is not a legal filename.
+        # A row carries the skill's name, so a long name makes a row too
+        # long to admit while shorter later rows still fit.
         # TWO of them, so their family has more than one hidden member and appears
         # on the line: a tail slice by row count would drop it and inflate zzz-*.
-        deep = "/".join("deep" for _ in range(90))
+        long_name = "x" * 900
         for n in range(2):
-            huge = skills_dir / "aaa" / deep / f"long-{n}" / "SKILL.md"
+            huge = skills_dir / "aaa" / f"long-{n}" / "SKILL.md"
             huge.parent.mkdir(parents=True, exist_ok=True)
             huge.write_text(
-                f"---\nname: aaa-long-{n}\ndescription: a long-pathed skill\n---\nbody\n",
+                f"---\nname: aaa-long-{n}-{long_name}\ndescription: a long-named skill\n---\nbody\n",
                 encoding="utf-8",
             )
         for n in range(12):

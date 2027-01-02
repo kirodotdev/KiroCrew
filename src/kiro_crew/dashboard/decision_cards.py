@@ -123,9 +123,12 @@ from kiro_crew.dashboard.decision_cards_gate import (  # noqa: F401 - served fro
     ANSWER_REQUEST_KEY,
     ANSWER_TRANSCRIPT_KEY,
     ANSWER_TYPED_KEY,
+    ANSWER_UNCONFIRMED_KEY,
     ANSWER_UNWRITTEN_KEY,
+    CODE_FINAL_UNCONFIRMED,
     CODE_PREVIEW_OFF,
     DECISION_TURN_PREFIX,
+    FINAL_UNCONFIRMED,
     LONG_PARTS,
     PREVIEW,
     TYPED_ANSWER_ID,
@@ -305,15 +308,22 @@ class DecisionCardStore:
         #: change is on disk, so a withdrawal or an answer's reservation is shown only
         #: once it is written, under the :attr:`view` that names it.
         self._shown_cards: OrderedDict[str, dict[str, Any]] = OrderedDict()
-        #: The cards a send in this process is answering now. Not settled from their
-        #: thread until that send has its outcome: a refused one's row may still land.
-        self.answering: set[str] = set()
+        #: The cards a send in this process is answering now, by card and open. Not settled
+        #: from their thread until that send has its outcome: a refused one's row may still land.
+        self.answering: set[tuple[str, Any]] = set()
         #: The dropped answers not known to be out of their chat's file yet, by card and
         #: open (``decision_cards_busy.clear_waiting``). Their cards stay ``sending``.
         self.clearing: dict[tuple[str, Any], Any] = {}
         #: The opens a restart read back. Only these can be an old copy of an answered card,
         #: so only their press looks in the chat for an answer first.
         self.unproven: set[tuple[str, Any]] = set()
+        #: What the readers of the owner's event stream were last told is open, and the cards
+        #: an answer or their time took away since (``crew_api_decision_card_events``).
+        self.told: dict[str, tuple[str, str]] = {}
+        self.answered: set[str] = set()
+        self.expired: set[str] = set()
+        #: The drafts a restart opened, until the next write holds them as open.
+        self.undrafted: set[str] = set()
         self._files = decision_cards_log.Files(path)
         self.pictures = decision_card_images.Pictures(path)
         #: Puts a leaving card's waiting answer in its chat's file (``decision_cards_kept``).
@@ -367,6 +377,8 @@ class DecisionCardStore:
             for cid, rec in cards.items():
                 # No draft is left, and a gateway with no drafts leaves this on one it opened.
                 rec.pop("opens_at", None)
+                if rec.get("status") == STATUS_DRAFT:
+                    self.undrafted.add(cid)
                 if rec.get("status") != STATUS_SENDING:
                     # A draft too: the turn that was looking at it ended with the gateway.
                     rec["status"] = STATUS_OPEN
@@ -386,6 +398,12 @@ class DecisionCardStore:
             self.unproven = {(c, rec.get("open_id")) for c, rec in cards.items()}
         self._loaded = True
         self._shown_cards = copy.deepcopy(self._cards)
+        # Not a card that was a draft: no reader was told of it (:func:`settle_sending` does).
+        self.told = {
+            cid: (str(rec.get("open_id") or ""), str(rec.get("session_key") or ""))
+            for cid, rec in self._cards.items()
+            if rec["status"] == STATUS_OPEN and cid not in self.undrafted
+        }
         self.view += 1
         self.pictures.loaded(found)
         await self.pictures.clear(self.every_card)
@@ -568,6 +586,10 @@ class DecisionCardStore:
         for cid in gone:
             del self._cards[cid]
             self._change(cid)
+        self.expired.update(gone)
+        for cid in self.undrafted & self._cards.keys():
+            self._change(cid)
+        self.undrafted.clear()
         for cid, rec in self._cards.items():
             if rec["status"] == STATUS_DRAFT and rec["opens_at"] <= now:
                 rec["status"] = STATUS_OPEN
@@ -869,17 +891,19 @@ class DecisionCardStore:
             del self._cards[card_id][KEPT_KEY]
             self._change(card_id)
 
-    def finish(self, card_id: str, open_id: object = ANY_OPEN) -> bool:
+    def finish(self, card_id: str, open_id: object = ANY_OPEN, *, answered: bool = True) -> bool:
         """The answer's row is on disk in its thread: remove the card. True when it was there.
 
         *open_id* is the open that row answers: a card the Bot opened again under its
-        id since then is a new one and stays.
+        id since then is a new one and stays. Not *answered*: it goes with its deleted chat.
         """
         rec = self._cards.get(card_id)
         if rec is None or not _same_open(rec, open_id):
             return False
         del self._cards[card_id]
         self._change(card_id)
+        if answered:
+            self.answered.add(card_id)
         return True
 
     def is_sending(self, card_id: str) -> bool:
@@ -888,10 +912,21 @@ class DecisionCardStore:
 
     def may_settle(self, rec: dict[str, Any]) -> bool:
         """Whether *rec*'s answer row, once on disk, may finish it now."""
-        return (
-            rec["card_id"] not in self.answering
-            and (rec["card_id"], rec.get("open_id")) not in self.clearing
-        )
+        one = (rec["card_id"], rec.get("open_id"))
+        return one not in self.answering and one not in self.clearing
+
+    def undecided(self, card_id: str, open_id: object) -> bool:
+        """Whether the answer this open got, if any, may not be the chat's: its send still
+        runs, or it was dropped and the card waits to open again."""
+        rec = self._cards.get(card_id)
+        if rec is not None and _same_open(rec, open_id) and rec.get("reopen"):
+            return True
+        return (card_id, open_id) in self.answering or (card_id, open_id) in self.clearing
+
+    def ran_out(self, card_id: str) -> bool:
+        """Whether *card_id* is held as open and its time is up: the next sweep drops it."""
+        rec = self._cards.get(card_id)
+        return rec is not None and rec["status"] == STATUS_OPEN and rec["expires"] <= self._clock()
 
     def sending(self) -> list[dict[str, Any]]:
         """The cards whose answer may be in their thread and is not known to be on disk."""
@@ -976,18 +1011,20 @@ class DecisionCardStore:
             and _same_transcript(rec, transcript)
         ]
 
-    def list_open(self, slots: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
-        """Every open card, oldest first; *slots* filters on the thread's slot key.
+    def open_records(self) -> list[dict[str, Any]]:
+        """The record of every open card, oldest first, for a reader that changes none.
 
         A read: an expired card is left out, and :func:`publish` drops it.
         """
         now = self._clock()
         return [
-            self.public(rec)
-            for rec in self._readable()
-            if rec["status"] == STATUS_OPEN
-            and rec["expires"] > now
-            and (slots is None or slots(rec["slot"]))
+            rec for rec in self._readable() if rec["status"] == STATUS_OPEN and rec["expires"] > now
+        ]
+
+    def list_open(self, slots: Callable[[str], bool] | None = None) -> list[dict[str, Any]]:
+        """Every open card as the tray reads it; *slots* filters on the thread's slot key."""
+        return [
+            self.public(rec) for rec in self.open_records() if slots is None or slots(rec["slot"])
         ]
 
     def next_expiry(self) -> float | None:
@@ -1066,7 +1103,9 @@ async def settle_sending(state: Any) -> bool:
     due = store.next_expiry()
     # ``held_back``: a change made while the preview was off (a refused answer's
     # release) or whose retry timer fired then is written and told now.
-    if landed or store.held_back() or (due is not None and due <= store._clock()):
+    # ``undrafted``: the draft a restart opened is written as open and told once.
+    expired = due is not None and due <= store._clock()
+    if landed or store.held_back() or store.undrafted or expired:
         await publish(
             state,
             lambda: [
@@ -1203,6 +1242,9 @@ async def publish(state: Any, change: Callable[[], Any] | None = None) -> None:
         state.broadcast_ws_owners(WS_EVENT, listing(state))
     except Exception:
         logger.debug("decision cards broadcast failed", exc_info=True)
+    from kiro_crew.dashboard import crew_api_decision_card_events
+
+    crew_api_decision_card_events.changed(state, store)
 
 
 def _arm_expiry(state: Any) -> None:
@@ -1275,6 +1317,25 @@ def _refuse(request: web.Request, slot: Any, status: int, code: str, error: str)
     return refusal
 
 
+def is_final(rec: dict[str, Any], answer_id: Any) -> bool:
+    """Whether *answer_id* is an answer of *rec* that cannot be taken back."""
+    return any(a["id"] == answer_id and a.get("final") is True for a in rec["answers"])
+
+
+async def gone_with_its_chat(state: Any, rec: dict[str, Any]) -> bool | None:
+    """Whether the chat that asked *rec* was deleted: the card then goes with it, whether or
+    not another chat took its name. ``None`` when the chat's file cannot be read."""
+    if not rec.get("transcript"):
+        return False
+    # Read under the key the card was opened with, so the two reads name one file.
+    now = await transcript_of(state, str(rec.get("session_key") or ""))
+    if now is None or now == rec["transcript"]:
+        return None if now is None else False
+    store = store_for(state)
+    await publish(state, lambda: store.finish(rec["card_id"], rec.get("open_id"), answered=False))
+    return True
+
+
 async def answer_text_or_refusal(
     request: web.Request, state: Any, slot: Any, claimed: tuple[Any, Any, Any], typed: Any = ""
 ) -> str | web.Response:
@@ -1297,21 +1358,25 @@ async def answer_text_or_refusal(
         # waits for its outcome, since a failed write puts the card back open.
         async with store.open_lock:
             rec = store.get_open(card_id)
-    if rec is None:
-        held = store.get(card_id) if valid_card_id(card_id) else None
-        # Not while its first send still runs (it may yet be refused), nor while the card
-        # waits to open again: then the chat does not have the answer.
-        if card_id not in store.answering and not (held or {}).get("reopen"):
-            given = given_answer(slot, card_id, seen_open)
-            if given is not None:
-                return answered(request, slot, claimed, given, typed)
-        if held is not None:
+    if rec is None or (rec.get("open_id") and seen_open != rec["open_id"]):
+        # Taken or gone, or the Bot opened another card under this id since the list was
+        # read. The open the person saw may have got its answer before that.
+        named = valid_card_id(card_id) and isinstance(seen_open, str)
+        held = store.get(card_id)
+        undecided = named and store.undecided(card_id, seen_open)
+        given = None
+        if named and not undecided:
+            settled = held is None or held.get("open_id") != seen_open
+            given = given_answer(slot, card_id, seen_open, settled=settled)
+        if given is not None:
+            return answered(request, slot, claimed, given, typed)
+        # An old record has no ``open_id``: any answer to it is to the open being answered.
+        if undecided or (
+            rec is None and held is not None and held.get("open_id") in (None, "", seen_open)
+        ):
             return _refuse(
                 request, slot, 409, "decision_card_answering", "this card is being answered"
             )
-        return _refuse(request, slot, 404, "decision_card_not_found", "this card is no longer open")
-    if rec.get("open_id") and seen_open != rec["open_id"]:
-        # The Bot opened another card under this id since the list was read.
         return _refuse(request, slot, 404, "decision_card_not_found", "this card is no longer open")
     if slot is None or slot.key != rec["slot"]:
         return _refuse(
@@ -1321,24 +1386,13 @@ async def answer_text_or_refusal(
             "card_target_invalid",
             "a decision card can only answer into the chat that opened it",
         )
-    if rec.get("transcript"):
-        # Read under the key the card was opened with, so the two reads name one file.
-        now = await transcript_of(state, str(rec.get("session_key") or ""))
-        if now is None:
-            return _refuse(
-                request,
-                slot,
-                503,
-                "checkpoint_failed",
-                "the decision card's thread could not be read",
-            )
-        if now != rec["transcript"]:
-            # The chat that asked was deleted, and this one took its name: the answer
-            # is not this chat's, and the card goes with the chat it belonged to.
-            await publish(state, lambda: store.finish(rec["card_id"], rec.get("open_id")))
-            return _refuse(
-                request, slot, 404, "decision_card_not_found", "this card is no longer open"
-            )
+    deleted = await gone_with_its_chat(state, rec)
+    if deleted is None:
+        return _refuse(
+            request, slot, 503, "checkpoint_failed", "the decision card's thread could not be read"
+        )
+    if deleted:
+        return _refuse(request, slot, 404, "decision_card_not_found", "this card is no longer open")
     text = answer_words(rec, answer_id, typed)
     if not text:
         return _refuse(request, slot, 400, "decision_answer_invalid", "no such answer on this card")
@@ -1354,6 +1408,10 @@ async def answer_text_or_refusal(
         await publish(state, lambda: store.finish(rec["card_id"], rec.get("open_id")))
         given = given_answer(slot, card_id, seen_open) or {}
         return answered(request, slot, claimed, given, typed)
+    if request.get(ANSWER_UNCONFIRMED_KEY) and is_final(rec, answer_id):
+        # Judged here, on the open that is then reserved: whatever the caller saw before may
+        # have changed while this waited.
+        return _refuse(request, slot, 400, CODE_FINAL_UNCONFIRMED, FINAL_UNCONFIRMED)
     by_hand = answer_id == TYPED_ANSWER_ID
     refusal = await answer_send_refusal(request, state, slot, text, typed=by_hand)
     if refusal is not None:
@@ -1373,7 +1431,7 @@ async def answer_text_or_refusal(
     if not reserved:
         return _refuse(request, slot, 409, "decision_card_answering", "this card is being answered")
     # Until :func:`after_chat_send` has this send's outcome.
-    store.answering.add(rec["card_id"])
+    store.answering.add((rec["card_id"], rec.get("open_id")))
     request[ANSWER_REQUEST_KEY] = rec["card_id"]
     request[ANSWER_OPEN_KEY] = rec.get("open_id")
     request[ANSWER_TYPED_KEY] = by_hand
@@ -1427,7 +1485,7 @@ async def after_chat_send(request: web.Request, resp: web.StreamResponse | None)
             schedule_settle(state)
             await publish(state)
     finally:
-        store.answering.discard(card_id)
+        store.answering.discard((card_id, request.get(ANSWER_OPEN_KEY)))
 
 
 __all__ = [

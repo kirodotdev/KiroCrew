@@ -26,7 +26,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -330,7 +330,28 @@ def _find_edge(key: str, home: Path, env: Mapping[str, str]) -> Path | None:
     return None
 
 
+def windows_programs(kind: BrowserKind) -> Iterator[Path]:
+    """Every file on this Windows host that discovery takes for the person's browser *kind*: it
+    uses the first, and a copy in another place of an install uses the same profile.
+    A folder of ``PATH`` counts only where discovery itself finds the browser there, since a
+    program of that name in a later folder need not be the browser; and it is not looked at
+    before, since it can be on a server that takes long to answer."""
+    tail = _CHROME_WIN_TAIL if kind == "user_chrome" else _EDGE_WIN_TAIL
+    installed = False
+    for path in _windows_places(tail, {**os.environ, "PATH": ""}):
+        if _first_file([path]):
+            installed = True
+            yield path
+    first = None if installed else _find_on_windows(tail, os.environ)
+    if first:
+        yield first
+
+
 def _find_on_windows(tail: Path, env: Mapping[str, str]) -> Path | None:
+    return _first_file(_windows_places(tail, env))
+
+
+def _windows_places(tail: Path, env: Mapping[str, str]) -> list[Path]:
     """The browser whose usual place is *tail*: there, where Windows has its program
     registered, or on ``PATH``.
 
@@ -344,7 +365,7 @@ def _find_on_windows(tail: Path, env: Mapping[str, str]) -> Path | None:
         *map(Path, _app_paths(tail.name)),
         *(Path(folder.replace('"', "").strip()) / tail.name for folder in folders),
     ]
-    return _first_file([path for path in found if path.is_absolute()])
+    return [path for path in found if path.is_absolute()]
 
 
 def _app_paths(program: str) -> list[str]:

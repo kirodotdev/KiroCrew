@@ -254,6 +254,50 @@ describe('an answer goes to the crew', () => {
     expect(post).toHaveBeenCalledTimes(1)
   })
 
+  it('mutes the kind of a note on its own crew, and says where it is turned back on', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: new Date('2026-12-30T12:00:00Z') })
+    items = [note({ channel: 'files.signin', repeats: 3, repeated_at: '2026-12-30T11:55:00.000Z' }, [{ action: 'ack' }])]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().getByText(/3 times · 5m ago/)).toBeInTheDocument()
+    fireEvent.click(card().getByRole('button', { name: "Don't remind me about this", description: 'Turns off every notification of this kind on Build box, like “Standup”. Its Settings list it as files.signin.' }))
+    await waitFor(() => expect(post).toHaveBeenCalledWith('c1', 'api/notifications/mute', { ts: '9.1' }))
+    expect(await screen.findByTestId('note-kind-muted')).toHaveTextContent("You won't get notifications like “Standup” from Build box again. Turn them back on in Build box's own Settings > Notifications, under files.signin.")
+    await waitFor(() => expect(listed()).toHaveLength(0))
+  })
+
+  it('counts a note another crew said again past its hour, which has no time of a repeat', async () => {
+    items = [note({ channel: 'files.signin', repeats: 4 }, [{ action: 'ack' }])]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(card().getByText(/4 times · /)).toBeInTheDocument()
+  })
+
+  it.each([
+    ['a crew from before this', new ApiError(502, 'x', '{"code":"proxy_content_type_refused"}'), /Build box needs an update/, true],
+    ['a write that failed', new ApiError(500, '{"code":"persist_failed"}', ''), /Couldn't turn off this kind of reminder/, false],
+  ])('keeps the note when its kind was not muted: %s', async (_what, error, says, off) => {
+    items = [note({ channel: 'files.signin' }, [{ action: 'ack' }])]
+    post.mockRejectedValue(error)
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    fireEvent.click(card().getByTestId('mute-note-kind'))
+    expect(await screen.findByText(says)).toBeInTheDocument()
+    expect((card().getByTestId('mute-note-kind') as HTMLButtonElement).disabled).toBe(off)
+    expect(listed()).toHaveLength(1)
+  })
+
+  it.each([
+    ['offers choices', { channel: 'system.agent', offers_choices: true }, [{ action: 'ack' }]],
+    ['names no kind', {}, [{ action: 'ack' }]],
+    ['is not the viewer\'s to answer', { channel: 'files.signin' }, null],
+  ])('offers no mute on a note that %s', async (_what, more, answer) => {
+    items = [note(more, answer)]
+    setup()
+    await screen.findByTestId('notification-inbox-card')
+    expect(screen.queryByTestId('mute-note-kind')).toBeNull()
+  })
+
   it('marks the note read when its job is gone', async () => {
     items = [note({ job_id: 'j1' }, [{ action: 'acknowledge' }])]
     post.mockResolvedValueOnce({ ok: false, code: 'job_not_found' } as never)

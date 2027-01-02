@@ -36,6 +36,10 @@ LOOP_WAITS_FIELD = "loop_waits"
 #: The note field that names the chat whose pull request watch on events is held for an
 #: approval, by its slot (``mcp_watch_turns.held_notice``).
 WATCH_WAITS_FIELD = "watch_waits"
+#: The gateway's own record (``NotificationPayload.record``) of the event watch a pause note
+#: is about, as ``{"id": ...}``. An agent can choose a note's ``key`` and an app its plain
+#: meta fields, but neither can set this.
+PAUSED_WATCH_FIELD = "_paused_watch"
 
 
 def settle_answered(state: Any, slot_key: str, reply: Callable[[], str]) -> None:
@@ -118,6 +122,11 @@ def settle_held_watch(state: Any, slot_key: str) -> None:
     """Read every unread note saying a pull request watch of *slot_key* is held for an
     approval (:data:`WATCH_WAITS_FIELD`): none of the chat's watches is held any more."""
     _settle(state, lambda note: note.get(WATCH_WAITS_FIELD) == slot_key)
+
+
+def settle_paused_watch(state: Any, watch_id: str) -> None:
+    """Read the unread note saying the event watch *watch_id* paused: resumed, or gone."""
+    _settle(state, lambda note: note.get(PAUSED_WATCH_FIELD) == {"id": watch_id})
 
 
 def settle_refused_rule(state: Any, note_key: str) -> None:

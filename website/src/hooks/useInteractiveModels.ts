@@ -1,14 +1,19 @@
 import { useQuery } from '@tanstack/react-query'
 
 import { fetchDashboardConfig } from '../api/dashboardConfigQuery'
+import { EFFORT_LEVELS } from '../lib/effort'
 import { normalizeModelKey } from '../lib/model'
 import type { ModelInfo } from '../providers/types'
 
-const EFFORT_SUFFIX = /^(.*)\[(low|medium|high|xhigh|max)\]$/
+/** The level shape the backend accepts for an advertised level
+ *  (`effort.EFFORT_LEVEL_SHAPE_RE`), so a level Codex adds (`ultra`, `none`)
+ *  groups too. A window such as [1m] starts with a digit and stays part of the
+ *  model ID. */
+const EFFORT_SUFFIX = /^(.*)\[([a-z][a-z0-9_-]{0,20})\]$/
 
 /** Codex advertises each model/effort pair as a model ID. Keep the base model
  *  visible while effort is selected through the slider embedded in the model
- *  picker. Window suffixes such as [1m] remain part of the model ID. */
+ *  picker. */
 export function modelWithoutEffort(name: string): string {
   return EFFORT_SUFFIX.exec(name)?.[1] || name
 }
@@ -46,7 +51,26 @@ export function effortToCarry(
 ): string | null {
   if (staged !== null) return staged
   if (inFlight) return null
-  return legacyCodexEffort(model, storedEffort, pairIds) || null
+  // Only a standard level is carried: the gateway accepts another level only
+  // after a session advertised it, and a refused carry aborts the model pick.
+  const legacy = legacyCodexEffort(model, storedEffort, pairIds)
+  return legacy && (EFFORT_LEVELS as readonly string[]).includes(legacy) ? legacy : null
+}
+
+/** The model id a pick of `name` writes. Picking the row an old pair pin
+ *  folds into, when no pick may carry that pin's level (see effortToCarry)
+ *  and the pin is still advertised, writes the pin itself, so the level it
+ *  names is kept. */
+export function modelIdToSend(model: string, storedEffort: string, name: string, carried: string | null, inFlight: boolean, pairIds: boolean, advertised: readonly ModelInfo[]): string {
+  const keepsPin = carried === null && !inFlight && !!legacyCodexEffort(model, storedEffort, pairIds) && modelWithoutEffort(model) === name
+  return keepsPin && advertised.some(row => row.name === model) ? model : name
+}
+
+/** The model id "Pin to agent" saves for the slot's pin `model`, by the same
+ *  rule as a pick of its row (see modelIdToSend). */
+export function modelIdToPin(model: string, pairIds: boolean, advertised: readonly ModelInfo[]): string {
+  const name = pairIds ? modelWithoutEffort(model) : model
+  return modelIdToSend(model, '', name, effortToCarry(model, '', null, false, pairIds), false, pairIds, advertised)
 }
 
 /** A grouped model pick must not outrun the effort it depends on -- a staged

@@ -16,7 +16,13 @@ from types import ModuleType
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.events import pr_watch_gated
-from kiro_crew.events.api import HEALTH_GONE, HEALTH_OK, HEALTH_PAUSED, SOURCE_WATCH
+from kiro_crew.events.api import (
+    HEALTH_GONE,
+    HEALTH_OK,
+    HEALTH_PAUSED,
+    HEALTH_RETRYING,
+    SOURCE_WATCH,
+)
 
 if TYPE_CHECKING:
     from kiro_crew.events.local import LocalEvents
@@ -29,6 +35,8 @@ logger = logging.getLogger("kiro_crew.events.mcp_source")
 #: next number, and a row applies them in that order. A counter, not a clock: two facts can
 #: share a timestamp, and the wall clock can step.
 _SEQ = itertools.count(1)
+#: A watch row's reason while its wake waits for a signing key this process cannot read.
+KEY_WAIT = "its wake waits: the signing key cannot be read; it is sent after a restart"
 #: The causes ``recovery.cycle_failure_kind`` gives a wake turn, as the loop reads the same
 #: turn: one that died after it started counts one failed turn (``notify_cycle_failed``),
 #: and a structural rejection stops the watch at once, with the loop's own stop reason
@@ -253,6 +261,55 @@ class WatchRows:
             if _src().source_kind(row) == SOURCE_WATCH:
                 self._note_flight(row, row["state"], live=not _src()._terminal(row))
         self.__dict__["_flights_seeded"] = True
+
+    def _wake_taken(self, row: dict[str, Any], body: dict[str, Any]) -> Optional[dict[str, Any]]:
+        """The state that owes the watch wake *body*, which the inbox just took, its turn
+        by a deadline from now, however long it was held (``pr_watch_gated.wake_taken``),
+        to store with the entry's removal; None for any other send."""
+        if "wake" not in body:
+            return None
+        occurrence = str(body["wake"]["occurrence"])
+        return pr_watch_gated.wake_taken(row["state"], occurrence, now=self._now())
+
+    async def _unsent_wake(
+        self, row: dict[str, Any], body: dict[str, Any]
+    ) -> tuple[dict[str, Any], str]:
+        """Before the sender sends *body*: a gated row's wake no turn took, whose runtime
+        budget ran out while it waited (a signing key unreadable until a restart), is not
+        sent. The watch stops as its next page would stop it (``runtime_spent``), under
+        the sender's row lock. The row as it is now, and why the wake was dropped ("" to
+        send it)."""
+        flight = row["state"].get(pr_watch_gated.FLIGHT)
+        if "wake" not in body or _src()._terminal(row) or not isinstance(flight, dict):
+            return row, ""
+        if flight.get("chat"):
+            return row, ""
+        spent = pr_watch_gated.runtime_spent(row["state"])
+        if spent is None:
+            return row, ""
+        await self._apply_watch(row, spent)
+        ended = {**row, "health": HEALTH_GONE, "state": {**spent.state, "ended": HEALTH_GONE}}
+        return ended, "a wake was dropped: the watch's runtime budget ran out"
+
+    async def _key_wait(self, row: dict[str, Any], body: dict[str, Any]) -> str:
+        """The signer will not build *body* unsigned (``KeyUnreadable``). An ended row's
+        wake can never run, so it is dropped: why, and the outbox goes on to its stop
+        notice. Anything else stays owed (raises ``KeyUnreadable`` again), said once in the
+        log; a live watch row reads ``retrying`` with :data:`KEY_WAIT`, set again when a
+        holder's trouble replaced it, so its owner sees why nothing comes."""
+        from kiro_crew.events.api import KeyUnreadable
+
+        waits: set[str] = self.__dict__.setdefault("_key_waits", set())
+        if row["id"] not in waits:
+            waits.add(row["id"])
+            logger.warning("events: %s waits: the signing key cannot be read", row["id"])
+        if "wake" not in body:
+            raise KeyUnreadable()  # A Bot's event: it stays owed, as it always has.
+        if _src()._terminal(row):
+            return "a wake was dropped: its watch ended before it could be signed"
+        if row["health"] in (HEALTH_OK, HEALTH_RETRYING) and row["reason"] != KEY_WAIT:
+            await asyncio.to_thread(self._events.set_health, row["id"], HEALTH_RETRYING, KEY_WAIT)
+        raise KeyUnreadable()
 
     def _note_flight(
         self, row: dict[str, Any], state: dict[str, Any], *, live: bool = True
