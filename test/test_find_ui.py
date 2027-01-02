@@ -344,6 +344,10 @@ def test_a_zh_answer_found_by_a_term_is_labelled_in_chinese() -> None:
                 ("上下文满了", "zh-CN", "setting:chat.auto-compact-threshold"),
                 ("switch to nightly", "en", "setting:about.update-channel"),
                 ("worker model", "en", "setting:chat.subagent-model"),
+                # The per-task-kind rows under Chat > Model > Task kinds.
+                ("coding model", "en", "setting:chat.coding-model"),
+                ("model for review subagents", "en", "setting:chat.review-model"),
+                ("research reasoning effort", "en", "setting:chat.research-effort"),
                 ("turn off conductor mode", "en", "setting:chat.start-new-chats-in-conductor-mode"),
                 ("关闭指挥模式", "zh-CN", "setting:chat.start-new-chats-in-conductor-mode"),
                 ("scroll to bottom", "en", "setting:chat.jump-to-the-bottom-when-you-send"),

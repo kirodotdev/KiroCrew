@@ -52,6 +52,17 @@ process starts, so an `isolate` run, or a `cwd` outside the folders the
 parent's process started with, also takes a process of its own, whose start
 prepares the folder it was sent to.
 
+#### Task kinds
+
+A spawn can name the kind of work it is with `task_kind`: `coding`, `research`,
+`writing` or `review`. Settings → Chat → Model → Task kinds gives each kind a
+model and an effort (`agent.role_models.subagent_<kind>` and
+`agent.role_efforts.subagent_<kind>`). A pin applies only to a sub-agent started
+with that kind, and outranks the Subagent Model and Effort; a model or effort the
+call names still wins. A kind left on Same as Subagent sets no pin of its own: the run
+uses the Subagent rows, or on a light run the light helper pins below, so nothing
+changes until you pin one.
+
 #### Light helpers
 
 A helper that only searches, looks something up, runs a command and reports, or

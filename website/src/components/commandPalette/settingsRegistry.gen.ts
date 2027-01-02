@@ -1250,6 +1250,32 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "chat.coding-effort",
+    "label": "Coding Effort",
+    "labelKey": "pages.settings.chatPanel.coding_effort",
+    "hint": "Applies only to a subagent started with the Coding task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_efforts.subagent_coding"
+  },
+  {
+    "id": "chat.coding-model",
+    "label": "Coding Model",
+    "labelKey": "pages.settings.chatPanel.coding_model",
+    "hint": "Applies only to a subagent started with the Coding task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_models.subagent_coding"
+  },
+  {
     "id": "chat.color-the-thread-header",
     "label": "Color the thread header",
     "labelKey": "pages.settings.displayPanel.color_thread_header",
@@ -1994,6 +2020,32 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.title_refresh_enabled"
   },
   {
+    "id": "chat.research-effort",
+    "label": "Research Effort",
+    "labelKey": "pages.settings.chatPanel.research_effort",
+    "hint": "Applies only to a subagent started with the Research task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_efforts.subagent_research"
+  },
+  {
+    "id": "chat.research-model",
+    "label": "Research Model",
+    "labelKey": "pages.settings.chatPanel.research_model",
+    "hint": "Applies only to a subagent started with the Research task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_models.subagent_research"
+  },
+  {
     "id": "chat.response-verbosity",
     "label": "Response Verbosity",
     "labelKey": "pages.settings.chatPanel.response_verbosity",
@@ -2025,6 +2077,32 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "sessions"
     }
+  },
+  {
+    "id": "chat.review-effort",
+    "label": "Review Effort",
+    "labelKey": "pages.settings.chatPanel.review_effort",
+    "hint": "Applies only to a subagent started with the Review task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_efforts.subagent_review"
+  },
+  {
+    "id": "chat.review-model",
+    "label": "Review Model",
+    "labelKey": "pages.settings.chatPanel.review_model",
+    "hint": "Applies only to a subagent started with the Review task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_models.subagent_review"
   },
   {
     "id": "chat.selectable-models",
@@ -2494,6 +2572,32 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "params": {
       "sub": "transcript"
     }
+  },
+  {
+    "id": "chat.writing-effort",
+    "label": "Writing Effort",
+    "labelKey": "pages.settings.chatPanel.writing_effort",
+    "hint": "Applies only to a subagent started with the Writing task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_efforts.subagent_writing"
+  },
+  {
+    "id": "chat.writing-model",
+    "label": "Writing Model",
+    "labelKey": "pages.settings.chatPanel.writing_model",
+    "hint": "Applies only to a subagent started with the Writing task kind. Same as Subagent uses the Subagent Model or Effort above, or the light helper pins on a light run.",
+    "tab": "chat",
+    "type": "select",
+    "occurrence": 1,
+    "params": {
+      "sub": "models"
+    },
+    "configKey": "agent.role_models.subagent_writing"
   },
   {
     "id": "chat.your-role",

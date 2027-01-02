@@ -545,6 +545,6 @@ export function useChatPanelModelDefaults({
     memberEffortPinOverrides, showEffortPinNotice, resolvedEffortLabel, clearAgentEffortPinMut,
     clearAgentEffortPinError, shownOptimizerModel, optimizerModelOpts, optimizerModelLabels,
     optimizerModelMut, shownOptimizerEffort, optimizerEffortLabels, optimizerEffortSupported,
-    optimizerEffortMut, optimizerResolvedQ,
+    optimizerEffortMut, optimizerResolvedQ, roleModelOptions,
   }
 }
