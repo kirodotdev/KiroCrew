@@ -1012,7 +1012,7 @@
         "no_steps": "Bu çalıştırmanın adımı yok.",
         "open_chat": "Sohbeti aç",
         "panel_description": "Her çalıştırma Workflows klasöründe bir sohbet açar ve çalıştırma bittiğinde Kiro Agent oraya bir özet yazar.",
-        "allow_run_for": "Bu çalıştırma için izin ver: {{scopes}}",
+        "allow_run_for": "Bu iş akışı bitene kadar izin ver: {{scopes}}",
         "pause": "Duraklat",
         "group_summary_completed": "tamamlandı",
         "stop_body_warn": "Çalıştırma hemen biter. Turunun ortasındaki bir adım kesilir ve yarım kalmış değişiklikler bırakabilir. Önceden tamamlanan adımlar sonuçlarını korur ve durdurulan adımları daha sonra yeniden deneyebilirsiniz.",

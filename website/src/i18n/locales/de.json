@@ -1340,7 +1340,7 @@
         "watch_terminal": "Zielzustand erreicht",
         "watch_idle": "Noch nichts Neues",
         "needs_approval": "Freigabe nötig",
-        "allow_run_for": "Für diesen Lauf erlauben: {{scopes}}",
+        "allow_run_for": "Bis zum Ende dieses Workflows erlauben: {{scopes}}",
         "group_summary_completed": "abgeschlossen",
         "stop_body_warn": "Der Lauf endet sofort. Ein Schritt, der mitten in einer Runde ist, wird unterbrochen und kann unvollständige Änderungen hinterlassen. Bereits fertige Schritte behalten ihre Ergebnisse, und du kannst die gestoppten Schritte später wiederholen.",
         "input_required": "erforderlich",

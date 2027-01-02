@@ -1713,9 +1713,10 @@ buttons stay inactive until its own answer is in and its failure shows on it,
 whatever else is answered meanwhile. An answer reads as Kiro Agent named it,
 except an allow that covers more: "Allow for this session" with the cloud services of
 `grant.sessionServices` ("all aws ec2 commands") and the limits of
-`grant.sessionLimits`, the chat card's own words, or "Allow for this run" with the
-services of `grant.runServices`, each after an always allow's own name
-(`approvalOptionLabel`), but not in a relayed pane, where a yes covers one call.
+`grant.sessionLimits`, the chat card's own words, or "Allow all aws ec2 commands until
+this workflow ends" with the services of `grant.runServices`, each after an always
+allow's own name (`approvalOptionLabel`), but not in a relayed pane, where a yes covers
+one call.
 A card whose approval is `irreversible` asks about a cloud command that cannot be undone,
 in any mode, so it follows the chat card's rule: the same warning line stands above the
 buttons (`SessionRiskLine`), its allow is never the filled button and reads "Allow once"

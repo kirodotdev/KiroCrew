@@ -1306,7 +1306,7 @@
         "watch_new_activity": "新しいアクティビティ",
         "watch_terminal": "目標の状態に到達しました",
         "watch_idle": "まだ新しいものはありません",
-        "allow_run_for": "この実行で許可: {{scopes}}",
+        "allow_run_for": "このワークフローが終わるまで{{scopes}}を許可",
         "needs_approval": "承認が必要",
         "group_summary_completed": "完了",
         "stop_body_warn": "実行はすぐに終了します。ターンの途中のステップは中断され、変更が中途半端に残る場合があります。完了済みのステップの結果は残り、停止したステップは後で再試行できます。",

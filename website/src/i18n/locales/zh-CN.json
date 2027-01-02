@@ -1225,7 +1225,7 @@
         "watch_terminal": "已达到目标状态",
         "watch_idle": "暂无新内容",
         "needs_approval": "需要批准",
-        "allow_run_for": "在本次运行中允许：{{scopes}}",
+        "allow_run_for": "允许{{scopes}}，直到此工作流结束",
         "group_summary_completed": "已完成",
         "stop_body_warn": "运行会立即结束。正处于轮次中途的步骤会被中断，可能留下部分更改。已经完成的步骤会保留结果，你之后可以重试已停止的步骤。",
         "input_required": "必填",

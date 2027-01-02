@@ -448,7 +448,7 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
     ['the session alone when the gateway names no limit', { scope: 'session', match: null }, 'Allow for this session'],
     ['the cloud service it covers for the session', { scope: 'session', match: null, sessionServices: ['aws ec2'] }, `Allow for this session: ${EC2}`],
     ['that service beside a Bot limit', { ...SESSION, sessionServices: ['aws ec2'] }, `Allow for this session: ${EC2} and ask before a write`],
-    ['the cloud service it covers for this run alone', { scope: 'run', match: null, runServices: ['aws ec2'] }, `Allow for this run: ${EC2}`],
+    ['the cloud service it covers for this run alone', { scope: 'run', match: null, runServices: ['aws ec2'] }, `Allow ${EC2} until this workflow ends`],
     ['the session limit beside what an always allow covers', { scope: 'step', match: 'command', sessionLimits: ['ask before a write'] }, 'Allow · Allow for this session: ask before a write'],
     ['nothing more for an always allow that covers the step alone', { scope: 'step', match: 'command' }, 'Allow'],
     ['nothing more for a yes to one call', { scope: 'once', match: null }, 'Allow'],
@@ -479,7 +479,7 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
 
   const CLOUD: [string, KasOptionGrant, string][] = [
     ['the session', { scope: 'session', match: null, sessionServices: ['aws ec2'] }, `Allow for this session: ${EC2}`],
-    ['this run', { scope: 'run', match: null, runServices: ['aws ec2'] }, `Allow for this run: ${EC2}`],
+    ['this run', { scope: 'run', match: null, runServices: ['aws ec2'] }, `Allow ${EC2} until this workflow ends`],
     ['this call alone, as in Normal', { scope: 'once', match: null }, 'Allow once'],
   ]
   const cloudCard = (grant: KasOptionGrant) => {

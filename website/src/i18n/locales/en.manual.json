@@ -499,7 +499,7 @@
         "watch_terminal": "Reached its target state",
         "watch_idle": "Nothing new yet",
         "needs_approval": "Needs approval",
-        "allow_run_for": "Allow for this run: {{scopes}}",
+        "allow_run_for": "Allow {{scopes}} until this workflow ends",
         "group_summary_completed": "completed",
         "stop_body_warn": "The run ends now. A step that is mid-turn is interrupted and may leave partial changes behind. Steps that already finished keep their results, and you can retry the stopped steps later.",
         "input_required": "required",
