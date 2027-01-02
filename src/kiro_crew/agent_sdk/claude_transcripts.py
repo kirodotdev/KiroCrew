@@ -19,6 +19,12 @@ the subagents' transcripts Claude Code files there are what
 ``acp.claude_background_calls`` reads. :func:`claude_session_paths` hands the
 Storage report the same three paths, behind the same checks, to size and never
 to remove.
+
+A harness profile of Claude Code (``agent_sdk.harness_profiles``) keeps its store
+under its own ``CLAUDE_CONFIG_DIR``, so the delete and the Storage sizing look
+under the base directory and each profile directory (:func:`claude_config_dirs`),
+each root with its own symlink and containment checks, and the subagent readers
+find a session under whichever of them holds it (:func:`claude_session_dir`).
 """
 
 from __future__ import annotations
@@ -63,19 +69,45 @@ def claude_project_dir_name(cwd: str) -> str | None:
     return name if len(name) <= _PROJECT_NAME_MAX_CHARS else None
 
 
+def claude_config_dirs() -> tuple[Path, ...]:
+    """The gateway's Claude config directory, then each Claude profile's, deduplicated."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+    from kiro_crew.agent_sdk.harness_profiles import profile, profile_ids
+
+    roots: list[Path] = []
+    base = claude_config_dir()
+    if base is not None:
+        roots.append(base)
+    for profile_id in profile_ids():
+        found = profile(profile_id)
+        if found is not None and found.base == ACP_BACKEND_CLAUDE:
+            roots.extend(Path(path) for path in found.env.values())
+    return tuple(dict.fromkeys(roots))
+
+
 def claude_session_dir(session_id: str, cwd: str) -> Path | None:
     """``<config dir>/projects/<project>/<sid>``, the directory beside a session's transcript.
 
+    Under the config directory that holds the session (:func:`claude_config_dirs`:
+    a harness profile's session lives under the profile's directory), else under
+    the gateway's own. Session ids are UUIDs, so at most one store holds one.
     ``None`` when the id is not UUID-shaped, *cwd* is empty or unspellable, or no
     config directory resolves.
     """
     if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
         return None
     project_name = claude_project_dir_name(cwd)
-    root = claude_config_dir()
-    if project_name is None or root is None:
+    roots = claude_config_dirs()
+    if project_name is None or not roots:
         return None
-    return root / "projects" / project_name / session_id
+    candidates = [root / "projects" / project_name / session_id for root in roots]
+    for candidate in candidates[1:]:
+        try:
+            if candidate.exists() or candidate.with_name(f"{session_id}.jsonl").exists():
+                return candidate
+        except OSError:
+            continue
+    return candidates[0]
 
 
 def _reason(exc: OSError) -> str:
@@ -89,21 +121,43 @@ def _reason(exc: OSError) -> str:
 _Target = tuple[Path, Path, str]
 
 
-def _session_targets(session_id: str, cwd: str, action: str) -> tuple[_Target, ...] | None:
-    """The three paths Claude Code keeps for *session_id* run in *cwd*, or ``None``.
+def _session_targets(
+    session_id: str, cwd: str, action: str
+) -> tuple[tuple[_Target, ...], bool] | None:
+    """The paths Claude Code keeps for *session_id* run in *cwd*, and whether a root refused.
 
-    ``None`` when the id is not UUID-shaped, *cwd* is empty or unspellable, no
-    config directory resolves, ``projects/``, the project directory or
-    ``file-history/`` is a symlink, or a path is a symlink or escapes its root.
-    The one gate every reader and the delete go through, so what may be sized and
-    what may be deleted cannot drift. *action* prefixes the refusal log line.
+    Three per config directory (:func:`claude_config_dirs`) that passes its own
+    checks (:func:`_root_targets`); a root that refuses is skipped, never followed,
+    and the second item is then True. ``None`` when the id is not UUID-shaped,
+    *cwd* is empty or unspellable, or no config directory resolves. The one gate
+    every reader and the delete go through, so what may be sized and what may be
+    deleted cannot drift. *action* prefixes the refusal log line.
     """
     if not isinstance(session_id, str) or not _SESSION_ID_RE.fullmatch(session_id):
         return None
     project_name = claude_project_dir_name(cwd)
-    root = claude_config_dir()
-    if project_name is None or root is None:
+    roots = claude_config_dirs()
+    if project_name is None or not roots:
         return None
+    targets: list[_Target] = []
+    refused = False
+    for root in roots:
+        found = _root_targets(root, project_name, session_id, action)
+        if found is None:
+            refused = True
+            continue
+        targets.extend(found)
+    return tuple(targets), refused
+
+
+def _root_targets(
+    root: Path, project_name: str, session_id: str, action: str
+) -> tuple[_Target, ...] | None:
+    """The three paths under one config directory, or ``None`` when that root refuses.
+
+    It refuses when ``projects/``, the project directory or ``file-history/`` is a
+    symlink, or a path is a symlink or escapes its root.
+    """
     projects = root / "projects"
     project = projects / project_name
     history = root / "file-history"
@@ -137,16 +191,18 @@ def delete_claude_session_files(session_id: str, cwd: str) -> bool:
 
     Returns whether the cleanup completed: ``True`` when every path is gone
     (including one that never existed), ``False`` when the id is not UUID-shaped,
-    *cwd* is empty or unspellable, no config directory resolves, a path is a
-    symlink or escapes its root, or a delete failed. A false answer deletes
-    nothing it was not sure of, so a caller that retries (the subagent prune)
-    keeps its retry record. When none of the three paths existed it logs one
-    ``nothing to delete`` record, so a miss can be told from a real delete.
+    *cwd* is empty or unspellable, no config directory resolves, a root refused
+    (a path is a symlink or escapes its root), or a delete failed. The roots that
+    pass are cleaned even when another refuses. A false answer deletes nothing it
+    was not sure of, so a caller that retries (the subagent prune) keeps its retry
+    record. When none of the paths existed it logs one ``nothing to delete``
+    record, so a miss can be told from a real delete.
     """
-    targets = _session_targets(session_id, cwd, "claude transcript cleanup")
-    if targets is None:
+    found = _session_targets(session_id, cwd, "claude transcript cleanup")
+    if found is None:
         return False
-    succeeded = True
+    targets, refused = found
+    succeeded = not refused
     deleted = False
     for target, _parent, label in targets:
         try:
@@ -168,19 +224,21 @@ def delete_claude_session_files(session_id: str, cwd: str) -> bool:
 
 
 def claude_session_paths(session_id: str, cwd: str) -> tuple[Path, ...]:
-    """The three paths :func:`delete_claude_session_files` would delete, for a reader.
+    """The paths :func:`delete_claude_session_files` would delete, for a reader.
 
-    Behind the same checks, so a session the delete would refuse yields no path:
-    ``()`` when the id is not UUID-shaped, *cwd* is empty or unspellable, no
-    config directory resolves, or a component is a symlink or escapes its root.
-    A path is returned whether or not it exists; nothing here lists a directory.
+    Behind the same checks, so a path the delete would refuse is never returned:
+    ``()`` when the id is not UUID-shaped, *cwd* is empty or unspellable or no
+    config directory resolves, and no path under a root whose component is a
+    symlink or escapes it. A path is returned whether or not it exists; nothing
+    here lists a directory.
     """
-    targets = _session_targets(session_id, cwd, "claude transcript sizing")
-    return () if targets is None else tuple(target for target, _parent, _label in targets)
+    found = _session_targets(session_id, cwd, "claude transcript sizing")
+    return () if found is None else tuple(target for target, _parent, _label in found[0])
 
 
 __all__ = [
     "PROVIDER_LABEL_CLAUDE",
+    "claude_config_dirs",
     "claude_project_dir_name",
     "claude_session_paths",
     "claude_session_dir",

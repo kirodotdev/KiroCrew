@@ -54,6 +54,9 @@ REQUIREMENT_NOT_ENABLED = "requirement_not_enabled"
 SPEC_NOT_BOUNDED = "spec_not_bounded"
 NO_ENFORCING_HARNESS = "no_enforcing_harness"
 
+#: Why a required run whose harness is a harness profile is refused (Phase 1).
+PROFILE_REFUSED = "a harness profile cannot run a required run yet"
+
 #: Every code a required run is refused with, in the order the steps run.
 REFUSAL_CODES: tuple[str, ...] = (
     UNKNOWN_REQUIREMENT,
@@ -353,13 +356,24 @@ def _crew_pin_backend(config: Any, session_key: str) -> str | None:
         raise RequiredHarnessUnavailable(
             NO_ENFORCING_HARNESS, "the Bot's pinned harness cannot start", {"pin": str(exc)}
         ) from None
-    return None if pin is None else pin.backend
+    if pin is None:
+        return None
+    from kiro_crew.agent_sdk.harness_profiles import profile
+
+    if profile(pin.stored) is not None:
+        raise RequiredHarnessUnavailable(
+            NO_ENFORCING_HARNESS, PROFILE_REFUSED, {"pin": f"{pin.stored!r} is a harness profile"}
+        )
+    return pin.backend
 
 
 def _candidates(
     names: tuple[str, ...], backends: Iterable[str], config: Any, session_key: str, spec: Any
-) -> tuple[dict[str, tuple[str, str]], dict[str, str]]:
-    """Steps 4-5 over *backends*; raises :data:`NO_ENFORCING_HARNESS` when none is left."""
+) -> tuple[dict[str, tuple[str, str]], dict[str, str], bool]:
+    """Steps 4-5 over *backends*, and whether a Bot pin chose the one candidate.
+
+    Raises :data:`NO_ENFORCING_HARNESS` when none is left.
+    """
     backends = list(backends)
     reasons: dict[str, str] = {}
     pinned = _crew_pin_backend(config, session_key)
@@ -374,7 +388,7 @@ def _candidates(
         raise RequiredHarnessUnavailable(
             NO_ENFORCING_HARNESS, "no harness here holds the required guarantee", reasons
         )
-    return ok, reasons
+    return ok, reasons, pinned is not None
 
 
 def _refuse_lts(backend: str, reasons: dict[str, str]) -> None:
@@ -422,16 +436,31 @@ def plan_required_run(
     """
     from kiro_crew.agent_sdk.backends import selectable_backends
     from kiro_crew.agent_sdk.harness_guarantees import pick_required_backend
+    from kiro_crew.agent_sdk.harness_profiles import noted_choice, profile
 
     names = requirement_names(require)
     check_granted(app, names)
     spec = check_app_spec(app, agent)
     cfg = _load_config(config)
-    ok, reasons = _candidates(names, sorted(selectable_backends()), cfg, session_key, spec)
-    preferred = str(getattr(getattr(cfg, "agent", None), "acp_backend", "") or "")
+    ok, reasons, pinned = _candidates(names, sorted(selectable_backends()), cfg, session_key, spec)
+    agent_cfg = getattr(cfg, "agent", None)
+    preferred = str(getattr(agent_cfg, "acp_backend", "") or "")
+    # The loader resolves a profile default to its base; the stored spelling is noted.
+    held = profile(noted_choice(agent_cfg, "acp_backend"))
+    if pinned or (held is not None and held.base != preferred):
+        # A Bot pin chose the harness, or the stored profile did not land (its base
+        # degraded): the default profile is not what the run would start on.
+        held = None
     backend = pick_required_backend(frozenset(ok), preferred)
     if backend is None:  # unreachable: ``ok`` is not empty
         raise RequiredHarnessUnavailable(NO_ENFORCING_HARNESS, "no pick", reasons)
+    if held is not None and backend == held.base:
+        # The run would start on the base's own sign-in, not the profile's.
+        raise RequiredHarnessUnavailable(
+            NO_ENFORCING_HARNESS,
+            PROFILE_REFUSED,
+            {**reasons, backend: f"the default {held.id!r} is a harness profile"},
+        )
     _refuse_lts(backend, reasons)
     route, version = ok[backend]
     return StartableRequiredPick(backend, route, names, version, reasons, app, agent, session_key)
@@ -465,7 +494,7 @@ def required_backend_pick(
             {backend: "not selectable"},
         )
     cfg = _load_config(config)
-    ok, reasons = _candidates(names, [backend], cfg, session_key, spec)
+    ok, reasons, _pinned = _candidates(names, [backend], cfg, session_key, spec)
     _refuse_lts(backend, reasons)
     route, version = ok[backend]
     return StartableRequiredPick(backend, route, names, version, reasons, app, agent, session_key)

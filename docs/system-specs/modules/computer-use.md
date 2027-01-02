@@ -13509,7 +13509,8 @@ button, Allow: the model took the title of the card for it ("click Replace in Fi
   anything below `kiro_state_roots()` but a chat's work in a workspace, anything below a folder that starts
   with a dot but a worktree, also when that folder is the chat's project; anything in a folder
   that a chat folder names as `steering_dirs`; and a file that the chat's agent definition loads by its
-  `file://` resources or prompt, or that a `CLAUDE.md` brings in (`steering_plan.may_load`). Each is looked
+  `file://` resources or prompt, or that a `CLAUDE.md` brings in (`steering_plan.may_load`; the gateway's
+  own Claude directory and every harness profile's count, `fenced_profile_roots`). Each is looked
   for as its loader looks for it, so what a link of the loader leads to counts, and the project folder's own
   name is no pattern. A new file is in no listing: it counts when a `CLAUDE.md` names it, or when it is below
   the folder where an entry's wildcards start and has the entry's ending. When it can not be told which definition the agent has (a pinned one, or one in the

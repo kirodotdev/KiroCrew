@@ -80,3 +80,22 @@ def test_only_a_session_id_names_a_transcript(tmp_path, monkeypatch, sid):
 
     assert strip.transcript_path(sid) is None
     assert strip.transcript_path(_SID) is not None
+
+
+def test_a_profile_transcript_is_found_under_its_own_root(tmp_path, monkeypatch):
+    from kiro_crew.agent_sdk import harness_profiles as hp
+
+    base, work = tmp_path / "base", tmp_path / "cc-work"
+    base.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(base))
+    path = _write(work, {})
+    hp._reset_for_tests()
+    hp.install(
+        hp.parse_harness_profiles(
+            {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(work)}}}
+        )
+    )
+    try:
+        assert strip.transcript_path(_SID) == path
+    finally:
+        hp._reset_for_tests()

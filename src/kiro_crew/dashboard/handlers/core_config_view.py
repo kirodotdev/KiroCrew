@@ -614,6 +614,10 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     gives it, so ``off`` on a half-read config.
     """
     from kiro_crew import pinned_memory
+    from kiro_crew.acp_backends import backend_to_stored
+    from kiro_crew.agent_sdk.harness_profiles import profile as harness_profile
+    from kiro_crew.agent_sdk.harness_profiles import sign_in_commands as harness_sign_in_commands
+    from kiro_crew.agent_sdk.harness_profiles import sign_in_dirs as harness_sign_in_dirs
     from kiro_crew.edition_locks import effective_previews, locked_controls
     from kiro_crew.managed_env import settings as managed_env_settings
     from kiro_crew.platform.governance import registry_mode_set_by_policy
@@ -622,6 +626,19 @@ def _config_body(cfg: KiroCrewConfig, kas_in_use: bool | None = None) -> dict:
     agent = body.get("agent")
     if isinstance(agent, dict) and registry_mode_set_by_policy():
         agent["mcp_registry_mode"] = True
+    if isinstance(agent, dict) and isinstance(agent.get("acp_backend"), str):
+        # Read-only: ``acp_backend`` keeps a harness profile id for settings and
+        # writes; this names the harness it runs, which the dashboard compares to
+        # harness ids and looks probes up by. Without a profile, the same value.
+        stored = agent["acp_backend"]
+        found = harness_profile(stored)
+        agent["acp_backend_base"] = backend_to_stored(found.base) if found is not None else stored
+    if isinstance(agent, dict):
+        # Read-only: each installed profile's sign-in command, built from the
+        # directory this gateway's sessions use and for this host's shell.
+        agent["harness_profile_sign_in"] = harness_sign_in_commands()
+        # Read-only: the directory each installed profile signs in from, for display.
+        agent["harness_profile_dir"] = harness_sign_in_dirs()
     memory = body.get("memory")
     if isinstance(memory, dict):
         # The runtime's reading, so a half-read config shows off here too.

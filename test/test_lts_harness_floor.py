@@ -394,7 +394,9 @@ class TestASessionOnAnUnstartableKasIsRefused:
         from kiro_crew.agent_sdk.drivers import acp
         from kiro_crew.config.loader import KiroCrewConfig
 
-        monkeypatch.setattr(members, "select_provider_backend", lambda *a, **k: selected)
+        monkeypatch.setattr(
+            members, "select_provider_choice", lambda *a, **k: members.BackendChoice(selected, "")
+        )
         built: list[dict] = []
         monkeypatch.setattr(acp, "build_acp_provider", lambda **kw: built.append(kw) or kw)
         return KiroCrewConfig().create_provider_factory(), built

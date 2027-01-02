@@ -50,9 +50,14 @@ def display_stored_harness(stored: str) -> str:
     empty (inherit) and known harness spellings may leave the selection boundary.
     Selectability is deliberately irrelevant: a known but denied pin stays named.
     """
+    from kiro_crew.agent_sdk.harness_profiles import profile_ids
+
     if not stored or any(
         stored == _backends.backend_to_stored(backend) for backend in _backends.ACP_BACKENDS_KNOWN
     ):
+        return stored
+    # An installed harness profile id is an owner-chosen name, not pasted text.
+    if stored in profile_ids():
         return stored
     return "unknown"
 
@@ -121,15 +126,21 @@ def harness_label(stored: str) -> str:
     stored = display_stored_harness(stored)
     if stored in _LABELS:
         return _LABELS[stored]
+    from kiro_crew.agent_sdk.harness_profiles import base_of
     from kiro_crew.agent_sdk.tool_gate import label_for
 
-    runtime = _backends.backend_from_stored(stored)
+    picked = _backends.backend_from_stored(stored)
+    runtime = base_of(picked)
     # A stored "kiro" runs on KAS, so it reads as KAS's own name.
     if isinstance(runtime, str) and _backends.backend_to_stored(runtime) in _LABELS:
-        return _LABELS[_backends.backend_to_stored(runtime)]
-    if isinstance(runtime, str) and runtime in _backends.ACP_BACKENDS_KNOWN:
-        return label_for(runtime)
-    return "an unknown harness"
+        name = _LABELS[_backends.backend_to_stored(runtime)]
+    elif isinstance(runtime, str) and runtime in _backends.ACP_BACKENDS_KNOWN:
+        name = label_for(runtime)
+    else:
+        return "an unknown harness"
+    # A harness profile names its base and its own id, so two sign-ins of one
+    # harness never read as the same choice.
+    return f"{name} · {stored}" if runtime != picked else name
 
 
 @dataclass(frozen=True)
@@ -152,8 +163,12 @@ class CrewBackendPin:
 
         A stored Kiro CLI pin (``kiro``) reads as KAS (``backend_from_stored``):
         the Kiro CLI harness is removed, and the pin is read, never dropped (H17).
+        An installed harness profile id reads as its base, so it refuses exactly
+        when its base does; one not installed refuses like any unknown pin.
         """
-        runtime = _backends.backend_from_stored(self.stored)
+        from kiro_crew.agent_sdk.harness_profiles import base_of
+
+        runtime = base_of(_backends.backend_from_stored(self.stored))
         if isinstance(runtime, str) and runtime in _backends.selectable_backends():
             return runtime
         raise CrewmateHarnessUnavailable(self.crew, self.stored)
@@ -1016,6 +1031,18 @@ def _harnesses_whose_runtime_is_in(config: Any, runtimes: frozenset[str]) -> lis
     return sorted(out)
 
 
+def _with_profiles(allowed: list[str]) -> list[str]:
+    """*allowed*, then each harness profile whose base is in it: a profile goes wherever its base may."""
+    from kiro_crew.agent_sdk.harness_profiles import profile, profile_ids
+
+    found = [
+        p
+        for p in profile_ids()
+        if (hit := profile(p)) is not None and _backends.backend_to_stored(hit.base) in allowed
+    ]
+    return [*allowed, *found]
+
+
 def crewmate_harnesses(config: Any) -> list[str]:
     """The harnesses a crewmate may be pinned to here, in the stored spelling, sorted.
 
@@ -1028,7 +1055,9 @@ def crewmate_harnesses(config: Any) -> list[str]:
     So a Kiro CLI pin counts as KAS where kiro-cli's v3 engine takes it, and as
     kiro-cli, which is not crewmate-capable, everywhere else.
     """
-    return _harnesses_whose_runtime_is_in(config, frozenset(CREWMATE_CAPABLE_BACKENDS))
+    return _with_profiles(
+        _harnesses_whose_runtime_is_in(config, frozenset(CREWMATE_CAPABLE_BACKENDS))
+    )
 
 
 def kas_pin_harnesses() -> list[str]:
@@ -1056,8 +1085,13 @@ def kas_pin_landing() -> str:
 
 
 def worker_harnesses(config: Any) -> list[str]:
-    """The selectable harnesses a crewmate's worker can run on, stored spelling, sorted."""
-    return _harnesses_whose_runtime_is_in(config, frozenset(_backends.ACP_BACKENDS_MATE_WORKER_KIT))
+    """The selectable harnesses a crewmate's worker can run on, stored spelling, sorted.
+
+    Then each harness profile whose base is one of them, as :func:`crewmate_harnesses`.
+    """
+    return _with_profiles(
+        _harnesses_whose_runtime_is_in(config, frozenset(_backends.ACP_BACKENDS_MATE_WORKER_KIT))
+    )
 
 
 def tool_limits_harnesses(config: Any, *, worker: bool, bot_setting: bool) -> list[str]:
@@ -1114,12 +1148,13 @@ def harness_pin_rejected(value: object, config: Any) -> str | None:
     allowed = crewmate_harnesses(config)
     if stored not in allowed:
         return "acp_backend must be one of: " + ", ".join(["(empty)", *allowed])
+    from kiro_crew.agent_sdk.harness_profiles import base_of
     from kiro_crew.agent_sdk.tool_gate import (
         configured_harness_sandbox_mode,
         sandbox_floor_refusal,
     )
 
-    backend = str(_backends.backend_from_stored(stored))
+    backend = str(base_of(_backends.backend_from_stored(stored)))
     return sandbox_floor_refusal(backend, configured_harness_sandbox_mode(backend)) or None
 
 
@@ -1240,7 +1275,10 @@ def harness_for_query(value: str) -> str | None:
 
     ``kiro``, the removed Kiro CLI harness, names KAS (``backend_from_stored``).
     """
-    asked = value.strip()
+    from kiro_crew.agent_sdk.harness_profiles import base_of
+
+    # A harness profile lists its base's models.
+    asked = str(base_of(value.strip()))
     if asked == _backends.STORED_BACKEND_KIRO:
         asked = _backends.ACP_BACKEND_KAS
     if asked not in selectable_harnesses():
@@ -1337,9 +1375,18 @@ def inherited_harness_source(config: Any) -> CrewmateHarnessSource:
     else:
         _inherited, fell_back = _backends.crewmate_inherited_backend(main)
         source = SOURCE_FALLBACK if fell_back else SOURCE_SETTINGS
-    return CrewmateHarnessSource(
-        _backends.backend_to_stored(runtime), source, _backends.backend_to_stored(main)
-    )
+    harness = _backends.backend_to_stored(runtime)
+    settings = _backends.backend_to_stored(main)
+    # A harness profile in Settings is named as saved: a Bot that follows it runs on
+    # the profile's own sign-in, which the base's name alone would hide.
+    from kiro_crew.agent_sdk.harness_profiles import base_of, noted_choice
+
+    noted = noted_choice(config.agent, "acp_backend")
+    if noted and noted != main and base_of(noted) == main:
+        if source == SOURCE_SETTINGS and harness == settings:
+            harness = noted
+        settings = noted
+    return CrewmateHarnessSource(harness, source, settings)
 
 
 def crewmate_inherited_source(config: Any, crew: str | None) -> CrewmateHarnessSource:

@@ -18,8 +18,9 @@ const mockApi = vi.hoisted(() => ({
   kasBundleStatus: vi.fn(),
 }))
 vi.mock('../api/client', () => ({ api: mockApi }))
+const schemaValues = vi.hoisted(() => ({ list: ['kas', 'claude', 'codex', 'pi'] }))
 vi.mock('../components/settingRef/useConfigSchema', () => ({
-  useConfigSchema: () => schemaWith(['kas', 'claude', 'codex', 'pi']),
+  useConfigSchema: () => schemaWith(schemaValues.list),
 }))
 vi.mock('../pages/developer/KiroAccountStatusLine', () => ({ KiroAccountStatusLine: () => null }))
 vi.mock('../pages/developer/KasBundleCard', async importOriginal => ({
@@ -41,6 +42,7 @@ let saved: string
 beforeEach(() => {
   vi.resetAllMocks()
   Element.prototype.scrollIntoView = vi.fn()
+  schemaValues.list = ['kas', 'claude', 'codex', 'pi']
   saved = 'kas'
   readout = {
     harness: 'kas', source: 'settings', settings_harness: 'kas', kept_on_kas: [], bots_need_sign_in: false,
@@ -343,5 +345,65 @@ describe('Set up harnesses', () => {
     )
     fireEvent.click(row('Pi'))
     expect(screen.queryByTestId('agent-harness-detail')).toBeNull()
+  })
+})
+
+describe('A harness profile', () => {
+  // A second sign-in of Claude Code under its own id: it runs Claude Code, so it is
+  // named and asked about as Claude Code.
+  const PROFILE = 'Claude Code · claude-work'
+  beforeEach(() => {
+    schemaValues.list = ['kas', 'claude', 'codex', 'pi', 'claude-work']
+    readout = { ...readout, harnesses: [...(readout.harnesses ?? []), 'claude-work'] }
+    mockApi.kirocrewConfig.mockImplementation(async () => ({
+      agent: {
+        acp_backend: saved,
+        harness_profiles: { 'claude-work': { base: 'claude', env: { CLAUDE_CONFIG_DIR: '~/.claude-work' } } },
+        harness_profile_sign_in: { 'claude-work': 'CLAUDE_CONFIG_DIR="$HOME/.claude-work" claude' },
+        harness_profile_dir: { 'claude-work': '~/.claude-work' },
+      },
+    }))
+    mockApi.acpBackends.mockImplementation(async () => ({
+      backends: ['kas', 'codex', 'pi'].map(id => probeRow(id)).concat(
+        probeRow('claude', { auth: { sign_in_remedy: 'x', signs_in_separately: true, sign_in_steps: ['claude', '/login'] } }),
+      ),
+      crewmate_harness: readout,
+    }))
+  })
+
+  it('is offered as the default by its own name and asked about as Claude Code', async () => {
+    await ready()
+    openDefaultMenu()
+    const option = await screen.findByRole('menuitemradio', { name: new RegExp(PROFILE) })
+    expect(within(option).getByTestId('harness-logo-claude')).toBeInTheDocument()
+    fireEvent.click(option)
+    const dialog = await screen.findByRole('dialog', { name: `Confirm ${PROFILE} tool use` })
+    expect(dialog).toHaveTextContent('use connected tools (MCP) that your Claude settings already allow')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(mockApi.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude-work'))
+  })
+
+  it('is offered to a bot by its own name and asked about first', async () => {
+    await ready()
+    expect([...picker('atlas').options].map(o => o.textContent)).toContain(PROFILE)
+    pickFor('atlas', 'claude-work')
+    const dialog = await screen.findByRole('dialog', { name: `Confirm ${PROFILE} tool use` })
+    expect(dialog).toHaveTextContent('This applies to atlas.')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(mockApi.updateKirocrewAgent).toHaveBeenCalledWith('atlas', { acp_backend: 'claude-work' }))
+  })
+
+  it('names a profile default by its own id in a bot\u2019s "Default", so a cut label still tells it apart', async () => {
+    readout = { ...readout, harness: 'claude-work' }
+    await ready()
+    await waitFor(() => expect(shows('atlas')).toBe('Default (claude-work)'))
+  })
+
+  it("shows its own sign-in step, never the base's default sign-in", async () => {
+    await ready()
+    fireEvent.click(row(PROFILE))
+    const detail = screen.getByTestId('agent-harness-detail')
+    expect(within(detail).getByTestId('agent-harness-profile-sign-in')).toBeInTheDocument()
+    expect(within(detail).queryByTestId('agent-harness-sign-in')).toBeNull()
   })
 })

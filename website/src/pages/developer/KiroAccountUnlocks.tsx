@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { CheckCircle2, Dot, Minus, Sparkles } from 'lucide-react'
 import { api } from '../../api/client'
-import { ACP_BACKEND_KAS, acpBackendName, configuredAcpBackend, kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, acpBackendName, runningAcpBackend, kasInUse, type AcpBackendConfig } from '../../api/acpBackend'
 import ErrorNotice from '../../components/ErrorNotice'
 import { SettingsLink } from '../../components/SettingsLink'
 import { reportForError } from '../../utils/errorReport'
@@ -92,7 +92,7 @@ export function KiroAccountUnlocksCard() {
       />
     ) : null
   }
-  const backend = configuredAcpBackend(cfg)
+  const backend = runningAcpBackend(cfg)
   const mainOnKas = backend === ACP_BACKEND_KAS
   const harness = acpBackendName({ id: backend })
   // Kiro Agent counts Bots on KAS too (`kasInUse`, the sign-in card's rule);

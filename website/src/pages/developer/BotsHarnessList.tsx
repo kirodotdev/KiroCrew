@@ -58,9 +58,11 @@ interface Save { bot: MemberRosterRow; harness: string }
  * block; a gateway that sends no `pins` cannot say what a Bot picked, so no list
  * renders.
  */
-export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
+export function BotsHarnessList({ readout, nameOf, harnessOf = value => value, blocked, accepts }: {
   readout: CrewmateHarnessReadout | undefined
   nameOf: (value: string) => string
+  /** The harness a choice runs: a harness profile's base, any other id itself. */
+  harnessOf?: (value: string) => string
   /** Whether the harness is known not to start here: not installed, or refused. */
   blocked: (value: string) => boolean
   /** Asks first when the harness may run tools unasked; `false` keeps the old pick. */
@@ -122,7 +124,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
     readout.inherits_kas?.includes(bot.name) ? ACP_BACKEND_KAS : readout.harness
   const pick = async (bot: MemberRosterRow, harness: string, opener: string) => {
     const yes = await accepts({
-      harness,
+      harness: harnessOf(harness),
       name: nameOf(harness),
       bot: crewDisplayName(bot),
       returnFocusTo: { get current() { return document.getElementById(opener) } },
@@ -135,7 +137,7 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
   const choose = (bot: MemberRosterRow, harness: string, opener: string) => {
     if (save.isPending || harness === pinOf(bot)) return
     // "Default" never asks: that harness was accepted when it became the default.
-    if (!runsWithoutAsking(harness)) save.mutate({ bot, harness })
+    if (!runsWithoutAsking(harnessOf(harness))) save.mutate({ bot, harness })
     // The question waits for the list to close, so it, not the picker, gets the focus.
     else layer.openLayer(() => void pick(bot, harness, opener))
   }
@@ -195,13 +197,17 @@ export function BotsHarnessList({ readout, nameOf, blocked, accepts }: {
                       if (id === USE_DEFAULT) {
                         return legacy
                           ? i18nT('pages.developer.agentBackendTab.bots_use_legacy', { harness: nameOf(readout.harness) })
-                          : i18nT('pages.developer.agentBackendTab.bots_use_default', { harness: nameOf(inherited(bot)) })
+                          // A profile default is named by its own id alone: it is the part that tells
+                          // it from its base, and the full "Claude Code · id" is cut off in the trigger.
+                          : i18nT('pages.developer.agentBackendTab.bots_use_default', {
+                            harness: harnessOf(inherited(bot)) !== inherited(bot) ? inherited(bot) : nameOf(inherited(bot)),
+                          })
                       }
                       return offered.includes(id)
                         ? nameOf(id)
                         : i18nT('pages.membersPage.profile_harness_unavailable_value', { harness: nameOf(id) })
                     })}
-                    optionIcons={options.map(id => <HarnessLogo key={id} id={id || inherited(bot)} />)}
+                    optionIcons={options.map(id => <HarnessLogo key={id} id={harnessOf(id || inherited(bot))} />)}
                     value={value}
                     busy={save.isPending}
                     onChange={next => choose(bot, next, selectId)}

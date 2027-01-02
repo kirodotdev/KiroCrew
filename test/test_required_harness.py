@@ -415,6 +415,29 @@ class TestClaudeCodeClaim:
         host.claude_version = "0.115.0"
         assert rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg("kas")).backend == "kas"
 
+    def test_a_harness_profile_default_is_refused_and_its_base_still_qualifies(
+        self, host, tmp_path
+    ):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader_locations import config_path
+
+        table = {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(tmp_path)}}}
+        path = config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        agent = {"acp_backend": "claude-work", "harness_profiles": table}
+        path.write_text(json.dumps({"agent": agent}), encoding="utf-8")
+        # Loaded as the gateway loads it: the default reads as its base, ``claude``.
+        cfg = KiroCrewConfig.load()
+        assert cfg.agent.acp_backend == "claude"
+        host.claude_version = "0.115.0"
+        host.probes["kas"] = _state("missing")
+        with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
+            rh.plan_required_run(REQ, app=APP, agent=AGENT, config=cfg)
+        # Never the base's own sign-in in the profile's place (Phase 1).
+        assert raised.value.code == rh.NO_ENFORCING_HARNESS
+        assert raised.value.detail == rh.PROFILE_REFUSED
+        assert rh.plan_required_run(REQ, app=APP, agent=AGENT, config=_cfg()).backend == "claude"
+
     @pytest.mark.parametrize(
         "version,why",
         [
@@ -801,6 +824,39 @@ class TestTheBotPin:
                 REQ, app=APP, agent=AGENT, session_key=DM_KEY, config=_cfg(pin="no-such")
             )
         assert raised.value.code == rh.NO_ENFORCING_HARNESS
+
+    def test_a_pin_to_a_harness_profile_refuses(self, host, tmp_path):
+        from kiro_crew.agent_sdk import harness_profiles as hp
+
+        hp.install(
+            hp.parse_harness_profiles(
+                {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(tmp_path)}}}
+            )
+        )
+        host.claude_version = "0.115.0"
+        with pytest.raises(rh.RequiredHarnessUnavailable) as raised:
+            rh.plan_required_run(
+                REQ, app=APP, agent=AGENT, session_key=DM_KEY, config=_cfg(pin="claude-work")
+            )
+        assert raised.value.detail == rh.PROFILE_REFUSED
+
+    def test_a_pin_to_the_base_is_admitted_under_a_profile_default(self, host, tmp_path):
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader_locations import config_path
+
+        table = {"claude-work": {"base": "claude", "env": {"CLAUDE_CONFIG_DIR": str(tmp_path)}}}
+        bot = {"member_id": MEMBER_ID, "kiro_agent": "atlas", "acp_backend": "claude"}
+        path = config_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        agent = {"acp_backend": "claude-work", "harness_profiles": table}
+        path.write_text(json.dumps({"agent": agent, "agents": {"atlas": bot}}), encoding="utf-8")
+        cfg = KiroCrewConfig.load()
+        assert cfg.agent.acp_backend == "claude"
+        assert cfg.agents["atlas"].acp_backend == "claude"
+        host.claude_version = "0.115.0"
+        # The Bot chose the base's own sign-in, so the profile default does not refuse.
+        pick = rh.plan_required_run(REQ, app=APP, agent=AGENT, session_key=DM_KEY, config=cfg)
+        assert pick.backend == "claude"
 
     def test_a_pin_on_the_claimed_harness_is_the_pick(self, host):
         pick = rh.plan_required_run(

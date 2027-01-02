@@ -228,6 +228,8 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "agent.deepseek_env",
             "agent.strands_env",
             "agent.strands_providers",
+            # Which sign-in directory, and so which account, a profile session runs on.
+            "agent.harness_profiles",
             # Whose browser logins an agent acts with.
             "browser.choice",
             "browser.isolation",

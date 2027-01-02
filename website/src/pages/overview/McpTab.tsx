@@ -4,7 +4,7 @@ import { ChevronLeft, RefreshCw, X } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { Trans } from 'react-i18next'
 import { Link, useInRouterContext, useSearchParams } from 'react-router-dom'
-import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, configuredAcpBackend, mcpServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
+import { ACP_BACKEND_KAS, ACP_BACKEND_KIRO, runningAcpBackend, mcpServerDeny, type AcpBackendConfig } from '../../api/acpBackend'
 import { api } from '../../api/client'
 import type { AcpBackendProbe } from '../../api/client'
 import { frontUntilRead } from '../../api/readGate'
@@ -199,7 +199,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
   })
   const denyProbe = useMemo(() => {
     if (!harnessCfg || !harnessProbe) return undefined
-    const active = configuredAcpBackend(harnessCfg)
+    const active = runningAcpBackend(harnessCfg)
     return harnessProbe.backends?.find(b => b.id === active)
   }, [harnessCfg, harnessProbe])
 
@@ -207,7 +207,7 @@ function McpTabBody({ added = [], onSaved, notApplied, onNotApplied, linkedServe
   // that loads as KAS counts too: the saved value still reads "kiro" there. The
   // probe is read only while the loaded config still says "kiro", because its
   // cached answer outlives a harness switch made in another tab.
-  const configuredBackend = harnessCfg === undefined ? undefined : configuredAcpBackend(harnessCfg)
+  const configuredBackend = harnessCfg === undefined ? undefined : runningAcpBackend(harnessCfg)
   const onKas =
     configuredBackend === ACP_BACKEND_KAS
     || (configuredBackend === ACP_BACKEND_KIRO && harnessProbe?.kiro_selection_runs_on_kas === true)

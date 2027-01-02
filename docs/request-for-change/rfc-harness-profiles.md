@@ -1,13 +1,13 @@
 ---
 title: Harness profiles, a second sign-in of a built-in harness
-summary: "Nothing built; it changes no code. Answers [#56790](https://github.com/kirodotdev/KiroCrew/issues/56790); Phase 1 accepted 2026-12-22 by maintainer iamwhatever in [the approving review of #56792](https://github.com/kirodotdev/KiroCrew/pull/56792#pullrequestreview-6464587663). Verified at `d4f30f3ffe`: a harness reads one sign-in directory (`claude_settings_sources.claude_config_dir` reads only the gateway's `CLAUDE_CONFIG_DIR`), `agent.env` refuses the variables that move it, and no config key names a second sign-in of a built-in harness. Proposes `agent.harness_profiles` (base `claude` only): a profile id accepted wherever a backend id is, translated to its base inside `resolve_selected_backend`, `CrewBackendPin.resolve` and `_requested_backend`, applied as one `extra_env` variable in `create_provider_factory`, with each profile directory anchored on the read and write floor (`security/paths_targets._resolve_root_anchors`)."
-status: accepted
+summary: "Phase 1 is built in the open pull request [#57289](https://github.com/kirodotdev/KiroCrew/pull/57289); nothing of it is on main. Answers [#56790](https://github.com/kirodotdev/KiroCrew/issues/56790); Phase 1 accepted 2026-12-22 by maintainer iamwhatever in [the approving review of #56792](https://github.com/kirodotdev/KiroCrew/pull/56792#pullrequestreview-6464587663). Verified at `d4f30f3ffe`: a harness reads one sign-in directory (`claude_settings_sources.claude_config_dir` reads only the gateway's `CLAUDE_CONFIG_DIR`), `agent.env` refuses the variables that move it, and no config key names a second sign-in of a built-in harness. Proposes `agent.harness_profiles` (base `claude` only): a profile id accepted wherever a backend id is, translated to its base inside `resolve_selected_backend`, `CrewBackendPin.resolve` and `_requested_backend`, applied as one `extra_env` variable in `create_provider_factory`, with each profile directory anchored on the read and write floor (`security/paths_targets._resolve_root_anchors`)."
+status: in-progress
 author: billygerhard, with Kiro Crew
 created: 2026-12-21
-last-audited: 2026-12-21
-audited-at: d4f30f3ffe
+last-audited: 2027-01-01
+audited-at: 44d85174dc
 doc-pr: 56792
-implementation-prs: []
+implementation-prs: [57289]
 tracking-issues: [56790]
 supersedes: []
 superseded-by: []
@@ -15,10 +15,11 @@ superseded-by: []
 
 # RFC: Harness profiles, a second sign-in of a built-in harness
 
-**Status:** accepted. Phase 1 was accepted 2026-12-22 by maintainer iamwhatever in
+**Status:** in-progress. Phase 1 was accepted 2026-12-22 by maintainer iamwhatever in
 [the approving review of #56792](https://github.com/kirodotdev/KiroCrew/pull/56792#pullrequestreview-6464587663).
-Nothing is built yet; this document changes no code. Every citation was checked on main at
-`d4f30f3ffe` (2026-12-21).
+Phase 1 is built in [#57289](https://github.com/kirodotdev/KiroCrew/pull/57289), which is open and not on main.
+Every citation was checked on main at `d4f30f3ffe` (2026-12-21); the status was re-checked on main at
+`44d85174dc` (2027-01-01).
 
 ## 1. Summary
 

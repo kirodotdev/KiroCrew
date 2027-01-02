@@ -381,6 +381,7 @@ def test_a_chat_with_no_project_reads_the_provider_working_directory(monkeypatch
         "loads_project_memory": False,
         "local_memory_held": None,
         "user_memory_loaded": frozenset(),
+        "claude_config_dir": None,
     }
 
 
@@ -854,6 +855,37 @@ def test_a_relocated_claude_config_dir_memory_link_offers_no_switch(home, tmp_pa
         project=None,
         agent=None,
         is_member=False,
+    )
+    always = next(r for r in rows if r["name"] == "always.md")
+    assert always["switch"] == plan.SWITCH_NONE
+
+
+def test_a_profile_chats_own_memory_import_offers_no_switch(home, tmp_path, monkeypatch):
+    """A harness profile's ``CLAUDE.md`` imports a tree file: the profile chat reads it
+    by itself, so no switch is offered there, though the gateway's own has no import."""
+    from types import SimpleNamespace
+
+    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+    from kiro_crew.dashboard.handlers.chat_steering import _claude_config_dir_of
+
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    profile_dir = tmp_path / "cc-work"
+    _write(profile_dir / "CLAUDE.md", "@~/.kiro/steering/always.md\n")
+    live = SimpleNamespace(_extra_env={"CLAUDE_CONFIG_DIR": str(profile_dir)})
+    chosen = _claude_config_dir_of(live, "dashboard:main")
+    assert chosen == str(profile_dir)
+    rows = plan.chat_steering_plan(
+        listed=list_steering_blocking(None)["files"],
+        folder_documents=(),
+        loader_documents=[
+            (str(p), r, b is not None) for p, r, b in steering_resource_documents(None)
+        ],
+        provider_type=PROVIDER_CLAUDE_CODE,
+        native_steering=False,
+        project=None,
+        agent=None,
+        is_member=False,
+        claude_config_dir=chosen,
     )
     always = next(r for r in rows if r["name"] == "always.md")
     assert always["switch"] == plan.SWITCH_NONE

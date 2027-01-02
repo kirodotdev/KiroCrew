@@ -114,6 +114,16 @@ describe('UsageTab spend chart harness gate', () => {
     expect(within(chart).getByText('$0')).toBeInTheDocument()
   })
 
+  it('mounts the dollar chart for a harness profile of a dollar harness, read by its base', async () => {
+    // `acp_backend` keeps the saved profile id; `acp_backend_base` names the harness it runs.
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'claude-work', acp_backend_base: 'claude' } })
+
+    mount()
+
+    expect(await screen.findByText('Spend over time (USD)', {}, chartChain())).toBeInTheDocument()
+    expect(screen.queryByText('Spend over time (credits)')).toBeNull()
+  })
+
   it('keeps cents on the dollar axis, so a few cents of spend never reads as zero', async () => {
     kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'claude' } })
     usageSeries.mockResolvedValue({

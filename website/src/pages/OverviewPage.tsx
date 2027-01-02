@@ -9,7 +9,7 @@ import { useUptime } from '../hooks/useUptime'
 import { Uptime } from '../components/Uptime'
 import { api } from '../api/client'
 import type { KasBundleStatus, KasLoginStatus } from '../api/client'
-import { ACP_BACKEND_KAS, configuredAcpBackend, reportsDollars } from '../api/acpBackend'
+import { ACP_BACKEND_KAS, runningAcpBackend, reportsDollars } from '../api/acpBackend'
 import type { AcpBackendConfig } from '../api/acpBackend'
 import { KIRO_SIGN_IN_PATH } from './developer/kiroSignInLink'
 import { signInLapsed } from './developer/kiroSignInState'
@@ -191,7 +191,7 @@ function useKasAgentsSignedOut(): boolean {
     queryKey: ['kirocrewConfig'],
     queryFn: () => api.kirocrewConfig(),
   })
-  const kas = cfgQuery.data !== undefined && configuredAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
+  const kas = cfgQuery.data !== undefined && runningAcpBackend(cfgQuery.data) === ACP_BACKEND_KAS
   const login = useQuery<KasLoginStatus>({
     queryKey: ['kas-login'],
     queryFn: () => api.kasLoginStatus(),
