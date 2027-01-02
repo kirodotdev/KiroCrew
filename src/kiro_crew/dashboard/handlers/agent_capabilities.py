@@ -45,7 +45,34 @@ _CatalogEntry = tuple[list[tuple[str, Path]], SkillCatalogSnapshot, dict[str, st
 
 _CATALOG_LOCK = threading.Lock()
 # Per project: the skill roots it walked, the walk, and the rendered mapping.
+# Oldest first: a publish past the count bound drops the least recently used one.
 _CATALOG_CACHE: dict[str, _CatalogEntry] = {}
+#: How many projects' catalogs the cache keeps.
+_CATALOG_CACHE_PROJECTS = 16
+#: The most skills, or directories a walk read, one cached catalog may hold. A
+#: larger walk is answered as is and not cached, so its reads walk every time.
+_CATALOG_CACHE_MAX_PATHS = 4096
+#: The longest project path the cache keys; a longer one is answered uncached.
+_CATALOG_CACHE_MAX_KEY = 4096
+
+
+def _cacheable(project: str, snapshot: SkillCatalogSnapshot, rendered: dict[str, str]) -> bool:
+    # A walk that skipped a path it could not verify is never cached:
+    # ``changed()`` would miss that path, so the short catalog would stick.
+    return (
+        snapshot.complete
+        and len(project) <= _CATALOG_CACHE_MAX_KEY
+        and len(snapshot.dir_mtimes) <= _CATALOG_CACHE_MAX_PATHS
+        and len(rendered) <= _CATALOG_CACHE_MAX_PATHS
+    )
+
+
+def _publish(project: str, entry: _CatalogEntry) -> None:
+    """Store *entry* as the newest; evict past :data:`_CATALOG_CACHE_PROJECTS`. Caller holds the lock."""
+    _CATALOG_CACHE.pop(project, None)
+    _CATALOG_CACHE[project] = entry
+    while len(_CATALOG_CACHE) > _CATALOG_CACHE_PROJECTS:
+        del _CATALOG_CACHE[next(iter(_CATALOG_CACHE))]
 
 
 def _still_fresh(entry: _CatalogEntry | None, roots: list[tuple[str, Path]]) -> bool:
@@ -82,10 +109,11 @@ def _catalog(project: str) -> dict[str, str]:
             if _CATALOG_CACHE.get(project) is not cached:
                 continue
             if fresh:
+                _publish(project, cached)
                 return _remember(walked, project, cached[2])
             break
 
-    snapshot = walk_skill_catalog(view, "member")
+    snapshot = walk_skill_catalog(view, "member", roots)
     catalog = snapshot.entries
     rendered = {key: uri for key in catalog if (uri := skill_uri_for_key(key, view, catalog))}
     while True:
@@ -97,10 +125,8 @@ def _catalog(project: str) -> dict[str, str]:
                 continue
             if current is not None and current_fresh:
                 return _remember(walked, project, current[2])
-            # A walk that skipped a path it could not verify is never cached:
-            # ``changed()`` would miss that path, so the short catalog would stick.
-            if snapshot.complete:
-                _CATALOG_CACHE[project] = (roots, snapshot, rendered)
+            if _cacheable(project, snapshot, rendered):
+                _publish(project, (roots, snapshot, rendered))
             return _remember(walked, project, rendered)
 
 

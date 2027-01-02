@@ -126,8 +126,7 @@ def _collect_skills_under(
     """
     if depth <= 0:
         return
-    if mtimes is not None:
-        mtimes[directory] = _dir_mtime_ns(directory)
+    _stamp(mtimes, directory, _dir_mtime_ns(directory))
     try:
         entries = sorted(directory.iterdir())
     except OSError:
@@ -158,8 +157,7 @@ def _collect_skills_under(
             continue
         if not _leaf_is_contained(entry_resolved, root_resolved, allow_leaf_symlink):
             continue
-        if mtimes is not None:
-            mtimes[entry] = _dir_mtime_ns(entry)
+        _stamp(mtimes, entry, _dir_mtime_ns(entry))
         skill_md = entry / "SKILL.md"
         if skill_md.is_file():
             try:
@@ -204,6 +202,16 @@ _UNVERIFIED = -1
 def _skip_unverified(mtimes: dict[Path, int | None] | None, path: Path) -> None:
     if mtimes is not None:
         mtimes[path] = _UNVERIFIED
+
+
+def _stamp(mtimes: dict[Path, int | None] | None, path: Path, mtime: int | None) -> None:
+    """Record *mtime* for *path*, unless this walk already marked it :data:`_UNVERIFIED`.
+
+    A root listed under two prefixes is visited twice; a second visit that
+    succeeds must not make the first, failed one look complete.
+    """
+    if mtimes is not None and mtimes.get(path) != _UNVERIFIED:
+        mtimes[path] = mtime
 
 
 def _dir_mtime_ns(path: Path) -> int | None:
@@ -268,7 +276,11 @@ class SkillCatalogSnapshot(NamedTuple):
         return False
 
 
-def walk_skill_catalog(state: DashboardState, session_key: str = "") -> SkillCatalogSnapshot:
+def walk_skill_catalog(
+    state: DashboardState,
+    session_key: str = "",
+    roots: list[tuple[str, Path]] | None = None,
+) -> SkillCatalogSnapshot:
     """Walk the skill roots once; return the catalog with its staleness stamp.
 
     The walk :func:`enumerate_skill_catalog` performs, plus the directory mtimes
@@ -279,12 +291,17 @@ def walk_skill_catalog(state: DashboardState, session_key: str = "") -> SkillCat
     entry passes the sensitive-path check on top of its ``resolve`` calls, so a
     200-skill tree walks in hundreds of milliseconds and re-checks in about one
     (``test/skill_catalog_walk_bench.py`` measures both).
+
+    *roots*, when given, is the :func:`_skill_key_roots` list to walk, so a caller
+    that keys a cache on that list walks exactly the roots it keyed.
     """
     catalog: dict[str, Path] = {}
     package_roots: list[Path] = []
     mtimes: dict[Path, int | None] = {}
     walked_at_ns = time.time_ns()
-    for prefix, root in _skill_key_roots(state, session_key):
+    if roots is None:
+        roots = _skill_key_roots(state, session_key)
+    for prefix, root in roots:
         if prefix == "package/":
             package_roots.append(root)
         else:
@@ -302,12 +319,12 @@ def _walk_skill_root(
         return
     if not root.is_dir():
         # Recorded as absent so a root created later reads as a change.
-        mtimes[root] = None
+        _stamp(mtimes, root, None)
         return
     try:
         root_resolved = root.resolve(strict=True)
     except OSError:
-        mtimes[root] = None
+        _stamp(mtimes, root, None)
         return
     _collect_skills_under(
         root,

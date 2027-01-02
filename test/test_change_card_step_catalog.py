@@ -38,6 +38,7 @@ class _MovedSnapshot:
 
     def __init__(self, entries: dict[str, Path]) -> None:
         self.entries = entries
+        self.dir_mtimes: dict[Path, int | None] = {}
 
     def changed(self) -> bool:
         return True
@@ -48,7 +49,7 @@ def walks(monkeypatch) -> list[str]:
     """The project of each skill-catalog walk; walk ``n`` finds the one skill ``skill-<n>``."""
     seen: list[str] = []
 
-    def walk(view, session_key):
+    def walk(view, session_key, _roots=None):
         seen.append(view._slots[session_key].project)
         return _MovedSnapshot({f"skill-{len(seen)}": Path(f"/skills/{len(seen)}/SKILL.md")})
 

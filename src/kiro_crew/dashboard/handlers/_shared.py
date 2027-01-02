@@ -194,6 +194,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolved_path_is_sensitive,
         _skill_key_roots,
         _skip_unverified,
+        _stamp,
         _walk_package_roots,
         _walk_skill_root,
         agent_skill_keys,

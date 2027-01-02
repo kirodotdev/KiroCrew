@@ -16,6 +16,7 @@ class _Snapshot:
         self.entries = {key: Path(f"/{key}/SKILL.md")}
         self._changed = changed or [False]
         self.complete = complete
+        self.dir_mtimes: dict[Path, int | None] = {}
 
     def changed(self) -> bool:
         return self._changed[0]
@@ -51,7 +52,7 @@ def test_stable_catalog_reuses_snapshot(monkeypatch):
     _patch_render(monkeypatch)
     walks = 0
 
-    def walk(_view, _session):
+    def walk(_view, _session, _roots=None):
         nonlocal walks
         walks += 1
         return _Snapshot("one")
@@ -73,7 +74,7 @@ def test_a_changed_skill_root_list_rewalks(monkeypatch, roots):
     snapshots = [_Snapshot("one"), _Snapshot("two"), _Snapshot("one")]
     walks = 0
 
-    def walk(_view, _session):
+    def walk(_view, _session, _roots=None):
         nonlocal walks
         snapshot = snapshots[walks]
         walks += 1
@@ -97,7 +98,7 @@ def test_an_incomplete_walk_is_not_cached(monkeypatch):
     snapshots = [_Snapshot("short", complete=False), _Snapshot("full"), _Snapshot("later")]
     walks = 0
 
-    def walk(_view, _session):
+    def walk(_view, _session, _roots=None):
         nonlocal walks
         snapshot = snapshots[walks]
         walks += 1
@@ -109,6 +110,58 @@ def test_an_incomplete_walk_is_not_cached(monkeypatch):
     assert handler._catalog("project") == {"full": "skill://full"}
     assert handler._catalog("project") == {"full": "skill://full"}
     assert walks == 2
+
+
+def test_the_walk_gets_the_roots_the_cache_keys(monkeypatch, roots):
+    _patch_render(monkeypatch)
+    walked_roots = []
+
+    def walk(_view, _session, roots_arg=None):
+        walked_roots.append(roots_arg)
+        return _Snapshot("one")
+
+    monkeypatch.setattr(handler, "walk_skill_catalog", walk)
+
+    handler._catalog("project")
+    assert walked_roots == [roots]
+
+
+def test_the_cache_keeps_the_most_recent_projects(monkeypatch):
+    _patch_render(monkeypatch)
+    monkeypatch.setattr(handler, "_CATALOG_CACHE_PROJECTS", 2)
+    walks: list[str] = []
+
+    def walk(view, _session, _roots=None):
+        walks.append(view._slots["member"].project)
+        return _Snapshot("one")
+
+    monkeypatch.setattr(handler, "walk_skill_catalog", walk)
+
+    for project in ("a", "b", "a", "c", "a", "b"):
+        handler._catalog(project)
+    # "a" stays recent, so "b" is the one "c" evicts and "b" walks again.
+    assert walks == ["a", "b", "c", "b"]
+    assert list(handler._CATALOG_CACHE) == ["a", "b"]
+
+
+def test_an_oversized_walk_is_answered_but_not_cached(monkeypatch):
+    _patch_render(monkeypatch)
+    monkeypatch.setattr(handler, "_CATALOG_CACHE_MAX_PATHS", 2)
+    walks = 0
+
+    def walk(_view, _session, _roots=None):
+        nonlocal walks
+        walks += 1
+        snapshot = _Snapshot("one")
+        snapshot.dir_mtimes = {Path(f"/d{i}"): i for i in range(3)}
+        return snapshot
+
+    monkeypatch.setattr(handler, "walk_skill_catalog", walk)
+
+    assert handler._catalog("project") == {"one": "skill://one"}
+    assert handler._catalog("project") == {"one": "skill://one"}
+    assert walks == 2
+    assert handler._CATALOG_CACHE == {}
 
 
 def _skill_tree(tmp_path: Path) -> Path:
@@ -148,6 +201,30 @@ def test_a_walk_the_sensitive_path_gate_refused_is_incomplete(tmp_path, monkeypa
     assert short.changed()
 
 
+def test_a_later_visit_does_not_clear_a_failed_one(tmp_path, monkeypatch):
+    # The same root listed under two prefixes: the first listing fails, the second
+    # succeeds. The walk stays incomplete.
+    root = _skill_tree(tmp_path)
+    real_iterdir = Path.iterdir
+    failed: list[Path] = []
+
+    def iterdir(self):
+        if self == root and not failed:
+            failed.append(self)
+            raise PermissionError(self)
+        return real_iterdir(self)
+
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    entries: dict[str, Path] = {}
+    mtimes: dict[Path, int | None] = {}
+    skill_catalog._walk_skill_root("kiro-user/", root, entries, mtimes)
+    skill_catalog._walk_skill_root("", root, entries, mtimes)
+    snapshot = skill_catalog.SkillCatalogSnapshot(entries, mtimes, 0)
+    assert failed == [root]
+    assert set(entries) == {"alpha", "beta"}
+    assert not snapshot.complete
+
+
 def test_a_refused_skill_root_is_incomplete(tmp_path, monkeypatch):
     root = _skill_tree(tmp_path)
     monkeypatch.setattr(skill_catalog, "is_sensitive_path", lambda path: path == str(root))
@@ -163,7 +240,7 @@ def test_changed_snapshot_invalidates_once(monkeypatch):
     snapshots = [_Snapshot("one", stale), _Snapshot("two")]
     walks = 0
 
-    def walk(_view, _session):
+    def walk(_view, _session, _roots=None):
         nonlocal walks
         snapshot = snapshots[walks]
         walks += 1
@@ -186,7 +263,7 @@ def test_catalog_lock_is_not_held_during_walk(monkeypatch):
     calls_lock = threading.Lock()
     calls = 0
 
-    def walk(_view, _session):
+    def walk(_view, _session, _roots=None):
         nonlocal calls
         with calls_lock:
             calls += 1
@@ -227,7 +304,7 @@ def test_changed_check_after_competing_publish_does_not_hold_catalog_lock(monkey
             wait_until(release_changed.is_set)
             return False
 
-    def walk(_view, _session):
+    def walk(_view, _session, _roots=None):
         worker = threading.current_thread().name
         if worker == "slow-walker":
             slow_walk_entered.set()
