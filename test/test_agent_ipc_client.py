@@ -122,9 +122,41 @@ def test_every_crew_server_an_enforced_array_starts_is_a_pickup_server():
         *CONTROL_PLANE_SERVERS,
         MEMBER_DISPATCH_SERVER,
         MEMBER_PANEL_SERVER,
+        "kirocrew-mate",
         mcp_work.SERVER_NAME,
     }
     assert ipc_pickup.PICKUP_SERVERS == started
+
+
+def test_antigravity_member_session_mate_gets_pickup_and_keeps_mask(bound):
+    """An Antigravity member session's direct kirocrew-mate launch gets KIROCREW_IPC_PICKUP
+    and preserves its existing sandbox-mask environment entries."""
+    member_array = [
+        {
+            "name": "kirocrew-core",
+            "command": "kirocrew",
+            "args": ["mcp-server"],
+            "env": [{"name": "HOME", "value": "/sandbox/home"}],
+        },
+        {
+            "name": "kirocrew-mate",
+            "command": "kirocrew",
+            "args": ["mcp-mate"],
+            "env": [
+                {"name": "HOME", "value": "/sandbox/home"},
+                {"name": "KIROCREW_MASK", "value": "1"},
+            ],
+        },
+        {"name": "third-party", "command": "node", "args": ["srv.js"], "env": []},
+    ]
+    _core, mate, third_party = _issue(member_array, backend="antigravity")
+    mate_env = _env(mate)
+    assert len(mate_env[PICKUP_ENV]) == 64
+    assert mate_env[GATEWAY_PID_ENV] == str(os.getpid())
+    assert mate_env["HOME"] == "/sandbox/home"
+    assert mate_env["KIROCREW_MASK"] == "1"
+    assert PICKUP_ENV not in _env(third_party)
+    assert any(e.server == "kirocrew-mate" for e in bound._pickups.values())
 
 
 def test_a_session_bound_work_ledger_stub_gets_no_pickup(bound):

@@ -35,23 +35,33 @@ logger = logging.getLogger(__name__)
 
 
 def _spec_excludes_goal_server(spec: Any, session_key: str | None) -> bool:
-    """Whether *spec* withholds ``kirocrew-mate`` whole (``excludedTools`` naming
-    ``@kirocrew-mate``, ``managedToolPolicy.excludeServers``, a whole-server deny).
+    """Whether *spec* withholds or narrows ``kirocrew-mate`` (``excludedTools``,
+    ``managedToolPolicy.excludeServers``, or a ``permissions.rules`` deny reaching
+    the server or one of its tools).
 
-    The element appended here bypasses the spec's own exclusions, so mounting it
-    then would undo what the agent's author wrote.
+    The element appended here bypasses the spec's own exclusions and rule-based
+    per-tool denies (the relay reads ``disabledTools`` only), so mounting it then
+    would undo what the agent's author wrote.
     """
-    from kiro_crew.acp.default_crew_servers import withheld_whole
+    from kiro_crew.acp.default_crew_servers import narrowed_per_tool, withheld_whole
     from kiro_crew.members import MEMBER_MATE_SERVER
 
-    if not withheld_whole(spec, [MEMBER_MATE_SERVER]):
-        return False
-    logger.warning(
-        "member session %s: the agent spec excludes %s, so the goal tools are not mounted",
-        session_key,
-        MEMBER_MATE_SERVER,
-    )
-    return True
+    if withheld_whole(spec, [MEMBER_MATE_SERVER]):
+        logger.warning(
+            "member session %s: the agent spec excludes %s, so the goal tools are not mounted",
+            session_key,
+            MEMBER_MATE_SERVER,
+        )
+        return True
+    if isinstance(spec, dict) and narrowed_per_tool(spec, MEMBER_MATE_SERVER):
+        logger.warning(
+            "member session %s: the agent spec denies tools on %s via permissions/excludedTools, "
+            "so the goal tools are not mounted",
+            session_key,
+            MEMBER_MATE_SERVER,
+        )
+        return True
+    return False
 
 
 def append_member_goal_server(

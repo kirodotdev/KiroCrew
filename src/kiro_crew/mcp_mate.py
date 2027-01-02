@@ -72,6 +72,7 @@ from kiro_crew.mcp_mate_tool_list import (  # noqa: F401
     SERVER_NAME,
     SERVER_VERSION,
     _list_tools,
+    _redeem_pickup,
     _tool_definitions,
 )
 from kiro_crew.mcp_page_fit import fit_page_reply
@@ -480,6 +481,8 @@ ADVERTISE_CALLER_IDENTITY = SERVER.advertise_caller_identity
 
 def run_mcp_server() -> None:
     """Run the MCP stdio server — reads JSON-RPC from stdin, writes to stdout."""
+    # Redundant when the early-answer layer ran it; required on the direct path.
+    _redeem_pickup()
     run_mcp_stdio_loop(
         SERVER_NAME, SERVER_VERSION, _list_tools, _call_tool, **SERVER.loop_options()
     )

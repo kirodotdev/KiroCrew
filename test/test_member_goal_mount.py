@@ -167,3 +167,89 @@ class TestTheResolverWiresIt:
         assert MEMBER_MATE_SERVER in _names(client._resolve_session_mcp_servers())
         client._agent = "kirocrew"
         assert MEMBER_MATE_SERVER not in _names(client._resolve_session_mcp_servers())
+
+
+class TestAntigravityMemberGoalPickupAndRules:
+    def test_antigravity_member_goal_mount_gets_ipc_pickup(self, agents_dir, tmp_path, monkeypatch):
+        import json
+
+        from kiro_crew.acp.ipc_pickup import PICKUP_ENV, with_ipc_pickups
+        from kiro_crew.acp.member_goal_mount import append_member_goal_server
+        from kiro_crew.dashboard import agent_ipc
+
+        monkeypatch.setattr(agent_ipc, "STORE", agent_ipc.CapabilityStore())
+        monkeypatch.setattr(agent_ipc, "agent_socket_bound", lambda: True)
+        (tmp_path / "agents" / "ar-tpm.json").write_text(
+            json.dumps({"name": "ar-tpm", "tools": ["read"], "mcpServers": {}}),
+            encoding="utf-8",
+        )
+        client = _deepseek._client(tmp_path, MEMBER_KEY, "antigravity")
+        client._agent = "ar-tpm"
+        spec = {"name": "ar-tpm", "tools": ["read"], "mcpServers": {}}
+        servers = append_member_goal_server(client, [], spec)
+        assert MEMBER_MATE_SERVER in _names(servers)
+        stamped = with_ipc_pickups(
+            servers,
+            backend="antigravity",
+            session_token="tok",
+            runtime_pid=lambda: 4242,
+            owner=client,
+        )
+        mate = next(e for e in stamped if e.get("name") == MEMBER_MATE_SERVER)
+        env = {item["name"]: item["value"] for item in mate.get("env", [])}
+        assert len(env[PICKUP_ENV]) == 64
+
+    def test_per_tool_permission_deny_withholds_goal_server(self, agents_dir, tmp_path):
+        from kiro_crew.acp.member_goal_mount import append_member_goal_server
+
+        client = _deepseek._client(tmp_path, MEMBER_KEY, "antigravity")
+        client._agent = "ar-tpm"
+        spec = {
+            "name": "ar-tpm",
+            "tools": ["read"],
+            "mcpServers": {},
+            "permissions": {
+                "rules": [
+                    {
+                        "capability": "mcp",
+                        "effect": "deny",
+                        "match": [f"{MEMBER_MATE_SERVER}/save_notes"],
+                    }
+                ]
+            },
+        }
+        assert MEMBER_MATE_SERVER not in _names(append_member_goal_server(client, [], spec))
+
+    def test_excluded_panel_and_dashboard_are_withheld(self, agents_dir, tmp_path):
+        from kiro_crew.members import MEMBER_DISPATCH_SERVER, MEMBER_PANEL_SERVER
+
+        client = _deepseek._client(tmp_path, MEMBER_KEY, "antigravity")
+        client._agent = "ar-tpm"
+        client._member_dispatch_mounted = False
+        panel_spec = {
+            "name": "ar-tpm",
+            "tools": ["read"],
+            "mcpServers": {},
+            "permissions": {
+                "rules": [
+                    {
+                        "capability": "mcp",
+                        "effect": "deny",
+                        "match": [f"{MEMBER_PANEL_SERVER}/*"],
+                    }
+                ]
+            },
+        }
+        assert MEMBER_PANEL_SERVER not in _names(
+            client._append_member_panel_server([], spec=panel_spec)
+        )
+        dash_spec = {
+            "name": "ar-tpm",
+            "tools": ["read"],
+            "mcpServers": {},
+            "excludedTools": [f"@{MEMBER_DISPATCH_SERVER}"],
+        }
+        assert MEMBER_DISPATCH_SERVER not in _names(
+            client._append_member_dispatch_server([], mounts=True, spec=dash_spec)
+        )
+        assert client._member_dispatch_mounted is False
