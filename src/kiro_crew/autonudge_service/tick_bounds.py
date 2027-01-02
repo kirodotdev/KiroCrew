@@ -130,9 +130,10 @@ async def _tick_bounds(self: AutoNudgeService, loop: NudgeLoop) -> bool:
     """A prompt loop's bounds and holds for this tick, in their fixed order; whether the
     tick ends here.
 
-    The stop sentinel, the remote report pull, the person-wait hold, the cycle cap and
-    the runtime budget (each with the open-ledger extension), the approval hold, the
-    start-failure backoff and stand-down, and the failed-cycle stand-down. Each step that
+    The stop sentinel, the remote report pull, the person-wait hold, the cycle cap (with
+    the open-ledger extension), the approval hold, the runtime budget (with the same
+    extension), the start-failure stand-down and backoff, and the failed-cycle
+    stand-down. Each step that
     ends the tick has already written what it decided and re-armed the loop where it
     re-arms; ``False`` lets the tick go on to the gate and the fire.
     """
