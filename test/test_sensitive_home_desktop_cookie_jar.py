@@ -1,9 +1,13 @@
 """The desktop app's cookie jar is fenced on every platform layout.
 
-Electron keeps the dashboard session cookie (``mc_token_<port>``) in Chromium's
-``Network`` folder under the app's ``userData``, named after the npm package name of
-each channel. The read gate, the credential mask of an enforced harness's child and
-every OS sandbox tier cover that folder; the sibling ``logs`` folder stays readable.
+The desktop app keeps the dashboard session cookie (``mc_token_<port>``) in Chromium's
+``Network`` folder under its ``userData``, named after the npm package name of each
+channel. The read gate, the credential mask of an enforced harness's child and every OS
+sandbox tier cover that folder. The read gate and that mask also cover the cookie store
+directly in a Linux or macOS ``userData``, where Chromium has it until the app's launch
+moves it; the
+sibling ``logs`` folder stays readable. Where the real app puts the store is checked by
+``website/electron/test/real-electron/network-folder.test.js``.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from sandbox_governance_mask_helpers import _POSIX_ONLY
 from kiro_crew import cli_desktop, sandbox, sandbox_plan, sandbox_run_later
 from kiro_crew.acp_backends import ACP_BACKEND_CODEX
 from kiro_crew.agent_sdk.tool_gate import adapter_hidden_credential_dirs
+from kiro_crew.crew_packaging.pipeline.sensitive import _looks_sensitive_standalone
 from kiro_crew.security import is_sensitive_path, paths_lists
 
 _PARENTS = (
@@ -47,10 +52,14 @@ def test_the_fenced_names_are_the_desktop_package_names() -> None:
 def test_the_desktop_cookie_jar_is_fenced(home: Path, parent: tuple[str, ...], name: str) -> None:
     user_data = home.joinpath(*parent, name)
     network = user_data / "Network"
-    for target in (network, network / "Cookies", network / "Cookies-journal"):
+    windows = parent[0] == "AppData"
+    in_profile = () if windows else (user_data / "Cookies", user_data / "Cookies-journal")
+    for target in (network, network / "Cookies", network / "Cookies-journal", *in_profile):
         assert is_sensitive_path(str(target)) is True, target
+        assert windows or _looks_sensitive_standalone(target.as_posix()), target
     assert is_sensitive_path(str(user_data / "logs" / "main.log")) is False
-    assert str(network) in set(adapter_hidden_credential_dirs(ACP_BACKEND_CODEX))
+    hidden = set(adapter_hidden_credential_dirs(ACP_BACKEND_CODEX))
+    assert {str(network), *map(str, in_profile)} <= hidden
 
 
 @_POSIX_ONLY

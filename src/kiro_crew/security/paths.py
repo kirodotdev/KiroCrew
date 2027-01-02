@@ -1463,6 +1463,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_SECRET_LEAVES,
         _DESKTOP_COOKIE_DIRS,
         _DESKTOP_PACKAGE_NAMES,
+        _DESKTOP_PROFILE_COOKIE_FILES,
         _DESKTOP_USER_DATA_PARENTS,
         _KIRO_AGENTS_DIR,
         _KIRO_HOOKS_DIR,
