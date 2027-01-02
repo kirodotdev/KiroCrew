@@ -69,8 +69,21 @@ from typing import Any, Callable, Mapping, Sequence
 from kiro_crew import decisions as core
 from kiro_crew import model_registry
 from kiro_crew.decisions import log as _log
-from kiro_crew.decisions.points import build_history, clip_message, history_budget, prior_turns
+from kiro_crew.decisions.points import (
+    build_history,
+    clip_message,
+    history_budget,
+    history_chars,
+    message_at,
+    prior_turns,
+    trim_plan,
+)
 from kiro_crew.decisions.pool import off_loop
+
+# The prompt a turn SENDS adds its tokens to what a context meter reports, and
+# the fit rule counts them with the decisions package's one token estimate:
+# over-counting costs one turn on a larger window, under-counting costs a history.
+from kiro_crew.decisions.prompt_fit import CHARS_PER_TOKEN, prompt_tokens  # noqa: F401
 from kiro_crew.decisions.types import Answer, Choice, Question
 
 logger = logging.getLogger(__name__)
@@ -125,13 +138,6 @@ TIER_ASYMMETRY = (
 #: about the same turn, and two different excerpt sizes would mean the consent
 #: text describes one of them.
 MAX_MESSAGE_CHARS = 2000
-
-#: Characters per token, the same rough divisor ``skills.select`` and
-#: ``compaction.keep`` estimate with. A real tokenizer is not worth importing for a
-#: fitting decision, and over-estimating costs one downgrade while under-estimating
-#: costs a history. It is calibrated on LATIN text, which is why
-#: :func:`prompt_tokens` does not apply it to every character.
-CHARS_PER_TOKEN = 4
 
 #: Lowest tier probability that may move a turn to a SMALLER context window. A
 #: CONSTANT for ``memory.recall``'s reason: it is the meaning of the answer
@@ -615,23 +621,6 @@ def known_window(model_id: str) -> int | None:
     return None
 
 
-def prompt_tokens(text: str) -> int:
-    """Estimated tokens the prompt a turn SENDS adds to what a context meter reports.
-
-    The meter counts the transcript already held; the turn adds its whole
-    assembled prompt on top. Leaving it out lets a large prompt pass the fit test
-    and then force the compaction the rule exists to prevent.
-
-    :data:`CHARS_PER_TOKEN` fits LATIN text; CJK and symbol-dense text tokenize
-    denser. So only ASCII is divided and every other character counts as one
-    token: over-counting costs one turn on a larger window, under-counting costs a
-    history.
-    """
-    raw = str(text or "")
-    dense = sum(1 for ch in raw if ord(ch) > 127)
-    return (len(raw) - dense) // CHARS_PER_TOKEN + dense
-
-
 def is_smaller_window(*, current: int | None, target: int | None) -> bool:
     """Whether moving from *current* to *target* SHRINKS the room a turn has.
 
@@ -734,16 +723,32 @@ async def routed_model(
         budget = await off_loop(history_budget)
         rows = await off_loop(prior_turns, history_source) if budget > 0 else []
         history_rows = build_history(rows, text, history_budget_chars=budget, trace=trace)
-        state = build_state(text, history_rows)
+        from kiro_crew.decisions.prompt_budget import fit_prompt
+
+        plan = trim_plan(len(history_rows), MAX_MESSAGE_CHARS)
+        state, asked, rung = fit_prompt(
+            lambda i: (
+                build_state(
+                    message_at(text, plan[i][2], MAX_MESSAGE_CHARS), history_rows[: plan[i][0]]
+                ),
+                questions(),
+            ),
+            len(plan),
+            config=config,
+        )
         extra: dict[str, Any] = {
             "turn_id": turn_id,
             "history_chars": trace.get("history_chars", 0),
             "truncated": trace.get("truncated", 0),
         }
+        if rung:
+            trace["history_chars"] = history_chars(state.get("history", ()))
+            extra["prompt_trim"] = rung
+            extra["history_chars"] = trace["history_chars"]
         answers = await core.decide(
             POINT,
             state,
-            questions(),
+            asked,
             session_key=session_key,
             config=config,
             extra=extra,
