@@ -162,7 +162,7 @@ def crew(tmp_path, monkeypatch, runtime_fabric_on) -> _Crew:
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
-    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda unit, rows: True)
+    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda *_a, **_kw: True)
     return _Crew(run_chat_state(tmp_path, monkeypatch))
 
 
@@ -664,7 +664,7 @@ async def test_a_close_does_not_wait_for_the_boards_lock(crew, monkeypatch):
     rewritten: list[Any] = []
     monkeypatch.setattr(notes, "atomic_write", lambda *a, **_k: rewritten.append(a))
     slot, item = crew.accepted("chat-2")
-    notes.add(crew.key, notes.CLOSES, [item.item_id])
+    notes.add(crew.key, [item.item_id])
     say = asyncio.Event()
     _works(slot, say)
     assert await crew.hand_over(item) == 1
@@ -689,8 +689,8 @@ def test_a_file_is_changed_by_one_at_a_time(crew, monkeypatch):
 
     for name in ("append_line", "read", "atomic_write"):
         monkeypatch.setattr(notes, name, _watched(name))
-    notes.add(crew.key, notes.CLOSES, ["it_0000000a", "it_0000000b"])
-    notes.strike(crew.key, notes.CLOSES, "it_0000000a")
+    notes.add(crew.key, ["it_0000000a", "it_0000000b"])
+    notes.strike(crew.key, "it_0000000a")
     assert steps == [("append_line", True), ("read", True), ("atomic_write", True)]
 
 
@@ -849,7 +849,7 @@ async def test_a_start_drops_what_names_no_accepted_item(crew):
     """A torn line, an unknown id, and an item the write then did not close."""
     slot = _peer_target(crew.state, "chat-2", crew.lead)
     item_id = crew.reported(slot)
-    notes.add(crew.key, notes.CLOSES, [item_id, "it_ffffffff"])
+    notes.add(crew.key, [item_id, "it_ffffffff"])
     with crew.file().open("a", encoding="utf-8") as torn:
         torn.write("it_00")
     await closes.resume(crew.state)

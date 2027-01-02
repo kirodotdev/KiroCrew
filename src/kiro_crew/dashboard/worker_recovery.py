@@ -1398,12 +1398,12 @@ async def resume_after_start(state: Any) -> None:
         _memory_preparation_settled,
         collect_interrupted_idle,
     )
-    from kiro_crew.dashboard.handlers import work_batch_create_fabric, work_unrecorded_fabric
+    from kiro_crew.dashboard.handlers import work_batch_create_fabric
 
-    # First, and without waiting for the memory: what the stop left of a settle is recorded,
-    # the chats of accepted items close, and a batch it cut short is made whole. The saved
-    # chats are back by now, so one that goes on at this moment may still read half a batch.
-    for owed in (work_unrecorded_fabric, worker_closes_fabric, work_batch_create_fabric):
+    # First, and without waiting for the memory: the chats of accepted items close, and a
+    # batch the stop cut short is made whole. The saved chats are back by now, so one that
+    # goes on at this moment may still read half a batch.
+    for owed in (worker_closes_fabric, work_batch_create_fabric):
         try:
             await owed.resume(state)
         except Exception:  # noqa: BLE001 - the workers below still resume

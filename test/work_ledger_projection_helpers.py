@@ -215,7 +215,7 @@ def _real_units(monkeypatch, *, worker_lands: bool = True) -> None:
         projection.open_session_log(unit).append("work/recorded", data, src="gateway")
         return True
 
-    def _append_together(unit: str, entries: list[dict[str, Any]]) -> bool:
+    def _append_together(unit: str, entries: list[dict[str, Any]], *, timeout: float) -> bool:
         members = [{"type": "work/recorded", "data": entry} for entry in entries]
         projection.open_session_log(unit).append_many(members, src="gateway")
         return True

@@ -17,6 +17,7 @@ import asyncio
 import contextlib
 import json
 import logging
+import time
 import weakref
 from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass, field
@@ -185,6 +186,9 @@ def note_bind(state: DashboardState, action: str, worker_slot: str, remote: bool
 #: The audit name of a settle's writes: the record route's own.
 _SETTLE = "work_ledger_record"
 
+#: How long a write of many waits for a crew log that takes nothing: a single write's bound.
+LOG_WAIT_SECS = 5.0
+
 #: The stamps an entry carries beside the fields its action sets (``WORK_CONDUCTOR_FIELDS``).
 _ENTRY_STAMPS = {
     "create": ("created_at", "wake_ref"),
@@ -203,6 +207,8 @@ class WriteRow:
     #: Each of them the store took, with the store's result, and the crew-log entry it owes.
     wrote: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     entries: list[dict[str, Any]] = field(default_factory=list)
+    #: Whether the log took those entries.
+    landed: bool = False
     #: Its item's files as they were before the first, for the undo.
     snapshot: dict[str, bytes | None] = field(default_factory=dict)
     #: Whether a write of it broke off, so what it left is taken back.
@@ -210,8 +216,6 @@ class WriteRow:
     #: The answer to a write that did not land, and its HTTP status.
     refused: dict[str, str] | None = None
     status: int = 200
-    #: Whether the store took its writes before this call, which then never takes them back.
-    stored: bool = False
 
     @property
     def action(self) -> str:
@@ -223,6 +227,23 @@ class WriteRow:
         action = self.action
         self.wrote.append((action, result))
         self.entries.append(_row_entry(key, action, result))
+
+    def record(self, unit: str, patience: float) -> float:
+        """Append what it wrote to the log of *unit*, and wait up to *patience* seconds for
+        that. BLOCKING. Called right behind its store writes and before the next row's, so a
+        gateway killed in the middle of many rows leaves one item ahead of the log, as it
+        does for a write sent alone.
+
+        Returns how long the next row may wait: a log that takes nothing is waited for once,
+        not once a row, and one that takes a row has the whole time again for the next.
+        """
+        if self.broken or not self.wrote:
+            return patience
+        began = time.monotonic()
+        self.landed = on_work_recorded_together(unit, self.entries, timeout=patience)
+        if self.landed:
+            return LOG_WAIT_SECS
+        return max(0.0, patience - (time.monotonic() - began))
 
     def refuse(self, resp: web.Response) -> None:
         """*resp* is the answer to the write it is at, and the row ends there."""
@@ -340,19 +361,16 @@ def _row_entry(key: str, action: str, result: dict[str, Any]) -> dict[str, Any]:
     )
 
 
-def _settle_store(key: str, rulings: list[WriteRow], close_workers: bool) -> None:
-    """Every write of a settle in the store. BLOCKING, under the board's lock. A row ends
-    at its first refusal, and the other rows go on."""
-    # Named before the first write, so a stop from here on loses neither what the log is
-    # owed nor the closes of the chats.
-    try:
-        unrefused = [r for r in rulings if r.refused is None]
-        board_notes_fabric.add(key, board_notes_fabric.SETTLES, [r.item_id for r in unrefused])
-        if close_workers:
-            passes = [r.item_id for r in unrefused if len(r.asked) > 1]
-            board_notes_fabric.add(key, board_notes_fabric.CLOSES, passes)
-    except OSError:  # it is all done all the same, unless the gateway stops first
-        logger.warning("work ledger: %s's settle was not noted", key, exc_info=True)
+def _settle_store(key: str, unit: str, rulings: list[WriteRow], close_workers: bool) -> None:
+    """Every row of a settle in the store and then in the log of *unit*. BLOCKING, under the
+    board's lock. A row ends at its first refusal, and the other rows go on."""
+    if close_workers:  # before the first write, so a stop from here on loses no chat's close
+        passes = [r.item_id for r in rulings if r.refused is None and len(r.asked) > 1]
+        try:
+            board_notes_fabric.add(key, passes)
+        except OSError:  # they close all the same, unless the gateway stops first
+            logger.warning("work ledger: %s's closes were not noted", key, exc_info=True)
+    patience = LOG_WAIT_SECS
     for ruling in rulings:
         if ruling.refused:
             continue
@@ -364,6 +382,8 @@ def _settle_store(key: str, rulings: list[WriteRow], close_workers: bool) -> Non
             ruling.snapshot = work_ledger.snapshot_for_write(key, item_id=ruling.item_id)
             for action, fields in ruling.asked:
                 ruling.took(key, routes._write(key, action, fields))
+        with answering(key, _SETTLE, ruling):
+            patience = ruling.record(unit, patience)
 
 
 def _rows_landed(key: str, operation: str, rows: list[WriteRow]) -> None:
@@ -378,25 +398,23 @@ def _rows_landed(key: str, operation: str, rows: list[WriteRow]) -> None:
             routes._audit(key, operation, "ok", resources=f"{action} {item.item_id}")
 
 
-async def record_rows(
+async def finish_rows(
     state: DashboardState, key: str, unit: str, operation: str, rows: list[WriteRow]
 ) -> None:
-    """Append what *rows* wrote in the store as one group, and do what each write then owes.
+    """What each write of *rows* owes once the log of *unit* took it, and the undo of the rest.
 
-    Under the same hold of the board's lock as those writes. A row that broke off is taken
-    back and answers so, and so is every row when the group did not land, but for what the
-    store held before (``stored``).
+    Under the same hold of the board's lock as those writes. A row that broke off or that the
+    log did not take is taken back and answers so; every other one stands.
     """
-    entries = [entry for row in rows if not row.broken for entry in row.entries]
-    landed = not entries or await asyncio.to_thread(on_work_recorded_together, unit, entries)
     for row in rows:
-        if row.broken or (row.wrote and not landed):
-            made = row.item_id if row.asked[0][0] == "create" and not row.stored else None
-            undone = await routes._refuse_unrecorded(
-                key, operation, row.item_id, key, row.snapshot, created=made
-            )
-            row.wrote.clear()
-            row.refuse(undone)
+        if row.landed or not (row.broken or row.wrote):
+            continue
+        made = row.item_id if row.asked[0][0] == "create" else None
+        undone = await routes._refuse_unrecorded(
+            key, operation, row.item_id, key, row.snapshot, created=made
+        )
+        row.wrote.clear()
+        row.refuse(undone)
     await asyncio.to_thread(_rows_landed, key, operation, rows)
     for row in rows:
         for action, result in row.wrote:
@@ -420,25 +438,19 @@ async def record_rows(
 async def _settle_under_board(
     state: DashboardState, key: str, unit: str, rulings: list[WriteRow], close_workers: bool
 ) -> web.Response:
-    """:func:`record_settle` under the board's lock: the writes, their append, the reply."""
-    from kiro_crew.dashboard.handlers import work_unrecorded_fabric  # it imports this module
-
+    """:func:`record_settle` under the board's lock: the writes, what they owe, the reply."""
     refusal = await routes._refuse_if_dirty(key, key, _SETTLE)
     if refusal is None:
         _record, refusal = await routes._own_ledger(key, _SETTLE)
     if refusal is not None:
         return refusal
-    whole = await work_unrecorded_fabric.finish_settle(state, key)
     if close_workers:  # before this settle's own names are in that file
         await worker_closes_fabric.take_over(state, key)
     # A patrol's turn is for the wake of the items still open. Asked before these close, as
     # the answer holds for what the same turn creates later.
     await wake_lineage.turn_wake(state, routes._worker_slot(state, key), key)
-    await asyncio.to_thread(_settle_store, key, rulings, close_workers)
-    await record_rows(state, key, unit, _SETTLE, rulings)
-    if whole:  # else an item of this one may be one that an earlier one left out
-        named = [ruling.item_id for ruling in rulings]
-        await asyncio.to_thread(board_notes_fabric.strike, key, board_notes_fabric.SETTLES, named)
+    await asyncio.to_thread(_settle_store, key, unit, rulings, close_workers)
+    await finish_rows(state, key, unit, _SETTLE, rulings)
     payload: dict[str, Any] = {
         "ok": True,
         "action": "settle",
@@ -459,11 +471,11 @@ async def record_settle(request: web.Request, key: str, body: dict[str, Any]) ->
     One row of ``items`` is one verdict: ``item_id``, ``verdict``, a fail's ``fails``, the
     ``acceptance`` it was measured against and the ``judged_report`` it was measured for
     (:func:`~kiro_crew.ledger_writes_fabric.report_identity`). A ``pass`` also closes its
-    item ``accepted``. The rows are written under one hold of the board's lock and go to
-    the crew log in one append, yet each stands alone: ``refused`` names every write that
-    did not land, such as one whose item changed since its check, and no other row pays
-    for it. With ``close_workers`` the chats of the closed items' workers go to
-    :mod:`~kiro_crew.dashboard.worker_closes_fabric`: ``worker_closing`` counts them, and
+    item ``accepted``. The rows are written under one hold of the board's lock, each into
+    the store and the crew log before the next, and each stands alone: ``refused`` names
+    every write that did not land, such as one whose item changed since its check, and no
+    other row pays for it. With ``close_workers`` the chats of the closed items' workers go
+    to :mod:`~kiro_crew.dashboard.worker_closes_fabric`: ``worker_closing`` counts them, and
     ``worker_open`` names those of them that stay open because a person is talking there.
     """
     if routes._code_channel_caller(request):

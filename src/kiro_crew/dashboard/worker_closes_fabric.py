@@ -28,7 +28,6 @@ from typing import Any
 
 from kiro_crew import session_ledger
 from kiro_crew.dashboard import board_notes_fabric, run_clock
-from kiro_crew.dashboard.board_notes_fabric import CLOSES
 from kiro_crew.dashboard.handlers import work_ledger as routes
 
 logger = logging.getLogger(__name__)
@@ -109,14 +108,14 @@ async def hand_over(state: Any, key: str, items: Iterable[Any]) -> tuple[int, li
     if board:
         closes.owed[key] = board
     # Nothing else stays named: a start would close a chat that stays open for a person.
-    await asyncio.to_thread(board_notes_fabric.keep, key, CLOSES, board)
+    await asyncio.to_thread(board_notes_fabric.keep, key, board)
     return begun, stay
 
 
 async def resume(state: Any) -> None:
     """Owe again, at gateway start, the closes the last gateway did not get to."""
     boards = board_notes_fabric.open_boards(state)
-    for key in await asyncio.to_thread(board_notes_fabric.of_boards, boards, CLOSES):
+    for key in await asyncio.to_thread(board_notes_fabric.of_boards, boards):
         async with routes._board_lock(key):
             await take_over(state, key)
 
@@ -125,7 +124,7 @@ async def take_over(state: Any, key: str) -> None:
     """Own the closes *key*'s file names and this gateway does not own yet: a settle may
     come before the start's look. The caller holds the board's lock."""
     owned = _closes(state).owed.get(key, {})
-    named = (await asyncio.to_thread(board_notes_fabric.of_boards, [key], CLOSES)).get(key, [])
+    named = (await asyncio.to_thread(board_notes_fabric.of_boards, [key])).get(key, [])
     if left := [item_id for item_id in named if item_id not in owned]:
         await hand_over(state, key, await asyncio.to_thread(_accepted, key, left))
 
@@ -199,7 +198,7 @@ async def _run(state: Any, closes: _Closes, key: str, item: Any) -> None:
     if not board:
         del closes.owed[key]
     # Named no more: a person may open it again from History, and a start would close it.
-    await asyncio.to_thread(board_notes_fabric.strike, key, CLOSES, (item.item_id,))
+    await asyncio.to_thread(board_notes_fabric.strike, key, item.item_id)
 
 
 def _ended(key: str, item: Any, code: str) -> None:

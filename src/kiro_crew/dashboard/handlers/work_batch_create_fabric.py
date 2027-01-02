@@ -3,17 +3,18 @@
 ``POST /api/work-ledger/dispatch``
 (:func:`~kiro_crew.dashboard.handlers.fabric_work_ledger_conductor.api_work_dispatch_batch`)
 creates its items here: first every check that needs no lock, then one hold of the board's
-lock in which the machine's memory is looked at once, each item is written to the store and
-all of them go to the crew log in one append. Each item still has an answer of its own.
+lock in which the machine's memory is looked at once and each item is written to the store
+and then to the crew log. Each item still has an answer of its own.
 
 A gateway killed in the middle leaves a batch that its next start finishes, item by item.
 Before the first item is written, a note beside the batch's stored plan
 (``dispatch/<batch>.creating``) holds what the plan does not: each item's title and
 acceptance, under the id it gets. The note goes once every item is answered, so one that is
 still there names a batch cut short, and :func:`resume` creates the items the board lacks
-under the same ids. An item it finds is left as it is, and recorded where the log does not
-hold it yet. A batch the conductor dispatches before that ends the one cut short
-(:func:`_end_others`).
+under the same ids. An item it finds is left as it is: where the stop came before the log
+took its create, its next write carries it whole, as after a create sent alone
+(``work_ledger_recording._baseline_fields``). A batch the conductor dispatches before that
+ends the one cut short (:func:`_end_others`).
 """
 
 from __future__ import annotations
@@ -33,12 +34,12 @@ from kiro_crew.crew_log import emit as crew_log_emit
 from kiro_crew.dashboard import board_notes_fabric, wake_lineage
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard.handlers import work_ledger as routes
-from kiro_crew.dashboard.handlers import work_unrecorded_fabric
 from kiro_crew.dashboard.handlers.fabric_work_ledger_conductor import (
+    LOG_WAIT_SECS,
     WriteRow,
     _landed,
     answering,
-    record_rows,
+    finish_rows,
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.ledger_writes_fabric import ledger_items_lifted
@@ -220,11 +221,10 @@ async def _create_under_board(
     note = board / batch.BATCH_DIR / f"{batch_id}{NOTE_SUFFIX}"
     rows = [row for row, _spec in asked]
     held: dict[str, Any] = {}
-    others: list[bool] = []
     wake_ref = await wake_lineage.turn_wake(state, routes._worker_slot(state, key), key)
 
     def begin(live: Any) -> dict[str, Any]:
-        others.append(_end_others(key, board, live))
+        _end_others(key, board, live)
         for row, item_id in zip(rows, _mint(key, len(rows))):
             row.item_id = item_id
         # The plan first: a note without one would create items that have no seed.
@@ -248,8 +248,6 @@ async def _create_under_board(
             if not row.wrote and row.refused is None:
                 row.refuse(failed)
     await asyncio.to_thread(_end, key, note, held, rows)
-    if any(others):
-        await work_unrecorded_fabric.finish_settle(state, key)
 
 
 async def resume(state: DashboardState) -> None:
@@ -296,10 +294,6 @@ async def _finish_under_board(state: DashboardState, key: str, note: Path) -> li
     if read is None:
         return []
     held, rows = read
-    # First, as they were made first. They are named on their own: the batch's note goes,
-    # whether or not the log takes them now.
-    await asyncio.to_thread(_name_there, key, held, rows)
-    await work_unrecorded_fabric.finish_settle(state, key)
 
     def begin(_live: Any) -> dict[str, Any]:
         # Read again under the file lock: a second gateway on this store may have made them.
@@ -358,7 +352,7 @@ async def _write(
     rows: list[WriteRow],
     begin: Callable[[Any], dict[str, Any]],
 ) -> None:
-    """*rows* as one write, under the board's lock: into the store, then into the log."""
+    """*rows* as one write, under the board's lock: into the store and into the log."""
     first = rows[0]
     # The board's own unit when the conductor's session is not loaded (a restart's start pass).
     unit, refusal = await asyncio.to_thread(
@@ -373,8 +367,8 @@ async def _write(
         _refuse_rest(key, rows, first)
         return
     assert unit is not None
-    await asyncio.to_thread(_store, key, rows, begin)
-    await record_rows(state, key, unit, OPERATION, rows)
+    await asyncio.to_thread(_store, key, unit, rows, begin)
+    await finish_rows(state, key, unit, OPERATION, rows)
 
 
 def _refuse_rest(key: str, rows: list[WriteRow], why: WriteRow) -> None:
@@ -390,8 +384,11 @@ def _refuse_rest(key: str, rows: list[WriteRow], why: WriteRow) -> None:
             routes._audit(key, OPERATION, "denied", resources="create", error=code)
 
 
-def _store(key: str, rows: list[WriteRow], begin: Callable[[Any], dict[str, Any]]) -> None:
-    """*rows*' items in the store, under one hold of the conductor's file lock. BLOCKING.
+def _store(
+    key: str, unit: str, rows: list[WriteRow], begin: Callable[[Any], dict[str, Any]]
+) -> None:
+    """*rows*' items in the store, each with its create in the log of *unit* before the next,
+    under one hold of the conductor's file lock. BLOCKING.
 
     The checks and the files are those of ``work_ledger_writes._create_item``, with the
     machine's memory looked at, the board counted and the header written once for the
@@ -426,6 +423,7 @@ def _store(key: str, rows: list[WriteRow], begin: Callable[[Any], dict[str, Any]
         )
         open_items = sum(not item.is_terminal for item in work_ledger.list_work_items(key))
         wake_ref = held["wake_ref"] or work_ledger.read_binding_wake(key) or None
+        patience = LOG_WAIT_SECS
         for row in list(rows):
             admitted = False
             with answering(key, OPERATION, row):
@@ -446,6 +444,7 @@ def _store(key: str, rows: list[WriteRow], begin: Callable[[Any], dict[str, Any]
                     event = work_ledger._commit_item_locked(key, item, "create", item.title)
                 row.took(key, {"conductor": live, "item": item, "event": event})
                 open_items += 1
+                patience = row.record(unit, patience)
             if not admitted:
                 why = row
                 break
@@ -463,32 +462,20 @@ def _write_header(key: str, live: Any) -> None:
     work_ledger._write_record(path, live.to_stored_dict())
 
 
-def _name_there(key: str, held: dict[str, Any], rows: list[WriteRow]) -> bool:
-    """Name the items of note *held* the board holds, *rows* being those it lacks, as ones
-    the log may lack; whether there are any. BLOCKING. In the order they were made."""
-    there = sorted(held["items"].keys() - {row.item_id for row in rows})
-    board_notes_fabric.add(key, board_notes_fabric.SETTLES, there)
-    return bool(there)
-
-
-def _end_others(key: str, board: Path, live: Any) -> bool:
-    """End every batch a stop cut short that no start pass has finished. BLOCKING. Whether
-    any item of theirs is there, which the log may lack.
+def _end_others(key: str, board: Path, live: Any) -> None:
+    """End every batch a stop cut short that no start pass has finished. BLOCKING.
 
     The conductor makes this call from its board as it is: what such a batch lacks it sends
     again itself, if at all, so creating it later as well would have the work done twice.
     The items that are none come off the count of header *live*, which the caller writes.
     """
-    there = False
     for note in _notes(board):
         read = _read_note(key, note)
         if read is not None:
             held, rows = read
             if _counted(live, held):
                 live.created_total -= len(rows)
-            there |= _name_there(key, held, rows)
             _drop(note)
-    return there
 
 
 def _end(key: str, note: Path, held: dict[str, Any], rows: list[WriteRow]) -> None:

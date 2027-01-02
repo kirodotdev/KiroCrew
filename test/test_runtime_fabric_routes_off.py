@@ -44,7 +44,7 @@ MAINS_SETTLE = {
 async def test_a_settle_is_refused_off_as_main_refuses_it_and_closes_nothing(fabric, monkeypatch):
     ids = await two_by_two()
     item = ids["item_a"]
-    monkeypatch.setattr(batch_fabric, "on_work_recorded_together", lambda unit, entries: True)
+    monkeypatch.setattr(batch_fabric, "on_work_recorded_together", lambda *_a, **_kw: True)
     handed = AsyncMock(return_value=(1, []))
     monkeypatch.setattr(worker_closes_fabric, "hand_over", handed)
     rows = [{"item_id": item, "verdict": "pass"}]

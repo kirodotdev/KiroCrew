@@ -50,7 +50,7 @@ def _lifted(_floor_monkeypatch: pytest.MonkeyPatch, _clean_slots: None) -> None:
     # A gateway whose chats share: the open-item cap is lifted.
     _floor_monkeypatch.setattr(limits_off, "_shares", lambda: True)
     # A settle's append is swallowed, as ``_open_route`` swallows one write's.
-    _floor_monkeypatch.setattr(batch_fabric, "on_work_recorded_together", lambda unit, rows: True)
+    _floor_monkeypatch.setattr(batch_fabric, "on_work_recorded_together", lambda *_a, **_kw: True)
     # The conductor's own tab is open, so no item reads orphaned.
     _dispatched(CONDUCTOR_A, "")
 

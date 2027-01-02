@@ -1,9 +1,9 @@
 """The record route's ``action=settle``: many verdicts, one hold of the board's lock.
 
 A settle writes what ``accept_eval settle=true`` found: every passing item gets its
-verdict and its close, every other one its verdict, in one append to the crew log. Each
-row still stands alone: it is refused when its item changed since the check, undone when
-its own write breaks off, and answered by name, while the others go on.
+verdict and its close, every other one its verdict, each item's in one append to the crew
+log right behind its write. Each row stands alone: it is refused when its item changed since
+the check, undone when its own write breaks off, and answered by name, while the others go on.
 """
 
 from __future__ import annotations
@@ -48,13 +48,14 @@ DONE = {"status": "done", "summary": "built it", "artifacts": {"report": "/w/rep
 
 @pytest.fixture
 def groups(recorded, monkeypatch) -> list[list[dict[str, Any]]]:
-    """The entries of each grouped append, in order."""
+    """The entries of each append, in order."""
     seen: list[list[dict[str, Any]]] = []
-    monkeypatch.setattr(
-        fabric,
-        "on_work_recorded_together",
-        lambda unit, entries: seen.append([dict(entry) for entry in entries]) or True,
-    )
+
+    def append(_unit: str, entries: list[dict[str, Any]], **_kw: Any) -> bool:
+        seen.append([dict(entry) for entry in entries])
+        return True
+
+    monkeypatch.setattr(fabric, "on_work_recorded_together", append)
     return seen
 
 
@@ -144,7 +145,7 @@ def _events(item_id: str) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_all_rows_are_written_under_one_hold_of_the_lock_with_one_append(
+async def test_all_rows_are_written_under_one_hold_of_the_lock_with_one_append_each(
     groups, recorded, monkeypatch
 ):
     ids = await _done_board(5)
@@ -157,17 +158,13 @@ async def test_all_rows_are_written_under_one_hold_of_the_lock_with_one_append(
     assert (status, body["ok"], body["refused"]) == (200, True, []), body
     assert holds == [CONDUCTOR]
     assert [[(e["item_id"], e["action"]) for e in group] for group in groups] == [
-        [
-            (ids[0], "verdict"),
-            (ids[0], "close"),
-            (ids[1], "verdict"),
-            (ids[2], "verdict"),
-            (ids[2], "close"),
-            (ids[3], "verdict"),
-            (ids[4], "verdict"),
-        ]
+        [(ids[0], "verdict"), (ids[0], "close")],
+        [(ids[1], "verdict")],
+        [(ids[2], "verdict"), (ids[2], "close")],
+        [(ids[3], "verdict")],
+        [(ids[4], "verdict")],
     ]
-    assert len(recorded) == alone  # and none of them on its own beside the group
+    assert len(recorded) == alone  # and none of them on its own beside its group
     assert [(_item(i).state, _item(i).verdict, _item(i).fails) for i in ids] == [
         ("accepted", "pass", 0),
         ("open", "fail", 1),
@@ -304,8 +301,8 @@ async def test_an_item_the_log_never_held_whole_is_marked_once_its_verdict_broug
 
 
 @pytest.mark.asyncio
-async def test_a_rebuild_from_the_real_log_reads_every_row_of_the_group(monkeypatch):
-    """The fold of what one append wrote is the board the settle left."""
+async def test_a_rebuild_from_the_real_log_reads_every_row_of_the_settle(monkeypatch):
+    """The fold of what its appends wrote is the board the settle left."""
     _real_units(monkeypatch)
     monkeypatch.setattr(
         routes,
@@ -375,7 +372,7 @@ async def test_a_row_whose_item_changed_since_its_check_is_refused_and_the_other
     assert says in no["error"]
     assert [_item(i).state for i in ids] == ["accepted", left, "accepted"]
     assert _item(ids[1]).to_dict() == before
-    assert ids[1] not in {entry["item_id"] for entry in groups[0]}
+    assert [group[0]["item_id"] for group in groups] == [ids[0], ids[2]]
     assert handed == [ids[0], ids[2]]  # and its worker's chat is not closed
 
 
@@ -424,10 +421,9 @@ async def test_a_close_refused_after_its_verdict_leaves_the_verdict(groups, monk
     status, body = await _settle(rows)
     assert [(no["item_id"], no["action"]) for no in body["refused"]] == [(ids[0], "close")]
     assert (_item(ids[0]).state, _item(ids[0]).verdict) == ("open", "pass")
-    assert [(e["item_id"], e["action"]) for e in groups[0]] == [
-        (ids[0], "verdict"),
-        (ids[1], "verdict"),
-        (ids[1], "close"),
+    assert [[(e["item_id"], e["action"]) for e in group] for group in groups] == [
+        [(ids[0], "verdict")],
+        [(ids[1], "verdict"), (ids[1], "close")],
     ]
 
 
@@ -450,7 +446,62 @@ async def test_a_row_that_breaks_off_is_taken_back_and_the_others_are_recorded(g
     ]
     assert _item(ids[1]).to_dict() == before and _events(ids[1])[-1] == "report"
     assert [_item(i).state for i in ids] == ["accepted", "open", "accepted"]
-    assert ids[1] not in {entry["item_id"] for entry in groups[0]}
+    assert [group[0]["item_id"] for group in groups] == [ids[0], ids[2]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("says", ["no", "fails"])
+async def test_a_row_the_log_does_not_take_is_taken_back_alone(groups, handed, monkeypatch, says):
+    ids = await _done_board(3)
+    before, events = _item(ids[1]).to_dict(), _events(ids[1])
+    append = fabric.on_work_recorded_together
+
+    def refuses_one(unit: str, entries: list[dict[str, Any]], **kw: Any) -> bool:
+        if entries[0]["item_id"] != ids[1]:
+            return append(unit, entries, **kw)
+        if says == "fails":
+            raise OSError("a full disk")
+        return False
+
+    monkeypatch.setattr(fabric, "on_work_recorded_together", refuses_one)
+    status, body = await _settle([_row(i) for i in ids], close_workers=True)
+    assert status == 200, body
+    assert [(no["item_id"], no["code"]) for no in body["refused"]] == [
+        (ids[1], "crew_log_unrecorded")
+    ]
+    assert (_item(ids[1]).to_dict(), _events(ids[1])) == (before, events)
+    assert [_item(i).state for i in ids] == ["accepted", "open", "accepted"]
+    assert handed == [ids[0], ids[2]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "takes, waits",
+    [
+        # Each row would wait its own five seconds, with the board's lock held.
+        ([False] * 4, [5.0, 0.0, 0.0, 0.0]),
+        # One that appends, however slowly, loses no row for the rows before it.
+        ([True] * 4, [5.0] * 4),
+    ],
+    ids=["a log that takes nothing", "a slow log"],
+)
+async def test_a_log_is_waited_for_once_since_it_last_took_a_row(
+    recorded, monkeypatch, takes, waits
+):
+    ids = await _done_board(4)
+    now, asked, answers = [100.0], [], iter(takes)
+
+    def waited(_unit: str, _entries: Any, *, timeout: float) -> bool:
+        asked.append(timeout)
+        now[0] += timeout
+        return next(answers)
+
+    monkeypatch.setattr(fabric, "on_work_recorded_together", waited)
+    monkeypatch.setattr(fabric, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    status, body = await _settle([_row(i) for i in ids])
+    assert status == 200, body
+    assert asked == waits
+    assert [no["item_id"] for no in body["refused"]] == [i for i, t in zip(ids, takes) if not t]
 
 
 @pytest.mark.asyncio
@@ -458,7 +509,7 @@ async def test_an_append_that_does_not_land_takes_every_row_back(recorded, hande
     ids = await _done_board(3)
     before = [_item(i).to_dict() for i in ids]
     events = [_events(i) for i in ids]
-    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda unit, entries: False)
+    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda *_a, **_kw: False)
     status, body = await _settle([_row(i) for i in ids], close_workers=True)
     assert status == 200, body
     assert [(no["item_id"], no["code"]) for no in body["refused"]] == [
@@ -530,7 +581,7 @@ async def test_the_same_settle_sent_twice_settles_once(groups):
     again = await _settle(rows, **sent, request_attempt=1)
     session_control_replay.reset_for_tests()
     assert (first[1]["replay"], again[1]["replay"]) == ("first", "replayed")
-    assert again[1]["refused"] == [] and len(groups) == 1
+    assert again[1]["refused"] == [] and len(groups) == 2
     assert _events(ids[0])[-2:] == ["verdict", "close"] and _events(ids[1])[-1] == "verdict"
     assert _item(ids[1]).fails == 1
 
@@ -602,4 +653,4 @@ async def test_a_caller_that_goes_away_during_the_write_does_not_tear_it(groups,
     with pytest.raises(asyncio.CancelledError):
         await finished(call, "the cancelled settle")
     assert [_item(i).state for i in ids] == ["accepted"] * 3
-    assert len(groups) == 1 and len(groups[0]) == 6
+    assert [len(group) for group in groups] == [2, 2, 2]

@@ -247,7 +247,7 @@ def _dispatch(monkeypatch, commit: Any = None, store: Any = None) -> tuple[dict,
     monkeypatch.setattr(routes.crew_log_emit, "enabled", lambda: True)
     monkeypatch.setattr(routes, "unit_for_session_key", lambda sessions, key: f"unit:{key}")
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", lambda unit, data: True)
-    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda unit, entries: True)
+    monkeypatch.setattr(fabric, "on_work_recorded_together", lambda *_a, **_kw: True)
     monkeypatch.setattr(batch, "scope_fence", lambda *_a: (None, ""))
     spawned: list[Any] = []
     monkeypatch.setattr(
@@ -302,13 +302,13 @@ def test_a_create_that_landed_but_was_answered_refused_is_counted_and_kept(monke
 
     monkeypatch.setattr(wl, "restore_snapshot", restore)
     with monkeypatch.context() as patch:
-        real = fabric.record_rows
+        store = creates._store
 
-        async def unrecorded(*args):
-            patch.setattr(fabric, "on_work_recorded_together", lambda unit, entries: False)
-            await real(*args)
+        def unrecorded(*args):
+            patch.setattr(fabric, "on_work_recorded_together", lambda *_a, **_kw: False)
+            store(*args)
 
-        patch.setattr(creates, "record_rows", unrecorded)
+        patch.setattr(creates, "_store", unrecorded)
         reply, _spawned = _dispatch(monkeypatch)
     (item,) = wl.list_work_items(CONDUCTOR)
     assert item.title == "w 2" and len(asked) == 3

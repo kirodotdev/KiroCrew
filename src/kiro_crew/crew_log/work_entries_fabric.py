@@ -1,8 +1,9 @@
 """Several work-board entries appended as one group and acknowledged once.
 
 The list form of :func:`~kiro_crew.crew_log.emit_surfaces.on_work_recorded`, for a route
-that commits many items in one go: one writer job, one write and one flush for all of
-them, where an entry at a time waits for the writer once per entry.
+that owes more than one entry for an item (a settle's verdict and close): one writer job,
+one write and one flush for them, where an entry at a time waits for the writer once per
+entry.
 
 Fabric-only: imported only from the runtime fabric's own write routes.
 """

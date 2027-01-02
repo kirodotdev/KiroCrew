@@ -35,6 +35,7 @@ from kiro_crew import shutdown_event
 from kiro_crew import work_ledger as wl
 from kiro_crew.crew_log import CrewLog
 from kiro_crew.crew_log import emit as crew_log_emit
+from kiro_crew.crew_log.projection import read_slot_projection
 from kiro_crew.dashboard import wake_lineage
 from kiro_crew.dashboard import work_dispatch_batch as batch
 from kiro_crew.dashboard import worker_recovery
@@ -190,7 +191,8 @@ def _whole(board: _Board, count: int) -> None:
         pytest.param(wl, "_commit_item_locked", 2, 2, id="the third item"),
         # The header, the first item, then the second one's: its event line is written.
         pytest.param(wl, "_write_record", 2, 1, id="the second file of an item"),
-        pytest.param(batch_fabric, "on_work_recorded_together", 0, 5, id="the append"),
+        pytest.param(batch_fabric, "on_work_recorded_together", 1, 2, id="the second entry"),
+        pytest.param(batch_fabric, "on_work_recorded_together", 4, 5, id="the last entry"),
         pytest.param(batch_fabric, "_rows_landed", 0, 5, id="the marks"),
         pytest.param(creates, "_end", 0, 5, id="the end of the note"),
     ],
@@ -213,7 +215,7 @@ def test_a_batch_a_stop_cut_short_is_whole_after_the_next_start(
     ("owner", "name", "call"),
     [
         pytest.param(wl, "_commit_item_locked", 2, id="two of four there"),
-        pytest.param(batch_fabric, "on_work_recorded_together", 0, id="all there"),
+        pytest.param(batch_fabric, "_rows_landed", 0, id="all there"),
     ],
 )
 def test_a_cut_batch_is_whole_before_any_of_it_starts(board, monkeypatch, owner, name, call):
@@ -231,6 +233,18 @@ def test_a_cut_batch_is_whole_before_any_of_it_starts(board, monkeypatch, owner,
     crew_log_emit.flush()
     assert _titles() == ["w 0", "w 1", "w 2", "w 3"] and board.told == []
     _is_logged()
+
+
+def test_an_item_whose_entry_the_stop_kept_back_is_logged_whole_with_its_start(board):
+    """It is one item, as after a create sent alone: the log has every one before it."""
+    with _stop_before(batch_fabric, "on_work_recorded_together", 2):
+        board.dispatch(4)
+    assert _titles() == ["w 0", "w 1", "w 2"]
+    logged = read_slot_projection(CONDUCTOR, "work").value
+    assert [item["title"] for item in logged["items"]] == ["w 0", "w 1"]
+    assert _restart(board) == 4
+    _whole(board, 4)
+    assert all(item.recorded_at for item in _items())
 
 
 def test_a_cut_batch_waits_for_a_start_that_has_its_chat(board):
@@ -454,7 +468,7 @@ def test_what_the_next_start_is_refused_is_told_once_and_not_tried_again(board, 
 @pytest.mark.parametrize("lost", [0, 1], ids=["all there", "one lost"])
 def test_a_batch_the_conductor_dispatches_first_ends_the_cut_one(board, owner, cut, lost):
     """It was sent from the board as it is, so nothing of the cut one is created later. What
-    is there of it goes into the log, since no start looks at that batch again."""
+    is there of it is started as every unstarted item is, and logged by then."""
     with _stop_before(owner, cut):
         board.dispatch(2)
     for item in _items()[:lost]:
@@ -463,8 +477,9 @@ def test_a_batch_the_conductor_dispatches_first_ends_the_cut_one(board, owner, c
     assert board.dispatch(3, first=2)["created"] == 3
     assert creates._notes(_folder()) == []
     assert sorted(_titles()) == sorted([*there, "w 2", "w 3", "w 4"])
-    assert _count() == len(there) + 3 and all(item.recorded_at for item in _items())
+    assert _count() == len(there) + 3
     assert _restart(board) == len(there) + 3
+    assert all(item.recorded_at for item in _items())
     assert sorted(_titles()) == sorted([*there, "w 2", "w 3", "w 4"])
 
 
@@ -500,7 +515,8 @@ def _counted(monkeypatch: pytest.MonkeyPatch, seen: Counter[str]) -> None:
 
 @pytest.mark.parametrize("cap", [None, 500], ids=["no cap set", "a cap set"])
 def test_a_batch_of_any_size_is_one_write(board, monkeypatch, cap):
-    """One hold, one look at the machine, one count of the board, one append: not one each."""
+    """One hold, one look at the machine, one count of the board, one write of its header: not
+    one each. Only the item's own files and its entry in the log are."""
     if cap:
         board.goal(concurrency_cap=cap)
     seen: Counter[str] = Counter()
@@ -509,11 +525,11 @@ def test_a_batch_of_any_size_is_one_write(board, monkeypatch, cap):
     for count in (2, 9):
         seen.clear()
         assert board.dispatch(count)["created"] == count
+        assert seen.pop("on_work_recorded_together") == count
         sizes.append(Counter(seen))
     assert sizes[0] == sizes[1]
-    once = ("_board_lock", "_write_header", "on_work_recorded_together", "_refuse_if_host_critical")
+    once = ("_board_lock", "_existing_conductor_lock", "_write_header", "_refuse_if_host_critical")
     assert [sizes[0][name] for name in once] == [1, 1, 1, 1]
-    assert sizes[0]["_existing_conductor_lock"] == 1
 
 
 @pytest.mark.parametrize("ref", ["", "wake-a"], ids=["no wake", "a wake"])
@@ -532,7 +548,9 @@ def test_a_batchs_items_record_what_creates_sent_alone_record(board, monkeypatch
 
     monkeypatch.setattr(routes.crew_log_emit, "on_work_recorded", recorded)
     monkeypatch.setattr(
-        batch_fabric, "on_work_recorded_together", lambda unit, rows: group.extend(rows) or True
+        batch_fabric,
+        "on_work_recorded_together",
+        lambda unit, rows, **_: group.extend(rows) or True,
     )
     ids = iter(["b_0000000b", "it_0000000a", "it_0000000a"])
     monkeypatch.setattr(wl, "mint_item_id", lambda: next(ids))
@@ -743,12 +761,29 @@ def test_a_batch_its_header_did_not_count_is_not_taken_off_the_count(board, monk
 
 def test_a_batch_the_log_does_not_take_leaves_nothing(board, monkeypatch):
     with monkeypatch.context() as patch:
-        patch.setattr(batch_fabric, "on_work_recorded_together", lambda unit, rows: False)
+        patch.setattr(batch_fabric, "on_work_recorded_together", lambda *_a, **_kw: False)
         reply = board.dispatch(3)
     assert {row["code"] for row in reply["not_created"]} == {"crew_log_unrecorded"}
     assert (reply["created"], _items(), _count()) == (0, [], 0)
     assert creates._notes(_folder()) == [] and batch.stored_specs(_folder()) == {}
     assert _restart(board) == 0
+
+
+def test_one_item_the_log_does_not_take_costs_no_other_one(board, monkeypatch):
+    append, sent = batch_fabric.on_work_recorded_together, []
+
+    def refuses_the_second(unit: str, rows: list[dict[str, Any]], **kw: Any) -> bool:
+        sent.append(rows)
+        return len(sent) != 2 and append(unit, rows, **kw)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(batch_fabric, "on_work_recorded_together", refuses_the_second)
+        reply = board.dispatch(3)
+    said = [(row["index"], row["code"]) for row in reply["not_created"]]
+    assert said == [(1, "crew_log_unrecorded")]
+    assert (_titles(), _count(), creates._notes(_folder())) == (["w 0", "w 2"], 2, [])
+    _is_logged()
+    assert _restart(board) == 2
 
 
 def test_a_count_that_cannot_be_corrected_stays_high(board, monkeypatch, caplog):

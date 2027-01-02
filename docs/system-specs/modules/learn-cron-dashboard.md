@@ -972,9 +972,9 @@ land is a miss (below): it is tried again, and the bell rings from the
 `max_tries()`-th miss on. Its triggers:
 
 - Gateway start (any stop, crash or watchdog exit): first, and without waiting for the
-  memory, `resume_after_start` records what a cut settle left out of the crew log, takes
-  up the closes still owed to the chats of accepted items and creates what a cut batch
-  dispatch still lacks ([session-work-ledger](session-work-ledger.md)).
+  memory, `resume_after_start` takes up the closes still owed to the chats of accepted items
+  and creates what a cut batch dispatch still lacks
+  ([session-work-ledger](session-work-ledger.md)).
   Once memory preparation has settled, it takes `collect_interrupted_idle(crew_mode=False,
   modes=None, below_wakes=False)` (any mode, the newest turn only), keeps the bound
   ones and schedules each after 20 s plus
