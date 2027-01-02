@@ -4337,7 +4337,12 @@
       "couldnt_copy_the_path_label": "无法复制路径 {{label}}。",
       "closed_session_open_failed": "无法打开 {{name}}。",
       "closed_session_try_again": "重试",
-      "unclosed_diff_warning": "格式在这里出错了。回复的其余部分可能会显示在这个 diff 中。"
+      "unclosed_diff_warning": "格式在这里出错了。回复的其余部分可能会显示在这个 diff 中。",
+      "callout_note": "注意",
+      "callout_tip": "提示",
+      "callout_important": "重要",
+      "callout_warning": "警告",
+      "callout_caution": "小心"
     },
     "markdownToc": {
       "contents": "目录",
@@ -4501,6 +4506,8 @@
         "skill_set_aside_body": "它与内置技能“{{name}}”不一致，因此内置版本使用了这个名称。你的副本已移到 {{path}}，不再加载。要再次使用它，请把该文件夹重命名为任何内置技能都没有使用的名称，并去掉开头的点。",
         "kas_telemetry_unconfirmed_title": "{{productName}} 已请求 KAS 关闭遥测",
         "kas_telemetry_unconfirmed_body": "kiro-cli 遥测已关闭，因此 {{productName}} 请求 KAS 引擎也关闭其遥测。KAS 不会对此作出确认，所以 {{productName}} 无法检查是否已生效。",
+        "unattended_tasks_on_kas_title": "应用的无人值守任务现在使用 Kiro Agent",
+        "unattended_tasks_on_kas_body": "{{app}} 等应用在无人值守时运行任务，会使用 Kiro Agent，不使用“设置 → 代理运行框架”中选择的代理。聊天仍使用所选代理。",
         "bots_follow_settings_harness_title": "Bot 现在使用 {{harness}}",
         "bots_follow_settings_harness_body": "Bot 现在使用“设置 → 代理运行框架”中选择的代理（{{harness}}），不再使用 Kiro Agent，除非某个 Bot 设置了自己的代理。Bot 的下一条消息会开启新对话。要让某个 Bot 继续使用 Kiro Agent，请在 Bot 页面打开它的“资料 → 设置”，设置“代理运行框架”。",
         "terminal_exited_title": "终端异常退出",
@@ -7250,6 +7257,7 @@
       "select_the_only_one_app": "打开“{{name}}”卡片上的 ⋯ 菜单，这个列表里只有它一个应用。菜单打开后指引会继续。"
     },
     "changeCards": {
+      "card_load_failed": "无法加载此卡片。请检查与网关的连接，然后重试。",
       "added": "已添加",
       "apply_fallback": "应用",
       "becomes": "改为",
@@ -10297,6 +10305,8 @@
         "safety_policy_told_in_turn": "安全策略阻止了调用 · 已在本轮次内告知代理原因",
         "invalid_name_told_in_turn": "工具名未通过校验 · 已在本轮次内告知代理原因",
         "hook_fault_told_in_turn": "调用前有钩子出错 · 已在本轮次内告知代理原因",
+        "gateway_refused_continuing": "网关拒绝了调用，并非安全策略所为 · 已自动发送续接指令",
+        "gateway_refused_told_in_turn": "网关拒绝了调用，并非安全策略所为 · 已在本轮次内告知代理原因",
         "session_busy_continuing": "会话正忙 · 已自动发送续接指令",
         "subagents_finished": "子代理已完成",
         "summarized_mid_turn_continuing": "轮次中途已摘要 · 已自动发送续接指令",
@@ -17261,6 +17271,10 @@
         "loops_on_schedule_effect": "关闭只影响新的。",
         "wake_policy_at_claim": "重新检查等待中的定时消息",
         "wake_policy_at_claim_effect": "开启后，不再允许的那条永远不会运行。",
+        "missed_minute_at_start": "发送 {{productName}} 停止期间错过的重复消息",
+        "missed_minute_at_start_effect": "开启后，{{productName}} 启动前 10 分钟内到时的消息会晚一点发送一次。关闭时跳过。",
+        "patrol_wake_outbox": "重发被 {{productName}} 重启中断的工作报告",
+        "patrol_wake_outbox_effect": "开启后，分派工作的仪表板聊天在重启后仍保留报告。Slack 和 Discord 聊天不会。",
         "failed_to_confirm": "无法确认“{{name}}”是否已保存。",
         "lts_unavailable": "此版本不提供：此版本不运行此功能。",
         "lts_saved_on": "此版本不提供：此版本不运行此功能。它仍保存为开启；点击关闭会清除该已保存的值。",

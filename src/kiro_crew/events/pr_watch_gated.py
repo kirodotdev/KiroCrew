@@ -787,6 +787,19 @@ async def probe_admission() -> bool:
 read_admission = probe_admission
 
 
+def wake_taken(state: Mapping[str, Any], occurrence: str, *, now: float) -> dict[str, Any] | None:
+    """:func:`pr_watch.wake_taken` for a row of either kind: a gated row's wake no turn
+    took yet is owed its turn by the completion deadline from *now*, the flight's ``at``."""
+    from kiro_crew.events import pr_watch
+
+    if not is_gated(state):
+        return pr_watch.wake_taken(state, occurrence, now=now)
+    flight = state.get(FLIGHT)
+    if not isinstance(flight, dict) or flight.get("occurrence") != occurrence or flight.get("chat"):
+        return None
+    return {**state, FLIGHT: {**flight, "at": now}}
+
+
 def wake_refused(state: Mapping[str, Any], occurrence: str, *, now: float) -> Step | None:
     """The inbox refused the wake *occurrence* for good before any turn took it: nothing
     was charged, so every debt stays owed and the next tick retries it, as a refused fire

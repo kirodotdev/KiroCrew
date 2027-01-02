@@ -26,6 +26,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
 )
 from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.eval.scenario import (
     Assertion,
     AssertionType,
@@ -929,8 +930,15 @@ class EvalRunner:
                     # wire. The hook or the gate judged the call itself: a
                     # policy verdict, with its own reason so the class
                     # remediation can key off it.
-                    await _steer_host_deny(provider, event, reason, cause=DENY_CAUSE_POLICY)
-                    await provider.reject_tool(event.request_id)
+                    reject_kwargs = host_reject_kwargs(event, reason)
+                    await _steer_host_deny(
+                        provider,
+                        event,
+                        reason,
+                        cause=DENY_CAUSE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
 
                 # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): an
@@ -946,10 +954,17 @@ class EvalRunner:
                         source="eval_runner",
                         error="web_ask_rule",
                     )
-                    await _steer_host_deny(
-                        provider, event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
+                    reject_kwargs = host_reject_kwargs(
+                        event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
                     )
-                    await provider.reject_tool(event.request_id)
+                    await _steer_host_deny(
+                        provider,
+                        event,
+                        _web_refusal,
+                        cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await provider.reject_tool(event.request_id, **reject_kwargs)
                     continue
 
                 safety = self._classify_safe_tool(event)
@@ -1021,13 +1036,16 @@ class EvalRunner:
                         )
                         # The path check judged the call itself: a policy
                         # verdict, so the notice may name a sanctioned path.
+                        _why = _EVAL_SENSITIVE_PATH_REASON if target else _EVAL_NO_PATH_REASON
+                        reject_kwargs = host_reject_kwargs(event, _why)
                         await _steer_host_deny(
                             provider,
                             event,
-                            _EVAL_SENSITIVE_PATH_REASON if target else _EVAL_NO_PATH_REASON,
+                            _why,
                             cause=DENY_CAUSE_POLICY,
+                            reason_sent=bool(reject_kwargs),
                         )
-                        await provider.reject_tool(event.request_id)
+                        await provider.reject_tool(event.request_id, **reject_kwargs)
                 else:
                     logger.warning(
                         "Rejected unsafe tool in eval: %s", safe_terminal_line(str(event.title))
@@ -1042,10 +1060,17 @@ class EvalRunner:
                     # read-only; nothing about the call was judged, so the
                     # notice says what this harness permits instead of a
                     # sanctioned alternative the model should run.
-                    await _steer_host_deny(
-                        provider, event, _EVAL_UNSAFE_TOOL_REASON, cause=DENY_CAUSE_SURFACE_POLICY
+                    reject_kwargs = host_reject_kwargs(
+                        event, _EVAL_UNSAFE_TOOL_REASON, cause=DENY_CAUSE_SURFACE_POLICY
                     )
-                    await provider.reject_tool(event.request_id)
+                    await _steer_host_deny(
+                        provider,
+                        event,
+                        _EVAL_UNSAFE_TOOL_REASON,
+                        cause=DENY_CAUSE_SURFACE_POLICY,
+                        reason_sent=bool(reject_kwargs),
+                    )
+                    await provider.reject_tool(event.request_id, **reject_kwargs)
             elif event.kind == EVENT_COMPLETE:
                 no_result = event.synthetic_completion or event.tool_interrupted
                 error = _cut_error(event.stop_reason, no_result)

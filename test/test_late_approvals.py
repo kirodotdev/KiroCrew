@@ -260,8 +260,18 @@ def test_every_card_a_mode_answers_is_marked():
 @pytest.mark.parametrize(
     "answer, says",
     [
-        (Answer(approved=False), "rejected the call"),
-        (Answer(approved=False, expired=True, by_host=True), "Nobody answered the call"),
+        ({}, "rejected the call"),
+        ({"expired": True, "by_host": True}, "Nobody answered the call"),
+        ({"by_host": True}, "Not the user: Kiro Crew refused"),
+        (
+            {"expired": True, "cause": "approval_undeliverable"},
+            "approval prompt could not be delivered",
+        ),
+        (
+            {"by_host": True, "cause": "answer_failed"},
+            "failed while it carried out the person's approval",
+        ),
+        (RuntimeError("the approver broke"), "Reason: asking for approval failed"),
     ],
 )
 @pytest.mark.asyncio
@@ -270,7 +280,10 @@ async def test_a_no_and_an_expiry_are_told_and_approve_nothing(answer, says):
     person = _Person()
     with pytest.raises(ApprovalDeferred):
         await _ask(late, person)
-    person.answers[0].set_result(answer)
+    if isinstance(answer, dict):
+        person.answers[0].set_result(Answer(approved=False, **answer))
+    else:
+        person.answers[0].set_exception(answer)
     assert says in (await late.next_prompt() or "")
     assert await late.next_prompt() is None
     with pytest.raises(ApprovalDeferred):
@@ -463,10 +476,15 @@ async def test_a_yes_waiting_on_the_next_card_ends_when_its_call_is_approved_ano
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("in_turn", [True, False])
-@pytest.mark.parametrize("expired", [False, True])
-async def test_a_no_ends_every_yes_kept_for_its_call_and_an_expiry_ends_none(
-    in_turn, expired, monkeypatch
-):
+@pytest.mark.parametrize(
+    "said, kept",
+    [
+        (Answer(approved=False), False),
+        (Answer(approved=False, expired=True), True),
+        (Answer(approved=False, by_host=True), True),
+    ],
+)
+async def test_only_a_persons_no_ends_the_yeses_kept_for_its_call(in_turn, said, kept, monkeypatch):
     late, _ = _late()
     person = _Person()
     for command in ("make deploy", "make docs"):
@@ -474,7 +492,6 @@ async def test_a_no_ends_every_yes_kept_for_its_call_and_an_expiry_ends_none(
             await _ask(late, person, _request(command), kind="card|a")
         person.answers[-1].set_result(Answer(approved=True))
         await async_wait_until(lambda: not late._cards)
-    said = Answer(approved=False, expired=expired)
     if in_turn:
         _wait_for_a_card(monkeypatch, 30)
         assert not (await _ask(late, AsyncMock(return_value=said), kind="card|b")).approved
@@ -486,13 +503,13 @@ async def test_a_no_ends_every_yes_kept_for_its_call_and_an_expiry_ends_none(
         await async_wait_until(lambda: not late._cards)
     asked = person.asked
     told = await late.next_prompt() or ""
-    assert told.count("approved the call") == 1 + expired, "a yes that ended is told no more"
-    if expired:
+    assert told.count("approved the call") == 1 + kept, "a yes that ended is told no more"
+    if kept:
         assert (await _ask(late, person, kind="card|a")).approved
     else:
         with pytest.raises(ApprovalDeferred):
             await _ask(late, person, kind="card|a")
-    assert person.asked == asked + (not expired)
+    assert person.asked == asked + (not kept)
     assert (await _ask(late, person, _request("make docs"), kind="card|a")).approved
     late.close()
 

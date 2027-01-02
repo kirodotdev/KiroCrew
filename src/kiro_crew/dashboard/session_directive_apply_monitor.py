@@ -571,6 +571,7 @@ async def _monitor_watch_events(
             admit=lambda: admission() and not stop_kept(),
             kind=SOURCE_WATCH,
             state=initial,
+            restart=replacing,
         )
     except Refused as refused:
         raise _DirectiveDenied(f"{_EVENTS_NOT_SET_UP}{refused.code}: {refused.reason}") from refused

@@ -364,6 +364,13 @@ answer's row names the card. A card goes from `sending` back to open only when n
 it, or it was dropped while it waited (`reopen_discarded`). It is finished once that row is in the chat's transcript on
 disk (`settle_sending`). Its Bot may also withdraw it, and it may expire.
 
+*(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154)* **From the owner's own client.** The machine owner can also read and answer the same
+cards at `/v1/crew/owner/decision-cards` ("Decision cards without the dashboard" in [RFC: Crew API](rfc-crew-api.md)). That
+answer makes the send above inside the gateway, with the same checks, so one place still decides. Three
+things differ from the browser's send: only the machine owner may make it, not a Shared Crew teammate;
+an `Idempotency-Key` is not read; and while the preview is off the owner gets `422
+capability_unavailable`. Its body has a field, `confirm_final`, for an answer with `final` true.
+
 ### 6. Restart, withdraw and expiry
 
 - **Restart.** Open cards load back from the file and its log. The gateway settles `sending` cards at startup from the chat's
@@ -536,6 +543,9 @@ Every route, the `decision_card` origin, the three tools and `command_picture` a
 the two routes that read an answered card from its chat, which find none until a card was answered. A Dashboard card's
 send (`origin: "dashboard_card"`) is unchanged and still needs the per-Bot switch. `has_open_decision` and the
 `waiting` fold do not count decision cards.
+
+*(amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154)* The Crew API routes and events are additions. No route, event or step of the
+dashboard changes.
 
 ## Alternatives considered
 

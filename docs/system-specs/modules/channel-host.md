@@ -2049,6 +2049,25 @@ it keeps; the time lives in cron instead of the inbox store.
   chat's row carries the event id of every signed `kiro.*` event, so a store that hands it over
   again, also after its own 14-day window, starts no second turn. Other senders keep the
   delivery id, as above.
+- **A minute missed at a start.** With `channel_servers.missed_minute_at_start` on (off by
+  default, read from the boot's own record, `dev_switches_at_start`), the engine's first start
+  in a process works out, once, on a worker after the engine has started (so a local schedule
+  reads the host's zone), the latest cron minute of each enabled chat schedule (not a loop, a
+  quiet-time or a stop schedule, nor one of a chat that is gone) that began less than 10 minutes
+  before the gateway's boot and no later than that count, after the job was made, after its last
+  run ended and after it was last turned from off to on (`CronJob.enabled_at`, written in the
+  same save as `enabled` by `_enable_job_locked`, so every route that turns a job on counts), and that the engine's own `is_due` would run at that minute (a backoff, a skip date, a
+  spring-forward minute of the occurrence that already ran)
+  (`scheduling/missed_minutes.py`). That minute is owed for 10 minutes after the boot: the
+  engine's tick asks only whether the job still owes it. With the switch on, every scheduled fire
+  of a chat's cron schedule names its event by the latest matching minute at or before the fire
+  (`scheduled_minute`), so a late tick's catch-up and a later start's owed minute are one event,
+  and the minute is dropped once that event is claimed, found ended, or refused at a scheduled
+  fire. A Run now neither takes nor drops it, refused or not. A schedule whose time changed since
+  the start owes nothing, nor one turned from off to on after it (`Owed.owes` reads the job's
+  `enabled_at`). A kill or a second start in the window sends the same id again, or finds it
+  ended.
+  Off, a first tick catches up no minute and a fire names its event as before.
 - **Run now.** A person's Run now of a schedule (the engine's manual run, `run_trigger ==
   "manual"`, from the nudge popover) is an occurrence of its own: its id ends in the time in
   milliseconds (`manual_occurrence`, at or above `10**11`), which no scheduled occurrence (a
@@ -2228,9 +2247,11 @@ restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
 ### A conductor patrol wake handed over in process (`channel_host/patrol_wake.py`)
 
-This is step 6H of #59689: the conductor patrol can run on the Event side. A patrol wake never
-goes through the inbox above. An older build's Receiver would start an untrusted turn for an event it
-cannot verify, so the wake waits only in the Event runner's own outbox. The runner hands it over in
+Part of #59689. A patrol wake never goes through the inbox above. An older build's Receiver would
+start an untrusted turn for an event it cannot verify, so the wake waits only in the Event side's
+own outbox (`events/patrol_outbox.py`). Its one sender is the patrol's keeper
+(`channel_host/patrol_keep.py`, with `channel_servers.patrol_wake_outbox` on; see
+[monitor-architecture](monitor-architecture.md) "A patrol wake kept on disk"), which hands it over in
 process with `patrol_wake.hand`, which delivers it through the patrol's own turn starter,
 `GatewayOrchestrator._fire_dashboard_nudge(loop, briefs=...)`. So the turn is today's: the same
 `nudge` row, text, cycle header, crew/member admission (`_dashboard_mode_admits`), and steer into a
@@ -2260,7 +2281,8 @@ Around the fire, `hand` checks, in order:
      empty.
 
 **The sent mark.** The sender keeps a durable mark per charge (`patrol_wake.SentMark`), and `hand`
-takes it as an argument. The mark is written at the turn's last gate before the model (the completion
+takes it as an argument. The keeper keeps it on the wake's outbox row (`PatrolOutbox.mark`), naming
+the charge's loop and fingerprint. The mark is written at the turn's last gate before the model (the completion
 hook's authorization, before `begin_turn`) and before a steer starts:
 1. The mark is written and waited for.
 2. Then checks 1 to 3 run again, since a stop can land during the write.
@@ -2283,8 +2305,9 @@ A floor on a busy conductor, and a chat still restoring, never reach the gate an
 
 A charge with a mark is not sent again, with one exception below. When a start finds a mark and no
 saved row or runnable queue entry for it (a kill between the mark and the row), `hand` answers
-`marked_unseen`. The sender then settles the charge and reads the current board once, at once, which
-charges anything still unanswered afresh with its own briefs.
+`marked_unseen`. The sender then settles the charge and owes one plain patrol turn at once, in which
+the conductor reads the board (the kernel already counts those items as reported, so a board read
+alone would be quiet).
 
 Known limits:
 - **The one exception to "not sent again".** A late steer acknowledgment can make the same briefs
@@ -2292,7 +2315,7 @@ Known limits:
   acknowledgment deadline: the steer answers unavailable and the mark is cleared, though the model may
   have the text.
 - **A cancel during the steer's retraction wait** leaves a mark on a wake not sent. The next
-  hand-over answers `marked_unseen`, and the board read covers it.
+  hand-over answers `marked_unseen`, and the plain patrol turn after it covers it.
 
 With `briefs` given, the fire answers the typed `MonitorDispatchResult`. An idle turn counts as
 dispatched only once it started. Its row is written at acceptance, as an owed final turn's is
@@ -2315,8 +2338,8 @@ reset, an older run's entry still waiting in the queue can stand in for a new ch
 and its text points the conductor at `work_ledger_read`.
 
 The wake itself (`PatrolWake`, `Fingerprint`) is plain data in `events/patrol_wake_record.py`, so the
-Event side can keep it without importing the gateway's side. Nothing in this build hands a wake over
-yet. Tests: `test/test_patrol_wake.py`.
+Event side can keep it without importing the gateway's side. Tests: `test/test_patrol_wake.py`
+(the one sender is pinned there), `test/test_patrol_keep.py`.
 
 ## Tool approvals
 
@@ -2665,12 +2688,22 @@ or background job holds the chat, or at the next apply. The read's `live` says a
 host runs. Its `proves_live` comes from
 `proof_channel.proves_live()` (the same answer that gives a server its channel at each
 start: yes on Linux, macOS and Windows). The WeCom
-Trust notes in the dialog and Permissions page appear only when it is true and
-the connection is valid, not denied, held or refused, and has neither a changed
-Bot ID nor rejected credentials. A new connection still shows the dialog note;
-waiting for a restart does not hide either note. A missing `proves_live` hides
-both WeCom notes. Any Slack connection shows the Permissions page's Slack note. Each
-non-refused connection then has its own Restart button, `POST
+Trust notes in the dialog, beside **Add**, in the Channels tab's Add person dialog and
+on the Permissions page appear only when
+it is true and the connection is valid, not denied, held or refused, and has neither a
+changed Bot ID nor rejected credentials. A `preview_off` hold counts as waiting for a
+restart once the current WeCom preview and MCP events are on. The dialog, Add
+person and **Add** notes also require that preview now; the Permissions note does not, since a running
+connection keeps running until a restart. The dialog judges the latest row with the
+same `entry` (or the row it opened with if none matches) as a save of what is typed
+would leave it: a typed Bot ID or Secret answers rejected credentials, a typed Bot ID
+also a changed or already used one. Its form edits still use the row it opened with.
+The Permissions page leaves out a connection whose row says `real: false` (no
+`CHANNEL_REAL=1`), since its messages always ask. A new connection
+still shows the dialog note. Waiting for a restart does
+not hide the notes. A missing `proves_live` hides every WeCom note. Any Slack
+connection shows the Permissions page's Slack note. Each non-refused connection
+then has its own Restart button, `POST
 /api/members/{slug}/channels/restart` with `{member, server}`, gated as a save is.
 The route identifies the row by `server`, then follows its stable `entry` name
 through the apply and its result. Entries sharing that connection restart together.

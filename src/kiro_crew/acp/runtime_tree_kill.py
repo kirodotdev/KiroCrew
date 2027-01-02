@@ -30,6 +30,7 @@ from kiro_crew.acp import runtime_process_tree, tool_commands
 from kiro_crew.acp.client_timeouts import _EOF_EXIT_GRACE_SECS
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.background_pools import run_in_reclaim_pool
 from kiro_crew.close_slot import wait_outside_slot
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
@@ -801,7 +802,8 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
         private_state = getattr(self, "_private_state_dir", None)
         if private_state is not None and self._process_tree_confirmed_dead:
             try:
-                await asyncio.to_thread(agent_scratch.sweep_dead_scratch, only=private_state.name)
+                # Its own pool: one tree, so it never waits behind the hourly sweep.
+                await run_in_reclaim_pool(agent_scratch.sweep_dead_scratch, only=private_state.name)
             except Exception:
                 logger.debug("private-state reclaim at kill failed", exc_info=True)
             self._private_state_dir = None

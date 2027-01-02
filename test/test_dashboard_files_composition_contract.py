@@ -191,7 +191,8 @@ _OWNER_CONSTANTS = {"git_panel": ("_GIT_PANEL_STDOUT_CAP",)}
 
 #: Definitions that stay in the facade file: the seams the owners share -- the SEL
 #: accessor, the Slack post sender (``slack.sent_log`` loaded on first use, not at
-#: boot), the file-send audit, the sub-agent session mapping and the request-body
+#: boot), the paths of the library and the task store (``snapshot`` and ``taskq`` loaded
+#: on first use, too), the file-send audit, the sub-agent session mapping and the request-body
 #: error code -- the search walk's clock, the file viewer's owner-view verdict, whose
 #: body-scope ``source_providers`` import is the sibling-gate idiom the handlers
 #: package's modules cite by this file's name, and the two directory-picker routes,
@@ -200,6 +201,7 @@ _FACADE_DEFS = (
     "_subagent_parent_session_key",
     "_sel",
     "_slack_post_sender",
+    "_library_and_task_store",
     "_audit_file_send",
     "_body_err_code",
     "_walk_monotonic",

@@ -4495,7 +4495,12 @@
       "couldnt_copy_the_path_label": "Impossibile copiare il percorso {{label}}.",
       "closed_session_open_failed": "Impossibile aprire {{name}}.",
       "closed_session_try_again": "Riprova",
-      "unclosed_diff_warning": "La formattazione si è interrotta qui. Il resto della risposta potrebbe comparire all’interno di questo diff."
+      "unclosed_diff_warning": "La formattazione si è interrotta qui. Il resto della risposta potrebbe comparire all’interno di questo diff.",
+      "callout_note": "Nota",
+      "callout_tip": "Suggerimento",
+      "callout_important": "Importante",
+      "callout_warning": "Avviso",
+      "callout_caution": "Attenzione"
     },
     "markdownToc": {
       "contents": "Contenuto",
@@ -4667,6 +4672,8 @@
         "skill_set_aside_body": "Non corrispondeva alla skill integrata \"{{name}}\", quindi la versione integrata ha preso quel nome. La tua copia è stata spostata in {{path}} e non viene più caricata. Per usarla di nuovo, rinomina quella cartella con un nome che nessuna skill integrata usa, senza il punto iniziale.",
         "kas_telemetry_unconfirmed_title": "{{productName}} ha chiesto a KAS di disattivare la telemetria",
         "kas_telemetry_unconfirmed_body": "La tua telemetria di kiro-cli è disattivata, quindi {{productName}} ha chiesto al motore KAS di disattivare anche la propria telemetria. KAS non lo conferma, quindi {{productName}} non può verificare che abbia avuto effetto.",
+        "unattended_tasks_on_kas_title": "Le attività senza supervisione delle app ora usano Kiro Agent",
+        "unattended_tasks_on_kas_body": "Le attività senza supervisione di {{app}} e di altre app usano Kiro Agent, non l’agente scelto in Impostazioni → Harness dell’agente. Le tue chat mantengono quell’agente.",
         "bots_follow_settings_harness_title": "I Bot ora usano {{harness}}",
         "bots_follow_settings_harness_body": "I Bot ora usano l’agente scelto in Impostazioni → Harness dell’agente ({{harness}}), non Kiro Agent, a meno che un bot non abbia un proprio agente. Il prossimo messaggio di un bot avvia una nuova conversazione. Per tenere un bot su Kiro Agent, imposta Harness dell’agente nel suo Profilo → Impostazioni nella pagina Bot.",
         "terminal_exited_title": "Il terminale si è chiuso in modo anomalo",
@@ -7520,6 +7527,7 @@
       "select_the_only_one_app": "Apri il menu ⋯ di “{{name}}”, l’unica app di questo elenco. La guida prosegue appena il menu è aperto."
     },
     "changeCards": {
+      "card_load_failed": "Impossibile caricare questa scheda. Controlla la connessione al gateway, poi riprova.",
       "added": "Aggiunto",
       "apply_fallback": "Applica",
       "becomes": "diventa",
@@ -10709,6 +10717,8 @@
         "safety_policy_told_in_turn": "la policy di sicurezza ha bloccato la chiamata · l’agente è stato informato del motivo in questo turno",
         "invalid_name_told_in_turn": "il nome dello strumento non ha superato la convalida · l’agente è stato informato del motivo in questo turno",
         "hook_fault_told_in_turn": "un hook è andato in errore prima della chiamata · l’agente è stato informato del motivo in questo turno",
+        "gateway_refused_continuing": "il gateway ha rifiutato la chiamata, non una policy di sicurezza · continuazione inviata automaticamente",
+        "gateway_refused_told_in_turn": "il gateway ha rifiutato la chiamata, non una policy di sicurezza · l’agente è stato informato del motivo in questo turno",
         "session_busy_continuing": "sessione occupata · continuazione inviata automaticamente",
         "subagents_finished": "Subagenti completati",
         "summarized_mid_turn_continuing": "riassunto durante il turno · continuazione inviata automaticamente",
@@ -18167,6 +18177,10 @@
         "loops_on_schedule_effect": "Disattivarlo cambia solo quelli nuovi.",
         "wake_policy_at_claim": "Ricontrolla i messaggi programmati in attesa",
         "wake_policy_at_claim_effect": "Attivo, quello non più consentito non viene mai eseguito.",
+        "missed_minute_at_start": "Invia un messaggio ricorrente perso mentre {{productName}} era fermo",
+        "missed_minute_at_start_effect": "Attivo, uno previsto nei 10 minuti prima dell'avvio di {{productName}} arriva una volta, in ritardo. Disattivo, viene saltato.",
+        "patrol_wake_outbox": "Reinvia i rapporti di lavoro interrotti da un riavvio di {{productName}}",
+        "patrol_wake_outbox_effect": "Attivo, le chat della dashboard che affidano lavoro tengono i loro rapporti dopo un riavvio. Slack e Discord no.",
         "failed_to_confirm": "Impossibile confermare che «{{name}}» sia stato salvato.",
         "lts_unavailable": "Non in questa edizione: questa edizione non lo esegue.",
         "lts_saved_on": "Non in questa edizione: questa edizione non lo esegue. È ancora salvato come attivo; Disattiva cancella quel valore salvato.",

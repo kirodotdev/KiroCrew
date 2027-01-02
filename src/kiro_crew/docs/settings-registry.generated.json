@@ -2363,12 +2363,30 @@
       "guidable": true
     },
     {
+      "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
+      "label": "Resend work reports cut off by a Kiro Crew restart",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.patrol_wake_outbox",
+      "configKey": "channel_servers.patrol_wake_outbox",
+      "searchWords": "patrol wake outbox, conductor patrol restart, work ledger wake on disk, patrol wake sent again, missed check-in",
+      "guidable": true
+    },
+    {
       "id": "developer.run-a-local-gateway",
       "label": "Run a local gateway",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.run-a-local-gateway",
       "description": "Leave it on unless “Set Remote Host…” and a tunnel already reach a crew. Otherwise the app cannot connect.",
       "searchWords": "local gateway, start the gateway, gateway on this computer, app cannot connect",
+      "guidable": true
+    },
+    {
+      "id": "developer.send-a-recurring-message-missed-while-kiro-crew-was-stopped",
+      "label": "Send a recurring message missed while Kiro Crew was stopped",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=key%3Achannel_servers.missed_minute_at_start",
+      "configKey": "channel_servers.missed_minute_at_start",
+      "searchWords": "missed minute at start, missed wake-up after restart, catch up missed schedule, late cron wake",
       "guidable": true
     },
     {

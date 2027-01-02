@@ -64,6 +64,7 @@ from kiro_crew.acp._dispatch import (
     prompt_is_adapter_command,
     redact_text,
     reject_option_id,
+    rejects_once,
     unattributed_terminal_error,
     with_codex_status,
 )
@@ -138,6 +139,7 @@ from kiro_crew.acp.types import (
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_FAILURE_TEXT_BEFORE_ERROR
 from kiro_crew.computer_use.live_source import PromptStart
 from kiro_crew.context_assembly.mcp_servers import sign_in_started_block
+from kiro_crew.deny_notice import DENY_CAUSE_UNROUTABLE, host_reject_reason
 from kiro_crew.metrics.chat_runtime_share import (
     chat_leases_on,
     on_shared_process,
@@ -909,8 +911,16 @@ async def _run_turn(
                 "stranded_request_pre_turn_drain",
                 sub_session_id=(_stale_sid if _stale_sid != self._session_id else ""),
             )
+            # The model reads the answer in the session's record: say it was no person's.
+            _stale_reject: dict[str, str] = {}
+            if self._runtime.acp_backend == ACP_BACKEND_KAS and rejects_once(
+                _stale_params, _reject_id
+            ):
+                _stale_reject["reason"] = host_reject_reason(
+                    "no turn of this session was reading its requests", cause=DENY_CAUSE_UNROUTABLE
+                )
             try:
-                await self.reject_tool(stale.id)
+                await self.reject_tool(stale.id, **_stale_reject)
                 # A stale request belongs to no turn of ours, so its reject
                 # says nothing about the steers of the turn starting now.
                 self._turn_steering_denied = False

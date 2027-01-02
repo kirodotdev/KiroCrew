@@ -163,6 +163,16 @@ def reject_option_id(params: dict) -> str | None:
     return None
 
 
+def rejects_once(params: dict, option_id: str | None) -> bool:
+    """Whether *option_id* is *params*' one-time Deny, the one answer KAS reads a reason on."""
+    raw = params.get("options")
+    return bool(option_id) and any(
+        opt.get("kind") == "reject_once" and (opt.get("optionId") or opt.get("id")) == option_id
+        for opt in (raw if isinstance(raw, list) else ())
+        if isinstance(opt, dict)
+    )
+
+
 def asks_allow_always(option_id: str | None, event: AcpEvent | None, *, always: bool) -> bool:
     """Whether an approval answering with *option_id* asks for an allow-always.
 

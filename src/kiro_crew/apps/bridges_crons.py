@@ -848,7 +848,9 @@ async def register_app_crons_with_service(
         script = d.get("script") or ""
         # Security vetting: same checks as the MCP cron_add path
         if command:
-            err = _vet_shell_command(command) or _command_cron_platform_refusal()
+            # Off-loop: a long command takes long to judge.
+            err = await asyncio.to_thread(_vet_shell_command, command)
+            err = err or _command_cron_platform_refusal()
             if err:
                 logger.warning("App %s: cron %r command rejected: %s", app_name, name, err)
                 left_out.append(_left_out_line(name, existing, err))

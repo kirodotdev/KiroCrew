@@ -4416,7 +4416,12 @@
       "couldnt_copy_the_path_label": "Konnte nicht kopiert werden: der Pfad {{label}}.",
       "closed_session_open_failed": "{{name}} konnte nicht geöffnet werden.",
       "closed_session_try_again": "Erneut versuchen",
-      "unclosed_diff_warning": "Die Formatierung ist hier kaputtgegangen. Der Rest der Antwort erscheint möglicherweise innerhalb dieses Diffs."
+      "unclosed_diff_warning": "Die Formatierung ist hier kaputtgegangen. Der Rest der Antwort erscheint möglicherweise innerhalb dieses Diffs.",
+      "callout_note": "Hinweis",
+      "callout_tip": "Tipp",
+      "callout_important": "Wichtig",
+      "callout_warning": "Warnung",
+      "callout_caution": "Vorsicht"
     },
     "markdownToc": {
       "contents": "Inhalt",
@@ -4584,6 +4589,8 @@
         "skill_set_aside_body": "Deine Kopie stimmte nicht mit dem integrierten Skill „{{name}}“ überein, daher trägt jetzt die integrierte Version diesen Namen. Deine Kopie wurde nach {{path}} verschoben und wird nicht mehr geladen. Um sie wieder zu nutzen, gib diesem Ordner einen Namen, den kein integrierter Skill verwendet, ohne den führenden Punkt.",
         "kas_telemetry_unconfirmed_title": "{{productName}} hat KAS gebeten, die Telemetrie zu deaktivieren",
         "kas_telemetry_unconfirmed_body": "Deine kiro-cli-Telemetrie ist deaktiviert, daher hat {{productName}} die KAS-Engine gebeten, ihre Telemetrie ebenfalls zu deaktivieren. KAS bestätigt das nicht, daher kann {{productName}} nicht prüfen, ob es gewirkt hat.",
+        "unattended_tasks_on_kas_title": "Unbeaufsichtigte App-Aufgaben nutzen jetzt Kiro Agent",
+        "unattended_tasks_on_kas_body": "Unbeaufsichtigte Aufgaben von {{app}} und anderen Apps nutzen Kiro Agent, nicht den Agenten, der unter Einstellungen → Agent-Harness gewählt ist. Deine Chats behalten diesen Agenten.",
         "bots_follow_settings_harness_title": "Bots nutzen jetzt {{harness}}",
         "bots_follow_settings_harness_body": "Bots nutzen jetzt den Agenten, der unter Einstellungen → Agent-Harness gewählt ist ({{harness}}), nicht Kiro Agent, außer ein Bot hat einen eigenen Agenten. Die nächste Nachricht eines Bots beginnt ein neues Gespräch. Um einen Bot bei Kiro Agent zu lassen, setze Agent-Harness in seinem Profil → Einstellungen auf der Seite Bots.",
         "terminal_exited_title": "Terminal unerwartet beendet",
@@ -7385,6 +7392,7 @@
       "select_the_only_one_app": "Öffne das ⋯-Menü von „{{name}}“, der einzigen App in dieser Liste. Die Anleitung geht weiter, sobald das Menü offen ist."
     },
     "changeCards": {
+      "card_load_failed": "Diese Karte konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es dann erneut.",
       "added": "Hinzugefügt",
       "apply_fallback": "Anwenden",
       "becomes": "wird zu",
@@ -10503,6 +10511,8 @@
         "safety_policy_told_in_turn": "Sicherheitsrichtlinie hat den Aufruf blockiert · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
         "invalid_name_told_in_turn": "der Werkzeugname hat die Validierung nicht bestanden · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
         "hook_fault_told_in_turn": "ein Hook ist vor dem Aufruf fehlgeschlagen · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
+        "gateway_refused_continuing": "das Gateway hat den Aufruf abgelehnt, keine Sicherheitsrichtlinie · Fortsetzung automatisch gesendet",
+        "gateway_refused_told_in_turn": "das Gateway hat den Aufruf abgelehnt, keine Sicherheitsrichtlinie · dem Agenten wurde der Grund noch in diesem Durchlauf mitgeteilt",
         "session_busy_continuing": "Sitzung beschäftigt · Fortsetzung automatisch gesendet",
         "subagents_finished": "Subagenten abgeschlossen",
         "summarized_mid_turn_continuing": "während des Durchlaufs zusammengefasst · Fortsetzung automatisch gesendet",
@@ -17714,6 +17724,10 @@
         "loops_on_schedule_effect": "Ausschalten ändert nur neue.",
         "wake_policy_at_claim": "Wartende geplante Nachrichten erneut prüfen",
         "wake_policy_at_claim_effect": "Ein: Was nicht mehr erlaubt ist, läuft nie.",
+        "missed_minute_at_start": "Eine wiederkehrende Nachricht senden, die verpasst wurde, während {{productName}} gestoppt war",
+        "missed_minute_at_start_effect": "Ein: Eine, die in den 10 Minuten vor dem Start von {{productName}} fällig war, kommt einmal, verspätet. Aus: Sie entfällt.",
+        "patrol_wake_outbox": "Von einem {{productName}}-Neustart unterbrochene Arbeitsberichte erneut senden",
+        "patrol_wake_outbox_effect": "An: Dashboard-Chats, die Arbeit verteilen, behalten ihre Berichte über einen Neustart. Slack- und Discord-Chats nicht.",
         "failed_to_confirm": "Es konnte nicht bestätigt werden, dass „{{name}}“ gespeichert wurde.",
         "lts_unavailable": "Nicht in dieser Edition: Diese Edition führt es nicht aus.",
         "lts_saved_on": "Nicht in dieser Edition: Diese Edition führt es nicht aus. Es ist weiterhin als an gespeichert; Ausschalten löscht diesen gespeicherten Wert.",

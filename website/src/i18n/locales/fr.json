@@ -4495,7 +4495,12 @@
       "couldnt_copy_the_path_label": "Impossible de copier le chemin {{label}}.",
       "closed_session_open_failed": "Impossible d'ouvrir {{name}}.",
       "closed_session_try_again": "Réessayer",
-      "unclosed_diff_warning": "La mise en forme s’est cassée ici. Le reste de la réponse peut apparaître dans ce diff."
+      "unclosed_diff_warning": "La mise en forme s’est cassée ici. Le reste de la réponse peut apparaître dans ce diff.",
+      "callout_note": "Remarque",
+      "callout_tip": "Astuce",
+      "callout_important": "Important",
+      "callout_warning": "Avertissement",
+      "callout_caution": "Attention"
     },
     "markdownToc": {
       "contents": "Sommaire",
@@ -4667,6 +4672,8 @@
         "skill_set_aside_body": "Elle ne correspondait pas à la compétence intégrée « {{name}} », la version intégrée a donc pris ce nom. Ta copie a été déplacée vers {{path}} et n’est plus chargée. Pour l’utiliser à nouveau, renomme ce dossier avec un nom qu’aucune compétence intégrée n’utilise, sans le point initial.",
         "kas_telemetry_unconfirmed_title": "{{productName}} a demandé à KAS de désactiver la télémétrie",
         "kas_telemetry_unconfirmed_body": "Ta télémétrie kiro-cli est désactivée, {{productName}} a donc demandé au moteur KAS de désactiver aussi sa télémétrie. KAS ne le confirme pas, {{productName}} ne peut donc pas vérifier que la désactivation a pris effet.",
+        "unattended_tasks_on_kas_title": "Les tâches sans surveillance des apps utilisent désormais Kiro Agent",
+        "unattended_tasks_on_kas_body": "Les tâches sans surveillance de {{app}} et des autres apps utilisent Kiro Agent, et non l’agent choisi dans Paramètres → Harness de l’agent. Tes chats gardent cet agent.",
         "bots_follow_settings_harness_title": "Les Bots utilisent désormais {{harness}}",
         "bots_follow_settings_harness_body": "Les Bots utilisent désormais l’agent choisi dans Paramètres → Harness de l’agent ({{harness}}), et non Kiro Agent, sauf si un bot a son propre agent. Le prochain message d’un bot démarre une nouvelle conversation. Pour garder un bot sur Kiro Agent, règle Harness de l’agent dans son Profil → Réglages sur la page Bots.",
         "terminal_exited_title": "Le terminal s’est arrêté anormalement",
@@ -7520,6 +7527,7 @@
       "select_the_only_one_app": "Ouvre le menu ⋯ de « {{name}} », la seule app de cette liste. Le guide continue dès que son menu est ouvert."
     },
     "changeCards": {
+      "card_load_failed": "Impossible de charger cette carte. Vérifie la connexion à la passerelle, puis réessaie.",
       "added": "Ajouté",
       "apply_fallback": "Appliquer",
       "becomes": "devient",
@@ -10709,6 +10717,8 @@
         "safety_policy_told_in_turn": "la politique de sécurité a bloqué l’appel · l’agent a été informé du motif dans ce tour",
         "invalid_name_told_in_turn": "le nom de l'outil a échoué à la validation · l’agent a été informé du motif dans ce tour",
         "hook_fault_told_in_turn": "un hook a échoué avant l'appel · l’agent a été informé du motif dans ce tour",
+        "gateway_refused_continuing": "la passerelle a refusé l’appel, pas une politique de sécurité · reprise envoyée automatiquement",
+        "gateway_refused_told_in_turn": "la passerelle a refusé l’appel, pas une politique de sécurité · l’agent a été informé du motif dans ce tour",
         "session_busy_continuing": "session occupée · reprise envoyée automatiquement",
         "subagents_finished": "Sous-agents terminés",
         "summarized_mid_turn_continuing": "résumé en cours de tour · reprise envoyée automatiquement",
@@ -18167,6 +18177,10 @@
         "loops_on_schedule_effect": "La désactivation ne change que les nouvelles.",
         "wake_policy_at_claim": "Revérifier les messages programmés en attente",
         "wake_policy_at_claim_effect": "Activé, celui qui n’est plus autorisé ne s’exécute jamais.",
+        "missed_minute_at_start": "Envoyer un message répété manqué pendant que {{productName}} était arrêté",
+        "missed_minute_at_start_effect": "Activé, un message prévu dans les 10 minutes avant le démarrage de {{productName}} arrive une fois, en retard. Désactivé, il est ignoré.",
+        "patrol_wake_outbox": "Renvoyer les rapports de travail coupés par un redémarrage de {{productName}}",
+        "patrol_wake_outbox_effect": "Activé, les chats du tableau de bord qui confient du travail gardent leurs rapports après un redémarrage. Pas Slack ni Discord.",
         "failed_to_confirm": "Impossible de confirmer que « {{name}} » a été enregistré.",
         "lts_unavailable": "Pas dans cette édition : cette édition ne l’exécute pas.",
         "lts_saved_on": "Pas dans cette édition : cette édition ne l’exécute pas. Il reste enregistré comme activé ; Désactiver efface cette valeur enregistrée.",

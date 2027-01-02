@@ -1,5 +1,5 @@
 /**
- * Settings > Developer > Feature Previews > Chats that act on their own: six config
+ * Settings > Developer > Feature Previews > Chats that act on their own: eight config
  * switches on their own keys, one restart note for the group, a restart badge
  * against the gateway's start values, and the waiting-updates row locked while
  * the switch above it is off.
@@ -33,12 +33,14 @@ const INBOX = { name: /Messages from other programs wait safely for a busy chat/
 const LOOPS = { name: /Keep a chat's Loop check-ins running through a restart/ }
 const CLAIM = { name: /Recheck scheduled messages that wait/ }
 const WAKE = { name: /Keep waiting messages with the chat's scheduled wake-ups/ }
+const MISSED = { name: /Send a recurring message missed while Kiro Crew was stopped/ }
+const PATROL = { name: /Resend work reports cut off by a Kiro Crew restart/ }
 const NEEDS_PARENT = 'Needs the switch above: it works only while that switch is on.'
 const NEEDS_PARENT_SAVED_ON = 'Off for now: saved on, but it works only while the switch above is on.'
 const NEEDS_SETUP = 'Setup needed: it cannot work until a one-time setup is done.'
 const SETUP_DOC = 'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/configuration.md#chat-inbox-for-events'
 /** Any row's own line on what it does, whichever row it is. */
-const EFFECT = /^(The chat then acts|Off, a restart loses|Turning it off changes|One that is no longer)/
+const EFFECT = /^(The chat then acts|Off, a restart loses|Turning it off changes|One that is no longer|On, one due in the 10 minutes)/
 const UNATTENDED = 'The chat then acts on it with no one watching.'
 const DURABLE_OFF = 'Off, a restart loses those waiting updates.'
 const INBOX_OFF = 'Off, a restart loses those waiting messages.'
@@ -51,6 +53,8 @@ const ALL_OFF = {
   'channel_servers.loops_on_schedule': false,
   'channel_servers.wake_policy_at_claim': false,
   'channel_servers.webhook_wake_inbox': false,
+  'channel_servers.missed_minute_at_start': false,
+  'channel_servers.patrol_wake_outbox': false,
 }
 
 let qc: QueryClient
@@ -95,6 +99,8 @@ describe('DevSwitchesSection', () => {
       [INBOX, 'channel_servers.webhook_inbox'],
       [LOOPS, 'channel_servers.loops_on_schedule'],
       [CLAIM, 'channel_servers.wake_policy_at_claim'],
+      [MISSED, 'channel_servers.missed_minute_at_start'],
+      [PATROL, 'channel_servers.patrol_wake_outbox'],
     ]
     for (const [name, key] of pairs) {
       const toggle = await screen.findByRole('switch', name)
@@ -380,6 +386,41 @@ describe('DevSwitchesSection', () => {
     await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
   })
 
+  it('draws the missed message row off by default, says what on does, and tags a change for the restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const missed = await screen.findByRole('switch', MISSED)
+    expect(missed).toHaveAttribute('aria-checked', 'false')
+    expect(within(areaOf(missed)).getByText('On, one due in the 10 minutes before Kiro Crew started comes once, late. Off, it is skipped.')).toBeInTheDocument()
+    expect(within(areaOf(missed)).queryByTestId('restart-required-badge')).toBeNull()
+    cleanup()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { missed_minute_at_start: true } })
+    wrap(<DevSwitchesSection />)
+    const saved = await screen.findByRole('switch', MISSED)
+    await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
+  })
+
+  it('on an LTS build takes no "on" on the missed message row saved off', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const missed = await screen.findByRole('switch', MISSED)
+    expect(missed).toHaveAttribute('aria-disabled', 'true')
+    expect(within(areaOf(missed)).getByText('Not in this edition: this edition does not run it.')).toBeInTheDocument()
+    fireEvent.click(missed)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it("keeps the missed message row the owner's: a teammate reads it held", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const missed = await screen.findByRole('switch', MISSED)
+    await waitFor(() => expect(missed.closest('fieldset')).toBeDisabled())
+    expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
+  })
+
   it('on an LTS build takes no "on" on the wake check row saved off', async () => {
     applyLockedControls([LOCKED_FEATURE_PREVIEWS])
     vi.mocked(api.kirocrewConfig).mockResolvedValue({})
@@ -400,6 +441,40 @@ describe('DevSwitchesSection', () => {
     await waitFor(() => expect(claim.closest('fieldset')).toBeDisabled())
     expect(screen.getAllByTestId('owner-only-notice').length).toBeGreaterThan(0)
     expect(screen.getByRole('switch', INBOX).closest('fieldset')).toBeNull()
+  })
+
+  it('draws the patrol wake row off by default, says what on keeps, and tags a change for the restart', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const patrol = await screen.findByRole('switch', PATROL)
+    expect(patrol).toHaveAttribute('aria-checked', 'false')
+    expect(within(areaOf(patrol)).getByText('On, dashboard chats that hand out work keep their reports through a restart. Slack and Discord chats do not.')).toBeInTheDocument()
+    expect(within(areaOf(patrol)).queryByTestId('restart-required-badge')).toBeNull()
+    cleanup()
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ channel_servers: { patrol_wake_outbox: true } })
+    wrap(<DevSwitchesSection />)
+    const saved = await screen.findByRole('switch', PATROL)
+    await waitFor(() => expect(within(areaOf(saved)).getByTestId('restart-required-badge')).toHaveTextContent('turns on at restart'))
+  })
+
+  it('on an LTS build takes no "on" on the patrol wake row saved off', async () => {
+    applyLockedControls([LOCKED_FEATURE_PREVIEWS])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const patrol = await screen.findByRole('switch', PATROL)
+    expect(patrol).toHaveAttribute('aria-disabled', 'true')
+    expect(within(areaOf(patrol)).getByText('Not in this edition: this edition does not run it.')).toBeInTheDocument()
+    fireEvent.click(patrol)
+    expect(api.patchConfig).not.toHaveBeenCalled()
+  })
+
+  it("keeps the patrol wake row the owner's: a teammate reads it held", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.viewerOwnerOnlyActions).mockResolvedValue(['config.security'])
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({})
+    wrap(<DevSwitchesSection />)
+    const patrol = await screen.findByRole('switch', PATROL)
+    await waitFor(() => expect(patrol.closest('fieldset')).toBeDisabled())
   })
 
   it.each([

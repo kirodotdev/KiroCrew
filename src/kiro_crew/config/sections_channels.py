@@ -1070,8 +1070,8 @@ class ChannelServersConfig:
     preview's rename and live configs already carry it.
 
     A saved change to ``servers``, the two auto event lists or ``inboxes`` reaches
-    what runs (:mod:`kiro_crew.channel_host.live_apply`); ``wakes``, ``webhook_inbox``
-    and ``webhook_wake_inbox`` are read at start.
+    what runs (:mod:`kiro_crew.channel_host.live_apply`); ``wakes``, ``webhook_inbox``,
+    ``webhook_wake_inbox`` and ``patrol_wake_outbox`` are read at start.
     """
 
     servers: dict[str, dict[str, Any]] = field(
@@ -1195,6 +1195,20 @@ class ChannelServersConfig:
             restart=True,
         ),
     )
+    missed_minute_at_start: bool = field(
+        default=False,
+        metadata=_meta(
+            "Send a recurring message missed while Kiro Crew was stopped",
+            "When on, a recurring message a chat scheduled for itself with a cron time (a "
+            "wake-up, from the schedule tool) whose time came in the 10 minutes before the "
+            "gateway started comes once, late; several such times give one message, and one "
+            "due earlier still never comes. A paused or cancelled schedule sends nothing. "
+            "One-time and quiet-time wake-ups already come after a restart. Off (the "
+            "default), one due while the gateway was stopped never comes. Not in an LTS "
+            "build. Takes effect after a restart.",
+            restart=True,
+        ),
+    )
     webhook_wake_inbox: bool = field(
         default=False,
         metadata=_meta(
@@ -1208,6 +1222,20 @@ class ChannelServersConfig:
             "earlier still runs. Only the owner can change it. Not in an LTS build, and only "
             "with schedules on and a chat inbox on this computer. Takes effect after a "
             "restart.",
+            restart=True,
+        ),
+    )
+    patrol_wake_outbox: bool = field(
+        default=False,
+        metadata=_meta(
+            "Resend work reports cut off by a Kiro Crew restart",
+            "When on, a wake the work-ledger patrol owes a conductor chat in the dashboard "
+            "(its own, a Bot's or a crew member's) is written to disk, with the items that "
+            "moved, before its turn starts, and is sent again after a gateway restart that cut "
+            "it off, at most once. Off (the default), such a wake is kept in memory only, and "
+            "a restart gives one plain patrol turn instead. Slack and Discord conductors and "
+            "other loops are not changed. Only the owner can change it. Not in an LTS build. "
+            "Takes effect after a restart.",
             restart=True,
         ),
     )
@@ -1268,6 +1296,8 @@ def build_channel_servers_config(data: dict[str, Any]) -> ChannelServersConfig:
         loops_on_schedule=data.get("loops_on_schedule") is True,
         wake_policy_at_claim=data.get("wake_policy_at_claim") is True,
         webhook_wake_inbox=data.get("webhook_wake_inbox") is True,
+        missed_minute_at_start=data.get("missed_minute_at_start") is True,
+        patrol_wake_outbox=data.get("patrol_wake_outbox") is True,
         join_waiting_messages=data.get("join_waiting_messages") is True,
         join_waiting_max_messages=SectionReader(ChannelServersConfig, data).read(
             "join_waiting_max_messages",

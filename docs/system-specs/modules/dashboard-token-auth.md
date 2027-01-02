@@ -1676,7 +1676,8 @@ paused and revoked as an entry grant is. What differs:
    they can read the owner's local secret anyway. The host owner's
    session from another machine is refused too. `kirocrew grants create-remote` is the
    terminal's way ([cli](cli.md)).
-2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400. 30 days when
+2. **Terms.** Scopes from `crew_api_owner_remote.SCOPES`; any other is 400, and so is one of
+   `NEEDS_MANAGE` (`bots:restart`) without `bots:manage`. 30 days when
    left out, at most 90. `bots` and `chat_titles` are 400, an empty one too. The Owner
    `PATCH` of such a grant refuses `bots`, `entitlements` and `workspace_roots` with 422
    `capability_unavailable`, an empty list too: it keeps no such list, so nothing would be
@@ -1696,7 +1697,9 @@ paused and revoked as an entry grant is. What differs:
    `request["user"]` and `request["app"]`, and the credential under `REMOTE_KEY`, never
    under `CREDENTIAL_KEY`. So every owner check refuses it unless the check asks
    `crew_api_owner_remote.admitted`: `require_owner_dashboard_request`,
-   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do.
+   `_host_owner_refusal`, `_deny_app_caller` and the two Bot reads do. The health and restart
+   routes then ask `crew_api_owner_bot_config.remote_refusal`: a Bot the credential did not make
+   is `403 insufficient_scope`, and a restart asks again right before its Stop.
 5. **Turns.** A turn runs in an owner session and follows
    [the Trust and YOLO table](../../decisions/2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md)
    as every session of the owner's does. It opens in the Bot's approval mode, `trust` when the

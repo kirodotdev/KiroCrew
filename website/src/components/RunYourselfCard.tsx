@@ -92,7 +92,7 @@ function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summa
       : i18nT('components.runInTerminalBtn.run_in_terminal')
 
   return (
-    <div className="my-2 rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="run-yourself-card">
+    <div className="mc-md-chrome my-2 rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="run-yourself-card">
       <div className="flex items-start gap-2 px-3 pt-3">
         <SquareTerminal size={16} className="text-muted shrink-0 mt-0.5" aria-hidden />
         <div className="min-w-0">

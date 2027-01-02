@@ -329,6 +329,7 @@ def test_a_similar_path_is_not_covered() -> None:
         ("agent.strands_env", "config.security"),
         ("agent.strands_providers", "config.security"),
         ("channel_servers.webhook_wake_inbox", "config.security"),
+        ("channel_servers.missed_minute_at_start", "config.security"),
         ("telemetry.enabled", "data_sharing.consent"),
         ("telemetry.beacon_enabled", "data_sharing.consent"),
         ("dashboard.feature_previews.workflows", None),
@@ -671,6 +672,18 @@ def test_the_loops_on_schedule_switch_is_the_owners() -> None:
 def test_the_wake_policy_at_claim_switch_is_the_owners() -> None:
     """When a schedule's wake is judged against policy is the owner's to choose."""
     rule = owner_rule_for_config_key("channel_servers.wake_policy_at_claim")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_missed_minute_at_start_switch_is_the_owners() -> None:
+    """Whether a schedule missed just before a start still wakes its chat is the owner's."""
+    rule = owner_rule_for_config_key("channel_servers.missed_minute_at_start")
+    assert rule is not None and rule.action == "config.security"
+
+
+def test_the_patrol_wake_outbox_switch_is_the_owners() -> None:
+    """Whether a conductor's patrol wake waits on disk and is sent after a restart."""
+    rule = owner_rule_for_config_key("channel_servers.patrol_wake_outbox")
     assert rule is not None and rule.action == "config.security"
 
 

@@ -861,7 +861,7 @@ export type CreateOwnerRemoteGrantRequest = {
      */
     expires_in_days?: number;
     kind: 'owner_remote';
-    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read'>;
+    scopes: Array<'responses:write' | 'approvals:answer' | 'bots:manage' | 'owner:read' | 'bots:restart'>;
 };
 
 /**
@@ -1114,7 +1114,7 @@ export type Event = {
     /**
      * Open enum.
      */
-    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'question.requested' | 'question.resolved' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
+    type: 'conversation.created' | 'conversation.deleted' | 'conversation.updated' | 'turn.started' | 'message.created' | 'tool.called' | 'tool.completed' | 'plan.updated' | 'approval.requested' | 'approval.decided' | 'turn.completed' | 'grant.revoked' | 'notice' | 'bot.reply' | 'bot.turn.completed' | 'chat.turn.completed' | 'chat.created' | 'chat.updated' | 'chat.closed' | 'chat.turn.started' | 'question.requested' | 'question.resolved' | 'decision_card.requested' | 'decision_card.resolved' | 'response.completed' | 'response.failed' | 'response.incomplete' | 'response.cancelled';
 };
 
 export type EventPage = {
@@ -1846,6 +1846,33 @@ export type MessageItem = {
  * Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
  */
 export type MessageItemCrew = {
+    /**
+     * Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+     */
+    decision_card?: {
+        /**
+         * choose, reply or decline.
+         */
+        action?: string;
+        /**
+         * Null for reply and decline.
+         */
+        answer_id?: string | null;
+        /**
+         * The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+         */
+        answered_by?: {
+            id?: string;
+            name?: string;
+        } | null;
+        card_id?: string;
+        /**
+         * Null for reply and decline.
+         */
+        label?: string | null;
+        open_id?: string;
+        title?: string;
+    };
     /**
      * Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
      */
@@ -8800,6 +8827,10 @@ export type GetOwnerBotHealthErrors = {
      */
     409: Error;
     /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */
     500: Error;
@@ -9261,6 +9292,10 @@ export type CreateOwnerBotRestartErrors = {
      * 409: response_in_progress, approval_already_resolved. For embed-credential endpoints: no quota headers.
      */
     409: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
     /**
      * 500: internal_error. For embed-credential endpoints: no quota headers.
      */

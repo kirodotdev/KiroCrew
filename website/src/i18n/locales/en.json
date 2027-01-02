@@ -1837,7 +1837,12 @@
       "refused_link_destination": "Link not active: its destination can't be opened here.",
       "closed_session_open_failed": "Couldn't open {{name}}.",
       "closed_session_try_again": "Try again",
-      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff."
+      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff.",
+      "callout_note": "Note",
+      "callout_tip": "Tip",
+      "callout_important": "Important",
+      "callout_warning": "Warning",
+      "callout_caution": "Caution"
     },
     "markdownToc": {
       "contents": "Contents",
@@ -4423,6 +4428,8 @@
         "safety_policy_told_in_turn": "safety policy blocked the call · the agent was told why, in this turn",
         "invalid_name_told_in_turn": "tool name validation blocked the call · the agent was told why, in this turn",
         "hook_fault_told_in_turn": "a hook faulted before the call · the agent was told why, in this turn",
+        "gateway_refused_continuing": "gateway refused the call, not a safety policy · continuation sent automatically",
+        "gateway_refused_told_in_turn": "gateway refused the call, not a safety policy · the agent was told why, in this turn",
         "session_busy_continuing": "session busy · continuation sent automatically",
         "subagents_finished": "Sub-agents finished",
         "summarized_mid_turn_continuing": "summarized mid-turn · continuation sent automatically",

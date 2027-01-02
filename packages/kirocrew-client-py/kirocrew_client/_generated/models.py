@@ -595,7 +595,15 @@ class CreateOwnerRemoteGrantRequest(BaseModel):
     """
     kind: Literal["owner_remote"]
     scopes: Annotated[
-        list[Literal["responses:write", "approvals:answer", "bots:manage", "owner:read"]],
+        list[
+            Literal[
+                "responses:write",
+                "approvals:answer",
+                "bots:manage",
+                "owner:read",
+                "bots:restart",
+            ]
+        ],
         Field(min_length=1),
     ]
 
@@ -999,11 +1007,50 @@ class McpTool(BaseModel):
     type: Literal["mcp"]
 
 
+class AnsweredBy(BaseModel):
+    """
+    The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+    """
+
+    id: str | None = None
+    name: str | None = None
+
+
+class DecisionCard(BaseModel):
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+    """
+
+    action: str | None = None
+    """
+    choose, reply or decline.
+    """
+    answer_id: str | None = None
+    """
+    Null for reply and decline.
+    """
+    answered_by: AnsweredBy | None = None
+    """
+    The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer.
+    """
+    card_id: str | None = None
+    label: str | None = None
+    """
+    Null for reply and decline.
+    """
+    open_id: str | None = None
+    title: str | None = None
+
+
 class MessageItemCrew(BaseModel):
     """
     Amendment, 2026-12-17, proposed: fields added by Crew, filled only in GET /v1/crew/chats/{chat_id}/items. No other route, the chat stream included, gives them.
     """
 
+    decision_card: DecisionCard | None = None
+    """
+    Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off.
+    """
     ts: str | None = None
     """
     Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none.
@@ -2761,7 +2808,7 @@ class Event(BaseModel):
     """
     type: str
     """
-    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
+    Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, decision_card.requested, decision_card.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others.
     """
 
 
