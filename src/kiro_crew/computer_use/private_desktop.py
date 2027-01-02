@@ -1341,7 +1341,11 @@ class Owner:
                 "app",
                 argv or [program],
                 env=spawn.app_env(
-                    running.gen, self._ports.environ(), display=running.display, a11y=running.a11y
+                    running.gen,
+                    self._ports.environ(),
+                    target,
+                    display=running.display,
+                    a11y=running.a11y,
                 ),
                 cwd=running.gen.home,
                 exec_path=program,

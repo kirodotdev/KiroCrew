@@ -688,6 +688,17 @@ def test_apps_start_in_their_home_with_the_desktops_environment(world, owner) ->
     assert _SECRET not in "\n".join(app.env.values())
 
 
+def test_an_app_on_it_is_told_to_publish_and_a_browser_by_its_own_switch(world, owner) -> None:
+    assert _start(owner).state == pd.STATE_RUNNING
+    for target in (_APP, "/usr/lib/firefox/firefox\0firefox"):
+        owner.spawn_app(target, _app_env(owner))
+    gedit, firefox = world.spawned[3:]
+    assert "GNOME_ACCESSIBILITY" not in gedit.env
+    assert firefox.env.get("GNOME_ACCESSIBILITY") == "1"
+    for app in (gedit, firefox):
+        assert app.env["QT_LINUX_ACCESSIBILITY_ALWAYS_ON"] == "1"
+
+
 def test_each_app_goes_to_the_emptiest_cell(world, owner) -> None:
     assert _start(owner).state == pd.STATE_RUNNING
     env = _app_env(owner)

@@ -505,6 +505,14 @@ Launching an app that is running in such an app is refused rather than starting
 a second copy, and a launch whose window does not appear adds the same note.
 Close windows you do not need, then list again.
 
+Most Linux desktops leave accessibility off until you turn it on. Browsers and apps
+made with Qt then usually show Kiro Crew nothing, so the agent can neither read nor
+capture them. When the agent opens one, Kiro Crew starts it so that it can be read, pages
+included: Firefox, Google Chrome, Chromium, Microsoft Edge, Brave, Opera, Vivaldi,
+Thunderbird and every Qt app. If you opened one yourself and the agent cannot read
+it, close it and ask the agent to open it. That does not help with one installed as
+a Flatpak, or with an app built on Electron.
+
 A `DISPLAY` that names an X server over the network, such as an `ssh -Y` one, or
 by a socket path is refused as on an X11 desktop, because Kiro Crew does not use
 such a server. The refusal says to run Kiro Crew on the computer whose desktop it

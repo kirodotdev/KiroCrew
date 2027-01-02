@@ -132,6 +132,9 @@ def gen(spawn, tmp_path: Path):
     return generation
 
 
+_APP = "/usr/bin/gedit\0gedit"
+
+
 def _base() -> dict[str, str]:
     return {
         "PATH": "/home/someone/.local/bin:/usr/bin",
@@ -528,7 +531,7 @@ def _all_envs(spawn, gen) -> dict[str, dict[str, str]]:
     return {
         "helper": spawn.helper_env(gen, _base()),
         "launcher": spawn.launcher_env(gen, _base(), display=3),
-        "app": spawn.app_env(gen, _base(), display=3, a11y=a11y),
+        "app": spawn.app_env(gen, _base(), _APP, display=3, a11y=a11y),
     }
 
 
@@ -559,7 +562,7 @@ def test_no_secret_and_no_session_of_the_gateway_reaches_a_program(spawn, gen) -
 @_POSIX_PATHS
 def test_the_apps_environment_names_the_private_desktop_only(spawn, gen) -> None:
     a11y = f"unix:path={gen.run}/at-spi/bus_3"
-    env = spawn.app_env(gen, _base(), display=3, a11y=a11y)
+    env = spawn.app_env(gen, _base(), _APP, display=3, a11y=a11y)
     assert env["DISPLAY"] == ":3"
     assert env["XAUTHORITY"] == gen.xauthority
     assert env["DBUS_SESSION_BUS_ADDRESS"] == spawn.bus_address(gen)
@@ -583,7 +586,7 @@ def test_the_launcher_gets_the_display_and_keeps_gsettings_in_memory(spawn, gen)
 
 def test_a_bad_accessibility_address_never_reaches_an_app(spawn, gen) -> None:
     with pytest.raises(spawn.StartFailed):
-        spawn.app_env(gen, _base(), display=3, a11y="unix:abstract=/tmp/x")
+        spawn.app_env(gen, _base(), _APP, display=3, a11y="unix:abstract=/tmp/x")
 
 
 @_POSIX_PATHS

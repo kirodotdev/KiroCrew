@@ -451,7 +451,6 @@ def overlay(gen: Generation, *, display: int, a11y: str = "") -> dict[str, str]:
         "XDG_RUNTIME_DIR": gen.run,
         "XDG_SESSION_TYPE": "x11",
         "GSK_RENDERER": "cairo",
-        "QT_LINUX_ACCESSIBILITY_ALWAYS_ON": "1",
     }
     if a11y:
         env["AT_SPI_BUS_ADDRESS"] = a11y_address(a11y, gen)
@@ -467,8 +466,10 @@ def launcher_env(gen: Generation, base: Mapping[str, str], *, display: int) -> d
     }
 
 
-def app_env(gen: Generation, base: Mapping[str, str], *, display: int, a11y: str) -> dict[str, str]:
-    """The whole environment of an app on the private desktop.
+def app_env(
+    gen: Generation, base: Mapping[str, str], target: str, *, display: int, a11y: str
+) -> dict[str, str]:
+    """The whole environment of the app of *target* on the private desktop.
 
     The launch allowlist (:func:`launch_linux.spawn_env`) over *base* with its own
     session dropped and the private desktop's overlay in its place, then
@@ -476,7 +477,7 @@ def app_env(gen: Generation, base: Mapping[str, str], *, display: int, a11y: str
     """
     merged = {**without_session(base), **overlay(gen, display=display, a11y=a11y)}
     return {
-        **launch_linux.spawn_env(merged),
+        **launch_linux.spawn_env(merged, target),
         **pinned_paths(gen),
         "GSETTINGS_BACKEND": "memory",
     }
