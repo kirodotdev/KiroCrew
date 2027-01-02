@@ -4837,6 +4837,22 @@
       "notificationCard": {
         "from_app": "De {{name}}"
       },
+      "muteKind": {
+        "button": "Ne plus me le rappeler",
+        "covers": "Désactive toutes les notifications « {{kind}} ».",
+        "covers_crew": "Désactive toutes les notifications « {{kind}} » sur {{crew}}.",
+        "covers_like": "Désactive toutes les notifications de ce type, comme « {{title}} ». Dans les paramètres, il s'appelle {{kind}}.",
+        "covers_like_crew": "Désactive sur {{crew}} toutes les notifications de ce type, comme « {{title}} ». Dans ses paramètres, il s'appelle {{kind}}.",
+        "done": "Tu ne recevras plus de rappels pour « {{kind}} ». Tu peux les réactiver dans Paramètres > Notifications.",
+        "done_crew": "Tu ne recevras plus de rappels pour « {{kind}} » de {{crew}}. Tu peux les réactiver sur {{crew}}, dans Paramètres > Notifications.",
+        "done_like": "Tu ne recevras plus de notifications comme « {{title}} ». Tu peux les réactiver dans Paramètres > Notifications, sous {{kind}}.",
+        "done_like_crew": "Tu ne recevras plus de notifications comme « {{title}} » de {{crew}}. Tu peux les réactiver sur {{crew}}, dans Paramètres > Notifications, sous {{kind}}.",
+        "failed": "Impossible de désactiver ce type de rappel. Réessaie.",
+        "crew_old": "{{crew}} a besoin d'une mise à jour avant que tu puisses désactiver ceci d'ici.",
+        "repeated_one": "{{n}} fois · {{time}}",
+        "repeated_many": "{{n}} fois · {{time}}",
+        "repeated_other": "{{n}} fois · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Approuver une fois : cet appel s’exécute maintenant. Le prochain appel qui demande une approbation redemandera.",
         "approve_request_leads_to": "Approuver : la demande ci-dessus s’exécute maintenant. Une demande ultérieure qui nécessite une approbation redemandera.",
@@ -14034,7 +14050,6 @@
         "crew_api_data": "Artefacts via la Crew API",
         "crew_api_data_desc": "Désactive ceci si les artefacts ne se chargent pas.",
         "kas_subagents_permissions": "Sans approbation, ils n’exécutent que ce que le chat peut faire.",
-        "kas_background_jobs_cost": "Chaque tâche qui se termine lance un tour, qui consomme des crédits.",
         "kas_auto_background": "Passer automatiquement les longues commandes en arrière-plan",
         "kas_auto_background_load_failed": "Impossible de charger cet interrupteur.",
         "kas_auto_background_save_failed": "Impossible d’enregistrer l’interrupteur. Réessaie.",
@@ -17984,6 +17999,7 @@
         "session_favorites_remove": "Supprimer le favori",
         "session_favorites_more": "Plus d’actions pour {{favorite}}",
         "background_compaction": "Compacter les longues discussions en arrière-plan",
+        "auto_background_cost": "Quand une commande déplacée se termine ou dure longtemps, l'agent peut répondre à nouveau. Cela coûte chaque fois environ une réponse.",
         "background_compaction_cost": "Chaque résumé utilise des crédits.",
         "failed_to_save_background_compaction": "Impossible d'enregistrer la compaction en arrière-plan",
         "optimize_before_sending_note": "Chaque message optimisé utilise un appel de plus au modèle.",
@@ -21449,6 +21465,7 @@
       "roster_load_failed": "Impossible de charger tes Bots.",
       "roster_load_failed_ask": "Demander à {{productName}} (ouvre une discussion)",
       "roster_load_retry": "Réessayer",
+      "roster_refresh_failed": "Impossible d'actualiser tes Bots. Voici la dernière liste chargée.",
       "search_members": "Rechercher des Bots…",
       "add_member": "Nouveau Bot",
       "import_from_file": "Importer depuis un fichier",
@@ -24780,6 +24797,24 @@
     "type_reply": "Écrire une réponse",
     "typed_placeholder": "Ta réponse…",
     "viewing": "Tu consultes",
-    "your_reply": "Ta réponse"
+    "your_reply": "Ta réponse",
+    "command_allow_title": "Autoriser cette commande ?",
+    "command_allowed": "Autorisé",
+    "command_hidden": "Commande, secrets masqués",
+    "command_lines": "{{n}} lignes",
+    "command_locked": "Commande exacte",
+    "command_more": "{{n}} de plus en attente",
+    "command_more_below": "Suite plus bas",
+    "command_open_chat": "Ouvrir le chat",
+    "command_reading": "Lecture de cette demande",
+    "command_rejected": "Refusé",
+    "command_said": "{{name}} dit : <words/>",
+    "command_trusted": "De confiance",
+    "tool_allow_title": "Autoriser cet appel d’outil ?",
+    "tool_locked": "Demande exacte",
+    "tool_request": "Demande",
+    "command_asks": "{{name}} veut exécuter",
+    "tool_asks": "{{name}} veut faire",
+    "tool_hidden": "Demande, secrets masqués"
   }
 }

@@ -51,7 +51,7 @@ if TYPE_CHECKING:
 
 async def api_dashboard_config(request: web.Request) -> web.Response:
     """GET/PUT /api/dashboard/config — read or write dashboard settings."""
-    from kiro_crew.config.loader import KiroCrewConfig  # noqa: F811
+    from kiro_crew.config.loader import KiroCrewConfig, overlay_pins  # noqa: F811
 
     # Owner gate for PUT: reject non-owner writes before paying the config-load
     # I/O cost. The check is cheap (in-memory predicate + optional off-thread
@@ -145,6 +145,7 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # stay unwritable, but a round-tripped read-only field must not 400 an
         # unrelated toggle save.
         read_only_ignored_keys = {
+            "default_approval_mode_pinned",
             "gitlab_hosts",
             "jira_hosts",
             "github_hosts",
@@ -788,8 +789,6 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
         # 409, nothing written, when config.local.json sets a key this save writes:
         # it merges over config.json, so the value would not take effect (the
         # Settings save's answer, ``core_config_patch``).
-        from kiro_crew.config.loader import overlay_pins
-
         written = [*updates]
         if hidden_model_add is not None or hidden_model_remove is not None:
             written.append("model_picker_hidden_models")
@@ -1139,6 +1138,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
     # is not audited here; the PATCH, the sync round and the first-run load each ask
     # ``memory_cloud_sync.control`` again and refuse on their own.
     memory_cloud_sync_denied = await asyncio.to_thread(memory_cloud_sync_policy_forbids)
+    approval_mode_pinned = await asyncio.to_thread(
+        overlay_pins, "dashboard", "default_approval_mode"
+    )
     knowledge_ceiling = knowledge_ceiling_bytes(
         cfg.dashboard.upload_max_mb, float(cfg.knowledge.max_ingest_file_mb)
     )
@@ -1157,6 +1159,9 @@ async def api_dashboard_config(request: web.Request) -> web.Response:
             "merge_queued_messages": cfg.dashboard.merge_queued_messages,
             "default_memory_mode": cfg.dashboard.default_memory_mode,
             "default_approval_mode": all_chats_choice(cfg.dashboard.default_approval_mode),
+            # Read-only: config.local.json sets the mode, so a save here and an All chats
+            # press are both refused 409.
+            "default_approval_mode_pinned": approval_mode_pinned,
             "new_chat_crew_mode": cfg.dashboard.new_chat_crew_mode,
             "new_chat_previous_project": cfg.dashboard.new_chat_previous_project,
             "widget_density": cfg.dashboard.widget_density,

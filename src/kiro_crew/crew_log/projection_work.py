@@ -186,6 +186,10 @@ def _work_start() -> dict[str, Any]:
         # Ids of forgotten items, oldest first, as a dict for O(1) membership; capped
         # at ``WORK_TOMBSTONE_LIMIT``. An entry naming one is dropped, never parked.
         "tombstones": {},
+        # The ref of the owner's wake each held item is for, by item id. Never a field of
+        # the item: any dashboard caller is served the board, the ref is the owner's alone,
+        # and an older build renders every item field it does not know.
+        "wake_refs": {},
         "forgotten": {
             "created": 0,
             "items": 0,
@@ -251,8 +255,8 @@ def _work_copy(state: dict[str, Any]) -> dict[str, Any]:
     """The copy :func:`_work_step` needs: every container it can edit.
 
     The step edits the top level, the index containers (``items``, ``order``,
-    ``closed``, ``parked`` and each parked list, ``forgotten``, ``tombstones``), any
-    one item, and that item's ``events`` list. A value an item holds whole
+    ``closed``, ``parked`` and each parked list, ``forgotten``, ``tombstones``,
+    ``wake_refs``), any one item, and that item's ``events`` list. A value an item holds whole
     (``acceptance``, ``artifacts``, ``retired_bindings``) and each event or parked row
     is replaced or dropped, never edited, so those stay shared.
 
@@ -270,6 +274,7 @@ def _work_copy(state: dict[str, Any]) -> dict[str, Any]:
     grown["parked"] = {item_id: list(held) for item_id, held in state["parked"].items()}
     grown["forgotten"] = dict(state["forgotten"])
     grown["tombstones"] = dict(state["tombstones"])
+    grown["wake_refs"] = dict(state["wake_refs"])
     return grown
 
 
@@ -374,6 +379,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         item["created_at"] = _work_stamp(data.get("created_at"), entry.time)
         state["items"][item_id] = item
         state["order"].append(item_id)
+        _work_note_wake(state, item_id, data)
         _work_apply_header(state, data)
         _work_apply(item, data, entry.time)
         # Entries seen before the create belong to a unit folded earlier than the
@@ -422,6 +428,7 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         item["baseline"] = True
         state["items"][item_id] = item
         state["order"].append(item_id)
+        _work_note_wake(state, item_id, data)
         for parked_entry in sorted(state["parked"].pop(item_id, ()), key=lambda p: p[0]):
             _work_apply(item, parked_entry[1], parked_entry[0])
         state["forgotten"]["created"] += 1
@@ -447,6 +454,12 @@ def _work_step(state: dict[str, Any], entry: Entry) -> None:
         item["_unrecorded"] = True
     _work_apply(item, data, entry.time)
     _work_settle(state, item)
+
+
+def _work_note_wake(state: dict[str, Any], item_id: str, data: Mapping[str, Any]) -> None:
+    """Keep the ref of the wake a new item is for, when the entry names one."""
+    if ref := _work_text("wake_ref", data.get("wake_ref")):
+        state["wake_refs"][item_id] = ref
 
 
 def _work_settle(state: dict[str, Any], item: dict[str, Any]) -> None:
@@ -479,6 +492,7 @@ def _work_forget(state: dict[str, Any], item_id: str) -> None:
     item = state["items"].pop(item_id, None)
     if item is None:
         return
+    state["wake_refs"].pop(item_id, None)
     if item_id in state["order"]:
         state["order"].remove(item_id)
     forgotten = state["forgotten"]

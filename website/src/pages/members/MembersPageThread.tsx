@@ -26,6 +26,7 @@ import { ApiError, isPermissionRefusal } from '../../api/apiError'
 import { crewDisplayName } from '../../components/AgentSelector'
 import { hasOtherMates, isAssistantMember } from '../../lib/assistantMember'
 import { useFirstGreeting } from './useFirstGreeting'
+import { rememberBotChat } from '../../api/earlyBots'
 import { MEMBERS_ROSTER_QUERY_KEY, memberThreadQueryKey, type MemberThreadOutcome } from '../../api/membersQuery'
 import { useMutation, type QueryClient } from '@tanstack/react-query'
 import { timeAgo } from '../../utils/timeAgo'
@@ -309,6 +310,7 @@ export function useMembersPageThread({
         return
       }
       setThreadOutcome(m.name, () => ({ slot_key: r.slot_key }))
+      rememberBotChat(m.name, r.slot_key)
       // The crewmate created moments ago has its chat: the follow-up is over.
       if (pendingOpens.current.delete(m.name)) releaseFollowUp(m.name)
       if (m.slot_key !== r.slot_key) {
@@ -704,7 +706,10 @@ export function MembersPageThreadColumn({
   const { t } = useTranslation()
   // A bot messaging channel open with no Bot picked still needs the column on a phone.
   const channelOpen = useOpenChannel() !== null
-  const { rosterQuery, loaded, loadError, members } = rosterRead
+  const { rosterQuery, loaded, loadError, rowsUnconfirmed, members } = rosterRead
+  // Its row goes with it while the connection banner speaks: no blank strip above the chat.
+  const rosterNoticeHidden = useNoticeHidden(rowsUnconfirmed ? t('pages.membersPage.roster_refresh_failed') : null, true)
+  const rosterNoticeShown = rowsUnconfirmed && !rosterNoticeHidden
   const { crewAgentsQuery, closeCrewEditor, openCrewDangerZone, profileRegistryQuery } = crewEditing
   const { teamsNoticeShown, dismissTeamsNotice, activeTeam, setTeamDialog } = teamsRead
   const { rosterPinned, landingPending } = layout
@@ -972,11 +977,34 @@ export function MembersPageThreadColumn({
                     is visible and this wrapper steps aside; below md the roster is
                     hidden regardless of the pin. No hand-off: the Profile card may
                     hold an unsaved schedule draft, and Ask the agent navigates away. */}
-                {(patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
+                {(rosterNoticeShown || patrol.failed || teamsNoticeShown || starError || ownerCheckFailed) && (
                   <div
                     className={`${rosterPinned ? 'md:hidden' : ''} flex flex-col gap-2 px-4 pb-2 empty:hidden`}
                     data-testid="member-main-roster-errors"
                   >
+                    {/* To the right at md and up: the unread column's pills float over
+                        the left edge here. */}
+                    {rosterNoticeShown && (
+                      <div className="flex flex-wrap items-center gap-2 pt-2 md:self-end md:pt-0 md:pl-32">
+                        <ErrorNotice
+                          message={t('pages.membersPage.roster_refresh_failed')}
+                          read
+                          variant="inline"
+                          askAgent={false}
+                          testId="member-main-roster-load-error"
+                        />
+                        <HiddenWhileWaiting message={t('pages.membersPage.roster_refresh_failed')} read>
+                          <Btn
+                            onClick={() => { if (!rosterQuery.isFetching) void rosterQuery.refetch() }}
+                            aria-disabled={rosterQuery.isFetching || undefined}
+                            className="aria-disabled:opacity-30 aria-disabled:cursor-not-allowed"
+                            data-testid="member-main-roster-retry"
+                          >
+                            {t('pages.membersPage.roster_load_retry')}
+                          </Btn>
+                        </HiddenWhileWaiting>
+                      </div>
+                    )}
                     {/* The owner check behind Import from file failed: the roster
                         says so, and this is its copy while the roster is folded,
                         so the switcher's missing Import is explained. */}

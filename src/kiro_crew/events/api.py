@@ -83,3 +83,20 @@ class EventPort(Protocol):
 
     def delete(self, *, id: str) -> None:
         """End the row. Unknown ids are a no-op."""
+
+    def get(self, id: str) -> dict[str, Any] | None:
+        """Row *id*, or None."""
+
+    def page(
+        self,
+        *,
+        owner: str,
+        after: str | None = None,
+        to: str | None = None,
+        kind: str | None = None,
+    ) -> dict[str, Any]:
+        """``{rows, next}``: *owner*'s rows by id, :data:`PAGE_ROWS` a page, only those sending
+        to *to* and of source *kind* when given; pass ``next`` as *after*."""
+
+    def set_health(self, id: str, health: str, reason: str = "") -> bool:
+        """Set row *id*'s health (one of :data:`HEALTHS`); False when the row is gone."""

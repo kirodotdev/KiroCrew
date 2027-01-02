@@ -347,7 +347,7 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/background_tasks.py", "_stop_wake"),
                 ("handlers/members_thread_turns.py", "api_member_fresh_start"),
                 ("handlers/members_thread.py", "_open_thread"),
-                ("handlers/members_roster.py", "_build_roster"),
+                ("handlers/members_roster.py", "_live_fields"),
                 # The session-side delivery entry point: idle queues and drains,
                 # a reserved slot gets the queue or a steer.
                 ("session_deliver.py", "deliver"),
@@ -417,6 +417,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
         **{
             site: execution
             for site in {
+                # A picture is kept for the turn that runs and gave it. A message that only
+                # waits to start does not keep a stopped turn's picture welcome.
+                ("command_pictures.py", "hand"),
                 # A conductor's close asks whether the turn that runs answers the person.
                 ("person_message_open.py", "person_message_running"),
                 # Health tells whether a turn runs. A reservation alone has no turn to
@@ -495,6 +498,9 @@ def test_running_and_turn_running_slot_readers_are_enumerated() -> None:
                 ("handlers/work_ledger_read.py", "_slot_running"),
                 ("handlers/work_ledger_read.py", "_slot_pending"),
                 ("handlers/work_ledger_read.py", "_slot_turn_running"),
+                # Which of the owner's wakes are at work: a worker whose turn is only
+                # reserved is not at rest, so both facts count.
+                ("wake_lineage.py", "_at_work"),
                 # A worker's report asks whether a background job's turn runs now,
                 # through the same snapshot's `turn` kind.
                 ("handlers/work_ledger_worker.py", "_in_job_wake_turn"),

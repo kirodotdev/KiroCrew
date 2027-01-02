@@ -4751,6 +4751,21 @@
       "notificationCard": {
         "from_app": "Von {{name}}"
       },
+      "muteKind": {
+        "button": "Nicht mehr daran erinnern",
+        "covers": "Schaltet alle „{{kind}}“-Benachrichtigungen aus.",
+        "covers_crew": "Schaltet alle „{{kind}}“-Benachrichtigungen auf {{crew}} aus.",
+        "covers_like": "Schaltet alle Benachrichtigungen dieser Art aus, wie „{{title}}“. In den Einstellungen heißt sie {{kind}}.",
+        "covers_like_crew": "Schaltet auf {{crew}} alle Benachrichtigungen dieser Art aus, wie „{{title}}“. In den Einstellungen dort heißt sie {{kind}}.",
+        "done": "Du wirst nicht mehr an „{{kind}}“ erinnert. Wieder einschalten kannst du das unter Einstellungen > Benachrichtigungen.",
+        "done_crew": "Du wirst nicht mehr an „{{kind}}“ von {{crew}} erinnert. Wieder einschalten kannst du das auf {{crew}} unter Einstellungen > Benachrichtigungen.",
+        "done_like": "Du bekommst keine Benachrichtigungen wie „{{title}}“ mehr. Wieder einschalten kannst du sie unter Einstellungen > Benachrichtigungen bei {{kind}}.",
+        "done_like_crew": "Du bekommst keine Benachrichtigungen wie „{{title}}“ von {{crew}} mehr. Wieder einschalten kannst du sie auf {{crew}} unter Einstellungen > Benachrichtigungen bei {{kind}}.",
+        "failed": "Diese Art von Erinnerung konnte nicht ausgeschaltet werden. Versuche es erneut.",
+        "crew_old": "{{crew}} braucht ein Update, bevor du das von hier aus ausschalten kannst.",
+        "repeated_one": "{{n}}-mal · {{time}}",
+        "repeated_other": "{{n}}-mal · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Einmal genehmigen: Dieser eine Aufruf läuft jetzt. Der nächste Aufruf, der eine Freigabe braucht, fragt erneut.",
         "approve_request_leads_to": "Genehmigen: Die Anfrage oben läuft jetzt. Eine spätere Anfrage, die eine Genehmigung braucht, fragt erneut.",
@@ -13686,7 +13701,6 @@
         "crew_api_data": "Artifacts über die Crew API",
         "crew_api_data_desc": "Schalte dies aus, wenn Artefakte nicht laden.",
         "kas_subagents_permissions": "Sie führen ohne Freigabe nur aus, was der Chat darf.",
-        "kas_background_jobs_cost": "Jeder beendete Job startet einen Durchlauf, der Credits verbraucht.",
         "kas_auto_background": "Lange Befehle automatisch in den Hintergrund verschieben",
         "kas_auto_background_load_failed": "Dieser Schalter konnte nicht geladen werden.",
         "kas_auto_background_save_failed": "Der Schalter konnte nicht gespeichert werden. Versuche es erneut.",
@@ -17531,6 +17545,7 @@
         "session_favorites_remove": "Favorit entfernen",
         "session_favorites_more": "Weitere Aktionen für {{favorite}}",
         "background_compaction": "Lange Chats im Hintergrund komprimieren",
+        "auto_background_cost": "Wenn ein verschobener Befehl fertig ist oder lange läuft, kann der Agent noch einmal antworten. Das kostet jedes Mal etwa eine Antwort.",
         "background_compaction_cost": "Jede Zusammenfassung verbraucht Credits.",
         "failed_to_save_background_compaction": "Hintergrund-Komprimierung konnte nicht gespeichert werden",
         "optimize_before_sending_note": "Jede optimierte Nachricht braucht einen zusätzlichen Modellaufruf.",
@@ -20941,6 +20956,7 @@
       "roster_load_failed": "Deine Bots konnten nicht geladen werden.",
       "roster_load_failed_ask": "{{productName}} dazu fragen (öffnet einen Chat)",
       "roster_load_retry": "Noch einmal versuchen",
+      "roster_refresh_failed": "Deine Bots konnten nicht aktualisiert werden. Das ist die zuletzt geladene Liste.",
       "search_members": "Bots suchen…",
       "add_member": "Neuer Bot",
       "import_from_file": "Aus Datei importieren",
@@ -24234,6 +24250,24 @@
     "type_reply": "Antwort schreiben",
     "typed_placeholder": "Deine Antwort …",
     "viewing": "Angezeigt wird",
-    "your_reply": "Deine Antwort"
+    "your_reply": "Deine Antwort",
+    "command_allow_title": "Diesen Befehl erlauben?",
+    "command_allowed": "Erlaubt",
+    "command_hidden": "Befehl, Geheimnisse verborgen",
+    "command_lines": "{{n}} Zeilen",
+    "command_locked": "Genauer Befehl",
+    "command_more": "{{n}} weitere warten",
+    "command_more_below": "Unten geht es weiter",
+    "command_open_chat": "Chat öffnen",
+    "command_reading": "Anfrage wird gelesen",
+    "command_rejected": "Abgelehnt",
+    "command_said": "{{name}} sagt: <words/>",
+    "command_trusted": "Vertraut",
+    "tool_allow_title": "Diesen Tool-Aufruf erlauben?",
+    "tool_locked": "Genaue Anfrage",
+    "tool_request": "Anfrage",
+    "command_asks": "{{name}} möchte ausführen",
+    "tool_asks": "{{name}} möchte Folgendes tun",
+    "tool_hidden": "Anfrage, Geheimnisse verborgen"
   }
 }

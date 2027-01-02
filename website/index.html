@@ -100,9 +100,34 @@
         var chat = asked.get('sid') || asked.get('slot') || (bare && localStorage.getItem('mc-active-slot-chat'))
         if (!chat) return
         var query = 'limit=100&cursor=1&page_bytes=1&prompt_above=1'
-        var answer = fetch(base + 'api/chat/slots/' + encodeURIComponent(chat) + '?' + query)
+        // `stop` ends it when the read that takes it gives up (src/api/client/chat.ts).
+        var stop = new AbortController()
+        var answer = fetch(base + 'api/chat/slots/' + encodeURIComponent(chat) + '?' + query, { signal: stop.signal })
         answer.catch(function () {})
-        window.__mcFirstChat = { key: chat, query: query, answer: answer }
+        window.__mcFirstChat = { key: chat, query: query, answer: answer, stop: function () { stop.abort() } }
+      })()
+    } catch (e) {}
+  </script>
+  <script>
+    // The same for the Bots page: the Bots as the gateway last listed them, and the newest
+    // page of the chat of the Bot this load opens (src/api/earlyBots.ts). The page mounts
+    // that chat only once the gateway confirms it is the Bot's.
+    try {
+      (function () {
+        var base = '%BASE_URL%'
+        if (window.self !== window.top || location.pathname !== base + 'members') return
+        window.__mcEarlyBots = fetch(base + 'api/members?last=1')
+        window.__mcEarlyBots.catch(function () {})
+        var asked = new URLSearchParams(location.search)
+        if (asked.get('safe') === '1' || asked.get('team')) return
+        var bot = asked.get('member') || localStorage.getItem('mc-members-last-member')
+        var thread = JSON.parse(localStorage.getItem('mc-members-last-thread') || 'null')
+        if (!bot || !thread || thread.member !== bot || typeof thread.slot !== 'string' || !thread.slot) return
+        var query = 'limit=50&cursor=1&page_bytes=1&prompt_above=1'
+        var stop = new AbortController()
+        var answer = fetch(base + 'api/chat/slots/' + encodeURIComponent(thread.slot) + '?' + query, { signal: stop.signal })
+        answer.catch(function () {})
+        window.__mcFirstChat = { key: thread.slot, query: query, answer: answer, stop: function () { stop.abort() } }
       })()
     } catch (e) {}
   </script>

@@ -1934,6 +1934,21 @@
         "roster_load_failed": "Couldn't load bot details.",
         "retry": "Retry"
       },
+      "muteKind": {
+        "button": "Don't remind me about this",
+        "covers": "Turns off every “{{kind}}” note.",
+        "covers_crew": "Turns off every “{{kind}}” note on {{crew}}.",
+        "covers_like": "Turns off every notification of this kind, like “{{title}}”. Settings lists it as {{kind}}.",
+        "covers_like_crew": "Turns off every notification of this kind on {{crew}}, like “{{title}}”. Its Settings list it as {{kind}}.",
+        "done": "You won't be reminded about “{{kind}}” again. Turn it back on in Settings > Notifications.",
+        "done_crew": "You won't be reminded about “{{kind}}” from {{crew}} again. Turn it back on in {{crew}}'s own Settings > Notifications.",
+        "done_like": "You won't get notifications like “{{title}}” again. Turn them back on in Settings > Notifications, under {{kind}}.",
+        "done_like_crew": "You won't get notifications like “{{title}}” from {{crew}} again. Turn them back on in {{crew}}'s own Settings > Notifications, under {{kind}}.",
+        "failed": "Couldn't turn off this kind of reminder. Try again.",
+        "crew_old": "{{crew}} needs an update before you can turn this off from here.",
+        "repeated_one": "{{n}} time · {{time}}",
+        "repeated_other": "{{n}} times · {{time}}"
+      },
       "notificationInbox": {
         "crew_and_bot": "{{crew}} · {{bot}}",
         "crew_off": "Smart notification is off on {{crew}}, so what waits on you there isn't listed here.",
@@ -6206,6 +6221,7 @@
       "filter_status_patrolling": "Scheduled check-ins",
       "filter_status_patrolling_description": "Bots that run automatically on a schedule",
       "roster_load_failed": "Could not load your bots.",
+      "roster_refresh_failed": "Couldn't refresh your bots. This is the last list loaded.",
       "search_members": "Search bots…",
       "add_member": "New bot",
       "slug_collision": "This bot shares its short name with “{{name}}”, whose chat already uses it. Renaming keeps the short name, so delete “{{self}}” and create it again under a name with a different short name. Keep “{{name}}”.",
@@ -10465,6 +10481,21 @@
     }
   },
   "decisionCards": {
+    "command_allow_title": "Allow this command?",
+    "command_allowed": "Allowed",
+    "command_hidden": "Command, secrets hidden",
+    "command_lines": "{{n}} lines",
+    "command_locked": "Exact command",
+    "command_more": "{{n}} more waiting",
+    "command_more_below": "More below",
+    "command_open_chat": "Open chat",
+    "command_reading": "Reading this request",
+    "command_rejected": "Rejected",
+    "command_said": "{{name}} says: <words/>",
+    "command_trusted": "Trusted",
+    "tool_allow_title": "Allow this tool call?",
+    "tool_locked": "Exact request",
+    "tool_request": "Request",
     "all_answered": "All answered",
     "change_after": "After",
     "change_before": "Now",
@@ -10512,6 +10543,9 @@
     "type_reply": "Type a reply",
     "typed_placeholder": "Your reply…",
     "viewing": "Viewing",
-    "your_reply": "Your reply"
+    "your_reply": "Your reply",
+    "command_asks": "{{name}} wants to run",
+    "tool_asks": "{{name}} wants to do",
+    "tool_hidden": "Request, secrets hidden"
   }
 }

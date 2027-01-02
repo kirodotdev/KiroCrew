@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import os
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -12,6 +13,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from dashboard_owner_helpers import as_owner
 
 from conftest import requires_symlinks
+from kiro_crew import sandbox
+from kiro_crew.config.paths import config_dir
 from kiro_crew.dashboard.handlers import api_file_raw
 
 
@@ -28,6 +31,50 @@ def mock_sel():
         instance = MagicMock()
         m.return_value = instance
         yield instance
+
+
+@pytest.fixture
+def only_the_test_home(tmp_path, monkeypatch):
+    # The alias check also walks the default homes under ``Path.home()``, which
+    # the suite does not redirect, so a large real ``~/.kiro/crew`` on the host
+    # can push the scan past its deadline and turn the symlink refusal into a
+    # 503. Point HOME at an empty folder and narrow the masked roots to the
+    # test's own data home, as in
+    # test_dashboard_file_read_hardlinked_credential.py.
+    host_home = Path.home()
+    monkeypatch.setattr(sandbox, "_masked_crew_home_roots", lambda: [str(config_dir())])
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    # Anchored leaves also follow roots that can sit off the home: roaming
+    # APPDATA (GnuPG, the desktop cookie jars), LOCALAPPDATA and
+    # XDG_DATA_HOME (identity stores), and XDG_CONFIG_HOME. A redirected
+    # roaming profile on a slow share would otherwise still be walked by
+    # the alias scan even with HOME moved, so point each at an empty folder
+    # under the test home too.
+    for var, sub in (
+        ("APPDATA", "AppData/Roaming"),
+        ("LOCALAPPDATA", "AppData/Local"),
+        ("XDG_CONFIG_HOME", ".config"),
+        ("XDG_DATA_HOME", ".local/share"),
+    ):
+        root = home.joinpath(*sub.split("/"))
+        root.mkdir(parents=True)
+        monkeypatch.setenv(var, str(root))
+    # The isolation must actually take: Path.home() reads HOME on POSIX and
+    # USERPROFILE on Windows, so it now names the test home, not the host's.
+    assert Path.home() == home
+    assert Path.home() != host_home
+    # The host's own WSL mounts stay out; a WSL case supplies its own listing.
+    from kiro_crew.security import paths as gate_paths
+
+    monkeypatch.setattr(gate_paths, "_wsl_windows_profiles", lambda **_: ((), (), ()))
+    # Nor the host's own /mnt/c/Users: a WSL case turns WSL on itself.
+    from kiro_crew import sandbox_probe
+
+    monkeypatch.setattr(sandbox_probe, "is_wsl", lambda: False)
+    return home
 
 
 # --- Magic bytes: accepted formats ---
@@ -158,7 +205,7 @@ async def test_rejects_missing_file(tmp_path, mock_sel):
 
 @pytest.mark.asyncio
 @requires_symlinks
-async def test_rejects_symlink(tmp_path, mock_sel):
+async def test_rejects_symlink(tmp_path, mock_sel, only_the_test_home):
     real = tmp_path / "real.png"
     real.write_bytes(_PNG_HEADER)
     link = tmp_path / "link.png"
@@ -368,7 +415,7 @@ def test_both_endpoints_route_through_the_shared_envelope():
 
 
 @pytest.mark.asyncio
-async def test_the_envelope_still_rejects_a_symlink_for_both(tmp_path):
+async def test_the_envelope_still_rejects_a_symlink_for_both(tmp_path, only_the_test_home):
     """The boundary's most load-bearing guard, exercised through both endpoints
     now that only one implementation of it exists."""
     from kiro_crew.dashboard.handlers import api_file_download

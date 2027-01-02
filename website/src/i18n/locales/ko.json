@@ -4665,6 +4665,20 @@
       "notificationCard": {
         "from_app": "{{name}}에서"
       },
+      "muteKind": {
+        "button": "이 알림 다시 받지 않기",
+        "covers": "‘{{kind}}’ 알림을 모두 끕니다.",
+        "covers_crew": "{{crew}}의 ‘{{kind}}’ 알림을 모두 끕니다.",
+        "covers_like": "‘{{title}}’ 같은 이 종류의 알림을 모두 끕니다. 설정에는 {{kind}}(으)로 표시됩니다.",
+        "covers_like_crew": "{{crew}}에서 ‘{{title}}’ 같은 이 종류의 알림을 모두 끕니다. 그쪽 설정에는 {{kind}}(으)로 표시됩니다.",
+        "done": "‘{{kind}}’ 알림을 더 이상 보내지 않습니다. 설정 > 알림에서 다시 켤 수 있습니다.",
+        "done_crew": "{{crew}}의 ‘{{kind}}’ 알림을 더 이상 보내지 않습니다. {{crew}}의 설정 > 알림에서 다시 켤 수 있습니다.",
+        "done_like": "‘{{title}}’ 같은 알림을 더 이상 보내지 않습니다. 설정 > 알림의 {{kind}}에서 다시 켤 수 있습니다.",
+        "done_like_crew": "{{crew}}의 ‘{{title}}’ 같은 알림을 더 이상 보내지 않습니다. {{crew}}의 설정 > 알림의 {{kind}}에서 다시 켤 수 있습니다.",
+        "failed": "이 종류의 알림을 끄지 못했습니다. 다시 시도하세요.",
+        "crew_old": "여기에서 끄려면 먼저 {{crew}}을(를) 업데이트해야 합니다.",
+        "repeated_other": "{{n}}번 · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "이번만 승인: 이 호출 한 번이 지금 실행됩니다. 다음에 승인이 필요한 호출은 다시 묻습니다.",
         "approve_request_leads_to": "승인: 위의 요청이 지금 실행됩니다. 나중에 승인이 필요한 요청은 다시 묻습니다.",
@@ -13339,7 +13353,6 @@
         "crew_api_data": "Crew API를 통한 아티팩트",
         "crew_api_data_desc": "아티팩트가 열리지 않으면 끄세요.",
         "kas_subagents_permissions": "승인 없이는 채팅이 할 수 있는 것만 실행합니다.",
-        "kas_background_jobs_cost": "작업이 끝날 때마다 턴이 시작되며 크레딧을 사용합니다.",
         "kas_auto_background": "긴 명령을 자동으로 백그라운드로 이동",
         "kas_auto_background_load_failed": "이 스위치를 불러오지 못했습니다.",
         "kas_auto_background_save_failed": "스위치를 저장하지 못했습니다. 다시 시도하세요.",
@@ -17078,6 +17091,7 @@
         "session_favorites_remove": "즐겨찾기 제거",
         "session_favorites_more": "{{favorite}}에 대한 추가 작업",
         "background_compaction": "긴 채팅을 백그라운드에서 압축",
+        "auto_background_cost": "옮겨진 명령이 끝나거나 오래 실행되면 에이전트가 다시 답변할 수 있습니다. 매번 답변 한 개 정도의 비용이 듭니다.",
         "background_compaction_cost": "요약할 때마다 크레딧을 사용합니다.",
         "failed_to_save_background_compaction": "백그라운드 압축을 저장하지 못했습니다",
         "optimize_before_sending_note": "최적화한 메시지마다 모델 호출이 한 번 더 발생합니다.",
@@ -20454,6 +20468,7 @@
       "roster_load_failed": "Bot을 불러오지 못했습니다.",
       "roster_load_failed_ask": "{{productName}}에게 문의(채팅이 열립니다)",
       "roster_load_retry": "다시 시도",
+      "roster_refresh_failed": "Bot을 새로 고치지 못했습니다. 마지막으로 불러온 목록입니다.",
       "search_members": "Bot 검색…",
       "add_member": "새 Bot",
       "import_from_file": "파일에서 가져오기",
@@ -23688,6 +23703,24 @@
     "type_reply": "답장 입력",
     "typed_placeholder": "내 답장…",
     "viewing": "보는 중",
-    "your_reply": "내 답장"
+    "your_reply": "내 답장",
+    "command_allow_title": "이 명령을 허용할까요?",
+    "command_allowed": "허용됨",
+    "command_hidden": "명령, 비밀 정보 숨김",
+    "command_lines": "{{n}}줄",
+    "command_locked": "명령 원문",
+    "command_more": "{{n}}개 더 대기 중",
+    "command_more_below": "아래에 더 있음",
+    "command_open_chat": "채팅 열기",
+    "command_reading": "요청을 읽는 중",
+    "command_rejected": "거부됨",
+    "command_said": "{{name}}의 말: <words/>",
+    "command_trusted": "신뢰됨",
+    "tool_allow_title": "이 도구 호출을 허용할까요?",
+    "tool_locked": "요청 원문",
+    "tool_request": "요청",
+    "command_asks": "{{name}}이(가) 실행하려 합니다",
+    "tool_asks": "{{name}}이(가) 하려는 작업",
+    "tool_hidden": "요청, 비밀 정보 숨김"
   }
 }

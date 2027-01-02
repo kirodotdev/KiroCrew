@@ -134,6 +134,23 @@ def owner_allows(state: DashboardState, session_key: str) -> bool:
         return _allows(state, session_key)
 
 
+def starts_on(state: DashboardState, session_key: str) -> bool:
+    """Whether *session_key*'s engine starts with the switch on: while the owner's pick
+    stands, whoever sent the turn that starts it.
+
+    The engine reads the switch once. Started without it by a turn that asks as Normal (one
+    for a stopped job, a sub-agent's report), it would offer the owner's own turns no
+    approve-for-me for as long as it lives. :func:`owner_allows` still answers for the option
+    and for each call, so that turn asks as it would on an engine the owner's turn started.
+    """
+    if session_key.startswith("subagent:"):
+        return owner_allows(state, session_key)
+    from kiro_crew.platform.governance_profiles import loaded_profile_pin, pinned_profile_snapshot
+
+    with pinned_profile_snapshot(loaded_profile_pin()):
+        return bool(_picked_slots(state, session_key))
+
+
 def _allows(state: DashboardState, session_key: str) -> bool:
     if session_key.startswith("subagent:"):
         return _run_allows(state, session_key)
@@ -235,6 +252,8 @@ def picker_shows(state: DashboardState, session_key: str) -> bool:
 
 def install(state: DashboardState) -> None:
     """Answer KAS's owner check from *state* for this gateway's life."""
-    kas_approve_for_me.register_owner_check(functools.partial(owner_allows, state))
+    kas_approve_for_me.register_owner_check(
+        functools.partial(owner_allows, state), functools.partial(starts_on, state)
+    )
     # Whether the engine sends its verdict to Crew, read off the loop.
     kas_approve_for_me.refresh_engine_support_soon()

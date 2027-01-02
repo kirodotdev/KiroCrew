@@ -29,7 +29,8 @@ serves an `Inbox` as the Events source (`message.received`, `message.stop`); eac
 server subclasses it for its own descriptions (`kirocrew_channel_slack/events.py`,
 `kirocrew_channel_wecom/events.py`). A top-level package
 beside the servers; like them it imports nothing from `kiro_crew` at import time.
-Bot messaging keeps its own `guard.py` and `posture.py` for now.
+Bot messaging keeps its own `guard.py` (its `Guard` and the scoped facade's rule;
+`Keys` and the audience names are the kit's) and `posture.py` for now.
 
 ## The WeCom server (`kirocrew_channel_wecom`)
 
@@ -936,6 +937,13 @@ sent: the bot's ack floor, the queue's 10,000 cap (`Inbox.overflowed`) or `maxAg
 events key. A `tools/call` naming an argument the tool does not declare is
 refused with the list of arguments it takes; the SDK would otherwise drop the
 argument and run the call.
+
+The Slack server also takes the host's UI key (`CHANNEL_UI_KEYS`, audience `ui` in
+`kirocrew_channel_kit.guard.Keys`). A UI key lists and calls only the tools marked for
+that audience, `list_joined_channels` today (`channel_list.py`): no model tool, no
+harness tool such as `set_posting`, and no `events/*`. A bot's action or events key
+neither lists nor calls a UI tool, and a server started without `CHANNEL_UI_KEYS`
+takes no UI caller.
 
 One Slack server owns its state directory: it holds an exclusive lock on
 `<state dir>/server.lock` for its life and refuses to start while another holds it
@@ -2221,7 +2229,8 @@ workers' servers are never used, so until the gateway-owned `kirocrew-watch` ser
 has few servers to subscribe to. It starts with MCP event subscriptions, so it is off
 while `mcp_gateway.event_subscriptions.enabled` is. A `to="bot"` row is owned by the Bot's
 `bot_id` alone (`channel_host/bot_id.py`, `events/bot_rows.py`): `agents.<name>.bot_id`, a
-random value each create writes (a Bot made before `bot_id` gets one at its first subscribe),
+random value each create writes (a Bot made before `bot_id` gets one at the next gateway
+start, or at its first subscribe if that comes first),
 kept through a rename and never reused. The same Bot lists and cancels it from any of its
 session keys; another Bot, or one that adopted a deleted Bot's kept memory and so has its
 `member_id`, never does. The row sends nothing once its owner is not the `bot_id` of the Bot
@@ -2263,7 +2272,38 @@ Known limits: a fire that waits when the gateway stops is filed `cancelled` by t
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
+**The Scheduling port (`scheduling/api.py`).** Part of #59689 (step 5, #63837). What a caller
+may ask of Scheduling is written down as `SchedulingPort`: only the calls the gateway makes
+through it, `list_page` and `delete`. Its one form is `scheduling/local_port.py`'s `LocalScheduling`
+over `ChatWakes`, which holds nothing of its own. An address (`to`) is a chat's inbox name.
+`ChatWakes.schedule` raises `api.Refused(code)`, a `ValueError` whose text is the words it
+always had, with a code from `api.CODES`.
+
+- The chat tool's `list` and `cancel` (`dashboard/handlers/automation.py`) and the chat
+  schedules routes' rows and delete (`dashboard/handlers/chat_schedules.py`) go through it.
+  `list_page` answers what `ChatWakes.list` answers, next time first; `api.listed` reads every page
+  and sorts again with the same stable sort, so the order people see is the same. `delete`
+  reaches only a schedule of its own address and passes `actor` and `source` to the store's
+  audit; unnamed, the audit names the agent and the schedule tool, as `cancel` does.
+- A call joins the port with the change that first makes it: `schedule` (its `lends` is a
+  callable asked inside the call, and it reads the chat's session key, policy and whether the
+  chat was deleted, and signs the grant with the gateway's key, inside the call; a form in
+  another process needs the grant from the caller first, PR 12 step 7), a caller-chosen id
+  for retries, `ended`, `forget` and a version.
+- Nothing changes on disk.
+- Known limit: `list_page` after an id pages by today's order, which a changed next time can move;
+  no chat holds more than one page.
+
+**The Event port (`events/api.py`).** The same step writes down the calls of
+`events.local.LocalEvents` that Event's own code already makes: `EventPort` has `put`,
+`delete`, `get`, `page` (`PAGE_ROWS` a page, by id) and `set_health`, each with
+`LocalEvents`' shape. `get`, `page` and `set_health` are called by the MCP source
+(`events/mcp_source.py`) and the MCP event sink (`dashboard/mcp_event_sink.py`), `get` by the
+resource source (`events/resource_source.py`) too. Its `page` keeps `LocalEvents.page`'s name,
+which those callers use; the Scheduling port's is `list_page`, so the crew-log read budget
+(`test/test_crew_log_read_budget_gaps.py`, which counts every `.page(` call) does not count it.
+
+Tests: `test/test_schedule_wakes.py`, `test/test_scheduling_port.py`, `test/test_event_port.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
 `test/test_service_boundaries.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
@@ -2584,6 +2624,40 @@ one connection per chat app per Bot, through the one writer for those entries:
 | `GET /api/members/{slug}/channels?member=<name>` | owner | the Bot's connections, whether the preview is on, and `proves_live` (whether the host can prove a message live) |
 | `PUT /api/members/{slug}/channels/{kind}` | owner, from the gateway's own machine | add (`create: true`) or edit one |
 | `DELETE /api/members/{slug}/channels/{kind}?member=<name>` | owner, from the gateway's own machine | remove one (its tokens stay in the vault) |
+| `GET /api/members/{slug}/channels/slack/joined?member=<name>` | the owner gate, as the first row: the owner or an admitted Shared Crew teammate; no app token | the public Slack channels the Bot's own Slack connection is in, with names |
+
+The channel list (`handlers/bot_channel_list.py`) is asked of the Bot's own Slack
+entry, found from the saved entries (the one the Bots page wrote, else a hand-written
+one); the request never names a server. It answers `host_not_running` while no host
+runs, `denied` for an entry the policy denied at the host's last read, and
+`restart_needed` for an entry the host does not run as saved (the running server may
+still be signed in to the old workspace). It then asks the `channels` policy for Slack
+at that moment, as the host's start gate asks it (host surface, fail closed) but with
+no transport-start row (`denied` on a no), and calls that entry's server's `list_joined_channels` through
+the running host's UI key (`boot.ui_call`, set and cleared where `_listens` is), since
+the server, not the gateway, holds the Slack token. Each answer given once the gate
+and the Bot check passed writes one SEL row (`members.channels.slack_joined`: the Bot
+and its server, the outcome, the reason), never a channel; the gate audits its own
+refusals. The tool (`kirocrew_channel_slack/channel_list.py`) pages
+`users.conversations` for `public_channel` only (the app has `channels:read`, not
+`groups:read`), 200 a page and at most 50 pages, with no 429 retry. The whole read has
+one 25 s limit, inside `ui_call`'s 30 s: a page (4 s, one connection retry) starts only
+while its slowest run still leaves 5 s for the policy check. On real Slack each channel
+is then asked of the policy's `allowed_channel_ids` (`PostureGate.conversation_answer`,
+the kit gate's yes, no or no answer; `permits` stays "the answer is yes"): a refused
+channel is left out, and no answer fails the read as `server_error`. It answers
+`{"channels": [{"id", "name"}], "complete", "private_listed": false}`, sorted by name;
+`complete` is false when the read stopped with more to read (the page cap, or the limit
+before every page or every check), and then holds only channels already checked. A
+failure is a reason code, never Slack's text or an empty list: a read that found out
+nothing before the limit is `timed_out`, and a row with no id fails it. The codes are
+`no_slack_connection` (404); `host_not_running`, `denied`, `restart_needed`,
+`server_stopped` (not ready, or no answer from it: its process died and the host has
+not restarted it yet), `relay_mode` (409); `missing_permission`, `signed_out`, `rate_limited`,
+`slack_error`, `slack_unreachable`, `timed_out`, `server_error` (502).
+Over the Kiro relay the answer is `relay_mode` and Slack is not asked: the relay
+refuses the channel list (`RELAY_METHODS`), since its app is shared by many Crews and
+the list would name their channels too.
 
 `handlers/bot_channels.py` serves them; `kiro_crew/bot_channels.py` is the catalog
 (`CHANNEL_TYPES`, one row per chat app the package ships a server for, Slack today)

@@ -4665,6 +4665,20 @@
       "notificationCard": {
         "from_app": "{{name}} から"
       },
+      "muteKind": {
+        "button": "今後これを通知しない",
+        "covers": "「{{kind}}」の通知をすべてオフにします。",
+        "covers_crew": "{{crew}} の「{{kind}}」の通知をすべてオフにします。",
+        "covers_like": "「{{title}}」など、この種類の通知をすべてオフにします。設定では {{kind}} と表示されます。",
+        "covers_like_crew": "{{crew}} の「{{title}}」など、この種類の通知をすべてオフにします。そちらの設定では {{kind}} と表示されます。",
+        "done": "「{{kind}}」は今後通知しません。「設定 > 通知」で元に戻せます。",
+        "done_crew": "{{crew}} の「{{kind}}」は今後通知しません。{{crew}} の「設定 > 通知」で元に戻せます。",
+        "done_like": "「{{title}}」のような通知は今後届きません。「設定 > 通知」の {{kind}} で元に戻せます。",
+        "done_like_crew": "{{crew}} の「{{title}}」のような通知は今後届きません。{{crew}} の「設定 > 通知」の {{kind}} で元に戻せます。",
+        "failed": "この種類の通知をオフにできませんでした。もう一度お試しください。",
+        "crew_old": "ここからオフにするには、{{crew}} の更新が必要です。",
+        "repeated_other": "{{n}}回 · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "今回のみ承認：この呼び出しが今すぐ実行されます。次に承認が必要な呼び出しでは、また確認されます。",
         "approve_request_leads_to": "承認：上のリクエストを今すぐ実行します。後で承認が必要なリクエストは、もう一度確認します。",
@@ -13339,7 +13353,6 @@
         "crew_api_data": "Crew API 経由のアーティファクト",
         "crew_api_data_desc": "アーティファクトが読み込めないときはオフにしてください。",
         "kas_subagents_permissions": "承認なしで実行できるのは、チャットが実行できるものだけです。",
-        "kas_background_jobs_cost": "ジョブが終わるたびにターンが始まり、クレジットを使います。",
         "kas_auto_background": "長いコマンドを自動でバックグラウンドに移す",
         "kas_auto_background_load_failed": "このスイッチを読み込めませんでした。",
         "kas_auto_background_save_failed": "スイッチを保存できませんでした。もう一度お試しください。",
@@ -17078,6 +17091,7 @@
         "session_favorites_remove": "お気に入りを削除",
         "session_favorites_more": "{{favorite}} のその他の操作",
         "background_compaction": "長いチャットをバックグラウンドで圧縮",
+        "auto_background_cost": "移したコマンドが終わるか長く続くと、エージェントがもう一度返信することがあります。1 回のコストは返信約 1 回分です。",
         "background_compaction_cost": "要約のたびにクレジットを使います。",
         "failed_to_save_background_compaction": "バックグラウンド圧縮を保存できませんでした",
         "optimize_before_sending_note": "最適化したメッセージごとにモデル呼び出しが 1 回増えます。",
@@ -20454,6 +20468,7 @@
       "roster_load_failed": "Bot を読み込めませんでした。",
       "roster_load_failed_ask": "{{productName}} に聞く（チャットが開きます）",
       "roster_load_retry": "もう一度試す",
+      "roster_refresh_failed": "Bot を更新できませんでした。これは最後に読み込んだ一覧です。",
       "search_members": "Bot を検索…",
       "add_member": "新しい Bot",
       "import_from_file": "ファイルからインポート",
@@ -23688,6 +23703,24 @@
     "type_reply": "返信を入力",
     "typed_placeholder": "あなたの返信…",
     "viewing": "表示中",
-    "your_reply": "あなたの返信"
+    "your_reply": "あなたの返信",
+    "command_allow_title": "このコマンドを許可しますか？",
+    "command_allowed": "許可済み",
+    "command_hidden": "コマンド（シークレットは非表示）",
+    "command_lines": "{{n}} 行",
+    "command_locked": "コマンドの原文",
+    "command_more": "ほかに {{n}} 件が待機中",
+    "command_more_below": "下に続きがあります",
+    "command_open_chat": "チャットを開く",
+    "command_reading": "リクエストを読み込み中",
+    "command_rejected": "却下済み",
+    "command_said": "{{name}} より: <words/>",
+    "command_trusted": "信頼済み",
+    "tool_allow_title": "このツール呼び出しを許可しますか？",
+    "tool_locked": "リクエストの原文",
+    "tool_request": "リクエスト",
+    "command_asks": "{{name}} が実行しようとしています",
+    "tool_asks": "{{name}} が次の操作をしようとしています",
+    "tool_hidden": "リクエスト（シークレットは非表示）"
   }
 }

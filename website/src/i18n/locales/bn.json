@@ -4751,6 +4751,21 @@
       "notificationCard": {
         "from_app": "{{name}} থেকে"
       },
+      "muteKind": {
+        "button": "এটা আর মনে করিয়ো না",
+        "covers": "সব “{{kind}}” নোটিফিকেশন বন্ধ করে।",
+        "covers_crew": "{{crew}}-এর সব “{{kind}}” নোটিফিকেশন বন্ধ করে।",
+        "covers_like": "“{{title}}”-এর মতো এই ধরনের সব নোটিফিকেশন বন্ধ করে। সেটিংসে এর নাম {{kind}}।",
+        "covers_like_crew": "{{crew}}-এ “{{title}}”-এর মতো এই ধরনের সব নোটিফিকেশন বন্ধ করে। সেখানকার সেটিংসে এর নাম {{kind}}।",
+        "done": "তোমাকে আর “{{kind}}” মনে করানো হবে না। সেটিংস > নোটিফিকেশন থেকে আবার চালু করো।",
+        "done_crew": "তোমাকে আর {{crew}}-এর “{{kind}}” মনে করানো হবে না। {{crew}}-এর সেটিংস > নোটিফিকেশন থেকে আবার চালু করো।",
+        "done_like": "“{{title}}”-এর মতো নোটিফিকেশন আর আসবে না। সেটিংস > নোটিফিকেশনে {{kind}} থেকে আবার চালু করো।",
+        "done_like_crew": "{{crew}} থেকে “{{title}}”-এর মতো নোটিফিকেশন আর আসবে না। {{crew}}-এর সেটিংস > নোটিফিকেশনে {{kind}} থেকে আবার চালু করো।",
+        "failed": "এই ধরনের নোটিফিকেশন বন্ধ করা যায়নি। আবার চেষ্টা করো।",
+        "crew_old": "এখান থেকে এটি বন্ধ করার আগে {{crew}} আপডেট করতে হবে।",
+        "repeated_one": "{{n}} বার · {{time}}",
+        "repeated_other": "{{n}} বার · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "শুধু এবার অনুমতি দাও: এই একটি কল এখন চলবে। পরের যে কলে অনুমোদন লাগবে, সেটি আবার জিজ্ঞেস করবে।",
         "approve_request_leads_to": "অনুমোদন করো: ওপরের অনুরোধটি এখনই চলবে। পরে অনুমোদন লাগে এমন অনুরোধ আবার জিজ্ঞেস করবে।",
@@ -13686,7 +13701,6 @@
         "crew_api_data": "Crew API দিয়ে আর্টিফ্যাক্ট",
         "crew_api_data_desc": "আর্টিফ্যাক্ট লোড না হলে এটি বন্ধ করো।",
         "kas_subagents_permissions": "অনুমোদন ছাড়া তারা শুধু তা-ই চালায় যা চ্যাট চালাতে পারে।",
-        "kas_background_jobs_cost": "প্রতিটি জব শেষ হলে একটি টার্ন শুরু হয়, যাতে ক্রেডিট খরচ হয়।",
         "kas_auto_background": "দীর্ঘ কমান্ড স্বয়ংক্রিয়ভাবে ব্যাকগ্রাউন্ডে সরান",
         "kas_auto_background_load_failed": "এই সুইচ লোড করা যায়নি।",
         "kas_auto_background_save_failed": "সুইচ সেভ করা যায়নি। আবার চেষ্টা করো।",
@@ -17531,6 +17545,7 @@
         "session_favorites_remove": "প্রিয় সরাও",
         "session_favorites_more": "{{favorite}}-এর জন্য আরও কাজ",
         "background_compaction": "দীর্ঘ চ্যাট ব্যাকগ্রাউন্ডে কমপ্যাক্ট করো",
+        "auto_background_cost": "সরানো কোনো কমান্ড শেষ হলে বা অনেকক্ষণ চললে এজেন্ট আবার উত্তর দিতে পারে। প্রতিবার প্রায় একটি উত্তরের খরচ হয়।",
         "background_compaction_cost": "প্রতিটি সারাংশে ক্রেডিট খরচ হয়।",
         "failed_to_save_background_compaction": "ব্যাকগ্রাউন্ড কমপ্যাকশন সংরক্ষণ করা যায়নি",
         "optimize_before_sending_note": "অপ্টিমাইজ করা প্রতিটি মেসেজে একটি বাড়তি মডেল কল হয়।",
@@ -20941,6 +20956,7 @@
       "roster_load_failed": "তোমার Bot-দের লোড করা যায়নি।",
       "roster_load_failed_ask": "এ বিষয়ে {{productName}}-কে জিজ্ঞেস করো (একটি চ্যাট খোলে)",
       "roster_load_retry": "আবার চেষ্টা করো",
+      "roster_refresh_failed": "তোমার Bot-দের রিফ্রেশ করা যায়নি। এটি শেষবার লোড হওয়া তালিকা।",
       "search_members": "Bot খোঁজো…",
       "add_member": "নতুন Bot",
       "import_from_file": "ফাইল থেকে আমদানি করো",
@@ -24234,6 +24250,24 @@
     "type_reply": "উত্তর লেখো",
     "typed_placeholder": "তোমার উত্তর…",
     "viewing": "এখন দেখছ",
-    "your_reply": "তোমার উত্তর"
+    "your_reply": "তোমার উত্তর",
+    "command_allow_title": "এই কমান্ডটি চালাতে দেবে?",
+    "command_allowed": "অনুমতি দেওয়া হয়েছে",
+    "command_hidden": "কমান্ড, গোপন তথ্য লুকানো",
+    "command_lines": "{{n}}টি লাইন",
+    "command_locked": "হুবহু কমান্ড",
+    "command_more": "আরও {{n}}টি অপেক্ষায়",
+    "command_more_below": "নিচে আরও আছে",
+    "command_open_chat": "চ্যাট খোলো",
+    "command_reading": "অনুরোধটি পড়া হচ্ছে",
+    "command_rejected": "প্রত্যাখ্যাত",
+    "command_said": "{{name}} বলছে: <words/>",
+    "command_trusted": "বিশ্বস্ত",
+    "tool_allow_title": "এই টুল কলের অনুমতি দেবে?",
+    "tool_locked": "হুবহু অনুরোধ",
+    "tool_request": "অনুরোধ",
+    "command_asks": "{{name}} এটি চালাতে চায়",
+    "tool_asks": "{{name}} এটি করতে চায়",
+    "tool_hidden": "অনুরোধ, গোপন তথ্য লুকানো"
   }
 }
