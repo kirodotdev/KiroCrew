@@ -162,6 +162,24 @@ READERS: dict[str, Reader] = {
         "picks the words the reply-language line may trust; it returns nothing for a turn "
         "marked injected before it reads any text, and it grants nothing",
     ),
+    "src/kiro_crew/dashboard/turn_own_words.py::asked_words": Reader(
+        {"SOURCE_USER": 1, "_message_is_typed": 1, "user_typed_message": 1},
+        0,
+        "picks the words the check of Approve for me reads as the person's request; it "
+        "returns nothing for a turn marked injected before it reads any text",
+    ),
+    "src/kiro_crew/dashboard/turn_own_words.py::with_asked_words": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "puts the words `asked_words` gave (none for a turn marked injected) on the prompt, "
+        "only when a user segment holds them",
+    ),
+    "src/kiro_crew/dashboard/turn_own_words.py::_typed_for_check": Reader(
+        {"SOURCE_USER": 1},
+        0,
+        "measures the text that is not the person's, to hold back a yes of Approve for me; "
+        "it grants nothing",
+    ),
     "src/kiro_crew/dashboard/desktop_run.py::_person_asked": Reader(
         {"_message_is_typed": 1},
         1,

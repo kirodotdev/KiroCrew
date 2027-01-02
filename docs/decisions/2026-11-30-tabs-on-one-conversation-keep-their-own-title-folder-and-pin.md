@@ -1,5 +1,6 @@
 # Tabs on one conversation keep their own title, folder and pin
 
+Summary: Tabs on one conversation keep their own title, folder and pin, like tags and colour, so a sidebar rename, move or pin changes its own tab only; a tag the agent sets with the `chat_tag` directive applies to every open tab, and a rename sent from a channel thread to every open tab running on that thread (only a mirrored chat's own tab while it is open).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-30
 

@@ -44,10 +44,67 @@ def _doubtful(text: str, at: int, opens: int) -> bool:
     return j > 1 and text[j - 1] in _BREAKS and text[j - 2] == "\\"
 
 
+def _in_message_text(command: str, spots: "list[int]") -> bool:
+    """Whether each ``#`` at *spots* is text in the quoted value of a message option.
+
+    Only for one plain ``git commit|tag`` or ``gh pr|issue`` command that holds nothing a
+    shell expands: there bash's own quotes decide, and the program stores that value and
+    never runs it (``shell_normalizer_walk._message_flag_command_shape``). An escaped
+    backtick or ``$`` in the value is text. Anything else, as a live one anywhere, an open
+    quote, ``$'...'``, a comment, a carriage return or a value with a piece glued on, proves
+    nothing.
+    """
+    from .shell_normalizer_walk import (
+        _iter_shell_chars,
+        _message_flag_command_shape,
+        _split_shell_words,
+    )
+
+    flags = _message_flag_command_shape(command)
+    if flags is None or "\r" in command:
+        return False
+    inside, state = set(), 0
+    for step in _iter_shell_chars(command):
+        state = step.state
+        if step.ansi or step.trailing_escape or (state != 1 and step.text in "`$"):
+            return False
+        if step.active and step.char == "#":
+            return False  # a comment: the quotes behind it are its text and quote nothing
+        if state:
+            inside.add(step.offset)
+    at, takes_next = 0, False
+    text: set[int] = set()
+    for word in _split_shell_words(command):
+        at = command.index(word, at)
+        start, at = at, at + len(word)
+        if takes_next:
+            takes_next = False
+        elif word == "--":
+            break  # what follows is a path, not an option
+        elif word in flags:
+            takes_next = True
+            continue
+        else:
+            glued = next((flag for flag in flags if word.startswith(flag)), None)
+            if glued is None:
+                continue
+            start += len(glued) + glued.startswith("--")  # ``-mV`` and ``--message=V``
+        # One quoted word to its end: a glued piece would be another reading of the value.
+        value = range(start, at - 1)
+        if command[start : start + 1] in ("'", '"') and inside.issuperset(
+            i for i in value if command[i - 1] != "\\"
+        ):
+            text.update(value)
+    return not state and text.issuperset(spots)
+
+
 def extra_readings(command: str) -> tuple[str, ...]:
     """*command* with its doubtful ``#`` written as ``_``: all of them, then each alone.
 
-    Empty for a command with none, which is then read once, as written.
+    They come beside the command as written, which the caller always judges too. Empty for a
+    command with none. Where each one is proven text (:func:`_in_message_text`), one extra
+    reading, with all of them as text: none opens a comment, so a reading in which one does
+    and another does not cannot be the right one.
     """
     # Matched once: a match per ``#`` rereads the whole prefix each time.
     body = _OPENS_BODY.match(command)
@@ -62,6 +119,8 @@ def extra_readings(command: str) -> tuple[str, ...]:
             chars[i] = "_"
         return "".join(chars)
 
+    if len(spots) > 1 and _in_message_text(command, spots):
+        return (as_text(spots),)
     singles = (as_text([i]) for i in spots[:_SINGLES])
     return tuple(dict.fromkeys([as_text(spots), *singles]))
 

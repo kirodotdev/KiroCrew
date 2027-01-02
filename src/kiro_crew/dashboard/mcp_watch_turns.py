@@ -107,6 +107,21 @@ def approval_answered(slot_key: str) -> None:
     _release_soon(slot_key)
 
 
+def released_by_hand(slot_key: str, *, complete: bool) -> None:
+    """A person's Run now released *slot_key*'s held watches itself (``EventBridge.fire_now``).
+    Once that release is stored in full, no hold is wanted there; until then it stays
+    wanted, and the release is tried again as a person's answer tries it. The chat's
+    waiting note goes once none is held."""
+    _STALLED.discard(slot_key)
+    if complete:
+        _WANTED.pop(slot_key, None)
+        _HELD.discard(slot_key)
+    else:
+        _WANTED[slot_key] = False
+        _hold_soon(slot_key, False)
+    _withdraw_soon(slot_key)
+
+
 def _release_soon(slot_key: str) -> None:
     if slot_key and (slot_key in _HELD or not _HELD_READ.get("read")):
         _WANTED[slot_key] = False
@@ -484,9 +499,54 @@ def retired(slot: Any) -> None:
         disposition = MonitorActionDisposition.APPROVAL_STALL
     turn["end"] = (disposition, *_totals(slot), str(getattr(slot, "_last_turn_cause", "") or ""))
     turn["seq"] = next_seq()
+    _ENDED[(key, id(slot))] = (turn["chat"], list(turn["wakes"]))
     _KEPT.append(turn)
     _FACTS.setdefault(turn["chat"], []).append({"end": turn})
     _flush_soon()
+
+
+#: ``(slot key, slot object id)`` -> the chat and the wakes of the watch turn that just
+#: ended there, until its tail tells what the turn did (:func:`turn_facts`).
+_ENDED: dict[tuple[str, int], tuple[str, list[tuple[str, str]]]] = {}
+
+
+def turn_facts(
+    slot: Any,
+    *,
+    landed: bool,
+    tool_calls: Optional[int] = None,
+    tool_identities: object = None,
+    reply_text: Optional[str] = None,
+    reply_flushed: bool = False,
+    nudge_turn: bool = False,
+) -> None:
+    """A turn's tail tells what it did, the facts the loop's judge label reads
+    (``timers.notify_turn_complete``): when the turn that just ended took a gated watch's
+    wake and landed, each such row labels its judge delivery, as the loop labels its own
+    landed cycle. Best effort, as the loop's detached label is: a label not stored is
+    missing, never put on another delivery. One turn's facts are the turn's, so a turn
+    that took two watches' wakes gives both the same reading. *nudge_turn* is the loop's
+    own and is not read."""
+    ended = _ENDED.pop((str(getattr(slot, "key", "")), id(slot)), None)
+    if ended is None or not landed or not _SOURCE:
+        return
+    from kiro_crew import autonudge_judge as judge
+
+    acted, calls, reply_chars, names_known = judge.owner_action_reading(
+        tool_calls, reply_text, reply_flushed=reply_flushed, tool_identities=tool_identities
+    )
+    chat, wakes = ended
+    for row_id, occurrence in wakes:
+        label = _SOURCE[0].watch_label(
+            row_id,
+            occurrence,
+            chat,
+            acted=acted,
+            tool_calls=calls,
+            reply_chars=reply_chars,
+            tool_names_known=names_known,
+        )
+        asyncio.ensure_future(label).add_done_callback(_logged)
 
 
 #: The longest a landed turn waits for its mark to be in :data:`ENDS_FILE`: past it the
@@ -632,6 +692,12 @@ async def bind(
 
     _SOURCE[:] = [source]
     source.journal(drain)
+    # The auto-nudge service answers for this source's watch rows from now on: the
+    # popover and the monitor tools see and change them (``event_bridge``).
+    from kiro_crew.autonudge import get_instance
+    from kiro_crew.autonudge_service import event_bridge
+
+    await event_bridge.bind(get_instance(), source)
     if events_on is not None:
         _EVENTS_ON[:] = [events_on]
     if held is not None:
@@ -826,14 +892,28 @@ def _count(value: Any) -> Optional[int]:
     return value
 
 
+async def service_started(svc: Any) -> None:
+    """The auto-nudge service *svc* started: it answers for the watch rows of a source
+    bound before it, as one that binds after it is joined by :func:`bind`. Nothing
+    orders the two at boot, so each side joins the other when it comes second."""
+    if _SOURCE:
+        from kiro_crew.autonudge_service import event_bridge
+
+        await event_bridge.bind(svc, _SOURCE[0])
+
+
 def unbind(source: "McpSource") -> None:
     """*source* closed or failed to start: its watch turns report nowhere until the next
     source is bound. The turns are kept: that source reads the same rows."""
     if _SOURCE and _SOURCE[0] is source:
         _SOURCE.clear()
+        from kiro_crew.autonudge import get_instance
+        from kiro_crew.autonudge_service import event_bridge
+
+        event_bridge.unbind(get_instance())
 
 
-def _logged(task: "asyncio.Future[None]") -> None:
+def _logged(task: "asyncio.Future[Any]") -> None:
     if not task.cancelled() and task.exception() is not None:
         logger.warning("events: a watch's turn fact was not recorded", exc_info=task.exception())
 
@@ -851,10 +931,15 @@ def stop_notice(orch: Any) -> Any:
 
     async def told(row: dict[str, Any], monitor: Any) -> None:
         from kiro_crew.events import pr_watch_gated
+        from kiro_crew.monitoring.models import MonitorOutcome
 
         notify = getattr(orch, "_notify_nudge_expired", None)
         slot_key = str((row.get("state") or {}).get("slot") or "")
         if notify is None or monitor is None or not slot_key:
+            return
+        if getattr(monitor, "outcome", None) is MonitorOutcome.USER_STOP:
+            # A person's or the agent's own stop (``event_bridge``): not an expiry, so it
+            # is not told as one, as a loop's stop is not.
             return
         loop = NudgeLoop(id=row["id"], slot_key=slot_key, message="", monitor=monitor)
         gated = (row.get("state") or {}).get("loop")

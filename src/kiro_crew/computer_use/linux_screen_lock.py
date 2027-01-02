@@ -1,8 +1,8 @@
 """Whether a Linux desktop's screen is locked, for the owner's live stream.
 
 The stream asks before it reads the window (``live_capture_linux``), as the macOS and
-Windows sources do. :func:`screen_locked` asks everyone who may know, and any one of
-them that says so makes it locked:
+Windows sources do. :func:`lock_reason` asks everyone who may know, and any one of
+them that says so makes it locked (``screen_locked``):
 
 * xscreensaver, through the property it keeps on the root window of the display the
   stream reads (:func:`_xscreensaver_locked`), over the stream's own X connection. It
@@ -25,7 +25,8 @@ them that says so makes it locked:
   counts: a false one is also what a locker that never sets it leaves.
 
 It fails closed. A source is passed over only where it is proven to be none for this
-screen, and this is the whole list; every other outcome reads as locked:
+screen, and this is the whole list; every other outcome holds the frame as a lock does,
+as ``lock_unreadable``:
 
 * a bus where nothing listens (``dbus_client.DBusNoListener``);
 * a session bus that is another user's (:func:`_is_anothers`);
@@ -35,8 +36,8 @@ screen, and this is the whole list; every other outcome reads as locked:
   (:data:`LOGIN_HAS_NO_HINT`), and one that ended (:data:`LOGIN_STATE_ENDED`);
 * a display with no xscreensaver property on it.
 
-So a bus that is there and cannot be opened, as from a confined process, is a lock, and
-so is an address this client cannot use (``tcp:``, ``autolaunch:``, a malformed one). At
+So a bus that is there and cannot be opened, as from a confined process, holds it, and
+so does an address this client cannot use (``tcp:``, ``autolaunch:``, a malformed one). At
 least one session bus of this user's own must have answered. With nobody to say anything
 the screen reads as not locked: a desktop with no screen saver, such as the private
 desktop, and a desktop whose locker tells no one, such as i3lock or slock started by
@@ -48,8 +49,8 @@ The private desktop's environment names its own bus, and only that bus is asked
 (``own_bus_only``): the per-user bus at ``/run/user/<uid>/bus`` and the login manager
 speak for the real desktop, whose lock says nothing about the private desktop's screen.
 
-:class:`LiveLockReads` keeps one answer for one tick at the stream's highest rate, so
-the stream asks at most once a tick, whichever chat's tick it is.
+:class:`LiveLockReads` keeps one answer for one tick at the stream's highest rate,
+whichever chat's tick it is. A frame about to leave is never judged on a kept one.
 """
 
 from __future__ import annotations
@@ -63,6 +64,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import closing
 
 from kiro_crew import dbus_client, platform_compat
+from kiro_crew.computer_use.live_source import REASON_LOCK_UNREADABLE, REASON_SCREEN_LOCKED
 from kiro_crew.computer_use.x11_wire import ATOM_INTEGER, X11Connection
 from kiro_crew.config.sections_computer_use import COMPUTER_USE_LIVE_MAX_FPS_CHOICES
 from kiro_crew.dbus_client import (
@@ -131,13 +133,13 @@ LOGIN_HAS_NO_HINT = frozenset(
 )
 
 #: The longest one probe takes, inside the tick's own deadline: a screen saver that
-#: does not answer pauses the stream as locked and leaves the tick most of its time.
+#: does not answer pauses the stream and leaves the tick most of its time.
 LIVE_LOCK_PROBE_SECS = 0.5
 #: How long one answer serves: one tick at the stream's highest frame rate.
 LIVE_LOCK_REUSE_SECS = 1.0 / max(COMPUTER_USE_LIVE_MAX_FPS_CHOICES)
 
 
-def screen_locked(
+def lock_reason(
     env: Mapping[str, str],
     *,
     uid: int | None,
@@ -146,11 +148,12 @@ def screen_locked(
     connect: Connect = dbus_client.connect,
     display: X11Connection,
     own_bus_only: bool = False,
-) -> bool:
-    """Whether the screen of the desktop *env* names is locked. Never raises.
+) -> str:
+    """Why the screen of the desktop *env* names may not be shown, or ``""``. Never raises.
 
-    False only when a session bus of this user's answered and nobody asked said locked or
-    was passed over without proof; see the module's docstring for who is asked. *own_bus_only* asks only
+    ``screen_locked`` when somebody says it is locked, ``lock_unreadable`` when that cannot
+    be told. ``""`` only when a session bus of this user's answered and nobody asked said
+    locked or was passed over without proof; see the module's docstring for who is asked. *own_bus_only* asks only
     the buses *env* itself names, never the per-user ``/run/user/<uid>/bus`` nor the
     login manager. *display* is the stream's connection to the X server it captures.
     """
@@ -169,7 +172,7 @@ def screen_locked(
     try:
         xscreensaver = _xscreensaver_locked(display, deadline)
         if xscreensaver:
-            return True
+            return REASON_SCREEN_LOCKED
         asked = False
         fallback_uid = None if own_bus_only else uid
         # The private desktop is never asked about the host's system bus, nor compared with it.
@@ -186,22 +189,22 @@ def screen_locked(
             asked = asked or (bus.owner == uid and not _is_one_of(address, system))
             with closing(bus):
                 if _savers_locked(bus, deadline=deadline, x_answered=xscreensaver is False):
-                    return True
+                    return REASON_SCREEN_LOCKED
         if not asked:
-            return True
+            return REASON_LOCK_UNREADABLE
         if own_bus_only:
-            return False
+            return ""
         for address in system:
             bus = opened(address, session=False)
             if bus is None:
                 continue
             with closing(bus):
                 if _login_locked(bus, uid=uid, deadline=deadline):
-                    return True
-        return False
-    except Exception as exc:  # noqa: BLE001 - a lock that could not be read reads as locked
+                    return REASON_SCREEN_LOCKED
+        return ""
+    except Exception as exc:  # noqa: BLE001 - a lock that could not be read holds the frame
         logger.debug("the screen lock could not be read (%s)", type(exc).__name__)
-        return True
+        return REASON_LOCK_UNREADABLE
 
 
 def _endpoints(addresses: Iterable[str]) -> list[str]:
@@ -260,8 +263,8 @@ def _xscreensaver_locked(display: X11Connection, deadline: float) -> bool | None
     """What xscreensaver's property on *display* says; ``None`` with none.
 
     It keeps the property on the root of screen 0, whichever screen the stream reads.
-    A blanked screen reads as locked too, as ``GetActive`` does for the others. So does
-    a value of another shape. The property outlives an xscreensaver that was killed, so
+    A blanked screen reads as locked too, as ``GetActive`` does for the others. Raises
+    ``ValueError`` on a value of another shape. The property outlives an xscreensaver that was killed, so
     a lock it left behind stays one until the next xscreensaver writes it.
     """
     with display.until(deadline):
@@ -271,7 +274,7 @@ def _xscreensaver_locked(display: X11Connection, deadline: float) -> bool | None
     if reply is None:
         return None
     if reply.type != ATOM_INTEGER or reply.format != 32 or len(reply.value) != 4:
-        return True
+        raise ValueError("xscreensaver's property is not one number")
     return struct.unpack("<I", reply.value) != (0,)
 
 
@@ -286,7 +289,10 @@ def _has_owner(bus: DBusConnection, name: str, *, deadline: float) -> bool:
 
 
 def _savers_locked(bus: DBusConnection, *, deadline: float, x_answered: bool) -> bool:
-    """Whether any of :data:`SCREEN_SAVERS` on *bus* is locked, or none of them can say.
+    """Whether any of :data:`SCREEN_SAVERS` on *bus* is locked.
+
+    Raises ``ValueError`` when none of those with an owner can say, and on a reply that is
+    not one bool.
 
     *x_answered*: xscreensaver's property says not locked. It speaks for the names on
     this bus that have no answer only where xscreensaver's own name has an owner, so a
@@ -303,12 +309,16 @@ def _savers_locked(bus: DBusConnection, *, deadline: float, x_answered: bool) ->
             if exc.name in SAVER_HAS_NO_QUESTION:
                 continue
             raise
-        if len(active) != 1 or active[0] is not False:
+        if len(active) != 1 or not isinstance(active[0], bool):
+            raise ValueError("a screen saver answered GetActive with something other than one bool")
+        if active[0]:
             return True
         answered = True
     if not owned or answered:
         return False
-    return not (x_answered and _has_owner(bus, XSCREENSAVER_NAME, deadline=deadline))
+    if x_answered and _has_owner(bus, XSCREENSAVER_NAME, deadline=deadline):
+        return False
+    raise ValueError("no screen saver on the bus answers the lock question")
 
 
 def _login_locked(bus: DBusConnection, *, uid: int | None, deadline: float) -> bool:
@@ -331,7 +341,9 @@ def _login_locked(bus: DBusConnection, *, uid: int | None, deadline: float) -> b
             if exc.name in LOGIN_HAS_NO_HINT:
                 continue
             raise
-        if hint is False:
+        if not isinstance(hint, bool):
+            raise ValueError("the login manager answered LockedHint with something else")
+        if not hint:
             continue
         # A session that ended stays listed, with the hint it had, while a program it left
         # behind runs. Only that state is passed over; one that cannot be read is a lock.
@@ -342,7 +354,7 @@ def _login_locked(bus: DBusConnection, *, uid: int | None, deadline: float) -> b
 
 
 class LiveLockReads:
-    """The stream's lock answers: one probe at most each tick, kept for one tick.
+    """The stream's lock answers, each kept for one tick.
 
     Built once per backend on the live hub's thread, which runs one tick at a time.
     """
@@ -350,16 +362,19 @@ class LiveLockReads:
     def __init__(self, clock: Callable[[], float]) -> None:
         self._clock = clock
         self._read_at: float | None = None
-        self._locked = True
+        self._reason = REASON_LOCK_UNREADABLE
 
-    def locked(self, probe: Callable[[], bool]) -> bool:
-        """The answer read under :data:`LIVE_LOCK_REUSE_SECS` ago, else *probe*'s now."""
+    def reason(self, probe: Callable[[], str], *, fresh: bool = False) -> str:
+        """The answer read under :data:`LIVE_LOCK_REUSE_SECS` ago, else *probe*'s now.
+
+        *fresh* always asks *probe*, and keeps what it says.
+        """
         now = self._clock()
-        if self._read_at is not None and now - self._read_at < LIVE_LOCK_REUSE_SECS:
-            return self._locked
-        self._locked = probe()
-        self._read_at = now
-        return self._locked
+        recent = self._read_at is not None and now - self._read_at < LIVE_LOCK_REUSE_SECS
+        if fresh or not recent:
+            self._reason = probe()
+            self._read_at = now
+        return self._reason
 
 
 __all__ = [
@@ -369,5 +384,5 @@ __all__ = [
     "SAVER_HAS_NO_QUESTION",
     "SCREEN_SAVERS",
     "LiveLockReads",
-    "screen_locked",
+    "lock_reason",
 ]

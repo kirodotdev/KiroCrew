@@ -10,13 +10,23 @@
  * The page answers every `/api/` request itself, so it never reaches a gateway.
  *
  *   ?theme=dark|light
+ *   ?scene=move&lang=en|ja  the notice after the move-to-background shortcut moved
+ *     one of three running commands: one the engine refused, one waits for approval
+ *   ?scene=move-partial  the same, with both others refused and none waiting
  */
+import { useEffect } from 'react'
+import { MemoryRouter } from 'react-router-dom'
 import { createRoot } from 'react-dom/client'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { configureStore } from '@reduxjs/toolkit'
 
-import { initI18n } from '../src/i18n'
+import { initI18n } from '../src/i18n/all'
+import { ThemeProvider } from '../src/hooks/useTheme'
+import { useAppSelector } from '../src/store'
+import AgentSwitchNoticeBanner from '../src/components/AgentSwitchNoticeBanner'
+import { requestMoveToBackground } from '../src/lib/moveToBackgroundShortcut'
+import { useMoveToBackgroundShortcut } from '../src/pages/chat/backgroundTasks/moveAllToBackground'
 import chatReducer, { setActiveSlot } from '../src/store/chatSlice'
 import dashboardReducer from '../src/store/dashboardSlice'
 import notificationsReducer from '../src/store/notificationsSlice'
@@ -25,7 +35,12 @@ import BackgroundTasksPanel from '../src/pages/chat/backgroundTasks/BackgroundTa
 import { backgroundTasksKey, parseBackgroundTaskList } from '../src/pages/chat/backgroundTasks/backgroundTasksData'
 import '../src/index.css'
 
-const theme = new URLSearchParams(location.search).get('theme') || 'dark'
+const params = new URLSearchParams(location.search)
+const theme = params.get('theme') || 'dark'
+const scene = params.get('scene')
+const moveScene = scene === 'move' || scene === 'move-partial'
+localStorage.setItem('mc-theme', theme)
+localStorage.setItem('mc-color-theme', 'kiro')
 document.documentElement.setAttribute('data-theme', theme === 'light' ? 'kiro-light' : 'kiro-dark')
 document.documentElement.setAttribute('data-mode', theme)
 const SLOT = 'main'
@@ -61,6 +76,8 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
   const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
   const path = new URL(url, location.href).pathname
   if (path === `/api/chat/slots/${encodeURIComponent(SLOT)}/background-tasks`) return json(LIST)
+  if (path.endsWith('/background-tasks/move')) return json({ outcome: String(init?.body).includes('run_moves') ? 'moved' : 'not_movable' })
+  if (path === '/api/themes') return json({ themes: [] })
   if (path.startsWith('/api/')) return json({})
   return realFetch(input, init)
 }) as typeof globalThis.fetch
@@ -68,10 +85,15 @@ globalThis.fetch = ((input: RequestInfo | URL, init?: RequestInit) => {
 const input = (command: string) => JSON.stringify({ command }, null, 2)
 const row = (id: string, command: string) => ({ role: 'tool', content: 'Tool: execute_bash', cls: '', meta: { tool_call_id: id, input: input(command) } })
 
+const running = (id: string) => ({ type: 'tool', text: 'execute_bash', tool_call_id: id, is_shell: true, input: input('npm test') })
 const chat = {
   ...chatReducer(undefined, setActiveSlot(SLOT)),
-  messages: [row('toolu_env', ENV_CMD), row('toolu_build', 'npm run build')],
-  toolLog: [{ type: 'tool', text: 'execute_bash', tool_call_id: 'toolu_loop', input: input(LOOP_CMD) }],
+  messages: moveScene
+    ? scene === 'move' ? [{ role: 'permission', content: 'Allow?', cls: '', meta: { tool_call_id: 'run_waits' } }] : []
+    : [row('toolu_env', ENV_CMD), row('toolu_build', 'npm run build')],
+  toolLog: moveScene
+    ? ['run_moves', 'run_refused', 'run_waits'].map(running)
+    : [{ type: 'tool', text: 'execute_bash', tool_call_id: 'toolu_loop', input: input(LOOP_CMD) }],
 }
 const store = configureStore({
   reducer: { chat: chatReducer, dashboard: dashboardReducer, notifications: notificationsReducer },
@@ -79,11 +101,24 @@ const store = configureStore({
 })
 const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
 client.setQueryData(backgroundTasksKey(SLOT), parseBackgroundTaskList(LIST, SLOT))
-initI18n('en')
+initI18n(params.get('lang') || 'en')
+
+/** Presses the shortcut once on load and shows the shell banner's answer. */
+function MoveScene() {
+  useMoveToBackgroundShortcut(SLOT)
+  const notice = useAppSelector(s => s.chat.agentSwitchNotice)
+  useEffect(() => { requestMoveToBackground(false) }, [])
+  return (
+    <div data-scene="move" className="bg-bg text-text" style={{ height: 240 }}>
+      {notice && <AgentSwitchNoticeBanner notice={notice} />}
+    </div>
+  )
+}
 
 createRoot(document.getElementById('root')!).render(
   <Provider store={store}>
     <QueryClientProvider client={client}>
+      {moveScene ? <ThemeProvider><MemoryRouter><MoveScene /></MemoryRouter></ThemeProvider> : (
       <div data-capture-root className="bg-bg text-text p-4 flex gap-6 items-start">
         <section data-scene="panel" className="relative shrink-0 rounded-lg border border-border bg-bg-elevated" style={{ width: 420, height: 860 }}>
           <BackgroundTasksPanel slot={SLOT} />
@@ -93,6 +128,7 @@ createRoot(document.getElementById('root')!).render(
           <ActivityDock slot={SLOT} showSubagents={false} showTasks />
         </section>
       </div>
+      )}
     </QueryClientProvider>
   </Provider>,
 )

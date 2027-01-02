@@ -1,5 +1,6 @@
 ---
 title: Frozen PR goal — a fixed goal every review round is judged against
+summary: "Verified at `9348a25a34`: [#14181](https://github.com/kirodotdev/KiroCrew/pull/14181) shipped the PR template's `**Goal:**` line and `## Not a goal`, the shared `pr-description-check.sh` that PR Hygiene runs for same-repo PRs, and prepare-pr's frozen goal (no `<!-- prepare-pr-intent -->`); [#14161](https://github.com/kirodotdev/KiroCrew/pull/14161) shipped the First Principles lens. The Intent Lock follow-up is not built"
 status: partial
 author: zejiangg
 created: 2026-09-26

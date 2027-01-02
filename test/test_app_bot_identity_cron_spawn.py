@@ -29,7 +29,7 @@ import kiro_crew.dashboard.handlers.messaging as messaging
 from kiro_crew import mcp_cron, member_memory_auth
 from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
 from kiro_crew.cron import CronService
-from kiro_crew.dashboard import session_control, slot_ownership, token_auth
+from kiro_crew.dashboard import remote_woken, session_control, slot_ownership, token_auth
 from kiro_crew.dashboard.handlers import cron as cron_handlers
 from kiro_crew.execution_context import (
     ExecutionContext,
@@ -49,6 +49,12 @@ SHARED_ROW = "plain"
 BOT_SESSION = "dashboard:bot-chat"
 #: One of the app's own agents, which an app token's run names.
 OWN_AGENT = "shop--helper"
+
+
+@pytest.fixture(autouse=True)
+def _no_woken_bot(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on a gateway that started: the record of woken Bots was read, and no Bot is in it."""
+    _floor_monkeypatch.setattr(remote_woken, "_woken", {})
 
 
 @pytest.fixture

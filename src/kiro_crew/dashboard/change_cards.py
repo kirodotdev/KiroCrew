@@ -61,7 +61,6 @@ import copy
 import importlib as _importlib
 import json
 import logging
-import re
 import secrets
 import sys as _sys
 import time
@@ -881,11 +880,7 @@ class CardStore:
         # would run, answer 2xx and leave the card applying, so the card is refused.
         for i, s in enumerate(preview["apply"]):
             path = s["path"].partition("?")[0]
-            if not any(
-                method == s["method"]
-                and re.fullmatch(re.sub(r"\\\{[^}]*\\\}", "[^/]+", re.escape(template)), path)
-                for method, template in catalog.HOOKED_ROUTES
-            ):
+            if not catalog.step_names_hooked_route(s["method"], path):
                 raise CardError(
                     400, "step_not_recorded", f"step {i + 1} ({s['method']}) records no card step"
                 )
@@ -1482,6 +1477,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _DERIVED_KEYS,
         _PRE_APPLY_STATUSES,
         REPORTED_STATUSES,
+        _legacy_no_undo,
         _legacy_preview,
         _param_text_refusal,
         _rows_match,

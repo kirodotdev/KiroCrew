@@ -758,12 +758,13 @@ def test_xtest_click_moves_the_real_pointer_and_releases(
     display: FakeDisplay, conn: xw.X11Connection
 ) -> None:
     xi.xtest_click(conn, XTEST, 300, 200, button=1, count=2)
-    # Aimed, read back, then aimed again right before the first press.
+    # Aimed, read back, then aimed again right before each press.
     assert [(t, d) for t, d, *_ in display.fake_inputs] == [
         (xw.MOTION_NOTIFY, 0),
         (xw.MOTION_NOTIFY, 0),
         (xw.BUTTON_PRESS, 1),
         (xw.BUTTON_RELEASE, 1),
+        (xw.MOTION_NOTIFY, 0),
         (xw.BUTTON_PRESS, 1),
         (xw.BUTTON_RELEASE, 1),
     ]

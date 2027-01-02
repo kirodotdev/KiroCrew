@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from redaction_structured_cases import (
     B64,
+    DOCKER_LOGIN,
     PEM_BEGIN,
     PEM_BEGIN_PLAIN,
     PEM_BODY,
@@ -165,7 +166,7 @@ _HELD_LEADS = [
     "mysql -p",
     "machine h login u password ",
     'mysql --password="',
-    "docker login -p '",
+    f"{DOCKER_LOGIN}'",
 ]
 _ENTRIES = ["structured", "production"]
 _ALNUM = "abcdefghijkLMNOP0123456789"
@@ -417,7 +418,7 @@ def _fuzz_line(rng: random.Random, secrets: list[str], dropped: list[str]) -> st
             "mysql -p",
             "mysql --password=",
             "mysql --password=",
-            "docker login -p ",
+            DOCKER_LOGIN,
             *_OWNED_LEADS,
         ]
     )

@@ -72,6 +72,7 @@ from kiro_crew.validation import (
     ToolSchema,
     ValidationError,
     coerce_mcp_tool_args,
+    validate_tool_args,
 )
 from kiro_crew.validation_parts import field_engine
 
@@ -328,10 +329,19 @@ def test_required_arguments_are_enforced():
 class TestAMissingArgumentSaysHowToResend:
     """A call that left out a required argument is told to send it again with it.
 
-    Without the sentence the model reads only ``element_index: required`` and may
-    send the same call again. The sentence names the tool and the schema's field,
-    nothing the caller sent, on the shim's exit and on the gateway's alike.
+    Without the sentence the model reads only the validator's ``element_index:
+    required by tool ...`` and may send the same call again. The sentence names the
+    tool and the schema's field, nothing the caller sent, on the shim's exit and on
+    the gateway's alike.
     """
+
+    @staticmethod
+    def _refusal(tool: str, args: dict, field: str) -> str:
+        """The shared validator's refusal of *args*, then the sentence computer use adds."""
+        with pytest.raises(ValidationError) as bare:
+            validate_tool_args(args, MCP_COMPUTER_SCHEMAS[tool])
+        assert str(bare.value).startswith(f"{field}: required by tool '{tool}'; ")
+        return f"{bare.value}. Send {tool} again with {field}, as its input schema describes it."
 
     @pytest.mark.parametrize(
         "tool, args, field",
@@ -345,28 +355,23 @@ class TestAMissingArgumentSaysHowToResend:
     def test_the_shim_names_the_tool_and_the_field(self, tool: str, args: dict, field: str):
         with pytest.raises(ValidationError) as excinfo:
             mcp_computer._validate_args(tool, args)
-        assert str(excinfo.value) == (
-            f"{field}: required. Send {tool} again with {field}, as its input schema "
-            "describes it."
-        )
+        assert str(excinfo.value) == self._refusal(tool, args, field)
         assert excinfo.value.field == field
 
     def test_the_shims_reply_carries_it(self, keystone: Path):
         _enable(keystone)
+        args = {"app": "Finder", "key": "a"}
         with patch("kiro_crew.mcp_shared.sel"):
-            result = mcp_computer._call_tool(TOOL_PRESS_KEY, {"app": "Finder", "key": "a"})
-        assert result == (
-            f"{ERROR_PREFIX}element_index: required. Send {TOOL_PRESS_KEY} again with "
-            "element_index, as its input schema describes it."
-        )
+            result = mcp_computer._call_tool(TOOL_PRESS_KEY, args)
+        assert result == ERROR_PREFIX + self._refusal(TOOL_PRESS_KEY, args, "element_index")
 
     def test_the_gateway_says_it_too(self, keystone: Path, fake_backend: FakeComputerUseBackend):
         _enable(keystone)
         result = _dispatch(TOOL_TYPE_TEXT, app=FAKE_FILES_APP.name, text="a")
-        assert result == (
-            f"{ERROR_PREFIX}element_index: required. Send {TOOL_TYPE_TEXT} again with "
-            "element_index, as its input schema describes it."
+        expected = self._refusal(
+            TOOL_TYPE_TEXT, {"app": FAKE_FILES_APP.name, "text": "a"}, "element_index"
         )
+        assert result == ERROR_PREFIX + expected
         assert fake_backend.calls == []
 
     @pytest.mark.parametrize(

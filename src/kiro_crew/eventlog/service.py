@@ -27,7 +27,7 @@ import stat
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -952,8 +952,8 @@ class MemberEventLogService:
         or interrupted read RETURNS short rather than raising.
 
         The whole fold holds the unit's CROSS-PROCESS lease. Per-append leases would
-        let the gateway and ``kirocrew-core`` both fold between appends and duplicate
-        every row permanently. A refused lease does nothing and retires nothing; the
+        let two processes both fold between appends and duplicate every row
+        permanently. A refused lease does nothing and retires nothing; the
         counted dedupe makes the next re-read safe.
         """
         if slug in self._legacy_folded:
@@ -1418,6 +1418,30 @@ class MemberEventLogService:
         if types.PROJ_ACTIVITY in values:
             values[types.PROJ_ACTIVITY] = self._scope_activity(slug, values[types.PROJ_ACTIVITY])
         return snap
+
+    def snapshots_in_memory(self, slugs: Iterable[str]) -> dict[str, dict]:
+        """``snapshot`` of every *slugs* member this process holds folded, reading no file.
+
+        A member whose log is not loaded, or whose lock another thread holds, is left
+        out. An append made by ANOTHER process since this one last looked is not in the
+        answer. For a caller that shows it only until a full read lands.
+        """
+        out: dict[str, dict] = {}
+        for slug in slugs:
+            with self._map_lock:
+                loaded = slug in self._logs
+            lock = self._slug_lock(slug)
+            if not loaded or not lock.acquire(blocking=False):
+                continue
+            try:
+                snap = self._registry.snapshot(slug)
+            finally:
+                lock.release()
+            values = snap.get("values", {})
+            if types.PROJ_ROSTER in values:
+                values[types.PROJ_ROSTER] = self._overlay_roster(slug, values[types.PROJ_ROSTER])
+            out[slug] = snap
+        return out
 
     def redacted_snapshot(self, slug: str) -> dict:
         """``snapshot`` with every value through the SAME chain the broadcast runs.

@@ -21,6 +21,7 @@ import {
   consentOf,
   pointRow,
   openPoint,
+  openPanel,
   SCOPE_SWITCH,
   toolArgsSwitch,
   DERIVE_ON_CONFIG,
@@ -105,7 +106,7 @@ async function scopeSwitchOnPanel(scope: ScopeName) {
   openPoint(SCOPE_POINT[scope])
   await waitFor(
     () => {
-      expect(screen.getByTitle(/logged as/i)).toBeInTheDocument()
+      expect(openPanel()).toBe(SCOPE_POINT[scope])
     },
     POINT_PANEL_DRAWS,
   )
@@ -197,16 +198,13 @@ describe('the whole-transcript consent scope', () => {
     })
   })
 
-  it('names the point on its own panel, as the decision log spells it', async () => {
+  it('names the point on its own panel, and a gateway without it names it nowhere', async () => {
     stubGateway(consentOf(true, { compaction: true }))
     renderSection()
     await openScope('compaction')
-    // The identifier a reader greps the decision log for, on the panel for the point
-    // it belongs to.
-    expect(screen.getByTitle('logged as compaction.keep')).toBeInTheDocument()
+    expect(openPanel()).toBe(SCOPE_POINT.compaction)
     cleanup()
-    // And a gateway that does not ship the point names it nowhere: the card holds a
-    // label per id and no list of its own, so the row and the identifier both go.
+    // The card holds a label per id and no list of its own, so the row and the panel both go.
     stubGateway(
       consentOf(true, {
         points: pointsOf(true).filter(row => row.id !== 'compaction.keep'),
@@ -214,9 +212,8 @@ describe('the whole-transcript consent scope', () => {
     )
     renderSection()
     await waitFor(() => {
-      expect(screen.getByTitle('logged as skills.select')).toBeInTheDocument()
+      expect(openPanel()).toBe('Automatic skill choice')
     })
-    expect(screen.queryByTitle('logged as compaction.keep')).toBeNull()
     expect(
       screen.queryByRole('tab', { name: /Which tool calls a compaction would keep/i }),
     ).toBeNull()
@@ -572,7 +569,7 @@ describe('a refused scope write says so', () => {
     await openScope('memory_text')
     const text = document.body.textContent ?? ''
     expect(text).toContain('Which recalled memories reach the prompt')
-    expect(screen.getByTitle('logged as memory.recall')).toBeInTheDocument()
+    expect(openPanel()).toBe(SCOPE_POINT.memory_text)
   })
 
   it('reports memory.recall as needing your OK while its scope is not granted', async () => {

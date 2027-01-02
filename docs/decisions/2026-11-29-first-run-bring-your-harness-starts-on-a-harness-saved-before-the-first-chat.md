@@ -1,5 +1,6 @@
 # First run's "Bring your harness" list starts on a harness saved before the first chat
 
+Summary: With the built-in engine on, first run's "Bring your harness" list starts on the harness saved in `agent.acp_backend` before the first chat when it has a row there, else on Kiro CLI when it can run, else on nothing; the list's order, the first screen and the save keys stay as the 2026-11-25 entry says.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

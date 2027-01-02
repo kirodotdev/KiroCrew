@@ -1,5 +1,6 @@
 # A Bot's Soul is shown as "Focus"
 
+Summary: Every user-facing text and the model's header call a Bot's own Soul **Focus** (`[YOUR FOCUS]`), what the Bot pays attention to and how it replies, never a person-like name; the stored record, the `soul` field, the `/soul` API, its error codes and the project `SOUL.md` keep their names, and the shipped 0.16.0 changelog line is reworded in its own PR by the owner's decision (amends the 2026-12-06 Bot Soul entry in name only).
 Decided by: Joe Guo (maintainer, @iamwhatever)
 Date: 2026-12-18
 Supersedes: 2026-12-06-a-bots-own-soul-sets-how-it-talks-over-the-reply-style.md (in part: the name only)

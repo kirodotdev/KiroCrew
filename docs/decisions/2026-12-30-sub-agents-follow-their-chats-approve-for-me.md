@@ -1,5 +1,6 @@
 # Sub-agents follow their chat's Approve for me
 
+Summary: A sub-agent follows its chat's Approve for me: Kiro Agent judges each of its calls, so a safe call runs without a card, unless it deletes, uploads, sends or stops something or cannot be read, and a call it finds unsafe or is not sure of shows its card; it starts without a card on every harness; on a harness other than Kiro Agent a call that asks shows its card; the judge is a model and can be wrong (supersedes, in part, the two 2026-12-28 entries on a sub-agent's card).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 Supersedes: 2026-12-28-a-sub-agent-asks-by-its-open-chats-own-mode-after-a-restart.md and 2026-12-28-a-sub-agent-of-a-sub-agent-asks-by-the-mode-of-the-open-chat-it-started-from.md (in part: only that under Approve for me a sub-agent's call shows a card whatever Kiro Agent says of it)

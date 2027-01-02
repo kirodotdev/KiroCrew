@@ -1031,6 +1031,11 @@ class SessionManager:
         # The chat a sub-agent's session key was started from, "" when unknown, wired by the
         # dashboard: the one told about a tree on an engine only the sub-agent holds.
         self.memory_guard_chat: Callable[[str], str] | None = None
+        # Fired by a guard pass after it stopped a tree that one session's own runtime
+        # ran, wired by the dashboard: tells that session's model that no person stopped
+        # it (``background_stop_notices.tell_model_guard_stop``). Args: (key, ACP session
+        # id, the chat's notice).
+        self.memory_guard_tell_model: Callable[[str, str, str], None] | None = None
         # Awaited by a guard pass at critical memory on a host where it can read no tool
         # tree, wired by the dashboard: stops one background job and answers whether one is
         # stopping (``dashboard.background_job_relief``). Args: (the memory reading in words).

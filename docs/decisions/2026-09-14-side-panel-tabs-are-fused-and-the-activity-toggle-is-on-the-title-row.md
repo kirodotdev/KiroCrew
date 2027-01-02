@@ -1,5 +1,6 @@
 # The right SidePanel's workspace tabs are fused browser-style tabs, and the activity-panel toggle lives on the chat title row
 
+Summary: The right SidePanel's workspace tabs are fused browser-style tabs, and the activity-panel toggle lives on the chat title row.
 Decided by: Zezhen Xu (maintainer, @CrysisDeu)
 Date: 2026-09-14
 

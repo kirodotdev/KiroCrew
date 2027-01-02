@@ -211,7 +211,7 @@ class _Handle:
     def _kas_compact_request(self, message: str) -> bool:
         return False
 
-    def _run_turn(self, build, timeout, *, sign_in_ask="", prompt_gate=None):
+    def _run_turn(self, build, timeout, *, sign_in_ask="", prompt_gate=None, own_words=""):
         handle = self
 
         async def turn():
@@ -451,13 +451,17 @@ def test_a_held_chat_turn_shows_the_throttle_row_once():
 def test_a_typed_turn_binds_interactive_and_undoes_it():
     from kiro_crew.dashboard import chat_runner
 
-    turn: Any = SimpleNamespace(slot=_Slot(), _prompt_depth=0, _directive_user_origin=True)
+    turn: Any = SimpleNamespace(
+        state=SimpleNamespace(), slot=_Slot(), _prompt_depth=0, _directive_user_origin=True
+    )
     assert rlg.current_priority() == rlg.PRIORITY_NORMAL
     tokens = chat_runner._bind_request_limit(turn)
     assert rlg.current_priority() == rlg.PRIORITY_INTERACTIVE
     chat_runner._unbind_request_limit(tokens)
     assert rlg.current_priority() == rlg.PRIORITY_NORMAL
-    delivered: Any = SimpleNamespace(slot=_Slot(), _prompt_depth=0, _directive_user_origin=False)
+    delivered: Any = SimpleNamespace(
+        state=SimpleNamespace(), slot=_Slot(), _prompt_depth=0, _directive_user_origin=False
+    )
     tokens = chat_runner._bind_request_limit(delivered)
     assert rlg.current_priority() == rlg.PRIORITY_NORMAL
     chat_runner._unbind_request_limit(tokens)
@@ -470,7 +474,11 @@ def _held_turn(monkeypatch, *, stopped: bool):
     monkeypatch.setattr(chat_runner, "_stop_pressed", lambda turn: stopped)
     monkeypatch.setattr(chat_runner, "_should_suppress_requeue", lambda slot: False)
     turn: Any = SimpleNamespace(
-        slot=_Slot(), _prompt_depth=0, _directive_user_origin=True, _turn_emitted=False
+        state=SimpleNamespace(),
+        slot=_Slot(),
+        _prompt_depth=0,
+        _directive_user_origin=True,
+        _turn_emitted=False,
     )
     binding = chat_runner._bind_request_limit(turn)
     listener = rlg._current_listener()
@@ -538,6 +546,7 @@ async def test_a_stop_before_the_hold_row_settles_the_ladder_s_row(gate, monkeyp
         },
     )
     turn: Any = SimpleNamespace(
+        state=SimpleNamespace(),
         slot=slot,
         _prompt_depth=0,
         _directive_user_origin=False,
@@ -575,6 +584,7 @@ async def test_a_gate_hold_holds_back_the_first_event_notice(gate):
 
     clock = gate.test_clock
     turn: Any = SimpleNamespace(
+        state=SimpleNamespace(),
         slot=_Slot(),
         _prompt_depth=0,
         _directive_user_origin=False,
@@ -621,7 +631,11 @@ async def test_a_task_that_a_bound_turn_starts_waits_as_a_normal_prompt(gate):
     from kiro_crew.dashboard import chat_runner
 
     turn: Any = SimpleNamespace(
-        slot=_Slot(), _prompt_depth=0, _directive_user_origin=True, _turn_emitted=False
+        state=SimpleNamespace(),
+        slot=_Slot(),
+        _prompt_depth=0,
+        _directive_user_origin=True,
+        _turn_emitted=False,
     )
     gate.note_throttle()
     binding = chat_runner._bind_request_limit(turn)

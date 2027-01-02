@@ -34,7 +34,9 @@ _SDK_PROPERTY_IDS = {
     "UIA_NamePropertyId": 30005,
     "UIA_HasKeyboardFocusPropertyId": 30008,
     "UIA_IsEnabledPropertyId": 30010,
+    "UIA_HelpTextPropertyId": 30013,
     "UIA_IsControlElementPropertyId": 30016,
+    "UIA_RuntimeIdPropertyId": 30000,
     "UIA_IsPasswordPropertyId": 30019,
     "UIA_NativeWindowHandlePropertyId": 30020,
     "UIA_IsExpandCollapsePatternAvailablePropertyId": 30028,
@@ -47,6 +49,7 @@ _SDK_PROPERTY_IDS = {
     "UIA_ExpandCollapseExpandCollapseStatePropertyId": 30070,
     "UIA_SelectionItemIsSelectedPropertyId": 30079,
     "UIA_ToggleToggleStatePropertyId": 30086,
+    "UIA_FullDescriptionPropertyId": 30159,
 }
 
 

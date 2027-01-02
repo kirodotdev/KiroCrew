@@ -21,7 +21,7 @@ import logging
 from typing import Any
 
 from kiro_crew.constants import SUBAGENT_COMPLETION_PREFIX
-from kiro_crew.dashboard import deferred_approvals
+from kiro_crew.dashboard import deferred_approvals, pause_cut_note
 from kiro_crew.dashboard.chat_runner import (
     _REPLAYS_COMPLETION_KEY,
     settle_drained_subagent_notices,
@@ -231,7 +231,7 @@ def settle_prompt_notices(state: Any, turn: Any) -> None:
         if turn._consumed_reported:
             settle_drained_subagent_notices(state, turn.slot, notices)
         else:
-            turn.slot._pending_subagent_failures[:0] = notices
+            turn.slot._pending_subagent_failures[:0] = pause_cut_note.still_due(turn.slot, notices)
 
 
 def _drop_synthesis(slot: Any) -> None:

@@ -232,6 +232,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _state_matches_fold,
         advance,
         carried_state,
+        carry_state_fields,
         fold,
         fold_approvals,
         fold_state_version,
@@ -652,6 +653,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _work_is_progress,
         _work_iso,
         _work_new_item,
+        _work_note_wake,
         _work_peer_report,
         _work_reason,
         _work_render,
@@ -725,6 +727,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         WORKSTREAMS_SPENDER_LIMIT,
         WORKSTREAMS_TASK_LIMIT,
         WORKSTREAMS_UNIT_LIMIT,
+        WORKSTREAMS_WAKE_LIMIT,
         _own_board_units,
         _workstreams_advanced,
         _workstreams_bill,
@@ -753,6 +756,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _workstreams_tails,
         _workstreams_units,
         _workstreams_units_dropped,
+        _workstreams_wake_charge,
+        _workstreams_wake_item,
+        _workstreams_wake_row,
         _workstreams_work,
     )
     from kiro_crew.crew_log.projection_worktree import (  # noqa: F401

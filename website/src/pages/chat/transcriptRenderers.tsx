@@ -41,7 +41,8 @@ import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { ErrorCard } from './lazyErrorCard'
+import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
@@ -646,12 +647,11 @@ export function createTranscriptRenderers(
     },
     {
       // The main chat's one "You paused the crew" row (conductor mode Pause all).
+      // A card row when it counts dropped work: a Bot's own chat draws no notice row.
       id: 'crew_paused_notice',
-      roles: ['notice'],
+      roles: ['notice', CARD_ROLE],
       match: m => m.meta?.kind === 'crew_paused_notice',
-      render: (m, ctx) => ctx.row(
-        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
-      ),
+      render: (m, ctx) => ctx.row(<CrewPausedNoticeCard key={ctx.key} meta={m.meta} />),
     },
     {
       // The row a restart leaves on a chat it took Trust or Reads from, with

@@ -139,6 +139,7 @@ async def reload_slot_session(
     start_priority: StartPriority = StartPriority.BACKGROUND,
     refuse_if: Callable[[str], bool] | None = None,
     refuse_on_subagents: bool = True,
+    wake_jobs: bool = True,
     on_respawn_ended: Callable[[Exception | None], None] | None = None,
 ) -> web.Response:
     """Tear down *slot*'s agent process and re-arm its resume spawn.
@@ -177,6 +178,7 @@ async def reload_slot_session(
     reload under a working child silently discards its work). Only the owner's
     Bot restart passes ``refuse_on_subagents=False``: it stops the children
     itself first, and one that is slow to end must not refuse it. It also passes
+    ``wake_jobs=False``, since its contract starts no stopped job again, and
     *on_respawn_ended*, called as ``schedule_eager_spawn``'s ``on_ended``. The ``busy``
     check is a best-effort fast path; the authoritative guard is the reset's
     skip_if_busy, which evaluates busyness atomically with the session pop
@@ -285,7 +287,7 @@ async def reload_slot_session(
             prior_provider = state.sessions.get_provider(session_key)
             try:
                 return await _reset_slot_session(
-                    state, slot, session_key, skip_if_busy=True, **declines
+                    state, slot, session_key, skip_if_busy=True, wake_jobs=wake_jobs, **declines
                 )
             except Exception:
                 if (

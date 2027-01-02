@@ -115,6 +115,7 @@ from kiro_crew.autonudge import (
     terminal_notification_delivery_matches,
     terminal_wake_line,
 )
+from kiro_crew.background_pools import run_in_sweep_pool
 from kiro_crew.beacon import distribution
 from kiro_crew.channel_history import ChannelHistory
 from kiro_crew.channels import builtin_channel_descriptors
@@ -170,7 +171,6 @@ from kiro_crew.cron_service.fields import (  # noqa: F401
     approval_wait_marker,
     auto_job_approver,
     cancelled_wait_raises,
-    current_job,
     effective_job_approval_mode,
     job_session_approval_policy,
     reads_job_holds,

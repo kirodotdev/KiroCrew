@@ -6,28 +6,23 @@ import { COMMAND_WRAP, CommandText, CuedScrollBox, edgeAttrs, edgeMask } from '.
 import { COMMAND_SURFACE, CommandBox, CommandToggle } from './ExactCommand'
 import { useRequestRegionCap } from './requestRegionCap'
 import { Plug, Target, Terminal } from 'lucide-react'
-import DenyOverrideDropdown, { DenyOverrideWarning } from '../DenyOverrideDropdown'
+import { DenyOverrideWarning } from '../DenyOverrideDropdown'
 import ModeSetAsideNote from '../ModeSetAsideNote'
-import RejectDropdown from '../RejectDropdown'
 import { SafetyFlagLine, SafetyFlagReason } from '../SafetyFlagLine'
-import TrustDropdown, { TrustUnavailable } from '../TrustDropdown'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
 import { FormattedPayloadCard } from '../../pages/chat/ToolDetails'
 import { fmtDateFields, fmtNumber } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
 import { safeSetItem } from '../../utils/safeStorage'
 import { showInvisible } from '../../utils/invisibleText'
-import { approvalBtnClass, approvalPrimaryBtnClass, callPayload, type useToolApproval } from './approval'
+import type { useToolApproval } from './approval'
 import { RaisedBy } from './TypingLockBanner'
 import { Glass } from '../Glass'
 import { Btn } from '../ui'
+import { ApprovalChoices, useApprovalCall } from './ApprovalChoices'
 import { AskedBySubagent, ApprovalSpawnReason, ApprovalSubagentTask } from './ApprovalSubagent'
-import { SoftConfirmActions, SoftConfirmWarning } from './SoftConfirmCard'
-import { allowLabel } from './sessionAllow'
+import { SoftConfirmWarning } from './SoftConfirmCard'
 import { DOCK_CARD_ATTR, DOCK_CARD_MAX_H } from '../../pages/chat/composerDockMetrics'
-import { useAppSelector } from '../../store'
-import { slotRowByKey } from '../../store/slotIndex'
-import { isRelayedPane } from '../../lib/basePath'
 
 /* The pending tool approval as a card above the composer, and the one-line
    receipt that replaces it once a decision made here lands. `useToolApproval`
@@ -247,12 +242,6 @@ function ApprovalCommand({ command, label, id, open, onCut, rowRef }: { command:
   )
 }
 
-/** The site-grant row's label, per class (#39990). A site grant lasts this session only. */
-const BROWSER_SITE_KEYS = {
-  read: 'components.trustDropdown.trust_site_read_session',
-  act: 'components.trustDropdown.trust_site_act_session',
-} as const
-
 export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWritable = true, safetyFlag = false }: {
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
@@ -265,26 +254,14 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
   safetyFlag?: boolean
 }) {
   const {
-    approvalKey, approvalSubmitting, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
-    approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
-    approvalTrustCommandGrantable, approvalTrustBaseGrantable, approvalTrustAllGrantable, approvalIsUnattended, approvalTrustGrantable,
-    approvalAlwaysAllowRef, approvalAlwaysAllowRefusal, approvalBrowserTrustClass,
-    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalDenyOnly, approvalDenySession, approvalSessionAllow,
-    approvalSoftConfirm, approvalSoftConfirmWhy, approvalSoftConfirmAlways, approvalSoftConfirmExact, approvalSoftConfirmRoot, approvalSoftConfirmRule, showApprovalError,
-    approvalTs, approvalTitle, approvalPurposeLine, approvalMcpServer, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, handleApprovalAction, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
+    approvalKey, setApprovalPickerSignal, approvalModeAdjusted, approvalNudgeActive,
+    approvalIsReadOnly, approvalIsShell,
+    approvalIsUnattended,
+    approvalDenyRule, approvalDenyDetail, approvalDenyFamily, approvalDenyCommand, approvalDenyIrreversible, approvalSessionAllow,
+    approvalSoftConfirmWhy,
+    approvalTs, approvalTitle, approvalPurposeLine, approvalToolName, approvalRaisedBy, approvalSubagentTask, approvalAskedBySubagent, showGhost, canShowInChat, showInChat, approvalActionsRef, approvalSpawnReason, approvalModeSetAside, openApprovalCount,
   } = approval
-  const slotMemoryMode = useAppSelector(s => slotRowByKey(s.dashboard.slots, activeSlot)?.memory_mode)
-  const canKeepLesson = memoryWritable && slotMemoryMode !== 'incognito' && slotMemoryMode !== 'temporary' && !isRelayedPane()
-  // The `@server/tool` form Always allow names a tool by (`toolGrantRef`), written here
-  // so the card does not load the MCP page's module. A browser site grant's
-  // `full_command` is its host, the grant's scope, so that lesson names the tool with
-  // the host in parentheses: no English word inside a lesson saved in another language.
-  const toolRef = approvalMcpServer ? `@${approvalMcpServer}/${approvalToolName}` : approvalToolName
-  const lessonCall = approvalBrowserTrustClass && approvalFullCommand ? `${toolRef} (${approvalFullCommand})` : approvalFullCommand || toolRef
-  // A cloud command that cannot be undone (`security.soft_confirm`): Allow once,
-  // Always allow and Reject, and no Trust. A deny-rule override keeps its own.
-  const softConfirm = !!approvalSoftConfirm && !approvalDenyRule
-  const siteKey = approvalBrowserTrustClass ? BROWSER_SITE_KEYS[approvalBrowserTrustClass] : undefined
+  const { softConfirm, kindLabel, command, payload } = useApprovalCall(approval)
   // The request region (kind chips, command, arguments) is one scroller capped
   // so the card never rises past the pane's top or under the title overlay
   // (requestRegionCap.ts); it cues whatever the cap hides.
@@ -334,30 +311,12 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
     regionEl.scrollTop += commandRowEl.getBoundingClientRect().top - regionEl.getBoundingClientRect().top
   }, [commandOpen, regionEl, commandRowEl, regionCap?.cap])
 
-  const kindLabel = approvalIsShell
-    ? i18nT('components.chatInput.approval_kind_shell')
-    : approvalMcpServer ? i18nT('components.chatInput.approval_kind_mcp', { server: showInvisible(approvalMcpServer) }) : ''
   const KindIcon = approvalIsShell ? Terminal : Plug
   // A shell call is named by its command box; any other tool by its own name,
   // since the heading above may be the agent's description of the call. Not
   // repeated when the heading already is that name.
   const toolName = approvalIsShell || approvalToolName === approvalTitle ? '' : approvalToolName
-  // An override card states the refused command in its own warning below.
-  // A browser site grant's `full_command` is the site's host, the grant's
-  // scope, not what Allow once runs: the call itself is its input, below, and
-  // the Trust row names the host.
-  const command = approvalDenyRule || siteKey ? '' : approvalFullCommand
-  // The string the card already shows whole, in the command box or the
-  // override warning, and so leaves out of the payload.
-  const shownCommand = approvalDenyRule ? approvalDenyCommand : command
   const commandKey = i18nT(approvalIsShell ? 'components.chatInput.approval_command_key' : 'components.chatInput.approval_call_key')
-  const payload = useMemo(() => callPayload(approvalIsShell, shownCommand, approvalToolInput), [approvalIsShell, shownCommand, approvalToolInput])
-  // The call every Trust row and override row also approves, as shown above:
-  // the menus that open over this region print it themselves.
-  // A call with no command is named by its kind and tool chips, also under the menu.
-  const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
-  // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || cramped} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
 
   return (
     // `DOCK_CARD_ATTR`: the dock's measurement subtracts the card from the rest
@@ -457,66 +416,9 @@ export function ToolApprovalCard({ approval, activeSlot, approvalMode, memoryWri
       {cramped && <p id={crampedId} role="status" data-testid="approval-cramped" className="m-0 px-3.5 pb-1.5 text-[12px] text-warn-text select-none shrink-0">{i18nT('components.chatInput.approval_cramped')}</p>}
       {/* `data-approval-actions` is the probe `queryPendingApprovalAction`
           resolves, and the reject chord's event arrives on the row. A `data-`
-          hook rather than button text because every catalog translates the labels.
-          Each menu here is `modal`: it opens over the request, so on touch an
-          outside tap only closes it and never also lands on Allow once. */}
+          hook rather than button text because every catalog translates the labels. */}
       <div ref={approvalActionsRef} data-approval-actions data-testid="approval-actions-row" className="flex gap-1.5 flex-wrap items-center justify-end px-3.5 pb-2.5 select-none shrink-0">
-        {approvalDenyRule && !approvalDenyOnly && denyAllow}
-        {/* Keyed per card row: a typed reason never reaches another card. */}
-        <RejectDropdown
-          key={`${activeSlot}:${approvalKey}`}
-          modal disabled={approvalSubmitting} takesReason={approvalTakesReason}
-          // The lesson names the call by its trusted identity: the exact command
-          // when present, otherwise the MCP grant ref or standalone tool name.
-          lessonCall={canKeepLesson && activeSlot ? lessonCall : undefined}
-          className={`${approvalBtnClass} hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]`}
-          onAction={(action, reason, lesson) => { handleApprovalAction(action, undefined, undefined, reason, true, lesson) }}
-        />
-        {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
-        {approvalDenyRule && approvalDenyOnly && denyAllow}
-        {/* A soft-confirm card's Allow once is outlined, not the filled
-            primary, and so not where the focus-approval chord lands: a command
-            that cannot be undone is never one keystroke from running. */}
-        {softConfirm && (
-          <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || cramped} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
-        )}
-        {!approvalDenyRule && !softConfirm && <>
-          {/* One dropdown carries every standing grant (trust-reads is a tier in it), and a card with none
-              keeps its place disabled: `max-two-buttons-per-row` grandfathers Reject + Trust + Allow once; no fourth. */}
-          {approvalTrustGrantable && (approvalTrustCommandGrantable || approvalTrustAllGrantable || approvalIsReadOnly || !!approvalAlwaysAllowRef || !!approvalAlwaysAllowRefusal) ? (
-            <TrustDropdown
-              // Keyed per card row, as Reject is: an armed confirmation or a
-              // chosen lifetime belongs to this request and never reaches another.
-              key={`${activeSlot}:${approvalKey}`}
-              fullCommand={approvalFullCommand}
-              baseCommand={approvalBaseCommand}
-              isShell={approvalIsShell && approvalTrustBaseGrantable}
-              hasCommand={approvalTrustCommandGrantable}
-              hasBase={approvalTrustBaseGrantable}
-              // A browser site grant: the command row names the site and what is
-              // trusted on it, and has one lifetime, so it keeps the plain menu.
-              trustCommandLabelKey={siteKey}
-              // The plain menu's all-tools row, in this card's one scope word.
-              trustAllLabelKey={siteKey ? 'components.trustDropdown.trust_all_tools_chat' : undefined}
-              confirmTrustAll
-              trustReadsLabelKey={approvalIsReadOnly ? 'components.chatInput.trust_reads' : undefined}
-              showTrustAll={approvalTrustAllGrantable || approvalTrustCommandGrantable}
-              disabled={approvalSubmitting || cramped}
-              className={approvalBtnClass}
-              timedGrants={!siteKey}
-              modal
-              pendingCall={pendingCall}
-              alwaysAllowTool={approvalAlwaysAllowRef}
-              alwaysAllowRefusal={approvalAlwaysAllowRefusal}
-              commandNoun={approvalIsShell ? 'command' : 'call'}
-              onAction={(action, pattern, ttlSeconds) => { handleApprovalAction(action, pattern, ttlSeconds) }}
-            />
-          ) : <TrustUnavailable className={approvalBtnClass} coversSession={!!approvalSessionAllow} />}
-          {/* The one filled control, last in the row and so nearest the
-              composer. `data-approval-primary` is where the focus-approval
-              chord lands; a trust grant is never one keystroke from it. */}
-          <Btn data-approval-primary disabled={approvalSubmitting || cramped} aria-describedby={cramped ? crampedId : undefined} className={approvalPrimaryBtnClass} onClick={() => handleApprovalAction('approved')}>{allowLabel(approvalSessionAllow)}</Btn>
-        </>}
+        <ApprovalChoices approval={approval} activeSlot={activeSlot} memoryWritable={memoryWritable} held={cramped} heldId={crampedId} />
       </div>
       {/* A held sub-agent start's reason (which guard does not run there), whole, under the controls (#53238). */}
       <ApprovalSpawnReason reason={approvalSpawnReason} />

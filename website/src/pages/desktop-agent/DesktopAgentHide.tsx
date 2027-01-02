@@ -36,11 +36,14 @@ const HIDE_SELECTOR = '[data-desktop-agent-face] [data-desktop-agent-hide]'
  *  on: hide the panel, or one of *acts*, which only open or give the field the keys. */
 export type FirstActs = Partial<Record<Act, () => void>>
 
-/** The control at a place and the name it shows, or none. */
+/** The control at a place and the name it shows, or what else is there. */
 function controlAt(x: number, y: number) {
-  const el = document.elementFromPoint(x, y)?.closest('button, a, input, textarea, [role]') ?? null
-  return { el, name: el && (el.getAttribute('aria-label') ?? el.textContent) }
+  const at = document.elementFromPoint(x, y)
+  const el = at?.closest('button, a, input, textarea, summary, [role]')
+  return { el: el ?? at, name: el && (el.getAttribute('aria-label') ?? el.textContent) }
 }
+/** All that one press of the pointer sends the page. */
+const PRESS_EVENTS = ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click'] as const
 
 /** The click that activated the panel's window hides the panel or does one of *acts*, and
  *  nothing else, when it went down and came up on what does that: the page gets
@@ -48,7 +51,7 @@ function controlAt(x: number, y: number) {
  *  place does. When the keys were not elsewhere (*keysStillHere*), or on a card that the person
  *  had in sight and went to (`firstClickCounts`), the app sends the page
  *  the click itself instead, and it does what any click does, unless another control came
- *  to that place meanwhile (Resume where Pause was). A later press or key on the panel drops
+ *  to that place meanwhile (Resume where Pause was, the next card's Deny) or Send sends other words, also while the app sent it. A later press or key on the panel drops
  *  a click that still waits to be told which of the two it is. One that went down on a
  *  control in the time it takes no press in stays without effect, and one on the icon's grip is
  *  the grip's. */
@@ -62,13 +65,29 @@ export function useFirstClick(actAt: (x: number, y: number) => string | null, ac
     /** The presses and keys on the panel so far, and which of them the first click was. */
     let presses = 0
     let mine = 0
+    /** The click the app was asked to send, until it comes. */
+    let sent: { x: number; y: number; same: () => boolean } | null = null
+    /** The press under way is that click, and what it was for is gone. */
+    let astray = false
     const later = () => { presses += 1 }
+    const came = (e: MouseEvent) => {
+      if (e.type === 'pointerdown') {
+        const due = sent && Math.abs(e.clientX - sent.x) < 1 && Math.abs(e.clientY - sent.y) < 1 ? sent : null
+        if (due) sent = null
+        astray = due !== null && !due.same()
+        later()
+      }
+      // A key's click (no detail) has no press before it.
+      if (!astray || (e.type === 'click' && e.detail === 0)) return
+      e.stopImmediatePropagation()
+      e.preventDefault()
+    }
     const own = (act: string | null) => does.current[act as Act]
     const perform = (act: string) => {
       if (act !== 'hide') own(act)?.()
       else document.querySelector<HTMLElement>(HIDE_SELECTOR)?.click()
     }
-    window.addEventListener('pointerdown', later, true)
+    for (const type of PRESS_EVENTS) window.addEventListener(type, came, true)
     window.addEventListener('keydown', later, true)
     const off = bridge?.onFirstClick?.(({ down, x, y, when }) => {
       const act = actAt(x, y)
@@ -84,9 +103,16 @@ export function useFirstClick(actAt: (x: number, y: number) => string | null, ac
         const was = controlAt(x, y)
         const same = () => {
           const now = controlAt(x, y)
-          return presses === press && now.el === was.el && now.name === was.name
+          return presses === press && now.el === was.el && now.name === was.name && actAt(x, y) === act
         }
-        whole = here && here.then(yes => (yes && same() && bridge.pressAgain ? bridge.pressAgain() : false)).catch(() => false)
+        const send = async () => {
+          if (!same() || !bridge.pressAgain) return false
+          const click = sent = { x, y, same }
+          const made = await bridge.pressAgain().catch(() => false)
+          if (!made && sent === click) sent = null
+          return made
+        }
+        whole = here && here.then(yes => yes && send()).catch(() => false)
         return
       }
       if (on && pressed === on) {
@@ -97,7 +123,7 @@ export function useFirstClick(actAt: (x: number, y: number) => string | null, ac
       pressed = null
     })
     return () => {
-      window.removeEventListener('pointerdown', later, true)
+      for (const type of PRESS_EVENTS) window.removeEventListener(type, came, true)
       window.removeEventListener('keydown', later, true)
       off?.()
     }

@@ -33,3 +33,4 @@ def _clear() -> None:
     if policy is not None:
         policy._result_tool_by_session.clear()
         policy._desktop_tools_sessions.clear()
+        policy._command_picture_sessions.clear()

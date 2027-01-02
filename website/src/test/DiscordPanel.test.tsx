@@ -65,7 +65,7 @@ const BASE_CONFIG = {
   soft_threshold_pct: 80,
 }
 
-const REACTIONS = 'Phase reactions'
+const REACTIONS = "Show the agent's phase as an emoji"
 const THINKING = 'Show thinking'
 const toggle = (name: string) => screen.getByRole('switch', { name })
 
@@ -186,15 +186,12 @@ describe('DiscordPanel', () => {
     })
   })
 
-  it('renders both progress-display toggles with Discord\'s own mechanism in the copy', async () => {
+  it('renders both progress-display toggles, each named by what it does', async () => {
     renderPanel()
 
     expect(await screen.findByRole('switch', { name: REACTIONS }))
       .toHaveAttribute('aria-checked', 'true')
     expect(toggle(THINKING)).toHaveAttribute('aria-checked', 'false')
-    expect(screen.getByTitle(/queued → thinking → coding → done/)).toBeInTheDocument()
-    // Discord posts a subtext note, not Slack's separate reasoning reply.
-    expect(screen.getByTitle(/subtext note above the answer/)).toBeInTheDocument()
   })
 
   it('reflects a config that has already opted into thinking and out of reactions', async () => {

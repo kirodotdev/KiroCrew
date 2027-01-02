@@ -28,7 +28,7 @@ LEAVES_WORK: Final = frozenset(CHANNEL_AGENT_BLOCKED_DISPATCH_TOOLS) | frozenset
     " session_create session_fork session_send session_broadcast session_continue session_retry"
     " session_revive session_run_queued session_queue session_adopt session_handoff"
     " session_reload session_end_wait session_set_note work_dispatch work_report set_goal"
-    " set_check_ins schedule".split()
+    " set_check_ins schedule subscribe".split()
 )
 
 
@@ -59,6 +59,16 @@ def tool_refusal(name: str, session_key: str) -> str:
     return f"Error: a remote credential's turn cannot start work that outlives it [{CODE}]"
 
 
+#: What a Bot that the credential woke, a worker of it and their sub-agents may call all the
+#: same: the credential's end stops what these start (``dashboard.remote_woken``).
+ENDS_WITH_THE_BOT: Final = frozenset(
+    "spawn_run spawn_sub_agents spawn_continue spawn_steer session_create session_fork"
+    " session_send session_broadcast session_continue session_retry session_revive"
+    " session_run_queued session_queue session_adopt session_reload session_end_wait"
+    " session_set_note work_dispatch work_report".split()
+)
+
+
 def _gateway_holds_a_record() -> bool | None:
     """Whether the gateway says it holds a record of a remote credential, in any status;
     ``None`` when it does not say."""
@@ -71,6 +81,55 @@ def _gateway_holds_a_record() -> bool | None:
         logger.warning("could not ask whether a remote credential is on record", exc_info=True)
         return None
     return held if isinstance(held, bool) else None
+
+
+#: The sessions of which the gateway last said that they neither are nor work for a Bot.
+_no_bot: set[str] = set()  # process-cache-ok: each answer of the gateway sets it again
+
+
+def _gateway_limits(session_key: str) -> bool | None:
+    """Whether the gateway says that *session_key* may leave no work behind; ``None`` when it
+    does not say. A gateway older than the question wakes no Bot. With no gateway only a chat that
+    it called no Bot's before is free: a woken Bot still runs while the gateway restarts."""
+    from kiro_crew import mcp_core
+
+    try:
+        answer: Any = mcp_core._get(
+            "/api/crew-api/remote-credential-record", session_key=session_key
+        )
+        if answer.get("refused") is True:
+            return False if session_key in _no_bot else None
+        if "held" in answer:
+            return False
+        if isinstance(limits := answer.get("limited"), bool):
+            free = not limits and answer.get("bot") is False
+            (_no_bot.add if free else _no_bot.discard)(session_key)
+            return limits
+    except Exception:  # noqa: BLE001 - no answer is an answer the caller refuses on
+        logger.warning("could not ask what a session may start", exc_info=True)
+    return None
+
+
+def woken_refusal(name: str) -> str:
+    """The answer to a call of tool *name* from a Bot that a remote credential woke, a worker
+    of it or a sub-agent of these, when what it starts would outlast the credential; or ``""``.
+    The gateway refuses its own routes as well (``dashboard.card_send``)."""
+    if name not in LEAVES_WORK or name in ENDS_WITH_THE_BOT:
+        return ""
+    from kiro_crew import mcp_core
+
+    caller, _ = mcp_core.require_strict_session_key("")
+    if not caller or (limits := _gateway_limits(caller)) is False:
+        return ""
+    if limits is None:
+        return (
+            "Error: the Kiro Crew gateway did not answer, so nothing was saved. It may be"
+            f" restarting. Try again in a minute, in this same chat [{CODE}]"
+        )
+    return (
+        "Error: a remote credential woke this Bot, so it cannot start work that outlasts the"
+        f" credential [{CODE}]"
+    )
 
 
 def unidentified_refusal(name: str) -> str:

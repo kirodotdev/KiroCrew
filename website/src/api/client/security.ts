@@ -146,6 +146,9 @@ export interface SshAgentConsentStatus {
   granted: boolean
   granted_at: string | null
   socket_present: boolean
+  /** The separate grant that keeps a Coder workspace's variables in what agents
+   *  run; optional because an older gateway does not send it. */
+  coder_agent_env?: { present: boolean; granted: boolean }
   /** True when EVERY new session keeps the socket WITHOUT this grant: the
    *  configured sandbox level leaves `~/.ssh` readable and no harness's
    *  credential mask hides it. The card then says so beside "Not allowed" and its
@@ -810,6 +813,10 @@ export function createSecurityEndpoints({ get, post, put, del, patch, j, jfetch:
       post('/api/ssh-agent/consent').then(j) as Promise<{ granted: boolean; granted_at: string }>,
     revokeSshAgentConsent: () =>
       del('/api/ssh-agent/consent').then(j) as Promise<{ granted: boolean }>,
+    grantCoderAgentEnv: () =>
+      post('/api/ssh-agent/consent?grant=coder_agent_env').then(j) as Promise<{ granted: boolean }>,
+    revokeCoderAgentEnv: () =>
+      del('/api/ssh-agent/consent?grant=coder_agent_env').then(j) as Promise<{ granted: boolean }>,
     // Credential-redaction switch (Settings > Security > Credential redaction).
     // Two explicit verbs, not one helper that takes a method: the handler
     // applies the owner gate to the read and the write separately, and the

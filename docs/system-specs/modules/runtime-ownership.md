@@ -652,13 +652,23 @@ Pinned by `test_runtime_death_is_a_process_event.py` —
 An engine runs each shell command in a session of its own (KAS spawns it
 `detached`), so no signal to the root's group reaches it, and once the engine
 dies the walk from the root cannot find it either. `acp.tool_commands` closes
-that. At each tool frame (below) it records, as
+that. After a tool frame (below) it records, as
 `pid -> start id`, every descendant of the root that leads its own session and
-whose parent writes to the root's own stdout, which is the engine's ACP pipe. A
-workflow runner an MCP server detaches has the server as its parent, and the
+whose parent writes to the root's own stdout, which is the engine's ACP pipe. Only
+the engine's own processes are asked for their children: the root, and each process
+below it whose stdout is the root's or cannot be read. So a read costs what the
+engine itself started, however much runs below its MCP servers or elsewhere on the
+host. A workflow runner an MCP server detaches has the server as its parent, and the
 server's stdout is its own pipe, so it is never recorded (rule 7 below). A job a
 command detached has the command's shell as its parent, so it is not recorded
-either.
+either. Once a background job says it runs, each command the read finds gets
+`oom_score_adj` 1000 with all below it, so the kernel takes the jobs before the engine
+([rfc-host-memory-guard](../../request-for-change/rfc-host-memory-guard.md) §4.6). Only
+marking reads the processes below a command: when it is marked, and once more in a
+follow-up, as one whose fork was under way at the mark took the old score and was not
+listed yet. Below a command that refuses the mark (`sudo`) every marking read looks. The
+record is written before the marks, so an engine that dies while a command is being
+marked still has that command ended.
 
 An observed death (`_retire_tracking_after_exit`), or a kill whose root had
 already exited or had to be SIGKILLed, ends each recorded command whose leader is
@@ -669,10 +679,17 @@ by the spawn's `KIROCREW_SPAWN_INSTANCE` and pinned by its start id
 kill share one pass, so a command is signalled once. A command the kill could
 not end counts as a survivor, so the tree is not confirmed dead. An engine that
 went down on its own SIGTERM ran its own cleanup, so the record is only dropped.
-The tree is read at a `tool_call` frame, at a `tool_call_update` that carries a
-`status`, and at short follow-ups after each, so a command spawned and orphaned
-inside one gap is still missed. Linux only, as the vouch is. Pinned by
-`test_acp_runtime_tool_commands.py` (#61186). The chat's automatic retry is queued
+The tree is read at once when a background job says it runs (`_kiro/job/update`, sent
+once its command is spawned or moved to the background), and 0.1 s after a `tool_call`
+frame or a `tool_call_update` that carries a `status`, with two follow-ups. Not at those
+frames themselves: the engine announces a call before it spawns the command, and the read
+would slow the answer to that call's permission request. The frames that arrive in the
+0.1 s share the read. The reads have a pool of their own (`tool_commands.read_pool`, two
+`mc-toolcmds` workers). On `subprocess_executor` they would wait for seconds behind the
+clean-up of other dead engines, and on `maintenance_executor` for minutes behind a sweep,
+and a command that no read has recorded by the time its own engine dies runs on. A command
+spawned and orphaned between two reads is still missed. Linux only, as the vouch is. Pinned
+by `test_acp_runtime_tool_commands.py` (#61186). The chat's automatic retry is queued
 before this wait, and a Stop pressed during it cancels the retry
 ([error-handling](../common/error-handling.md)).
 

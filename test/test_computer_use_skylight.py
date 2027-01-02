@@ -16,7 +16,8 @@ Four properties matter:
   Dropping it is a silent mis-delivery, so its presence is asserted directly;
 * **fail-closed degradation.** Every entry point must refuse in prose that names
   ``app_post`` when a symbol is missing, so a future macOS that drops
-  ``SLEventPostToPid`` costs the model one clear refusal rather than a crash;
+  one costs the model one clear refusal rather than a crash. Only
+  ``SLEventPostToPid`` has a public substitute;
 * **one file per private symbol.** Every private Apple symbol the computer-use
   package binds is pinned to the one file allowed to bind it, so the review boundary
   for a macOS release that breaks one is a single file.
@@ -393,7 +394,7 @@ class TestTheBorrowedKeyWindow:
         assert spi.sent == []
 
     def test_without_the_private_symbols_nothing_is_borrowed(self, spi):
-        spi.capability = sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+        spi.capability = sky.SkyLightCapability(missing_symbols=("SLPSPostEventRecordTo",))
         with sky.key_window(5, 9) as borrowed:
             assert borrowed is False
         assert spi.sent == []
@@ -452,13 +453,13 @@ class TestFailClosedWhenTheSPIIsAbsent:
     """A future macOS that drops a private symbol must cost one clear refusal."""
 
     @staticmethod
-    def _unavailable(reason: str = "missing private symbols: SLEventPostToPid"):
-        return sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+    def _unavailable(reason: str = "missing private symbols: SLPSPostEventRecordTo"):
+        return sky.SkyLightCapability(missing_symbols=("SLPSPostEventRecordTo",))
 
     def test_capability_reports_the_missing_symbol_by_name(self):
         cap = self._unavailable()
         assert cap.is_available is False
-        assert "SLEventPostToPid" in cap.reason
+        assert "SLPSPostEventRecordTo" in cap.reason
 
     def test_a_load_failure_is_reported_separately_from_a_missing_symbol(self):
         cap = sky.SkyLightCapability(
@@ -473,7 +474,7 @@ class TestFailClosedWhenTheSPIIsAbsent:
 
     def test_sky_click_refuses_and_names_app_post_when_unavailable(self):
         class _Spi:
-            capability = sky.SkyLightCapability(missing_symbols=("SLEventPostToPid",))
+            capability = sky.SkyLightCapability(missing_symbols=("SLPSPostEventRecordTo",))
 
         with patch.object(sky, "_get_spi", return_value=_Spi()):
             with pytest.raises(ComputerUseError) as exc:
@@ -490,7 +491,30 @@ class TestFailClosedWhenTheSPIIsAbsent:
                 )
         message = str(exc.value)
         assert "app_post" in message
-        assert "SLEventPostToPid" in message
+        assert "SLPSPostEventRecordTo" in message
+
+    @pytest.mark.parametrize(
+        ("absent", "refused"),
+        [
+            ("SLEventPostToPid", ()),
+            ("SLEventSetIntegerValueField", ("SLEventSetIntegerValueField",)),
+            ("SLPSPostEventRecordTo", ("SLPSPostEventRecordTo",)),
+        ],
+    )
+    def test_only_the_post_has_a_substitute(self, monkeypatch, absent, refused):
+        class _Library:
+            def __init__(self, path: str) -> None: ...
+
+            def __getattr__(self, symbol: str) -> SimpleNamespace:
+                if symbol == absent:
+                    raise AttributeError(symbol)
+                return SimpleNamespace()
+
+        monkeypatch.setattr(sky, "platform_compat", SimpleNamespace(IS_MACOS=True))
+        monkeypatch.setattr(sky, "_dlopen", _Library)
+        spi = sky._SkyLightSPI()
+        assert spi.capability.missing_symbols == refused
+        assert (spi.post_to_pid is None) is (absent == "SLEventPostToPid")
 
 
 class TestGeometryIsValidatedBeforeAnyEventIsPosted:

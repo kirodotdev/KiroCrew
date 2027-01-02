@@ -20,12 +20,15 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from acp_client_helpers import _POSIX_EXEC_PATHS_ONLY
+from npm_cmd_shim_helpers import NPM_CMD_SHIMS, write_npm_cmd_shim
 
 from kiro_crew import platform_compat
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp.harness import codex as harness_mod
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.harness.codex import CODEX_PATH_ENV, CodexHarness
+from kiro_crew.agent_sdk.drivers import acp as acp_driver
+from kiro_crew.dashboard import system_windows_probes
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, wait_until
 
@@ -54,6 +57,25 @@ def _fail_if_called(*_args: Any, **_kwargs: Any) -> Any:
 def _write_manifest(directory: Path, name: str, version: str) -> None:
     directory.mkdir(parents=True, exist_ok=True)
     (directory / "package.json").write_text(json.dumps({"name": name, "version": version}))
+
+
+def _npm_codex(package: Path, name: str = "@openai/codex") -> None:
+    """Codex's npm package at *package*: its manifest and the script npm's shim runs."""
+    _write_manifest(package, name, "0.180.0")
+    (package / "bin").mkdir()
+    (package / "bin" / "codex.js").write_text("")
+
+
+def _platform_codex(node_modules: Path, arch: str = "x64", folder: str = "bin") -> Path:
+    """The ``codex.exe`` of the platform package installed in *node_modules*."""
+    triple = {"x64": "x86_64", "arm64": "aarch64"}[arch]
+    exe = (
+        node_modules
+        / f"@openai/codex-win32-{arch}/vendor/{triple}-pc-windows-msvc/{folder}/codex.exe"
+    )
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+    return exe
 
 
 def _adapter_entry(root: Path) -> Path:
@@ -491,6 +513,36 @@ class TestSpawnDecidesAndEnvApplies:
         assert probe.await_args.kwargs == {"ctx": ctx, "hidden": _HIDDEN, "expose": _EXPOSE}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("helpers", "version", "kept"),
+        [("path", (0, 130, 0), True), ("codex-path", (0, 137, 0), True)]
+        + [("codex-path", (0, 138, 0), False)],
+    )
+    async def test_the_path_is_the_one_npm_s_codex_launcher_would_set(
+        self, monkeypatch, tmp_path, helpers, version, kept
+    ):
+        package = tmp_path / "vendor" / "x86_64-pc-windows-msvc"
+        (package / helpers).mkdir(parents=True)
+        self._stub_spawn(monkeypatch)
+        self._stub_versions(
+            monkeypatch,
+            host=str(package / "bin" / "codex.exe"),
+            host_version=version,
+            bundled_version=version,
+        )
+        harness = CodexHarness()
+        await harness.resolve_spawn(_ctx())
+        env: dict[str, str] = {"PATH": "/usr/bin"}
+        harness.apply_spawn_env(env)
+        assert env["PATH"] == os.pathsep.join([str(package / helpers)] * kept + ["/usr/bin"])
+
+        # A PATH near Windows's limit is left as it was, or the adapter could not start.
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        full = {"PATH": "x" * 32_760}
+        harness.apply_spawn_env(full)
+        assert full["PATH"] == "x" * 32_760
+
+    @pytest.mark.asyncio
     async def test_an_older_host_leaves_the_name_unset(self, monkeypatch):
         self._stub_spawn(monkeypatch)
         self._stub_versions(
@@ -561,12 +613,186 @@ class TestResolveHostCodex:
         monkeypatch.setattr(client_mod.shutil, "which", lambda name, path=None: None)
         assert harness_mod._resolve_host_codex() is None
 
-    @pytest.mark.parametrize("path", [r"C:\Users\a%USERNAME%\codex.cmd", 'C:\\odd"dir\\codex.cmd'])
+    @pytest.mark.parametrize("path", [r"C:\Users\a%USERNAME%\codex.exe", 'C:\\odd"dir\\codex.exe'])
     def test_a_path_cmd_would_expand_is_not_handed_over_on_windows(self, monkeypatch, path):
         """codex-acp starts ``"<CODEX_PATH>" app-server`` through cmd.exe on Windows."""
         monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
         monkeypatch.setattr(client_mod, "_mise_which", lambda tool: path)
         assert harness_mod._resolve_host_codex() is None
+
+    @pytest.mark.parametrize("arch", ["x64", "arm64"])
+    @pytest.mark.parametrize("folder", ["bin", "codex"])
+    @pytest.mark.parametrize("shim_name", ["codex.cmd", "codex.CMD"])
+    @pytest.mark.parametrize("version", NPM_CMD_SHIMS)
+    def test_an_npm_shim_is_swapped_for_its_native_program_on_windows(
+        self, monkeypatch, tmp_path, arch, shim_name, folder, version
+    ):
+        """The shim runs a bare ``node``, which a project's ``node.cmd`` can answer."""
+        package = tmp_path / "node_modules/@openai/codex"
+        _npm_codex(package)
+        shim = write_npm_cmd_shim(
+            tmp_path / shim_name, "node_modules/@openai/codex/bin/codex.js", version
+        )
+        native = _platform_codex(package / "node_modules", arch, folder)
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(native)
+
+    @pytest.mark.parametrize("folder", ["node_modules", "deps"])
+    @pytest.mark.parametrize("nested", [True, False], ids=["nested", "hoisted"])
+    @pytest.mark.parametrize("writer", ["cmd-shim-8", "other"], ids=["npm", "yarn-or-pnpm"])
+    def test_a_local_npm_shim_is_swapped_for_its_native_program_on_windows(
+        self, monkeypatch, tmp_path, nested, folder, writer
+    ):
+        """``npm i`` in a project puts the shim in ``node_modules/.bin``.
+
+        ``deps``: a ``node_modules`` that is a junction resolves to its target's name.
+        """
+        modules = tmp_path / folder
+        package = modules / "@openai/codex"
+        _npm_codex(package)
+        shim = write_npm_cmd_shim(
+            modules / ".bin/codex.cmd", "../@openai/codex/bin/codex.js", writer
+        )
+        native = _platform_codex(package / "node_modules" if nested else modules)
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(native)
+
+    def test_the_nested_codex_wins_over_a_hoisted_one_on_windows(self, monkeypatch, tmp_path):
+        """A hoisted platform package may belong to another dependency's Codex."""
+        modules = tmp_path / "node_modules"
+        package = modules / "@openai/codex"
+        _npm_codex(package)
+        shim = write_npm_cmd_shim(modules / ".bin/codex.cmd", "../@openai/codex/bin/codex.js")
+        nested = _platform_codex(package / "node_modules", folder="codex")
+        _platform_codex(modules)
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(nested)
+
+    def test_an_npm_alias_of_codex_is_followed_on_windows(self, monkeypatch, tmp_path):
+        """``npm i -g team-codex@npm:@openai/codex`` names the folder after the alias."""
+        package = tmp_path / "node_modules/team-codex"
+        _npm_codex(package)
+        shim = write_npm_cmd_shim(tmp_path / "codex.cmd", "node_modules/team-codex/bin/codex.js")
+        native = _platform_codex(package / "node_modules")
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(native)
+
+    def test_a_global_codex_s_own_program_wins_over_one_above_the_prefix(
+        self, monkeypatch, tmp_path
+    ):
+        """Only ``node_modules/.bin`` has packages one folder up."""
+        package = tmp_path / "prefix/node_modules/@openai/codex"
+        _npm_codex(package)
+        _platform_codex(tmp_path)
+        native = package / "vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+        native.parent.mkdir(parents=True)
+        native.write_text("")
+        shim = write_npm_cmd_shim(
+            tmp_path / "prefix/codex.cmd", "node_modules/@openai/codex/bin/codex.js"
+        )
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(native)
+
+    @pytest.mark.parametrize("hoisted", [True, False], ids=["hoisted", "own-vendor"])
+    def test_a_linked_workspace_codex_is_followed_on_windows(self, monkeypatch, tmp_path, hoisted):
+        """npm links the package; its platform package is hoisted to the workspace root.
+
+        With none installed, ``codex.js`` runs the program in its package's ``vendor``.
+        """
+        workspace = tmp_path / "workspace"
+        _npm_codex(workspace / "packages/codex")
+        # The project that links it may hold the platform package of another Codex.
+        _platform_codex(tmp_path / "prefix/node_modules")
+        if hoisted:
+            native = _platform_codex(workspace / "node_modules")
+        else:
+            native = workspace / "packages/codex/vendor/x86_64-pc-windows-msvc/bin/codex.exe"
+            native.parent.mkdir(parents=True)
+            native.write_text("")
+        linked = tmp_path / "prefix/node_modules/@openai/codex"
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(workspace / "packages/codex"), str(linked))
+        else:
+            linked.symlink_to(workspace / "packages/codex", target_is_directory=True)
+        shim = write_npm_cmd_shim(
+            tmp_path / "prefix/node_modules/.bin/codex.cmd", "../@openai/codex/bin/codex.js"
+        )
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(native)
+
+    @pytest.mark.parametrize(
+        ("host", "arch"), [("ARM64", "arm64"), ("AMD64", "x64"), (None, "x64")]
+    )
+    def test_of_two_platform_packages_the_host_s_own_runs(self, monkeypatch, tmp_path, host, arch):
+        """An ARM64 Windows also starts the x64 one, under emulation."""
+        package = tmp_path / "node_modules/@openai/codex"
+        _npm_codex(package)
+        shim = write_npm_cmd_shim(tmp_path / "codex.cmd", "node_modules/@openai/codex/bin/codex.js")
+        native = {
+            name: _platform_codex(package / "node_modules", name) for name in ("x64", "arm64")
+        }
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(system_windows_probes, "windows_host_machine", lambda: host)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        assert harness_mod._resolve_host_codex() == str(native[arch])
+
+        # One farther out still comes before a nearer one that is not the host's.
+        native[arch].unlink()
+        hoisted = _platform_codex(tmp_path / "node_modules", arch)
+        assert harness_mod._resolve_host_codex() == str(hoisted)
+
+    @pytest.mark.parametrize(
+        "case", ["no-native", "hand-written", "wrapper", "long-wrapper", "another-package"]
+    )
+    def test_a_batch_file_that_leads_to_no_codex_is_withheld_with_a_warning(
+        self, monkeypatch, tmp_path, caplog, case
+    ):
+        """A person's own batch file beside an npm Codex is not that Codex."""
+        shim = write_npm_cmd_shim(tmp_path / "codex.cmd", "node_modules/@openai/codex/bin/codex.js")
+        package = tmp_path / "node_modules/@openai/codex"
+        _npm_codex(package, "@team/codex" if case == "another-package" else "@openai/codex")
+        if case != "no-native":
+            _platform_codex(package / "node_modules")
+        if case == "wrapper":
+            shim.write_bytes(b"@SET CODEX_HOME=C:\\team\r\n" + shim.read_bytes())
+        if case == "long-wrapper":
+            shim.write_bytes(shim.read_bytes() + b" " * (1 << 16) + b"@call team.cmd")
+        if case == "hand-written":
+            shim = tmp_path / "codex.bat"
+            shim.write_text("@C:\\tools\\my-codex.exe %*\n")
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        with caplog.at_level("WARNING", logger=harness_mod.logger.name):
+            assert harness_mod._resolve_host_codex() is None
+        assert CODEX_PATH_ENV in caplog.text and "bundled Codex" in caplog.text
+        assert acp_driver.host_codex_resolves(), "the install row says the CLI is missing"
+
+    def test_an_unreadable_npm_folder_does_not_stop_the_start(self, monkeypatch, tmp_path):
+        package = tmp_path / "node_modules/@openai/codex"
+        _npm_codex(package)
+        _platform_codex(package / "node_modules")
+        shim = write_npm_cmd_shim(tmp_path / "codex.cmd", "node_modules/@openai/codex/bin/codex.js")
+
+        def _denied(_path):
+            raise PermissionError(13, "access is denied")
+
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: str(shim))
+        monkeypatch.setattr(Path, "is_file", _denied)
+        assert harness_mod._resolve_host_codex() is None
+
+    def test_a_native_program_is_handed_over_unchanged_on_windows(self, monkeypatch):
+        monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(client_mod, "_mise_which", lambda tool: r"C:\tools\codex.exe")
+        assert harness_mod._resolve_host_codex() == r"C:\tools\codex.exe"
 
     def test_the_same_path_is_handed_over_off_windows(self, monkeypatch):
         monkeypatch.setattr(harness_mod.platform_compat, "IS_WINDOWS", False)

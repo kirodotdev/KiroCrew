@@ -338,29 +338,50 @@ WINDOWS_MAX_OPEN_CAP = 16
 WINDOWS_IDLE_MINUTES_CAP = 24 * 60
 
 
+def _idle_minutes(raw: object) -> int | None:
+    """The owner's idle time in range, or ``None`` for none: unset, 0, or no number.
+
+    Kept as ``None``, never written as 0: a build before this reads 0 as one minute, and
+    ``null`` as its own default.
+    """
+    value = _safe_int(raw, 0, 0, WINDOWS_IDLE_MINUTES_CAP)
+    return value or None
+
+
 @dataclass
 class BrowserWindowsConfig:
     """``browser.windows``: how many chats browse at once, each in a window of its own."""
 
     max_open: int = field(
-        default=4,
+        default=12,
         metadata=_meta(
             "Most chat windows at once",
             "Each chat browses in a browser window of its own, and chats in different "
             "windows browse at the same time. This is how many such windows may be "
-            "open at once. A chat that needs one more waits up to about two minutes "
-            "for another chat's window to close, then is told the browser is busy. "
-            "Each window costs memory, about as much as one open tab.",
+            "open at once. A chat that needs one more takes the place of a window that nobody "
+            "needs: the longest unused one that nothing was typed or chosen in, or else one "
+            "whose page shows nothing unsent. A window that is in use, plays something or was "
+            "taken over by you is never closed for it, nor is one on your own screen that had a "
+            "step in the last 15 minutes or shows something unsent. With none to close, the chat "
+            "waits up to about two minutes, then is told the browser is busy. Each window costs "
+            "memory, about as much as one open tab. While your computer is short of memory and "
+            "this is left at its default, a window past the fourth opens only for one that "
+            "closes.",
         ),
     )
-    idle_minutes: int = field(
-        default=15,
+    idle_minutes: int | None = field(
+        default=None,
         metadata=_meta(
             "Close an idle chat window after (minutes)",
-            "A chat's browser window closes on its own after this many minutes "
-            "without a browser step, and when the chat ends. The chat's next step "
+            "Unset (the default), a chat's browser window stays open until the chat ends, "
+            "and closes earlier only when another chat needs its place or the computer is "
+            "short of memory. With a number, it also closes after that many minutes "
+            "without a browser step, whatever it holds. The chat's next step "
             "opens a new one; shared sign-ins stay, a separate chat's own cookies "
             "do not.",
+            nullable=True,
+            min=1,
+            max=WINDOWS_IDLE_MINUTES_CAP,
         ),
     )
 
@@ -371,7 +392,7 @@ class BrowserWindowsConfig:
         reader = SectionReader(cls, section)
         return cls(
             max_open=reader.read("max_open", _safe_int, 1, WINDOWS_MAX_OPEN_CAP),
-            idle_minutes=reader.read("idle_minutes", _safe_int, 1, WINDOWS_IDLE_MINUTES_CAP),
+            idle_minutes=_idle_minutes(section.get("idle_minutes")),
         )
 
 

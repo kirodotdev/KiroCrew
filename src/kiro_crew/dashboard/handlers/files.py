@@ -262,9 +262,10 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _classify_request_paths,
     _file_write_blocking,
     _holds_text,
-    _is_live_memory_store_file,
+    _is_live_store_file,
     _open_checked,
     _open_checked_file,
+    _open_checked_file_once,
     _open_rb_nofollow,
     _open_refusal,
     _OpenDenied,
@@ -273,6 +274,9 @@ from kiro_crew.dashboard.file_api.pinned_io import (  # noqa: F401
     _project_relative_stall_path,
     _read_request_path,
     _resolve_project_relative,
+    _same_checked_path,
+    _space_variant_candidate,
+    _space_variant_probe,
     _TextRead,
     api_file_kinds,
 )
@@ -385,6 +389,10 @@ from kiro_crew.dashboard.file_diff.pair_budget import (  # noqa: F401 - owner: e
 )
 from kiro_crew.dashboard.file_index import _SKIP_DIRS as _WALK_SKIP_DIRS  # noqa: F401
 from kiro_crew.dashboard.file_index import _dot_dir_walk_plan  # noqa: F401
+from kiro_crew.dashboard.file_name_spaces import (  # noqa: F401
+    is_picture_name,
+    space_variant_sibling,
+)
 from kiro_crew.dashboard.git_repo_touches import _GIT_ROOT_WALK_LIMIT  # noqa: F401
 from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
     _MAX_BODY_BYTES,
@@ -433,7 +441,6 @@ from kiro_crew.doc_parser import join_slides  # noqa: F401
 from kiro_crew.git_config_hooks import (  # noqa: F401
     ConfigHookScanError,
     config_hook_disable_args_sandboxed,
-    run_sandboxed_git,
 )
 from kiro_crew.git_dubious_ownership import (  # noqa: F401 - owner: git_panel
     GIT_DUBIOUS_OWNERSHIP_CODE,
@@ -666,6 +673,14 @@ def _sel():
     """Late-binding _sel() for test monkeypatch compatibility."""
     import kiro_crew.dashboard.handlers as _pkg  # noqa: F811
     return _pkg.sel()
+
+
+def _library_and_task_store(home: Path) -> list[Path]:
+    """Both databases' files. Imported late: route setup must not load the task queue."""
+    from kiro_crew.snapshot import PRODUCT_TREE_DATABASES
+    from kiro_crew.taskq.store import TaskStore
+
+    return [*(home / rel for rel in PRODUCT_TREE_DATABASES), TaskStore.default_path(home)]
 
 
 def _audit_file_send(

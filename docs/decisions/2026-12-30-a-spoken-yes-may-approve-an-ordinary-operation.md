@@ -1,5 +1,6 @@
 # A spoken yes may approve an ordinary operation
 
+Summary: In the live voice of Ask Kiro Crew, a person may approve an ordinary operation by saying yes; deleting, sending, paying and pushing code still need a click.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 

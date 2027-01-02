@@ -485,6 +485,18 @@ class ComputerUseBackend(abc.ABC):
         x, y = point
         return ERR_NO_CONTROL_AT_POINT.format(app=app.bundle_id or app.name, x=int(x), y=int(y))
 
+    def under_sky_click(
+        self, app: AppRef, point: "tuple[float, float]"
+    ) -> "tuple[AppRef, ...] | None":
+        """The other apps' windows over *point*, where an ``auto`` click may go on to ``sky_click``.
+
+        Asked only of a backend that :attr:`posts_points`, when no control was found there.
+        ``None``, the default, is no ``sky_click`` here, an *app* that does not say that neither a
+        control nor a password field is there, or windows that cannot be read: the click keeps the
+        ``auto`` route. Must never raise.
+        """
+        return None
+
     def window_bounds(self, app: AppRef) -> "tuple[float, float, float, float] | None":
         """*app*'s window rect ``(x, y, w, h)`` in top-left screen coordinates, or ``None``.
 
@@ -505,6 +517,14 @@ class ComputerUseBackend(abc.ABC):
         ``floors.ERR_WINDOW_FRAME_UNKNOWN``. Must never raise.
         """
         return None
+
+    def as_shown_now(self, app: AppRef) -> AppRef:
+        """*app* with ``AppRef.off_screen`` as it is now, after an action that shows its window.
+
+        Unchanged when the app does not say, and by default: only macOS hands out a window
+        that is off the screen. Must never raise, since the action is done.
+        """
+        return app
 
     def app_windows(self, app: AppRef, *, max_secs: "float | None" = None) -> DriverResult:
         """*app*'s top-level windows on screen, front to back, as ``apps``.
@@ -804,6 +824,7 @@ def run_launch(
     find_launched: "Callable[[LaunchIdentity], AppRef | None] | None" = None,
     running_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
     launched_unread: "Callable[[LaunchIdentity], str | None] | None" = None,
+    in_front: "Callable[[LaunchIdentity], bool] | None" = None,
     window_timeout: float = LAUNCH_WINDOW_TIMEOUT_SECS,
     window_poll_interval: float = LAUNCH_POLL_INTERVAL_SECS,
 ) -> DriverResult:
@@ -847,6 +868,10 @@ def run_launch(
 
     *launched_unread* asks the same once the wait for a window is over, so that a window that
     may not be driven is not reported as none.
+
+    *in_front* is asked just before the spawn whether that identity already is the app in
+    front, which an app with no window can be. The result carries the answer
+    (``was_front``), so the launch is not then reported as taking the front.
 
     *window_timeout* and *window_poll_interval* bound the post-spawn window wait; they
     default to the production values and exist so tests can shrink the no-window wait.
@@ -918,6 +943,9 @@ def run_launch(
         if refusal:
             return DriverResult(ok=False, text=refusal)
 
+    # Read ahead of the gate: the gate stays the last thing before the spawn, so a stop
+    # pressed during this read still refuses the launch.
+    was_front = in_front is not None and in_front(who)
     structured.gate()
     try:
         spawn(target)
@@ -968,10 +996,26 @@ def run_launch(
     return DriverResult(
         ok=True,
         app=appeared,
+        was_front=was_front,
         text=(LAUNCH_RESULT_OTHER_SPACE if appeared.other_space else LAUNCH_RESULT).format(
             app=name, title=_shown_title(appeared), secs=waited
         ),
     )
+
+
+def failure_words(label: str, exc: Exception) -> str:
+    """What the model is told of *exc*, which ended *label*. For an ``except`` block.
+
+    A ``ComputerUseError`` message is written for a model, so it passes through
+    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
+    once). Anything else is logged with a traceback and reported generically by *label*
+    and exception type only: an unexpected exception's ``str`` can carry internal
+    paths, and a model does not benefit from a stack-shaped message.
+    """
+    if isinstance(exc, ComputerUseError):
+        return str(exc)
+    logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
+    return f"{label} failed unexpectedly ({type(exc).__name__})"
 
 
 def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
@@ -983,13 +1027,9 @@ def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     exception escaping into it takes the tool call down rather than returning a
     result the model can reason about.
 
-    A ``ComputerUseError`` message is written for a model, so it passes through
-    verbatim, WITHOUT the ``Error: `` prefix (the dispatch layer adds that exactly
-    once). A :class:`PartialPointerGesture` also carries whether its delivered part
-    moved the real pointer, which becomes ``moved_pointer`` so the service can say
-    so. Anything else is logged with a traceback and reported generically by *label*
-    and exception type only: an unexpected exception's ``str`` can carry internal
-    paths, and a model does not benefit from a stack-shaped message.
+    :func:`failure_words` says what failed. A :class:`PartialPointerGesture` also carries
+    whether its delivered part moved the real pointer, which becomes ``moved_pointer`` so
+    the service can say so.
 
     Stateless, so it is safe on any number of worker threads at once. A ctypes
     fault (a segfault or an access violation) is NOT catchable here. The
@@ -998,12 +1038,9 @@ def run_guarded(label: str, run: "Callable[[], DriverResult]") -> DriverResult:
     """
     try:
         return run()
-    except ComputerUseError as exc:
-        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
-        return DriverResult(ok=False, text=str(exc), moved_pointer=moved)
     except Exception as exc:
-        logger.warning("computer-use %s failed: %s", label, exc, exc_info=True)
-        return DriverResult(ok=False, text=f"{label} failed unexpectedly ({type(exc).__name__})")
+        moved = isinstance(exc, PartialPointerGesture) and exc.pointer_moved
+        return DriverResult(ok=False, text=failure_words(label, exc), moved_pointer=moved)
 
 
 def unsupported_snapshot(app: AppRef) -> Snapshot:

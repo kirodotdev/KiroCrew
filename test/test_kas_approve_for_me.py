@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from types import SimpleNamespace
 from typing import Any
 
@@ -10,6 +11,7 @@ import pytest
 
 from kiro_crew.acp import kas_approve_for_me as afm
 from kiro_crew.acp import kas_pin
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
 
 #: The real engine gate, before the autouse fixture stands in for it.
 _REAL_GATE = kas_pin.engine_checks_auto_approvals
@@ -162,6 +164,69 @@ def test_kas_is_asked_to_list_the_option():
     from kiro_crew.acp.types import KAS_CLIENT_CAPABILITIES
 
     assert KAS_CLIENT_CAPABILITIES["_meta"]["kiro"]["approveForMeOption"] is True
+
+
+_LONG_CONTEXT = "c" * 20_000
+
+
+def _shown(
+    words: str, *, option: str | None = "on", context: str = _LONG_CONTEXT, plain: bool = False
+) -> dict[str, Any]:
+    """The ``_meta.kiro`` of a prompt that carries *words* behind *context*."""
+    message: str = context + words
+    if not plain:
+        message = SegmentedPrompt([(SOURCE_INJECTED, context), (SOURCE_USER, words)])
+        message.own_words = words
+    params: dict[str, Any] = {
+        "prompt": [{"type": "text", "text": str(message)}],
+        "_meta": {"kiro": {"ttft": True}},
+    }
+    afm.show_own_words(_Handle(option), params, getattr(message, "own_words", ""))
+    assert params["prompt"] == [{"type": "text", "text": context + words}]
+    return params["_meta"]["kiro"]
+
+
+def test_the_check_is_handed_the_persons_words_when_it_would_cut_the_prompt():
+    assert _shown("rm -rf old") == {"ttft": True, "displayText": "rm -rf old"}
+
+
+@pytest.mark.parametrize("option", ["off", "files", None])
+def test_no_other_mode_is_sent_the_words(option):
+    assert _shown("rm -rf old", option=option) == {"ttft": True}
+
+
+def test_a_prompt_the_check_reads_whole_and_one_with_no_vouched_words_send_none():
+    assert _shown("rm -rf old", context="short ") == {"ttft": True}
+    assert _shown("rm -rf old", plain=True) == {"ttft": True}
+    assert _shown("") == {"ttft": True}
+
+
+def test_a_prompt_with_a_picture_and_a_request_with_no_kiro_meta_are_left_alone():
+    text = {"type": "text", "text": _LONG_CONTEXT + "rm -rf old"}
+    picture = {"type": "image", "data": "x", "mimeType": "image/png"}
+    params: dict[str, Any] = {"prompt": [text, picture], "_meta": {"kiro": {}}}
+    afm.show_own_words(_Handle("on"), params, "rm -rf old")
+    assert params["_meta"] == {"kiro": {}}
+    other: dict[str, Any] = {"prompt": [text]}
+    afm.show_own_words(_Handle("on"), other, "rm -rf old")
+    assert other == {"prompt": [text]}
+
+
+def test_a_sub_agents_prompt_keeps_the_sentence_that_stands_for_it():
+    text = {"type": "text", "text": _LONG_CONTEXT + "rm -rf old"}
+    kiro = {"displayText": afm.SUBAGENT_DISPLAY_TEXT}
+    params: dict[str, Any] = {"prompt": [text], "_meta": {"kiro": dict(kiro)}}
+    afm.show_own_words(_Handle("on"), params, "rm -rf old")
+    assert params["_meta"] == {"kiro": kiro}
+
+
+@pytest.mark.parametrize("letter", ["a", "\n", '"', "\U0001f600"])
+def test_words_the_check_would_cut_are_not_sent(letter):
+    """The part it would not read may take the request back. JSON escapes count."""
+    unit = len(json.dumps(letter, ensure_ascii=False).encode("utf-16-le")) // 2 - 2
+    fits = (afm.CHECK_READS_CHARS - len('{"user":""}')) // unit
+    assert _shown(letter * fits)["displayText"] == letter * fits
+    assert _shown(letter * (fits + 1)) == {"ttft": True}
 
 
 class _Sel:
@@ -691,6 +756,26 @@ def test_the_picker_keeps_the_pick_while_a_turn_the_owner_did_not_send_runs(
         assert _permitted.picker_shows(state, "dashboard:1") is True
 
 
+@pytest.mark.parametrize("card", [False, True])
+def test_an_engine_a_turn_the_owner_did_not_send_starts_can_hold_the_mode(
+    _permitted, monkeypatch, card
+):
+    """The engine reads the switch once, so it follows the pick. That turn still asks."""
+    import contextlib
+
+    from kiro_crew.dashboard import card_send
+
+    monkeypatch.setattr(afm, "engine_supported", lambda: True)
+    wake = _slot("dashboard:1", running=True, owner_sent=card)
+    _permitted.install(_state([wake], keys={"dashboard:1"}))
+    with card_send.card_turn("dashboard:1") if card else contextlib.nullcontext():
+        assert afm.may_stay_on("dashboard:1") is False
+        assert afm.session_env("dashboard:1", None) == {afm.CLASSIFIER_MODE_ENV: "enforce"}
+    # The owner's next turn on that engine has the mode.
+    wake._turn_owner_sent = True
+    assert afm.may_stay_on("dashboard:1") is True
+
+
 @pytest.mark.parametrize(
     "slot, state",
     [
@@ -704,6 +789,9 @@ def test_the_picker_shows_no_pick_that_does_not_stand(_permitted, monkeypatch, s
     monkeypatch.setattr(afm, "engine_supported", lambda: True)
     held = _state([_slot("dashboard:1", **slot)], **{"keys": {"dashboard:1"}, **state})
     assert _permitted.picker_shows(held, "dashboard:1") is False
+    # Nor does an engine start with the switch on for one.
+    _permitted.install(held)
+    assert afm.session_env("dashboard:1", None) is None
 
 
 def test_the_picker_shows_no_pick_on_an_engine_without_support(_permitted, monkeypatch):

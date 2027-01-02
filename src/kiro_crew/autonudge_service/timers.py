@@ -121,7 +121,7 @@ def _current_task_or_none() -> "asyncio.Task[Any] | None":
 
 
 #: The timer task an update runs on behalf of. ``_timer`` binds it only around its own
-#: ``update`` calls (``firing._tick_update``), so the binding reaches the shielded task
+#: ``update`` calls (``tick_bounds._tick_update``), so the binding reaches the shielded task
 #: in which ``update`` mutates and re-arms, and nothing else the tick spawns. From that
 #: task the running tick is not "the current task", and without this binding
 #: ``_cancel_timer`` would cancel the tick mid-await, skipping whatever the tick does
@@ -824,9 +824,9 @@ async def notify_cycle_failed(
             # stand-down), so charging it here would grow the counter
             # monotonically in the store and on the loop's API row while no bound
             # could ever act on it -- a write-only field. Monitor faults are
-            # bounded by the monitor's own ``consecutive_provider_errors``
-            # budget, not this stand-down, so skip the charge and keep the
-            # counter meaning exactly what the bound that reads it expects.
+            # bounded by the monitor's own runtime budget, not this
+            # stand-down, so skip the charge and keep the counter meaning
+            # exactly what the bound that reads it expects.
             return
         # A failed turn read nothing, so the person-wait hold must not count its
         # ledger as seen; in memory only -- losing it on a restart costs one turn.

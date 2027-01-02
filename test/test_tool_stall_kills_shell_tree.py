@@ -1417,9 +1417,32 @@ async def test_stalled_shell_is_cancelled_then_its_tree_is_terminated(
         )
     ]
 
-    assert order == ["cancel", "snapshot", "terminate"]
+    assert order == ["snapshot", "cancel", "snapshot", "terminate"]
     assert events[-1].stop_reason == STOP_REASON_TOOL_STALL
     assert "processes_terminated=1" in events[-1].text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("first", [[(201, "start-201")], OSError("no tree")])
+@pytest.mark.parametrize("second", [[(202, "start-202")], OSError("no tree")])
+async def test_a_stall_ends_the_tree_as_it_was_before_and_after_the_cancel(
+    first: object, second: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    handle = _handle(_shell_tool())
+    handle.cancel = AsyncMock()  # type: ignore[method-assign]
+    looks, ended = MagicMock(side_effect=[first, second]), MagicMock(return_value=1)
+    monkeypatch.setattr(handle._oracle, "stalled_shell_tree", looks)
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", ended)
+    handle._queue.put_nowait(_CANCELLED_ANSWER)
+
+    async for _event in handle._end_stalled_tool(
+        liveness.VERDICT_UNKNOWN, "shell child flat", 700.0, req_id=1
+    ):
+        pass
+
+    handle.cancel.assert_awaited_once()
+    listed = [pair for look in (second, first) if isinstance(look, list) for pair in look]
+    assert [call.args[0] for call in ended.call_args_list] == ([listed] if listed else [])
 
 
 @pytest.mark.asyncio

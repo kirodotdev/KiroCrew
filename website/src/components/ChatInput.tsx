@@ -648,8 +648,8 @@ function ChatInput({
   // itself goes through `onChange`.
   const ownDraft = useComposerOwnDraft()
   useOwnDraft(ownDraft, slotId, value)
-  const onEdit = useCallback((v: string, own: boolean) => { if (own) ownDraft.edit(valueRef.current, v); onChange(v) }, [ownDraft, onChange])
-  const onOwnEdit = useCallback((v: string) => onEdit(v, true), [onEdit])
+  const onEdit = useCallback((v: string, own: boolean, typing?: boolean) => { if (own) ownDraft.edit(valueRef.current, v, typing); onChange(v) }, [ownDraft, onChange])
+  const onOwnEdit = useCallback((v: string, typing?: boolean) => onEdit(v, true, typing), [onEdit])
   // Mirror the paste blocks so the undo-recording effect (keyed on
   // [value, autoFocusKey], not pasteBlocks) always snapshots the freshest set.
   const pasteBlocksRef = useRef(pasteBlocks)
@@ -751,7 +751,7 @@ function ChatInput({
   const {
     mirrorRef, hoverRef, pastePreviewPanelId, setPastePreviewPanelId, rawPasteRef, noteKeyDown,
     handleTokenKey, handlePaste, handleTextareaClick, handleSelectSnap, handleCopy, handleCut,
-  } = usePasteTokens({ value, onChange: onOwnEdit, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
+  } = usePasteTokens({ value, onChange: onOwnEdit, onClipboardText: ownDraft.pasted, pasteBlocks, onPasteBlocksChange, showFullPastes, fencePastedCode, onUploadFiles: pastedFilesTo, inputRef, valueRef, valueFromUserRef, recordCaret, ime, mentionEditRange })
   // The textarea's Cmd/Ctrl+Shift+Enter optimize chord, for the Lexical
   // composer. Unset when the host opted out of the optimizer, so the chord
   // falls through to the send rules there too.

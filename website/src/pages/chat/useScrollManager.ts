@@ -1,4 +1,5 @@
 import { useCallback, useRef } from 'react'
+import { visibleHeight } from '../../utils/keyboardCover'
 
 /**
  * Scroll management hook for chat — provides scroller ref, isAtBottom
@@ -67,8 +68,8 @@ export function scrollToDisplayIndexIn(
   const elTop = el.getBoundingClientRect().top - container.getBoundingClientRect().top + container.scrollTop
   const max = Math.max(0, container.scrollHeight - container.clientHeight)
   let top: number
-  if (align === 'center') top = elTop - container.clientHeight / 2 + el.offsetHeight / 2
-  else if (align === 'end') top = elTop - container.clientHeight + el.offsetHeight
+  if (align === 'center') top = elTop - visibleHeight(container) / 2 + el.offsetHeight / 2
+  else if (align === 'end') top = elTop - visibleHeight(container) + el.offsetHeight
   else top = elTop + offset // 'start' — offset is usually negative to clear the header
   top = Math.max(0, Math.min(max, top))
   if (typeof container.scrollTo === 'function') container.scrollTo({ top, behavior })

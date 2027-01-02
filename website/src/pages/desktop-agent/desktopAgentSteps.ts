@@ -18,6 +18,7 @@
 import type { ChatMessage, ToolActivity } from '../../types'
 import { isToolCallRow, isToolRefusedRow, stripToolCallLead } from '../../lib/toolRowContract'
 import { isRejectedDecision } from '../../utils/approvalDecision'
+import { isToolErrorOutput } from '../../utils/computerCallFailed'
 import { classifyToolCall, declaredMcpToolTitle, humanizeToolName, mcpIdentityFromTitle, parseToolArgs, salientMcpArg } from '../../utils/toolCallTitle'
 import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
 import { parseOptions } from '../../app-sdk/protocol/options'
@@ -87,11 +88,6 @@ const NAME_LEADS = [
 const SPACED_LEAD = `${SERVER}: `
 /** Longest app or key text a step shows. */
 const MAX_FIELD = 40
-/** What a Computer Use tool's error answer starts with (`ERROR_PREFIX` in
- *  `computer_use/types.py`): the hold's refusals and every failed call. A wire
- *  value matched byte for byte, not copy, so it lives with the backend prose
- *  the UI matches (`lib/backendPhrases.json`), which a backend test pins. */
-export const TOOL_ERROR_LEAD: string = backendPhrases.computerUseErrorPrefix
 /** What the gateway writes before the title of a sub-agent's request it could not verify. */
 export const UNVERIFIED: string = backendPhrases.unverifiedChildPrefix
 /** The approval decision a timeout writes: a denial nobody chose. */
@@ -139,11 +135,6 @@ export function computerToolNamed(text: string): ComputerTool | null {
   const names = NAME_LEADS.filter(lead => title.startsWith(lead)).map(lead => title.slice(lead.length))
   if (title.startsWith(SPACED_LEAD)) names.push(title.slice(SPACED_LEAD.length).replaceAll(' ', '_'))
   return (names.find(name => TOOL_SET.has(name)) as ComputerTool | undefined) ?? null
-}
-
-/** Whether a tool's answer is an error answer. */
-export function isToolErrorOutput(output: unknown): boolean {
-  return typeof output === 'string' && output.trimStart().startsWith(TOOL_ERROR_LEAD)
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '')

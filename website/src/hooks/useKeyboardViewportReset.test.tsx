@@ -108,6 +108,55 @@ describe('useKeyboardViewportReset', () => {
     expect(scrollTo).not.toHaveBeenCalled()
   })
 
+  it('leaves the focus pan alone when the viewport scrolls before it shrinks', () => {
+    const { vv, fire } = installVisualViewport(800)
+    mountHook()
+    const field = document.createElement('textarea')
+    document.body.appendChild(field)
+    field.focus()
+    // iPhone order: the pan is reported about a frame before the keyboard is.
+    vv.offsetTop = 343
+    fire('scroll')
+    window.dispatchEvent(new Event('scroll'))
+    vi.advanceTimersByTime(17)
+    vv.height = 448
+    fire('resize')
+    vi.advanceTimersByTime(1000)
+    expect(scrollTo).not.toHaveBeenCalled()
+    field.remove()
+  })
+
+  it('leaves the pan for the next field alone when a check queued for the last one runs', () => {
+    installVisualViewport(800)
+    mountHook()
+    const [last, next] = [0, 1].map(() => document.body.appendChild(document.createElement('textarea')))
+    last.focus()
+    last.blur() // queues checks at 0, 120, 350 and 700 ms
+    vi.advanceTimersByTime(100)
+    scrollTo.mockClear()
+    next.focus() // and iOS pans to it
+    vi.advanceTimersByTime(100)
+    expect(scrollTo).not.toHaveBeenCalled()
+    // With no keyboard told of by then, the pan is stale.
+    vi.advanceTimersByTime(40)
+    expect(scrollTo).toHaveBeenCalledWith(0, 0)
+  })
+
+  it('leaves the pan for a field inside a shadow root alone, as for any other field', () => {
+    installVisualViewport(800)
+    mountHook()
+    const last = document.body.appendChild(document.createElement('textarea'))
+    const host = document.body.appendChild(document.createElement('div'))
+    const next = host.attachShadow({ mode: 'open' }).appendChild(document.createElement('textarea'))
+    last.focus()
+    last.blur()
+    vi.advanceTimersByTime(100)
+    scrollTo.mockClear()
+    next.focus() // the document sees only the host focused
+    vi.advanceTimersByTime(100)
+    expect(scrollTo).not.toHaveBeenCalled()
+  })
+
   it('undoes a stale pan: a window scroll after the keyboard is gone resets', () => {
     installVisualViewport(800) // keyboard closed throughout
     mountHook()

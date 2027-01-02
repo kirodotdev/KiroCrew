@@ -543,6 +543,8 @@ async def load_session(
     sent_kas_memory_mode = ""
     # What this load stated for background jobs; its queue follows it.
     kas_jobs = False
+    # Whether this load turned Kiro Agent's workflows on.
+    kas_workflows_on = False
     if self._acp_backend == ACP_BACKEND_KAS:
         if self._harness.client_meta_settings:
             # Read once, before the agent batch and the session head are rendered:
@@ -934,8 +936,9 @@ async def load_session(
     # The restored history predates this handle's batch guard.
     batch_guard.mark_resumed(handle._batch_window)
     handle.member_dispatch_mounted = member_mounted
-    # A fresh handle has no baseline for the restored ledger, whose counter
-    # already carries the session's earlier spend.
+    # A fresh handle has no baseline of its own for the restored ledger, whose
+    # counter already carries the session's earlier spend: it starts from the
+    # last reading this process saw, and adopts its first one if it saw none.
     handle.last_prompt_stats.restore_cost_session(resume_sid)
     # Mirrors create_session: the resumed session re-declares the array, so it
     # re-derives the deny set that array came with and re-checks the generation.
@@ -1169,6 +1172,16 @@ async def load_session(
         try:
             await kas_client_secret.deliver_prereg_clients(self, resume_sid, prereg_clients)
         except BaseException:
+            await asyncio.shield(self.evict_session(resume_sid))
+            raise
+
+    if kas_workflows_on:
+        from kiro_crew.kas_workflows import launch_setting  # only here: other harnesses load none
+
+        # The chat's "Use workflows" pick may be newer than the value the load restored.
+        try:
+            await launch_setting.apply_pick(handle, session_key, restored=True)
+        except BaseException:  # a cancel: the session is freed as above
             await asyncio.shield(self.evict_session(resume_sid))
             raise
 
@@ -1537,7 +1550,11 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options={**(kwargs.get("harness_options") or {}), "restored": True},
+        options={
+            **(kwargs.get("harness_options") or {}),
+            "agent_version": self._agent_version,
+            "restored": True,
+        },
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

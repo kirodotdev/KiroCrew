@@ -30,7 +30,7 @@ from __future__ import annotations
 import hmac
 import re
 import secrets
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Any, Final
@@ -150,6 +150,9 @@ def _checked_remote(terms: EntryTerms) -> None:
         raise TermsRefused(
             "scopes must be a non-empty list of scopes, each once: " + " ".join(owner_remote.SCOPES)
         )
+    if "bots:manage" not in terms.scopes and owner_remote.NEEDS_MANAGE & set(terms.scopes):
+        needing = " and ".join(sorted(owner_remote.NEEDS_MANAGE & set(terms.scopes)))
+        raise TermsRefused(f"{needing} can be given only together with bots:manage")
     if terms.bots or terms.chat_titles is not None:
         raise TermsRefused(REMOTE_TAKES_NONE)
     if not (1 <= terms.days <= REMOTE_MAX_DAYS):
@@ -217,13 +220,20 @@ def create(
 
 
 def renew(
-    store: la.LocalAuthorization, grant_id: str, days: int, *, caller: str
+    store: la.LocalAuthorization,
+    grant_id: str,
+    days: int,
+    *,
+    caller: str,
+    keep_end: Callable[[str, dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], str, str] | None:
     """Give an ``owner_remote`` grant a new secret and *days* more from now:
     ``(grant view, client_id, secret)``, or ``None`` when it is unknown or revoked.
 
     The old secret and every token made with it end here. The id, name, scopes and a
-    pause stay, so what the grant made stays its own. An expired grant can be renewed."""
+    pause stay, so what the grant made stays its own. An expired grant can be renewed.
+    *keep_end* gets the old record under the record's lock, which it may not take, and raises
+    when the grant cannot be renewed yet (``remote_woken.keep_end``)."""
     la._require_subject(caller)
     if not (1 <= days <= REMOTE_MAX_DAYS):
         raise TermsRefused(f"expires_in_days must be 1 to {REMOTE_MAX_DAYS}")
@@ -238,6 +248,8 @@ def renew(
             raise TermsRefused("only an owner_remote grant can be renewed")
         if store.revoke_asked(grant_id):  # the new secret would be refused
             raise la.RevokeNotStored(grant_id)
+        if keep_end is not None:
+            keep_end(grant_id, grant)
         grant["secret_sha256"] = la._digest(secret)
         grant["expires_at"] = grant["refresh_expires_at"] = now + days * _DAY_SECS
         grant[la.RENEWALS] = grant.get(la.RENEWALS, 0) + 1

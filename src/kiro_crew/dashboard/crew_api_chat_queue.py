@@ -32,6 +32,7 @@ from aiohttp import web
 from aiohttp.web_urldispatcher import UrlMappingMatchInfo
 
 from kiro_crew.dashboard import crew_api_chat_stream, crew_api_idempotency, tab_waits
+from kiro_crew.dashboard.crew_api_app_chats import caller_grant, entry_grant, turn_runs
 from kiro_crew.dashboard.crew_api_auth import OWNER_ONLY_PUBLIC_ROUTES
 from kiro_crew.dashboard.crew_api_chat_files import without_paths
 from kiro_crew.dashboard.crew_api_chat_names import QUEUE_PATH, QUEUED_PATH, RUN_QUEUED_PATH
@@ -78,9 +79,23 @@ def _being_run(state: Any, message_id: str) -> bool:
     return records is not None and message_id in records.takers
 
 
-def _entry(slot: Any, message_id: str) -> dict[str, Any] | None:
-    """The waiting entry of the message *message_id*."""
-    return next((entry for entry in slot._queue if _names(entry, message_id)), None)
+def _entry(slot: Any, message_id: str, grant: str = "") -> dict[str, Any] | None:
+    """The waiting entry of the message *message_id*; for an app, one it sent only."""
+    return next(
+        (
+            entry
+            for entry in slot._queue
+            if _names(entry, message_id) and (not grant or entry_grant(entry) == grant)
+        ),
+        None,
+    )
+
+
+async def _owner_refusal(request: web.Request, operation: str) -> web.Response | None:
+    """The owner check of a queue route; an app on its own chats skips it."""
+    from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
+
+    return None if caller_grant(request) else await _host_owner_refusal(request, operation)
 
 
 def _row(state: Any, slot: Any, entry: dict[str, Any]) -> dict[str, Any] | None:
@@ -116,7 +131,8 @@ async def _target(request: web.Request, operation: str) -> _Target | web.Respons
             raise RuntimeError("no dashboard state")
         chat = request.match_info["chat_id"]
         # A chat that is still coming back after a restart is 503, never "no such chat".
-        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat))
+        grant = caller_grant(request)
+        found, loading = await tab_waits.crew_api_find(request, lambda: _find(state, chat, grant))
         if found is not None:
             # Whether the chat shows a waiting message is read from its rows, which a
             # restarted gateway may not hold yet.
@@ -159,18 +175,18 @@ def _for_the_dashboard(
 
 
 async def _list(request: web.Request) -> web.StreamResponse:
-    from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
-
-    if (denied := await _host_owner_refusal(request, LIST_OPERATION)) is not None:
+    if (denied := await _owner_refusal(request, LIST_OPERATION)) is not None:
         return denied
     target = await _target(request, LIST_OPERATION)
     if isinstance(target, web.Response):
         return target
+    grant = target.ctx.door_grant
     waiting = list(target.slot._queue)
     shown = [
         (row, entry.get("meta"))
         for entry in waiting
-        if (row := _row(target.state, target.slot, entry)) is not None
+        if (not grant or entry_grant(entry) == grant)
+        and (row := _row(target.state, target.slot, entry)) is not None
     ]
     rows = await asyncio.to_thread(
         lambda: [{**row, "text": without_paths(row["text"], meta)} for row, meta in shown]
@@ -216,16 +232,15 @@ async def _removal_saved(target: _Target, message_id: str) -> bool:
 
 async def _delete(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.chat_handlers import api_chat_slot_queue_cancel
-    from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
 
-    if (denied := await _host_owner_refusal(request, DELETE_OPERATION)) is not None:
+    if (denied := await _owner_refusal(request, DELETE_OPERATION)) is not None:
         return denied
     message_id = request.match_info["message_id"]
     target = await _target(request, DELETE_OPERATION)
     if isinstance(target, web.Response):
         return target
     slot = target.slot
-    entry = _entry(slot, message_id)
+    entry = _entry(slot, message_id, target.ctx.door_grant)
     if entry is None:
         return _not_waiting(request)
     if _being_run(target.state, message_id):
@@ -301,9 +316,19 @@ async def _run_now(request: web.Request, template: web.Request) -> web.StreamRes
     if isinstance(target, web.Response):
         return target
     state, slot = target.state, target.slot
-    entry = _entry(slot, message_id)
+    grant = target.ctx.door_grant
+    entry = _entry(slot, message_id, grant)
     if entry is None:
         return _not_waiting(request)
+    running = crew_api_chat_stream.running(state, slot.key)
+    if (
+        grant
+        and turn_runs(slot)
+        and (running is None or running.starter != grant or running.steering)
+    ):
+        # Running it now would stop a turn the app did not start, or one an owner's steer
+        # is being sent to.
+        return _busy(request, "the owner's turn or steer runs; nothing was stopped")
     # Asked first: the dashboard's own refusal leaves a card in the chat, one per retry.
     # A typed /compact is no compaction of Kiro Crew's own, but its stop can outlast the
     # soft-stop budget, which resets the session (``crew_api_chat_cancel``).
@@ -342,10 +367,9 @@ async def _run_now(request: web.Request, template: web.Request) -> web.StreamRes
 
 
 async def _run(request: web.Request) -> web.StreamResponse:
-    from kiro_crew.dashboard.crew_api_grant_requests import _host_owner_refusal
     from kiro_crew.dashboard.handlers._shared import read_bounded_json
 
-    if (denied := await _host_owner_refusal(request, RUN_OPERATION)) is not None:
+    if (denied := await _owner_refusal(request, RUN_OPERATION)) is not None:
         return denied
     # Made before the body is read: aiohttp clones only a request whose body is unread.
     template = request.clone(remote=request.remote or "")
@@ -364,7 +388,7 @@ async def _run(request: web.Request) -> web.StreamResponse:
     )
 
 
-#: The machine owner only: no app credential reaches these.
-api_chat_queue = owner_route(_list, LIST_OPERATION)
-api_chat_queue_delete = owner_route(_delete, DELETE_OPERATION)
-api_chat_queue_run = owner_route(_run, RUN_OPERATION)
+#: The machine owner, and an app on the messages it queued in its own chats.
+api_chat_queue = owner_route(_list, LIST_OPERATION, app_route=("GET", QUEUE_PATH))
+api_chat_queue_delete = owner_route(_delete, DELETE_OPERATION, app_route=("DELETE", QUEUED_PATH))
+api_chat_queue_run = owner_route(_run, RUN_OPERATION, app_route=("POST", RUN_QUEUED_PATH))

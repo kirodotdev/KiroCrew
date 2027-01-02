@@ -37,7 +37,7 @@ function mount(slotKey: string) {
   const queryClient = new QueryClient()
   return renderHook(({ slotKey: key }: { slotKey: string }) => useChatPanePickerActions({
     slotKey: key, paneSlot: undefined, dispatch: vi.fn() as never, queryClient,
-    codexPairModels: false, agentDD: dropdown(), modelDD: dropdown(), templatesOnly: false,
+    codexPairModels: false, advertisedModels: [], agentDD: dropdown(), modelDD: dropdown(), templatesOnly: false,
   }), { initialProps: { slotKey } })
 }
 

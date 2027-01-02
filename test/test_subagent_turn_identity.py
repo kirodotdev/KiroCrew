@@ -57,6 +57,7 @@ def _child(stack, tmp_path):
     return child
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("shared", [False, True])
 async def test_stream_publishes_each_dedicated_attempt_not_shared(tmp_path, monkeypatch, shared):

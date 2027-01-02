@@ -32,6 +32,7 @@ import NotificationClearButton, { NOTIF_CONTROL_HEIGHT } from './NotificationCle
 import { MutedToggle } from './MutedToggle'
 import { keepsOutOfDayClear, stackKeyOf, stackLabelOf } from './notificationStacks'
 import { CREW_API_CHANNEL, crewApiAppOf } from './crewApiNote'
+import { repeatText } from './noteRepeat'
 import { approveLabel } from '../chat-input/sessionAllow'
 import { SessionRiskLine } from '../HighRiskLine'
 import { Trans } from 'react-i18next'
@@ -816,7 +817,10 @@ export default function NotificationFeed({ selectedTs, onSelect, variant = 'pane
                 // A keyed note that took an earlier note's place says so, so a
                 // reader who saw the old row does not take it for a new note.
                 const edited = !!n.replaced && !silenced
-                const editedLabel = edited ? (
+                const repeats = repeatText(n)
+                const editedLabel = repeats ? (
+                  <span className="text-[10px] text-muted">{repeats}</span>
+                ) : edited ? (
                   <span className="text-[10px] text-muted italic">{i18nT('components.notifications.notificationFeed.edited')}</span>
                 ) : null
                 const openRowLabel = edited

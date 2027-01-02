@@ -8,8 +8,6 @@ import { shallowEqual } from 'react-redux'
 import { matchPath, type NavigationType } from 'react-router-dom'
 
 import { api } from '../../api/client'
-import { spendEarlyChat } from '../../api/earlyChat'
-import { asFrontRead } from '../../api/readGate'
 import type { ChatLaunchOptions } from '../../app-sdk'
 import { chatLaunchMemoryMode, chatLaunchOpensDraft } from '../../app-sdk/chatLaunch'
 import { i18nT } from '../../i18n/t'
@@ -31,7 +29,8 @@ import {
 import type { ChatSlot } from '../../types'
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { isSafeReload } from '../../lib/safeReload'
-import { gatewayStarting, useFirstScreenOver } from '../../lib/firstScreen'
+import { gatewayStarting } from '../../lib/firstScreen'
+import { useEarlyChatReread } from '../../hooks/useEarlyChatReread'
 import { useFeaturePreviewLockSettled } from '../../utils/editionLocks'
 import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import { stageExternalPendingInput } from '../../utils/externalPrefill'
@@ -1355,15 +1354,12 @@ export function useChatPageSessionController({
   useEffect(() => { if (!deepLinkPendingRef.current && activeSlot && switchInFlightKey !== activeSlot && !newSessionRef.current && filteredSlotsRef.current.find(s => s.key === activeSlot)) dispatch(switchSlot(activeSlot)) }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
   // The chat's page can be the one `index.html` asked for (api/earlyChat), older than this
-  // page's socket. A row written in between reached nobody here, so the chat is asked for
-  // once more, after its first paint, and put on screen again only when it has moved: an
-  // answer that says the same would take away a row the socket brought meanwhile.
-  const firstScreenOver = useFirstScreenOver()
-  useEffect(() => {
-    if (!connected || !firstScreenOver || !activeSlot || slotLoading || !spendEarlyChat(activeSlot)) return
-    void asFrontRead(() => api.chatSlotMoved(activeSlot))
-      .then(moved => { if (moved) void dispatch(refreshSlot(activeSlot)) }, () => {}) // offline again: the reconnect reads it
-  }, [connected, firstScreenOver, activeSlot, slotLoading, dispatch])
+  // page's socket. A refresh that a newer one overtook still counts: that one lands.
+  const reReadEarlyChat = useCallback(async (slot: string) => {
+    const result = await dispatch(refreshSlot(slot))
+    return refreshSlot.fulfilled.match(result) && result.payload !== null
+  }, [dispatch])
+  useEarlyChatReread(activeSlot, connected && !slotLoading, reReadEarlyChat)
 
   // A chat the server removed (its `removed` patch) is dropped even when it was
   // the only slot, so the auto-select effect below can show the closed-session

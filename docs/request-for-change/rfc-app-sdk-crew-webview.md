@@ -1,5 +1,6 @@
 ---
 title: App SDK for the Crew Webview — app templates, live data, a lifecycle feed, lane publishing, and app skills for every crew
+summary: "Nothing. Verified at `dceaca3a95`: `resolve_template` in `agent_panel.py` reads only the operator `panel-templates/` root and the shipped `agent_panel_templates/` root, and `Contributes` in `apps/manifest.py` has no template field, so an app can reach the Crew Webview only by writing into the operator directory; every `panel_published` frame invalidates the `member-panel` query in `useWebSocket.ts` and `CrewWebview.tsx` remints the frame through `useSandboxDoc`, with no host-to-frame message channel; `apps/event_bus.py` `EventBus` is publish-only and no App SDK surface delivers turn, tool or approval lifecycle to an app backend (`reportPetEvent` in `apps/mochi/panel/panelBridge.ts` relays it from an open page); `_resolve_publishing_crew` in `dashboard/handlers/agent_panel_publish.py` refuses any session without a dashboard slot with `no_dashboard_slot`; `_skills_injection_plan` in `context.py` injects the skill catalog, which carries the app skills `_register_skills` in `apps/bridges_skills.py` links into the crew skills root, only for the default `kirocrew` agent or a custom agent whose spec maps `skill://` globs"
 status: draft
 author: iamwhatever
 created: 2026-09-27

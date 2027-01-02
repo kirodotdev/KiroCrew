@@ -39,9 +39,10 @@ from typing import TYPE_CHECKING, Any, NamedTuple, Protocol, TypeVar
 
 from kiro_crew.channel_host import inbox_worker, wake_rights
 from kiro_crew.portable_events.api import Fault, Port
+from kiro_crew.scheduling import api
 from kiro_crew.scheduling import idle as idle_timing
 from kiro_crew.scheduling import loops as loop_jobs
-from kiro_crew.scheduling import pause_stops
+from kiro_crew.scheduling import missed_minutes, pause_stops
 from kiro_crew.scheduling import pending as pending_rows
 
 if TYPE_CHECKING:
@@ -79,6 +80,8 @@ _MANUAL_FROM = 10**11
 _NAME_PREFIX = "wake "
 #: The name of the one-shot that keeps the rest of a `wait` (``dashboard.kept_pause``).
 PAUSE_PREFIX = "pause "
+#: The Developer switch that owes a cron minute missed just before a start (:mod:`.missed_minutes`).
+MISSED_SWITCH = "channel_servers.missed_minute_at_start"
 _LOCAL = {"path", "account"}
 _REMOTE = {"url", "token"}
 
@@ -168,7 +171,12 @@ async def session_key_of(state: Any, chat: Conversation) -> str | None:
 
 
 def governance_refusal(
-    session_key: str, job: CronJob | None = None, *, fire: bool = False, job_id: str = ""
+    session_key: str,
+    job: CronJob | None = None,
+    *,
+    fire: bool = False,
+    job_id: str = "",
+    agents: tuple[str, ...] = (),
 ) -> str | None:
     """Why policy or a profile forbids the chat on *session_key* to schedule, by the
     ``capabilities.cron`` gate ``cron_add`` runs; at a fire (*job*) also the gate a cron job's
@@ -184,7 +192,7 @@ def governance_refusal(
 
     # One tool name for the refusal and the permit.
     tool = "schedule_fire" if job is not None or fire else "schedule"
-    refused = _vet_cron_capability_governance(session_key, tool_name=tool)
+    refused = _vet_cron_capability_governance(session_key, tool_name=tool, agents=agents)
     if refused:
         return refused
     try:
@@ -205,6 +213,20 @@ def governance_refusal(
         _audit_fire_time_decision(job_id, "capabilities.cron", outcome, refused or "")
         return refused
     return None
+
+
+def creator_refusal(job: CronJob) -> str | None:
+    """Why a ``task`` profile of an agent that made *job* refuses it, or None. Blocking."""
+    from kiro_crew.mcp_cron import _vet_cron_capability_governance
+
+    if not getattr(job, "creator_agents", None):
+        return None
+    return _vet_cron_capability_governance(
+        f"cron:{job.id}",
+        tool_name="schedule_fire",
+        agents=tuple(job.creator_agents),
+        surface=False,
+    )
 
 
 def utc(at: float) -> str:
@@ -380,6 +402,18 @@ class ChatWakes:
         #: wake unjudged, and the Receiver judges it when it takes it.
         channels = getattr(getattr(orch, "_cfg", None), "channel_servers", None)
         self.policy_at_claim = getattr(channels, "wake_policy_at_claim", False) is True
+        #: ``channel_servers.missed_minute_at_start`` as this gateway started: a schedule's
+        #: cron minute missed just before the start is owed once, late (:mod:`.missed_minutes`).
+        #: The Receiver sets it, with :attr:`started_at` and :attr:`is_gone`, from the boot's
+        #: own record (``wake_receiver.build``).
+        self.missed_at_start = False
+        #: When this gateway started (``time.time``), or 0 when not known: then the engine's start.
+        self.started_at = 0.0
+        #: Whether a chat is gone for good: its schedules owe no minute. Blocking.
+        self.is_gone: Callable[[Conversation], bool] = lambda _chat: False
+        self.owed = missed_minutes.Owed()
+        #: Whether this process worked out its owed minutes: once, at the first engine start.
+        self._owed_counted = False
 
     def idle_every(self, job_id: str | None) -> int | None:
         """The quiet time of the stored job *job_id* (:func:`quiet_every`), else None, also
@@ -446,6 +480,10 @@ class ChatWakes:
         await self.reader.recover()
         self.reader.start()
         await self.cron.start()
+        if self.missed_at_start and not cron._load_failed and not self._owed_counted:
+            # After the engine's start, which read the host's zone a local schedule follows.
+            self._owed_counted = True
+            await self._count_owed(cron)
         try:
             await self.reader.reclaim(locked=locked)
         except Exception:  # noqa: BLE001 - tried again when an inbox is refused as full
@@ -454,6 +492,40 @@ class ChatWakes:
             await self._forget_stops()
         except Exception:  # noqa: BLE001 - the next start does; one kept too long is a few bytes
             logger.warning("chat wakes: could not clear the old stops", exc_info=True)
+
+    async def _count_owed(self, cron: CronService) -> None:
+        """Note the minute each schedule missed just before this gateway started, and let the
+        engine's tick ask for it (:mod:`.missed_minutes`). Only an enabled cron schedule of a
+        chat that is not gone: not a loop, a quiet-time or a stop schedule."""
+        start = self.started_at or time.time()
+        is_gone = self.is_gone
+
+        def count() -> dict[str, tuple[int, list[Any]]]:
+            until, rows = time.time(), {}
+            for job in cron.list_jobs(include_disabled=False):
+                chat = conversation_in(job.target_session_key)
+                if loop_jobs.chat_of(job.target_session_key) is not None or chat is None:
+                    continue
+                if job.name.startswith(PAUSE_PREFIX):
+                    continue
+                minute = missed_minutes.missed_minute(job, start, until)
+                if minute is None or is_gone(chat):
+                    continue
+                rows[job.id] = (minute, time_rule(job))
+            return rows
+
+        try:
+            rows = await asyncio.to_thread(count)
+        except Exception:  # noqa: BLE001 - nothing is owed then: as with the switch off
+            logger.warning("chat wakes: the missed minutes cannot be worked out", exc_info=True)
+            return
+        self.owed.fill(rows, start)
+        owed, is_due = self.owed, type(cron)._is_due
+
+        def due(job: CronJob, now: float, since: float | None = None) -> bool:
+            return owed.owes(job, time_rule(job), now) or is_due(job, now, since)
+
+        cron._is_due = due  # type: ignore[method-assign]
 
     # ── When: the cron engine's fire ──
 
@@ -464,6 +536,8 @@ class ChatWakes:
         run lifecycle stays the same."""
         from kiro_crew.cron_service.execution import effective_wake_budget
 
+        # Before any wait: the minute this fire stands for is read at this time.
+        fired_at = time.time()
         # Read once, from the job this fire holds, before any wait: a cancel during the fire
         # leaves it a quiet-time fire, whose event the reader then drops.
         every = quiet_every(job)
@@ -482,9 +556,17 @@ class ChatWakes:
         manual = (
             loop is None and self.cron is not None and self.cron.run_trigger(job.id) == "manual"
         )
+        # The cron minute this fire stands for, so a later start that works out the same
+        # minute names the same event; else today's occurrence.
+        late = (
+            missed_minutes.scheduled_minute(job, fired_at)
+            if self.missed_at_start and loop is None and not manual
+            else None
+        )
         if loop is None and not manual and row.ended and not row.pending:
             prefix = _prefix_of(job, every)
-            if row.ended == f"{prefix}{job.id}_{occurrence(job, time.time())}":
+            if row.ended == f"{prefix}{job.id}_{late or occurrence(job, time.time())}":
+                self.owed.drop(job.id)
                 # This occurrence ran already, its end came after its fire's wait: the run
                 # takes that end's outcome, with no policy check and no send.
                 take_outcome(job, row.outcome)
@@ -513,14 +595,18 @@ class ChatWakes:
             # With no signing key the wake goes unsigned, and the claim judges only a signed
             # one: then the fire judges it, as before.
             at_claim = self.policy_at_claim and await asyncio.to_thread(wake_rights.key_readable)
-            if not at_claim:
-                refused = await asyncio.to_thread(governance_refusal, key, job)
-                if refused:
-                    # A cron job's fire-time denial: a repeating one waits for its next
-                    # time, a one-shot parks.
-                    take_outcome(job, denial(refused))
-                    return None
-                checked = True
+            # A one-shot is gone by the claim, so its makers are asked here too.
+            refused = await asyncio.to_thread(
+                creator_refusal if at_claim else functools.partial(governance_refusal, key), job
+            )
+            if refused:
+                # A cron job's fire-time denial: a repeating one waits for its next
+                # time, a one-shot parks.
+                take_outcome(job, denial(refused))
+                if not manual:
+                    self.owed.drop(job.id)
+                return None
+            checked = not at_claim
         if (
             loop is None
             and every is not None
@@ -538,7 +624,7 @@ class ChatWakes:
         prefix = _prefix_of(job, every)
         # A loop's Run now is an occurrence of its own, now.
         now = loop is not None and self.loops.running_now(job.id)
-        at = int(time.time()) if now else occurrence(job, time.time())
+        at = int(time.time()) if now else late or occurrence(job, time.time())
         if manual:
             at = manual_occurrence(time.time())
         budget: float = max(effective_wake_budget(job) - _DEADLINE_MARGIN_SECS, _WAIT_FLOOR_SECS)
@@ -558,6 +644,8 @@ class ChatWakes:
             job.run_never_started = True
             job.last_status, job.last_error = "error", "the schedule cannot be saved now"
             return None
+        if not manual and (ran or event_id == f"{prefix}{job.id}_{at}"):
+            self.owed.drop(job.id)  # Its event is on disk: the next start works out its end.
         if loop is not None:
             self.loops.sent(job.id, event_id)
         # A Run now of a one-time schedule still pending at its own time: that Run now is
@@ -1171,13 +1259,14 @@ class ChatWakes:
         follows: wake_rights.Follows,
         lends: Callable[[], bool] = lambda: True,
         pause_began: float | None = None,
+        agents_of: Callable[[str], tuple[str, ...]] | None = None,
     ) -> dict[str, Any]:
         """Store a schedule for *chat*: ``{id, next}``. *when* holds one of ``at_ts``,
         ``every_secs`` (a quiet-time schedule, :mod:`.idle`) or ``cron_expr``, with
         ``timezone``. *lends* is asked once the grant is signed: a no, for a turn that lost
         the right *follows* meanwhile, stores the schedule with none. *pause_began* makes it a
-        kept pause (``dashboard.kept_pause``), one that began then. Raises ``ValueError``
-        with words for the model when the schedule is not valid."""
+        kept pause (``dashboard.kept_pause``), one that began then. *agents_of* names the agents of the chat's session key, whose ``task`` profiles are asked and recorded. Raises ``api.Refused``,
+        a ``ValueError`` with words for the model, when the schedule is not valid."""
         import sqlite3  # here: the tool listing imports this module and must not load it
 
         from kiro_crew import milestones
@@ -1188,10 +1277,13 @@ class ChatWakes:
             raise Fault("unavailable")
         key = await session_key_of(self._orch.dashboard_state, chat)
         if key is None:
-            raise ValueError("this chat's transcript cannot be read now. Nothing was set.")
-        refused = await asyncio.to_thread(governance_refusal, key)
+            raise api.Refused(
+                api.UNAVAILABLE, "this chat's transcript cannot be read now. Nothing was set."
+            )
+        agents = agents_of(key) if agents_of is not None else ()
+        refused = await asyncio.to_thread(governance_refusal, key, agents=agents)
         if refused:
-            raise ValueError(refused.removeprefix("Error: ") + ". Nothing was set.")
+            raise api.Refused(api.REFUSED, refused.removeprefix("Error: ") + ". Nothing was set.")
         # The store may be a service of somebody else.
         safe = redact_credentials(redact_exfiltration_urls(text)[0])[0]
         name = (_NAME_PREFIX if pause_began is None else PAUSE_PREFIX) + secrets.token_hex(6)
@@ -1204,18 +1296,22 @@ class ChatWakes:
         except (Fault, OSError, sqlite3.Error) as exc:
             code = exc.code if isinstance(exc, Fault) else type(exc).__name__
             logger.warning("chat wakes: the inbox cannot be made: %s", code)
-            raise ValueError(f"the store cannot take it now ({code}). Nothing was set.") from exc
+            raise api.Refused(
+                api.UNAVAILABLE, f"the store cannot take it now ({code}). Nothing was set."
+            ) from exc
         cron = await self._engine_for_write()
         async with self._lock:
             # stop() takes this lock: past this check the engine runs until the job is stored.
             if self._stopping:
-                raise ValueError("Kiro Crew is stopping. Nothing was set.")
+                raise api.Refused(api.UNAVAILABLE, "Kiro Crew is stopping. Nothing was set.")
             if len(self._jobs_of(chat)) >= WAKES_MAX:
-                raise ValueError(f"This chat has {WAKES_MAX} schedules already. Cancel one first.")
+                raise api.Refused(
+                    api.TOO_MANY, f"This chat has {WAKES_MAX} schedules already. Cancel one first."
+                )
             # A chat that schedules is back: an inbox of it removed as gone may come again.
             # One the Receiver still finds gone (deleted while this call ran) gets none.
             if not await self.reader.may_send(chat):
-                raise ValueError("This chat was deleted. Nothing was set.")
+                raise api.Refused(api.GONE, "This chat was deleted. Nothing was set.")
             at_ts = when.get("at_ts")
             # Built, signed and saved in one write, so no runnable job is ever on disk
             # without its grant (as ``add_job_async`` saves its own fields).
@@ -1232,6 +1328,7 @@ class ChatWakes:
                 # On its minute: a wake-up names the time it is due, with no jitter.
                 strict_schedule=True,
             )
+            job.creator_agents = list(agents)
             if when.get("every_secs"):
                 # A quiet time keeps today's 15 s floor (NU-A31), not cron_add's 60 s one,
                 # which the builder applies. Only this store holds such a job.
@@ -1264,14 +1361,15 @@ class ChatWakes:
                         await self._start_engine(locked=True)
                     except OSError as exc:
                         logger.warning("chat wakes: the store cannot be made: %s", exc.strerror)
-                        raise ValueError(
+                        raise api.Refused(
+                            api.UNAVAILABLE,
                             "this computer cannot keep schedules now (its data folder "
-                            "cannot be written). Nothing was set."
+                            "cannot be written). Nothing was set.",
                         ) from exc
                 if self._stopping:
                     # stop() may have run while the engine started, and found nothing to stop.
                     await self._stop_locked()
-                    raise ValueError("Kiro Crew is stopping. Nothing was set.")
+                    raise api.Refused(api.UNAVAILABLE, "Kiro Crew is stopping. Nothing was set.")
         cron = self.cron
         if cron is None:
             raise Fault("unavailable")
@@ -1298,7 +1396,7 @@ class ChatWakes:
             ]
 
         found = await asyncio.to_thread(rows)
-        return sorted(found, key=lambda row: row["next"] or float("inf"))
+        return api.in_next_order(found)
 
     async def cancel(
         self,

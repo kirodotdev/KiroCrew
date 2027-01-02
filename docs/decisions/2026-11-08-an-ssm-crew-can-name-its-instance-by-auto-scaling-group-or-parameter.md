@@ -1,5 +1,6 @@
 # An SSM crew's target can name an Auto Scaling group or an SSM parameter, looked up each time its tunnel is built
 
+Summary: An SSM crew's `ssm_target` may be `asg:<group>` (the group's one InService instance) or `param:<name>` (an SSM parameter holding the id), looked up with the crew's own profile and region each time its tunnel is built and never written back; no or several InService instances fail closed, and such a crew is never treated as a cloud-launched one.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-08
 

@@ -269,7 +269,7 @@ async def test_the_same_answer_while_its_first_send_runs_is_not_told_it_is_in(en
     rec = await _open(state, slot)
     async with TestClient(TestServer(app)) as client:
         assert (await client.post("/api/chat?ws=1", json=_answer(slot, rec))).status == 200
-        decision_cards.store_for(state).answering.add(rec["card_id"])
+        decision_cards.store_for(state).answering.add((rec["card_id"], rec["open_id"]))
         again = await client.post("/api/chat?ws=1", json=_answer(slot, rec))
         assert again.status == 409
         assert (await again.json())["code"] == "decision_card_answering"

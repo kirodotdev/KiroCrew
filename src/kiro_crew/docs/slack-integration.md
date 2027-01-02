@@ -524,10 +524,12 @@ confirmed by Slack: remove them, or fix what their row says, first.
   agent's own commands such as `/agent`, `/model` or `/tools`); the other `/kirocrew`
   slash commands; the Home tab and the `sessions` list; the `spawn`, `status`, cron and `run`
   keywords (the agent's own schedule tools are not narrowed, see below); Slack
-  settings and the manifest; and code channels (a shared
-  user's messages and card answers in one are refused, quietly in a bound channel
-  and with a private "not authorized" note in one not yet bound, and they cannot
-  open one). Other buttons answer a shared user with "Only the bot owner can do
+  settings and the manifest; and the code channels you opened (a shared user's
+  messages and card answers in one are refused, and a private note can say why).
+  While **Code channels** is on, a shared user can ask for a code channel of their
+  own and works in that one. Its settings stay yours: **Trust this channel**, the
+  approval-mode and agent pickers, starting helper agents, its slash commands and
+  **Archive**. Other buttons answer a shared user with "Only the bot owner can do
   that."
 - **Memory by role.** Each person on the list is a **Member** or a **Guest** (a
   guest unless you say otherwise). A session a shared person writes in is refused

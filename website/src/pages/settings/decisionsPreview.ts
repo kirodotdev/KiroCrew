@@ -292,6 +292,8 @@ export interface DecisionsView {
    * so the reader consents to an ADDRESS, not just to "sending".
    */
   configuredEndpoint: string
+  /** The address the recorded consent is for; `''` when none is recorded. */
+  consentedEndpoint: string
   /** Whether that address is on this machine, from the same answer; `null` on an older gateway. */
   loopback: boolean | null
   /** The gate's own answer to whether that model can be asked now; `null` on an older gateway. */
@@ -411,6 +413,7 @@ const UNSUPPORTED: DecisionsView = {
   supported: false,
   enabled: false,
   configuredEndpoint: '',
+  consentedEndpoint: '',
   loopback: null,
   serving: null,
   endpointMoved: false,
@@ -473,6 +476,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
       supported: false,
       enabled: false,
       configuredEndpoint: '',
+      consentedEndpoint: '',
       loopback: null,
       serving: null,
       endpointMoved: false,
@@ -537,6 +541,7 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     supported: true,
     enabled,
     configuredEndpoint,
+    consentedEndpoint: typeof root.endpoint === 'string' ? root.endpoint : '',
     loopback: typeof root.loopback === 'boolean' ? root.loopback : null,
     serving: typeof root.serving === 'boolean' ? root.serving : null,
     endpointMoved,
@@ -553,6 +558,25 @@ export function readConsent(body: unknown): Omit<DecisionsView, 'bucket' | 'poin
     lapsedScopes,
     historyBudget,
   }
+}
+
+/**
+ * *endpoint* without the parts that can hold a secret: the user name and password, the
+ * query and the fragment. A SageMaker address keeps its region and profile, which say where
+ * it is. `null` for what does not read as an address with a host, which is then not shown.
+ */
+export function addressWithoutSecrets(endpoint: string): string | null {
+  let url: URL
+  try {
+    url = new URL(endpoint.trim())
+  } catch {
+    return null
+  }
+  if (!url.host) return null
+  const kept = url.protocol === 'sagemaker:'
+    ? url.search.slice(1).split('&').filter(pair => /^(region|profile)=/.test(pair)).join('&')
+    : ''
+  return `${url.protocol}//${url.host}${url.pathname}${kept && `?${kept}`}`
 }
 
 /** Which sentence about the browser's two switches stands beside the main switch. */

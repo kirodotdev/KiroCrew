@@ -917,4 +917,11 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
         fields=[FieldSpec("card_id", str, required=True, pattern=re.compile(r"^[0-9a-f]{32}$"))],
     ),
     "decision_card_list": ToolSchema(tool_name="decision_card_list", fields=[]),
+    "command_picture": ToolSchema(
+        tool_name="command_picture",
+        fields=[
+            FieldSpec("command", str, required=True, max_len=16_000),
+            FieldSpec("picture", str, required=True, max_len=16 * 1024),
+        ],
+    ),
 }

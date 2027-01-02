@@ -45,6 +45,8 @@ export const SENT_LINE_DELAY_MS = TICK_DELAY_MS + 105
 export const TEXT_RISE_PX = 5
 /** How long the done face shows, counted from Send (`READ`). */
 export const HOLD_MS = 600
+/** The hold of a card that goes with a sentence to read (what a Trust covers, why nothing was sent). */
+export const READ_HOLD_MS = 2600
 /** Where the entrance ends (`SENT_LINE_DELAY_MS` + `TEXT_IN_MS`): the shortest hold there can be. */
 export const HOLD_MIN_MS = 250
 

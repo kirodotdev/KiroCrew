@@ -717,11 +717,12 @@ test("the dashboard prompt refuses a crew on a port the lookup cannot key", asyn
   assert.strictEqual(messageBoxes.at(-1).title, "Invalid Input");
 });
 
-test("the Developer panel's local-gateway help names the tunnel option verbatim in every catalog (#3810)", () => {
-  // The Settings row tells a client-only user to switch this option on, and
-  // the form label is English-only, so a rename here must not leave every
-  // locale pointing at a control that no longer exists. en-XA is the
-  // generated pseudolocale and mangles it by design.
+test("the local-gateway row and its guide name the menu item and the tunnel option verbatim (#3810)", () => {
+  // The Settings row names the menu item in every language, and the user guide
+  // tells a client-only user which option to switch on there. Both labels are
+  // English-only, so a rename here must not leave either pointing at a control
+  // that no longer exists. en-XA is the generated pseudolocale and mangles it
+  // by design.
   const { TUNNEL_OPTION_LABEL } = require("../remote-crew-setup");
   const menuSource = readSource(path.join(__dirname, "..", "app-menu.js"), "utf8");
   const MENU_LABEL = /label: "(Set Remote Host…)"/.exec(menuSource)?.[1];
@@ -729,12 +730,15 @@ test("the Developer panel's local-gateway help names the tunnel option verbatim 
   const dir = path.join(__dirname, "..", "..", "src", "i18n", "locales");
   for (const file of fs.readdirSync(dir).filter((f) => f.endsWith(".json") && f !== "en-XA.json" && f !== "en.manual.json")) {
     const catalog = JSON.parse(readSource(path.join(dir, file), "utf8"));
-    const text = catalog.pages.settings.developerPanel.turn_it_off_only_when_a_gateway_already_answers;
-    assert.ok(text.includes(TUNNEL_OPTION_LABEL), `${file} does not quote "${TUNNEL_OPTION_LABEL}"`);
+    const text = catalog.pages.settings.developerPanel.turn_it_off_only_when_a_gateway_already_answers_summary;
     // The menu item the copy sends the user to; read from the menu source so
     // renaming it there fails here.
     assert.ok(text.includes(MENU_LABEL), `${file} does not quote "${MENU_LABEL}"`);
   }
+  const guide = readSource(path.join(__dirname, "..", "..", "..", "src", "kiro_crew", "docs", "dashboard.md"), "utf8");
+  const row = guide.split("\n- **").find((item) => item.startsWith("Run a local gateway**"))?.replace(/\s+/g, " ");
+  assert.ok(row, "dashboard.md no longer explains Run a local gateway");
+  for (const label of [MENU_LABEL, TUNNEL_OPTION_LABEL]) assert.ok(row.includes(label), `dashboard.md does not quote "${label}"`);
 });
 
 test("the local-gateway guide link targets a heading that exists in the remote guide (#3810)", () => {

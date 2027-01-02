@@ -10,6 +10,7 @@ loopback API and reported as unread when it does not answer.
 from __future__ import annotations
 
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -19,6 +20,8 @@ from kiro_crew import cli_doctor
 from kiro_crew.doctor_checks import render
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.config import KiroCrewConfig
 
 
@@ -99,7 +102,8 @@ def _doctor_task_store(issues: list[str]) -> None:
     artifacts, not a diagnostic's.
     """
     from kiro_crew.config.paths import data_home
-    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, journal_network_fs
+    from kiro_crew.gateway_system_guard import HeldByOtherSystemError, take
+    from kiro_crew.taskq import TaskStore
 
     path = TaskStore.default_path(data_home())
     # A quarantined copy beside the live file is the boot-time verdict that the
@@ -117,6 +121,25 @@ def _doctor_task_store(issues: list[str]) -> None:
         )
     if not path.exists():
         return
+    # SQLite's locks do not cross between Windows and WSL, so even this open can damage it.
+    # A gateway cannot start here either while this is refused, so it is an issue.
+    try:
+        guard = take(data_home())
+    except (HeldByOtherSystemError, OSError) as exc:
+        print(f"  task store: ⚠  not checked ({exc})")
+        issues.append(f"task store {path} was not checked: {exc}")
+        return
+    try:
+        _report_task_store(path, issues)
+    finally:
+        if guard is not None:
+            os.close(guard)
+
+
+def _report_task_store(path: Path, issues: list[str]) -> None:
+    """Open the store at *path* for :func:`_doctor_task_store` and report what it holds."""
+    from kiro_crew.taskq import TaskStore, TaskStoreUnavailable, journal_network_fs
+
     # A forced key skips the detection, and the diagnostic open then keeps the file's mode.
     key = cli_doctor.KiroCrewConfig.load().agent.task_store_journal_mode
     store = TaskStore(path, network_fs=journal_network_fs(key), diagnostic=True)

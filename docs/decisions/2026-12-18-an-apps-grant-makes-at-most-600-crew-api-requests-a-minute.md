@@ -1,5 +1,6 @@
 # An app's grant makes at most 600 Crew API requests a minute
 
+Summary: One app grant may make at most 600 Crew API requests in any 60 seconds, the Bot wake left out; past that a request is `429 rate_limited` with `Retry-After`, `GET /v1/crew/capabilities` tells the app the number, and the owner's own requests are not counted.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-18
 

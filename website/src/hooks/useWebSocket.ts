@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, noteRepeated, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
 import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
 import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { dispatchLiveNotification } from './notificationEvent'
@@ -89,6 +89,13 @@ import {
   refreshMayChangeCatalog,
 } from './websocket/serverState'
 import { DASHBOARD_FIELDS_FRAME, handleDashboardFields } from './websocket/dashboardFields'
+import {
+  KAS_STEP_TRANSCRIPT_FRAME,
+  KAS_WORKFLOW_REVISION_FRAME,
+  refreshKasStepTranscript,
+  refreshKasWorkflowReads,
+  refreshKasWorkflowState,
+} from './websocket/kasWorkflows'
 import { useChatStream } from './websocket/chatStream'
 import { useTurnCompletion } from './websocket/turnCompletion'
 import { attachFocusRelay, focusedSlotForCurrentSurface, recordShown } from './websocket/attention'
@@ -104,6 +111,7 @@ import { ackRead } from '../lib/readOutbox'
 import { noteShownHere } from '../lib/slotReadRelay'
 import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
 import { noteSocketSettled } from '../lib/firstScreen'
+import { attachSkillListRefresh } from '../lib/skillsCache'
 
 /* The dashboard's single multiplexed WebSocket. `useWebSocket` composes the
    owners under ./websocket — connection, stream buffers, voice, approvals,
@@ -152,6 +160,7 @@ export {
   takeFoldedSlotProjection,
 } from './websocket/slotProjection'
 
+export { reReadPane } from './websocket/paneResync'
 export { ROW_STALL_MS, ROW_STALL_TICK_MS } from './websocket/rowDeliveryWatchdog'
 export { RECONNECT_HEALTHY_MS } from '../utils/reconnectBackoff'
 export { RECONNECT_SNAPSHOT_WAIT_MS } from './websocket/reconnectCatchUp'
@@ -280,6 +289,9 @@ export function useWebSocket() {
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
       // Background-task updates missed while the socket was down are not replayed.
       refetchAllBackgroundTasks(queryClient)
+      // The Kiro Workflows frames are one-shot too: a run or a step transcript
+      // that moved while the socket was down is only seen by re-reading them.
+      refreshKasWorkflowReads(queryClient)
       // The Context tab's usage revisions belong to the previous process too.
       resetContextTraceRefresh()
       // Cache auto-speak preference
@@ -385,6 +397,12 @@ export function useWebSocket() {
             // pending or was resolved. The Settings nav dot and the Security cards
             // read this one query (pages/settings/configPendingQuery.ts).
             void queryClient.invalidateQueries({ queryKey: CONFIG_PENDING_QUERY_KEY })
+            break
+          case KAS_WORKFLOW_REVISION_FRAME:
+            refreshKasWorkflowState(queryClient)
+            break
+          case KAS_STEP_TRANSCRIPT_FRAME:
+            refreshKasStepTranscript(queryClient, data)
             break
           case 'bots_missing_changed':
             // Owner-only frame: Bots went missing from the settings, or the owner answered.
@@ -573,6 +591,9 @@ export function useWebSocket() {
           case 'notification_feedback':
             // The machine owner's or an admitted teammate's answer was stored: {ts, feedback}.
             dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_repeat':
+            dispatch(noteRepeated({ ts: data?.ts, repeats: data?.repeats, repeated_at: data?.repeated_at }))
             break
           case 'notification_bot_rules':
             // A learned rule was made, replaced or undone; the frame is empty.
@@ -1471,6 +1492,7 @@ export function useWebSocket() {
     // A page that comes back may hold a socket that died while it was frozen;
     // re-read what is on screen over HTTP rather than wait for the watchdog.
     const detachReturnResync = attachReturnResync(dispatch, queryClient)
+    const detachSkillLists = attachSkillListRefresh(queryClient)
     connect()
     const detachQuestionRetirements = store.subscribe(cards.onQuestionStateChange)
     const detachVoice = voice.attachWindowEvents()
@@ -1496,6 +1518,7 @@ export function useWebSocket() {
       document.removeEventListener('visibilitychange', chunkWatch.sync)
       chunkWatch.dispose()
       detachReturnResync()
+      detachSkillLists()
       if (chunkWatchRef.current === chunkWatch) chunkWatchRef.current = null
     }
   }, [socket, connect, voice, buffers, cards, queryClient, reconnectSnapshot, dispatch, slotList])

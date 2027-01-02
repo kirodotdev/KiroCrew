@@ -343,6 +343,8 @@ async def take(
                 if not is_fresh(state, ready.key, slot):
                     # Taken over or used while the title saved or the edge was written:
                     # never hand that over. Checked last, with no await before the reply.
+                    # One that only got a row of the gateway's own is in the lists by now.
+                    await close_unused(state, ready.key, slot)
                     state.push_slots_update()
                     return None
                 sc._audit(

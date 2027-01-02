@@ -1,5 +1,6 @@
 # A Windows update is prepared beside the running app and switched in at the quit
 
+Summary: The Windows desktop app has an update unpacked beside the installed files while it runs, offers the restart then, and the quit only swaps the two versions by renaming, with no installer window; the old version's files are not checked or moved one by one and there is no way back once the new one is in; a swap that cannot go through leaves the old version, and with too little free disk space the update is declined (supersedes the 2026-12-08 overnight entry's accepted installer window in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-23
 Supersedes: 2026-12-08-updates-install-overnight-and-never-pop-up.md (in part)

@@ -1,5 +1,6 @@
 ---
 title: Session Notes panel — a per-session scratchpad in the chat side panel
+summary: "Nothing built; it changes no code. Answers [#44985](https://github.com/kirodotdev/KiroCrew/issues/44985); acceptance requested from a maintainer. Verified at `0c5e2efe3b`: the side panel has no place for a user's own text, and pins (`chat_pins.json`, `dashboard/chat_pins.py`) hold only references to existing messages. Proposes a `notes` view opened from the + menu like Pins, one plain-text note per session saved in a new `chat_notes.json` that copies the pins store's load, lock and redaction rules and refuses app tokens, and a revision check so two tabs never overwrite each other."
 status: draft
 author: sanaawadood
 created: 2026-11-30

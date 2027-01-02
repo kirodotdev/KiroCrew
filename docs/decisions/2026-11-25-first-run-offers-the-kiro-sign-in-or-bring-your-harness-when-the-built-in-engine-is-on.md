@@ -1,5 +1,6 @@
 # First run offers the Kiro sign-in or "Bring your harness" when the built-in engine is on
 
+Summary: With the built-in engine on, first run opens on the Kiro sign-in choices inline, "Continue with Kiro CLI" when it is installed and signed in, and "Bring your harness" (one line on what only a Kiro sign-in gives, then the harness list with Kiro CLI first); "You're all set" plays one seeded burst of confetti, none under reduced motion. Supersedes the 2026-11-24 first-run entry where the built-in engine is on.
 Decided by: Zezhen Xu (@CrysisDeu, owner)
 Date: 2026-11-25
 Supersedes: 2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md (decided by Zezhen Xu), for first-run loads where the built-in engine is on

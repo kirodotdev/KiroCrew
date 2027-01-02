@@ -12,7 +12,6 @@ carry: every slot fold's state written into the new unit (``session/carried``), 
 from __future__ import annotations
 
 import functools
-import json
 import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
@@ -1476,7 +1475,7 @@ def _write_carries(
                 "fold": name,
                 "slot": slot,
                 "version": projection.fold_state_version(name),
-                "state": json.dumps(grown.state, ensure_ascii=False),
+                **projection.carry_state_fields(name, grown.state),
             }
             if not _entry_line_fits("session/carried", data, src=_SRC_GATEWAY):
                 logger.info(

@@ -1,5 +1,6 @@
 # The approval-timeout note advises YOLO mode only when YOLO would have answered the prompt
 
+Summary: The approval-timeout note advises turning on YOLO mode only when YOLO would have answered the prompt; otherwise it says YOLO mode does not cover the call and, for a deny-rules override card, names the rule.
 Decided by: Bolin Chen (@bolichen97, maintainer)
 Date: 2026-11-15
 

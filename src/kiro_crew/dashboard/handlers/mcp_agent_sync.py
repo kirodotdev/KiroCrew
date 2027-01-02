@@ -425,17 +425,18 @@ def _page_withholds_grant(
 
 
 async def _rebuild_for_ask_lists(names: Iterable[str]) -> None:
-    """Rebuild the agent specs when a server just switched on has tools set to Ask.
+    """Rebuild the agent specs when a server just switched on has a list of its tools.
 
-    Its other tools are granted by name, and switching it off dropped those grants. Only
+    Those that run unasked are granted by name, and switching it off dropped those grants. Only
     the rebuild knows them (``mcp_sources.sync_shared_server_refs``). Run it with no
     config lock held; a failed one is logged, and those tools ask until the next.
     """
     from kiro_crew.dashboard.handlers._shared import rebuild_agent_spec
-    from kiro_crew.mcp_provenance import ask_tools
+    from kiro_crew.mcp_provenance import ask_tools, chosen_tools
 
     def _rebuild() -> None:
-        if any(ask_tools(_get_kirocrew_entry(name)) is not None for name in names):
+        entries = [_get_kirocrew_entry(name) for name in names]
+        if any(ask_tools(e) is not None or chosen_tools(e) is not None for e in entries):
             rebuild_agent_spec("MCP server switched on")
 
     await asyncio.to_thread(_rebuild)

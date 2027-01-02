@@ -1,5 +1,6 @@
 # A Knowledge Library sweep stops reading at the first extraction refusal
 
+Summary: Superseded in part by the 2026-12-18 refused watched-folder file entry (its Retry clause). When the extraction pool refuses a read (Kiro CLI or Kiro signed out, low memory, or the knowledge spec not confirmed), the background sweep reads no other single file, and a folder scan refused on a new or changed file no other file, until the next sweep, with one warning; a refused watched-folder file still reads `failed` with the refusal's text and Retry, and the files not reached are read on a later sweep, so a folder gains at most one `failed` file per sweep; a refused backfill re-read keeps its own handling while the refusal lasts.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-07
 

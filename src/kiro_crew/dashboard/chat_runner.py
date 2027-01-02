@@ -242,6 +242,7 @@ from kiro_crew.dashboard.chat_turn.model_fallback import (  # noqa: F401
     _clear_fallback_sticky_state,
     _fallback_swap_for_turn,
     _on_acp_model_access,
+    _slot_backend_allocation_kwargs,
     _sync_served_model,
 )
 from kiro_crew.dashboard.chat_turn.native_cards import (  # noqa: F401
@@ -376,6 +377,7 @@ from kiro_crew.dashboard.chat_turn.stream_chunks import (
     _settle_held_before,
 )
 from kiro_crew.dashboard.chat_turn.tool_approval import (  # noqa: F401
+    _approve_for_me_allows,
     _auto_approve_reason,
     _on_permission_request,
     _operator_confirms_call,
@@ -411,7 +413,7 @@ from kiro_crew.dashboard.chat_turn.turn_dispatch_gates import (
     _turn_dispatch_gates,
     _turn_dispatch_prep,
 )
-from kiro_crew.dashboard.chat_turn.turn_ending import _step_limit_still_owed, _turn_ending_chain
+from kiro_crew.dashboard.chat_turn.turn_ending import _died_note_still_owed, _turn_ending_chain
 from kiro_crew.dashboard.chat_turn.turn_entry import (
     _stop_pressed,
     _turn_flush_file_changes,
@@ -432,6 +434,7 @@ from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
+    _save_local_turn_marker,
     register_turn_observer,
     unanswered_turn_opener,
 )
@@ -475,6 +478,7 @@ from kiro_crew.dashboard.chat_utils import (  # noqa: F401
     variant_from_row,
 )
 from kiro_crew.dashboard.crew_api_app_turn import grant_of as _grant_of
+from kiro_crew.dashboard.crew_api_app_turn import runs_listed_bot  # noqa: F401
 from kiro_crew.dashboard.handlers import (
     MAX_PROMPT_BYTES,
     _find_prompt,
@@ -545,6 +549,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     tool_approval_timeout_secs,
 )
 from kiro_crew.dashboard.turn_end_event import note_engine_end
+from kiro_crew.dashboard.turn_own_words import with_asked_words
 from kiro_crew.deny_guidance import (  # noqa: F401
     DENY_CLASS_AWS_CREDENTIAL,
     DENY_CLASS_SSO_CREDENTIAL,
@@ -1475,7 +1480,7 @@ async def _run_chat(
                 _begin_compact_command(turn)
             event_stream = client.stream_command(message)
         else:
-            prompt = _segment_user_span(turn, full_message)
+            prompt = with_asked_words(turn, _segment_user_span(turn, full_message))
             # The Context tab's "Prompt as sent". Only a turn it can show (the crew
             # log draws its rows) and never a restricted session's: the slot's own
             # mode too, as a channel-born slot's key can miss the key-based check.
@@ -1887,16 +1892,13 @@ async def _run_chat(
         # than by remembering a scattered call. The producer is best-effort (it
         # swallows its own errors), and skips app-owned chats and muted
         # sessions; a retry arm leaves `died_notice` None, so an auto-recovering
-        # turn is silent. The time limit's note is the tail's (``_notify_turn_limit``),
+        # turn is silent. The time limit's note is the tail's (``_notify_turn_tail``),
         # which this turn's own note, or a person's Stop, settles here.
         turn_exit.bell_settled = bool(turn.died_notice) or _stop_pressed(turn)
-        # The step-limit arm runs before the Stop hook, so its note rings unless the
-        # person took the chat back after it (_step_limit_still_owed). A Stop or a close
-        # while a give-up arm or the cleanup above awaits settles the error note too.
-        if turn.died_notice and (
-            turn.died_notice not in ("chat_stopped_step_limit", "chat_stopped_error")
-            or _step_limit_still_owed(turn)
-        ):
+        turn_exit.turn = turn
+        # An arm sets its note before the Stop hook and the cleanup above, so it rings
+        # unless the person took the chat back after it: a Stop or a close.
+        if turn.died_notice and _died_note_still_owed(turn):
             _notify_turn_died(turn, turn.died_notice)
         _tell_conductor_not_started(turn)  # never raises
         await _turn_release_handles(turn)
