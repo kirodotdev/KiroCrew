@@ -216,6 +216,23 @@ is printed but never fails the job. Today that is `s1x5` selector calls, which
 follow how the five streams' frames batch into dispatches, and `s2` dispatches and
 selector calls.
 
+### Typing benchmark
+
+`node scripts/bench-typing.mjs` times keystrokes in the composer while the open
+chat streams the `s2` answer, on the same profiling build and seeded world. By
+default it types eight keys a second under a 4x CDP CPU throttle, which stands
+in for a phone or a laptop on battery saver. The Event Timing API times each
+key. `p50`, `p75` and `p95` are the time from the key press to the next paint,
+and `delayP75` and `delayP95` are the time the key waited for the main thread.
+`scriptMs`, `layoutMs`, `styleMs` and `taskMs` are the main thread's busy time
+over the window. A `taskMs` close to the window's length means that the thread
+is saturated. `--stream off` times typing alone, `--burst 10` sends the stream
+in one-second bursts as a slow link does, `--editor rich` uses the
+inline-markdown editor, and `--probe --why ChatInput` adds render counts. The
+probe's commit walk slows the page, so take timings without it. The script
+gates nothing, because timings depend on the host. Compare a base and a head
+on one host with the same flags.
+
 ## CI gates
 
 - **jscpd** duplication check: copy-pasted code fails the build.

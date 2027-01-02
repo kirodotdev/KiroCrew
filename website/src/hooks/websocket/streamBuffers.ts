@@ -10,15 +10,15 @@
  *  (store/streamFlush.ts), whatever the number of streaming slots. Every
  *  dispatch runs every reducer and notifies every subscriber, so one action
  *  per slot per kind multiplied that cost by the slot count.
- *  A UI animation holds the flush (lib/streamHold.ts). In a hidden window,
- *  where requestAnimationFrame never runs, the chat and subagent buffers are
- *  bounded by their 50k-char overflow flushes; slot recency keeps one entry
- *  per slot. */
+ *  A UI animation or a text edit holds the flush
+ *  (lib/streamHold.ts). In a hidden window, where requestAnimationFrame
+ *  never runs, the chat and subagent buffers are bounded by their 50k-char
+ *  overflow flushes; slot recency keeps one entry per slot. */
 import { useEffect, useMemo, useRef } from 'react'
 import { store, type AppDispatch } from '../../store'
 import { sseSubagentBatchChunks, type SlotStatusDetail } from '../../store/chatSlice'
 import { streamFlush, type PendingSlotStatus, type StreamFlushPayload, type StreamFlushSlot } from '../../store/streamFlush'
-import { streamingFlushHoldMs } from '../../lib/streamHold'
+import { holdStreamingFlushes, streamingFlushHoldMs, TYPING_HOLD_MS } from '../../lib/streamHold'
 import { registerPendingChunkDrain } from '../../lib/pendingChunkDrain'
 import type { SocketConnection } from './connection'
 import { autoBatched } from '../../lib/streamBatch'
@@ -464,6 +464,19 @@ export function useStreamBuffers({ dispatch, socket, onVoiceSlotFlushed }: Strea
   // double-mount cannot strip the live registration.
   const { flushChunks } = buffers
   useEffect(() => registerPendingChunkDrain(flushChunks), [flushChunks])
+
+  // A text edit anywhere on the page holds the flush (lib/streamHold.ts): the
+  // composer in either editor, a sent message being edited, a field in a
+  // dialog. Each of them renders on every key, and that key would otherwise
+  // wait behind the per-frame flush renders of a reply that streams meanwhile.
+  // `beforeinput`, not `input`: a rich-text editor cancels it for the edits it
+  // applies itself, and then the browser sends no `input` event. Capture
+  // phase, so an editor that stops the event still holds the flush.
+  useEffect(() => {
+    const onEdit = () => holdStreamingFlushes(TYPING_HOLD_MS)
+    document.addEventListener('beforeinput', onEdit, true)
+    return () => document.removeEventListener('beforeinput', onEdit, true)
+  }, [])
 
   return buffers
 }
