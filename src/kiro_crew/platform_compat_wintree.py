@@ -32,6 +32,7 @@ from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform_compat_descendants import (
     _WINDOWS_CLEANUP_ROOT_LIMIT,
     WindowsCleanupCapacityError,
+    _WindowsDescendantsUnavailable,
     _WindowsTreeOverflow,
 )
 from kiro_crew.platform_compat_identity import _windows_process_handle_identity
@@ -198,6 +199,7 @@ class _PendingWindowsTreeCleanup:
         "raw_root_pin",
         "retire_app_tracking",
         "job",
+        "job_allows_breakaway",
         "earlier_failed_pass",
     )
 
@@ -219,9 +221,11 @@ class _PendingWindowsTreeCleanup:
         # its transport. Keeps the original pin on duplicate/identity failure.
         self.raw_root_pin: int | None = None
         self.retire_app_tracking = False
-        # The root's Job object, kept by ``apply_job_limits``. Every descendant
+        # The root's Job object, kept by ``apply_job_limits`` or
+        # ``assign_windows_tree_job``. Every descendant that did not break away
         # is in it, so ending it reaches members the parent-PID walk cannot.
         self.job: int | None = None
+        self.job_allows_breakaway = False
         # Set by every drain pass that starts, so a pass that finds it set knows
         # an earlier pass on this tree ended without retiring it.
         self.earlier_failed_pass = False
@@ -285,7 +289,7 @@ def release_windows_tree_reservation(state: _PendingWindowsTreeCleanup) -> None:
         state.retired = True
 
 
-def adopt_windows_tree_job(pid: int, job: int) -> bool:
+def adopt_windows_tree_job(pid: int, job: int, *, allows_breakaway: bool) -> bool:
     """Keep *job* with the live admitted tree whose root *pid* is pinned by handle.
 
     The pin keeps the pid from being reused, so the number names this root.
@@ -296,6 +300,7 @@ def adopt_windows_tree_job(pid: int, job: int) -> bool:
             if state.root_pid == pid and pid in state.handles and not state.retired:
                 if state.job is not None:
                     return False
+                state.job_allows_breakaway = allows_breakaway
                 state.job = job
                 return True
     return False
@@ -407,7 +412,7 @@ def windows_tree_keeps_job(root_pid: int) -> bool:
 
 
 def _terminate_windows_tree_job(job: int) -> None:
-    """End every process left in a drained tree's job; raise ``OSError`` if refused.
+    """End every process left in a tree's job; raise ``OSError`` if refused.
 
     A member whose parent exited first is out of the parent-PID walk's reach
     but still in the job. The caller keeps the handle until the tree retires.
@@ -586,7 +591,21 @@ def _drain_windows_process_tree(
             before = _windows_process_handle_identity(handle)
             if before is None or before[0] != pid:
                 raise OSError(f"Windows process-tree identity unreadable: {pid}")
-            state.handles.update(descendant_termination_handles(pid, state.handles, handle))
+            try:
+                state.handles.update(descendant_termination_handles(pid, state.handles, handle))
+            except _WindowsDescendantsUnavailable:
+                for member, member_handle in tuple(state.handles.items()):
+                    if member in state.signalled:
+                        continue
+                    identity = _windows_process_handle_identity(member_handle)
+                    if identity is not None and identity[0] == member and identity[2] is None:
+                        with contextlib.suppress(OSError):
+                            terminate_process_handle(member_handle)
+                            state.signalled.add(member)
+                if state.job is not None and not state.job_allows_breakaway:
+                    with contextlib.suppress(OSError):
+                        _terminate_windows_tree_job(state.job)
+                raise
             after = _windows_process_handle_identity(handle)
             if after is None or after[:2] != before[:2]:
                 raise OSError(f"Windows process-tree identity changed or unreadable: {pid}")

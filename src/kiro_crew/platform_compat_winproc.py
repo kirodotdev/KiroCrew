@@ -24,6 +24,7 @@ from kiro_crew.platform_compat_descendants import (
     _descendants_from_parent_map,
     _windows_chain_to_root,
     _windows_process_parent_map,
+    _WindowsDescendantsUnavailable,
     _WindowsTreeOverflow,
 )
 from kiro_crew.platform_compat_identity import _windows_process_handle_identity
@@ -473,7 +474,7 @@ def descendant_termination_handles(
                         root_identity,
                         opening_errors,
                     )
-                raise OSError(
+                raise _WindowsDescendantsUnavailable(
                     f"Windows descendant handles unavailable: {sorted(remaining)[:3]}; {details}"
                 )
             vanished = unopened.difference(fresh_map)
@@ -712,7 +713,7 @@ _JOB_OBJECT_LIMIT_JOB_MEMORY = 0x00000200
 _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9  # JobObjectExtendedLimitInformation
 #: ``adopt_windows_tree_job``, bound by ``platform_compat_wintree`` when it loads:
 #: that module sits above this one, so this one cannot import it.
-_adopt_job: Callable[[int, int], bool] | None = None
+_adopt_job: Callable[..., bool] | None = None
 
 
 def apply_job_limits(
@@ -870,7 +871,7 @@ def apply_job_limits(
             max_procs,
             max_memory_bytes // (1024 * 1024),
         )
-        if _adopt_job is not None and _adopt_job(pid, job):
+        if _adopt_job is not None and _adopt_job(pid, job, allows_breakaway=False):
             job = None
         return True
     except Exception:
@@ -909,7 +910,7 @@ def assign_windows_tree_job(pid: int) -> bool:
     job = open_windows_tree_job(pid)
     if job is None:
         return False
-    if _adopt_job is not None and _adopt_job(pid, job):
+    if _adopt_job is not None and _adopt_job(pid, job, allows_breakaway=True):
         return True
     close_process_handle(job)
     return False
