@@ -65,6 +65,7 @@ DIRECTIVE_TOOLS: frozenset[str] = frozenset(
         "autonudge_stop",
         "set_project",
         "suggest_followup",
+        "suggest_crew_mode",
         "nothing_to_do",
         "reset_conversation",
         "chat_tag",

@@ -935,10 +935,11 @@ class TestPatchReach:
         assert "[CURRENT ASSIGNMENT — not available on this platform]" in section
 
     def test_dashboard_surface_and_crew_context_gates(self, monkeypatch) -> None:
+        monkeypatch.setattr("kiro_crew.slack.features.conductor_mode_offered", lambda: True)
         monkeypatch.setattr(ctx, "has_dashboard_surface", lambda key: False)
         assert len(_guidance("dashboard:x")) == 2
         monkeypatch.setattr(ctx, "has_dashboard_surface", lambda key: True)
-        assert len(_guidance("dashboard:x")) == 4
+        assert len(_guidance("dashboard:x")) == 5
         monkeypatch.setattr(ctx, "_agent_includes_crew_context", lambda agent: False)
         assert len(_guidance("dashboard:x")) == 2
 

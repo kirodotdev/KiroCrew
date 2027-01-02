@@ -63,4 +63,10 @@ describe('navigation MRU helpers keep an unchanged list', () => {
     evictSlotState(state, 'a')
     expect(state.slotHistory).toEqual(['b'])
   })
+
+  it('evicting a slot drops its conductor mode suggestion', () => {
+    const state = { ...chatReducer(undefined, { type: 'init' }), crewModeSuggestions: { a: { ts: 1 }, b: { ts: 2 } } } as ChatState
+    evictSlotState(state, 'a')
+    expect(state.crewModeSuggestions).toEqual({ b: { ts: 2 } })
+  })
 })

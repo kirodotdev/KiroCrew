@@ -121,3 +121,39 @@ describe('useWebSocket followup_card frame', () => {
     expect(testStore.getState().chat.followups['chat-1']).toBeUndefined()
   })
 })
+
+describe('useWebSocket crew_mode_suggestion frame', () => {
+  let testStore: ReturnType<typeof createTestStore>
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+    WS_INSTANCES.length = 0
+    testStore = createTestStore({ chat: { ...chatReducer(undefined, { type: '@@INIT' }), activeSlot: 'chat-1' } })
+    vi.stubGlobal('WebSocket', MockWebSocket)
+  })
+
+  afterEach(() => { vi.unstubAllGlobals() })
+
+  function send(data: object) {
+    const wrapper = ({ children }: { children: React.ReactNode }) => {
+      const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+      return createElement(Provider, { store: testStore }, createElement(QueryClientProvider, { client: qc }, children))
+    }
+    renderHook(() => useWebSocket(), { wrapper })
+    const ws = WS_INSTANCES[0]
+    act(() => { ws.simulateOpen() })
+    act(() => { ws.simulateMessage({ type: 'crew_mode_suggestion', data }) })
+  }
+
+  it('stores the suggestion against its own slot, including one not on screen', () => {
+    send({ slot: 'chat-other', ts: 7 })
+    expect(testStore.getState().chat.crewModeSuggestions['chat-other']).toEqual({ ts: 7 })
+    expect(testStore.getState().chat.crewModeSuggestions['chat-1']).toBeUndefined()
+  })
+
+  it('ignores a frame with no slot or an unsafe one', () => {
+    send({ ts: 7 })
+    send({ slot: '__proto__' })
+    expect(Object.keys(testStore.getState().chat.crewModeSuggestions)).toEqual([])
+  })
+})

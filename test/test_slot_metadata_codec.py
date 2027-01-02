@@ -86,6 +86,7 @@ _POPULATED: dict = {
     "_origin": "cron",
     "_artifact": "my-artifact",
     "pinned": True,
+    "crew_mode_offered": True,
     "mutes_opened": True,
     "muted": True,
     "source_links_off": True,
@@ -171,6 +172,7 @@ _BASE_LINE_ORDER = (
     "participants",
     "artifact",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "color_index",
@@ -199,6 +201,7 @@ _BASE_MERGE_ORDER = (
     "folder_id",
     "tags",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "mode",
@@ -546,7 +549,7 @@ def test_the_full_save_clears_by_absence_and_the_merge_by_a_falsy_value(tmp_path
     assert not set(cleared) & set(line)
     # Identity and once-flags are never written as cleared values by either form.
     identity = ("agent", "app", "origin", "created_by", "nest_parent", "auto_tagged", "human_seen")
-    for key in (*identity, "executor"):
+    for key in (*identity, "crew_mode_offered", "executor"):
         assert key not in merge and key not in line, key
     # The two forms differ on the default workspace.
     assert merge["workspace"] == "default" and "workspace" not in line

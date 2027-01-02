@@ -709,24 +709,19 @@ def _read_artifact(r: _Read) -> None:
         r.slot._artifact = artifact
 
 
-def _read_pinned(r: _Read) -> None:
-    if r.meta.get("pinned"):
-        r.slot.pinned = True
+def _read_true(key: str) -> Callable[[_Read], None]:
+    def read(r: _Read) -> None:
+        if r.meta.get(key):
+            setattr(r.slot, key, True)
+
+    return read
 
 
-def _read_mutes_opened(r: _Read) -> None:
-    if r.meta.get("mutes_opened"):
-        r.slot.mutes_opened = True
-
-
-def _read_muted(r: _Read) -> None:
-    if r.meta.get("muted"):
-        r.slot.muted = True
-
-
-def _read_source_links_off(r: _Read) -> None:
-    if r.meta.get("source_links_off"):
-        r.slot.source_links_off = True
+_read_pinned = _read_true("pinned")
+_read_crew_mode_offered = _read_true("crew_mode_offered")
+_read_mutes_opened = _read_true("mutes_opened")
+_read_muted = _read_true("muted")
+_read_source_links_off = _read_true("source_links_off")
 
 
 def _read_color_index(r: _Read) -> None:
@@ -1343,6 +1338,14 @@ FIELDS: tuple[Field, ...] = (
         read=_read_pinned,
     ),
     Field(
+        "crew_mode_offered",
+        _ALL,
+        attr="crew_mode_offered",
+        line=_flag(lambda s: s.crew_mode_offered),
+        merge=_flag(lambda s: s.crew_mode_offered),
+        read=_read_crew_mode_offered,
+    ),
+    Field(
         "mutes_opened",
         _ALL,
         attr="mutes_opened",
@@ -1705,6 +1708,7 @@ LINE_ORDER: tuple[str, ...] = (
     "participants",
     "artifact",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "source_links_off",
@@ -1738,6 +1742,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "folder_id",
     "tags",
     "pinned",
+    "crew_mode_offered",
     "mutes_opened",
     "muted",
     "source_links_off",

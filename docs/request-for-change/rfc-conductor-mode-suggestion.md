@@ -1,13 +1,13 @@
 ---
 title: "Conductor mode suggestion: the agent offers the mid-chat switch once, and the person presses it"
-summary: "Nothing built; it changes no code. Answers [#33753](https://github.com/kirodotdev/KiroCrew/issues/33753), parked `tier:T3` pending a design sign-off. Verified at `b3aa5fbb24`: a plain root chat with a message is offered the one-way mid-chat switch only as a chip (`crewModeMidChat` in `crewModeSwitch.ts`), and nothing lets the agent point at it. Proposes one `suggest_crew_mode` session directive, modeled on `suggest_followup`, that shows a fixed-copy card whose button is the chip itself. It is sent at most once per chat (a persisted `crew_mode_offered` flag saved before delivery), only on a turn a person sent (`USER_ORIGIN_DIRECTIVES`), and only shown where the chip is offered."
-status: draft
+summary: "Answers [#33753](https://github.com/kirodotdev/KiroCrew/issues/33753) (`tier:T3`, parked). Merged as a draft in [#39471](https://github.com/kirodotdev/KiroCrew/pull/39471) on 2026-12-17; the design sign-off is a maintainer's override on the PR that closes #33753. Verified on the implementation commit, then based on main `775e70f4eb`: `suggest_crew_mode` is in `DIRECTIVE_TOOLS`, `USER_ORIGIN_DIRECTIVES` and `_DASHBOARD_ONLY_DIRECTIVES`; `_suggest_crew_mode` (`session_directive_apply_slot.py`) saves the `crew_mode_offered` flag before it delivers `crew_mode_suggestion`; `CrewModeSuggestionCard` shows only while `crewModeMidChatOffered` holds, with the chip as its button; the guidance line sits behind `user_origin_gate_admits` in `context_assembly/turn.py`. [crew-mode](../system-specs/modules/crew-mode.md) owns the shipped behaviour."
+status: implemented
 author: neilieva
 created: 2026-11-19
-last-audited: 2026-11-19
-audited-at: b3aa5fbb24
+last-audited: 2026-12-25
+audited-at: 775e70f4eb
 doc-pr: 39471
-implementation-prs: []
+implementation-prs: [59581]
 tracking-issues: [33753]
 supersedes: []
 superseded-by: []
@@ -15,7 +15,7 @@ superseded-by: []
 
 # RFC: Conductor mode suggestion
 
-**Status:** `draft`. Nothing here is built. Measured against main `b3aa5fbb24`.
+**Status:** `implemented`. Merged as a draft on 2026-12-17 (#39471). The design sign-off is a maintainer's override on the PR that closes #33753. The RFC's symbols were re-checked on the implementation commit, based on main `775e70f4eb`. The design was measured against main `b3aa5fbb24`.
 
 ## 1. Summary
 
@@ -52,15 +52,16 @@ Work often starts as one thread and turns into several independent tasks, each w
 
 ### 5.1 The directive
 
-A new session directive kind, `suggest_crew_mode`, with no arguments. The MCP tool emits it the way `suggest_followup` in `mcp_tools/control_parts/directive.py` does, and the applier handles it next to that kind in `session_directive_apply.py`. It answers with one sentence the model can act on, like `suggest_followup` does:
+A new session directive kind, `suggest_crew_mode`, with no arguments. The MCP tool emits it the way `suggest_followup` in `mcp_tools/control_parts/directive.py` does, and the applier handles it next to that kind in `session_directive_apply.py`. It answers with one sentence the model can act on, like `suggest_followup` does. In a build that does not offer conductor mode (LTS, `slack.features.conductor_mode_offered()`), it answers "unavailable" before anything else and sends nothing:
 
 1. "Already in conductor mode" when `crew_mode.slot_is_crew_mode_root(slot)` is true (`src/kiro_crew/crew_mode.py`). It sends nothing and leaves the flag as it is. This comes first, so a chat that took the offer reports where it is now.
-2. "Already offered" when the slot's `crew_mode_offered` flag is set (§5.3). It sends nothing.
-3. "Not saved" when the slot save in the next paragraph fails. The applier clears the flag and sends nothing.
-4. "Not delivered" when `deliver_ws_owners` reports zero completed sends. The applier clears the flag, saves the slot again, and the model says it in text instead.
+2. "Already offered" when the slot's `crew_mode_offered` flag is set (§5.3), or another live tab on the same transcript has it set. It sends nothing.
+3. "Not saved" when the slot save in the next paragraph fails before its commit hook runs. The applier clears the in-memory flag and sends nothing.
+4. "Delivery failed" when `deliver_ws_owners` reports zero completed sends. The offer stays spent, as in case 6, and the model says it in text instead.
 5. "Sent" when at least one client got the `crew_mode_suggestion` event. The reply says the dashboard shows the card only where the chat can switch now, so the model must not assume the person saw it.
+6. "Delivery failed" when `deliver_ws_owners` raises after the save. The offer stays spent and nothing is restored, the same fail-closed outcome as a crash after the save.
 
-The applier checks and sets `crew_mode_offered` with no await in between. Then it force-saves the slot, the way the pin route saves `pinned` (`save_slot_off_loop(..., force=True)`, `dashboard/chat_folders.py`), and only then delivers. So two calls in the same chat can't both send, and a restart can't offer the card twice. A crash after the save and before delivery spends the offer with no card shown, which fails closed. Every case writes an audit row through `_audit`, like the other kinds (`session_directive_apply.py`).
+The applier checks and sets `crew_mode_offered` with no await in between. Then it marks the slot dirty and saves it with `save_slot_off_loop(..., best_effort=False, expected_history_key=...)`, and only then delivers. The save is not forced: a forced full save rewrites every slot-owned key from memory and can erase a concurrent close, so `test_the_forced_full_save_census_does_not_grow` holds those saves to their current count. It counts as saved only when its `after_commit_under_lock` hook ran, since a save can return true without writing (the commit witness in `dashboard/chat_folders.py`). A cancel during the save clears the in-memory flag unless the hook already ran, and the hook sets it again if the shielded write commits afterwards. So two calls in the same tab, or in two live tabs of one chat, can't both send, and a restart can't offer the card twice. A tab that loaded before the offer and outlives every tab that made it can still offer once more. A crash after the save and before delivery spends the offer with no card shown, which fails closed. Every case writes an audit row through `_audit`, like the other kinds (`session_directive_apply.py`).
 
 The kind joins `_DASHBOARD_ONLY_DIRECTIVES` beside `suggest_followup` (`session_directive_apply_outcome.py`). That gate runs in `apply_session_directive_outcome` before the applier, so a refused call sets no flag. It refuses a turn with no slot, or a session that `has_dashboard_surface` rejects (`session_directive_apply.py`). A dashboard-born chat passes it even with every tab closed, and gets case 4.
 
@@ -80,25 +81,26 @@ If no client can show the card (a non-root chat, a crew member's chat, a chat on
 
 ### 5.3 Once per chat
 
-`crew_mode_offered` is a boolean persisted with the slot, registered everywhere `pinned` is:
+`crew_mode_offered` is a boolean persisted with the slot:
 - A `Field` row like the one for `pinned` (`dashboard/slot_persistence/metadata_codec.py`), so `_flag` writes it only when it's true.
 - A reader like `_read_pinned` (`metadata_codec.py`).
 - Entries in `LINE_ORDER` and `MERGE_ORDER` (beside `pinned` in `metadata_codec.py`).
-- An entry in `SLOT_OWNED_META_KEYS` (beside `pinned` in `history_schema.py`), so the save in case 4 that omits a false value also clears a true one already on disk.
+- No entry in `SLOT_OWNED_META_KEYS` (`history_schema.py`). It is a once-flag about the conversation, like `auto_tagged`, so `carry_unowned_metadata` keeps a true value on disk when a tab that never read it saves. Nothing ever clears it.
+- A reader in `dashboard/tab_marks.py`, so a tab minted from a closed chat's line (a workflow result tab, a re-minted cron tab, a re-surfaced channel tab) starts with the offer already spent.
 
 A slot saved before this change reads as not offered. Once set, the directive sends nothing for the life of the chat.
 
 ### 5.4 Who may raise it
 
-`suggest_crew_mode` joins `USER_ORIGIN_DIRECTIVES` (`directive_origin.py`). So a cron, a loop wake, a sub-agent or a peer send riding a user's slot is refused, as `suggest_followup` is (`session_directive_apply.py`, and the comment at `context_assembly/turn.py`). The per-turn guidance rides the same `user_origin_gate_admits` call `suggest_followup` uses (`context_assembly/turn.py`), so a turn the user-origin gate refuses never sees the tool. A slot-less channel turn can still see the guidance, and the dashboard-only gate refuses its call (§5.1).
+`suggest_crew_mode` joins `USER_ORIGIN_DIRECTIVES` (`directive_origin.py`). So a cron, a loop wake, a sub-agent or a peer send riding a user's slot is refused, as `suggest_followup` is (`session_directive_apply.py`, and the comment at `context_assembly/turn.py`). The per-turn guidance rides the same `user_origin_gate_admits` call `suggest_followup` uses (`context_assembly/turn.py`), so a turn the user-origin gate refuses never sees the tool. A slot-less channel turn can still see the guidance, and the dashboard-only gate refuses its call (§5.1). A build that does not offer conductor mode lists neither the tool (`mcp_tools/catalog/control.advertised`) nor the guidance line.
 
 ### 5.5 When the agent suggests it
 
-One short line in the interactive guidance, appended after the `suggest_followup` line (`context_assembly/turn.py`) and behind the same gate. The rule is the one #33753 proposes, "three or more independent items with separate done conditions", with "items" read as tasks in the agent's plan:
+One short line in the interactive guidance, placed just before the `suggest_followup` line (`context_assembly/turn.py`) and behind the same gate. Main keeps the `suggest_followup` line last and binds it apart from the other rules (`FOLLOWUP_SLOT`) because only a person's turn carries it; this line is carried the same way, so the two lines form `turn.PERSON_TURN_GUIDANCE` and are bound together in `FOLLOWUP_SLOT`. The rule is the one #33753 proposes, "three or more independent items with separate done conditions", with "items" read as tasks in the agent's plan:
 
-> (The suggest_crew_mode tool offers this chat a switch to conductor mode. Use it once, only when your plan has three or more independent tasks with separate done conditions. Never switch the chat yourself.)
+> (The suggest_crew_mode tool offers this chat a switch to conductor mode. Use it once, only on a turn a person sent and only when your plan has three or more independent tasks with separate done conditions. Never switch the chat yourself.)
 
-Cost: this line is 205 characters, about 50 tokens. The `suggest_followup` line is 330 characters (`turn.py`), about 80 tokens. The schema sits beside `suggest_followup`'s (`mcp_tools/control_parts/schemas.py`), which is about 4 KB. This one has no properties, so it is smaller.
+Cost: this line is 238 characters, about 60 tokens. The `suggest_followup` line is 458 characters (`turn.py`), about 110 tokens. The schema sits beside `suggest_followup`'s (`mcp_tools/control_parts/schemas.py`), which is about 4 KB. This one has no properties, so it is smaller.
 
 ## 6. Migration plan
 
@@ -112,7 +114,9 @@ The implementation ships in one phase, small enough for one PR.
 - After a "sent", the saved metadata holds `crew_mode_offered` before the event is delivered.
 - A second call in the same chat answers "already offered" and sends nothing. This holds after a dismiss. It also holds after a gateway restart.
 - In a chat already in conductor mode, the call answers "already in conductor mode", sends nothing, and leaves `crew_mode_offered` as it was.
-- In a dashboard-born chat with every tab closed, the call answers "not delivered" and leaves `crew_mode_offered` unset on disk.
+- In a dashboard-born chat with every tab closed, the call answers "delivery failed" and leaves `crew_mode_offered` set on disk.
+- In an LTS build, neither the tool nor the guidance line is listed, and a call answers "unavailable" and sends nothing.
+- A call whose delivery raises after the save answers "delivery failed" and leaves `crew_mode_offered` set.
 - The same call from a cron turn, a loop wake and a sub-agent on that slot is refused with the user-origin refusal.
 - A call on a turn with no slot is refused with the dashboard-only refusal.
 - Two calls in one turn send one event. The second answers "already offered".

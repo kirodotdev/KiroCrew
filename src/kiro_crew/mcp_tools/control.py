@@ -39,6 +39,7 @@ from kiro_crew.mcp_tools.control_parts.directive import (
     reset_conversation,
     section_marker,
     set_project,
+    suggest_crew_mode,
     suggest_followup,
 )
 from kiro_crew.mcp_tools.control_parts.mcp_wait import mcp_server_wait
@@ -849,6 +850,7 @@ HANDLERS: dict[str, Callable[[str, dict[str, Any]], "str | DeferredTool"]] = {
     "chat_rename": chat_rename,
     "section_marker": section_marker,
     "suggest_followup": suggest_followup,
+    "suggest_crew_mode": suggest_crew_mode,
 }
 
 
@@ -988,6 +990,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         RESET_CONVERSATION_SCHEMA,
         SECTION_MARKER_SCHEMA,
         SET_PROJECT_SCHEMA,
+        SUGGEST_CREW_MODE_SCHEMA,
         SUGGEST_FOLLOWUP_SCHEMA,
         WEBHOOK_CONNECTION_SCHEMA,
         validate_judge_spec,

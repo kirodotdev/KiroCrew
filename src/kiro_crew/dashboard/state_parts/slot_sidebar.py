@@ -179,6 +179,7 @@ def init_sidebar_fields(self: _ChatSlot) -> None:
     # refresh replaces a title that was just its first message, once per chat.
     self._folder_suggested = False
     self.pinned = False  # pinned to top of sidebar
+    self.crew_mode_offered = False
     # When set on a creating session, every session it opens (and anything
     # those open, down the ``_created_by`` chain) is muted for attention:
     # no turn-done chime, background-finished toast or unread badge. The
