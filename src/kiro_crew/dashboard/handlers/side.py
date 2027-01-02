@@ -75,6 +75,7 @@ from kiro_crew.session_directive import strip_quoted_markers
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import capacity_note, initiated_by, run_admitted
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.subagent import _TRANSIENT_CONTINUE_MSG
 
 logger = logging.getLogger(__name__)
 
@@ -845,10 +846,9 @@ async def _run_side_turn(
                 # Reads-mode semantics with reject as the fallback on a harness in
                 # ACP_BACKENDS_SIDE_READONLY: provably read-only calls run,
                 # everything else is refused (side chat has no approval card to
-                # fall back to); REJECT_ALL on any other harness (see
-                # ``tools_available`` above). The gate's
-                # identity is the SIDE key: ``sel._infer_source`` classifies
-                # ``side:*`` as the dashboard surface, so a dashboard-bound
+                # fall back to); REJECT_ALL on any other harness (see ``tools_available``
+                # above). The gate's identity is the SIDE key: ``sel._infer_source``
+                # classifies ``side:*`` as the dashboard surface, so a dashboard-bound
                 # governance profile binds this turn exactly as it binds the
                 # parent slot, while SEL rows and the ACP session stay keyed to
                 # the side session rather than the parent's.
@@ -862,6 +862,7 @@ async def _run_side_turn(
                 # The session's spec PreToolUse hooks (on KAS the user's ``~/.kiro/hooks``
                 # files too), asked before that gate where Kiro Crew fires them.
                 spec_hooks=SessionSpecGate(provider, side_key),
+                request_limit_continue=_TRANSIENT_CONTINUE_MSG,
             )
             # Billed before the answer is stored, so a stop during the write ends as a stop.
             await persist_side_turn_usage(provider, side_key, slot, kiro_agent, turn_t0)

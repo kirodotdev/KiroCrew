@@ -208,7 +208,8 @@ def _without_retried_stalls(
 def _join_continued(before: str, after: str, heading: str | None = "") -> str:
     """A prompt's text and its continuation's, as one reply; *heading* opens the second.
 
-    ``None`` puts nothing between them: the second goes on exactly where the first was cut.
+    ``None`` puts nothing between them: the second goes on exactly where the first was cut,
+    or opens with the break it needs (``opening`` in ``stream_and_collect``).
     """
     if heading is None:
         return before + after
@@ -551,8 +552,8 @@ async def stream_and_collect(
             it again; more than ``TRANSIENT_RETRIES`` in a row with none ends it, as any
             other error of the continue does. A timed-out continuation that was refused
             unanswered is sent again as it was. The text, billing and gate decisions of
-            the refused prompt are kept, as a timed-out one's are. Empty (default) raises
-            such a refusal.
+            the refused prompt are kept, as a timed-out one's are; text cut after a tool
+            call is a paragraph of its own. Empty (default) raises such a refusal.
         on_request_limit_continue: Called with the turn's text so far, as it would be
             returned, before each such continue, so a caller can tell a continue that
             added no text.
@@ -606,6 +607,8 @@ async def stream_and_collect(
     # What opens the text of the prompt that runs now, after the earlier ones' (``late``);
     # None when it goes on from text a refusal cut (*request_limit_continue*).
     heading: str | None = ""
+    # Whether that refusal came after a tool call, so the next text is another message.
+    cut_after_call = False
     continuation = ""
     # Whether any prompt of the turn was answered, the refusals in a row that brought no
     # answer, and the tool calls of the prompts the one that runs now continues
@@ -626,6 +629,16 @@ async def stream_and_collect(
     result_text = ""
     echo_held = ""
 
+    def opening(text: str) -> str:
+        """A prompt's first *text*, as a new paragraph when it follows a cut after a call.
+
+        A cut inside text gets no break, even when the continue calls a tool first: it
+        may be inside a value, such as a string of a step's JSON answer.
+        """
+        if continued_text and cut_after_call:
+            return _paragraph_break(continued_text, text) + text
+        return text
+
     def settle_echo_hold() -> None:
         """End the placeholder hold where its text ends: a tool call, the prompt's
         end. The whole placeholder is dropped; anything else is collected."""
@@ -635,7 +648,7 @@ async def stream_and_collect(
             # A placeholder and the start of another that never ended: the start
             # is the text.
             cut = echo_prefix_len(held)
-            held = held[cut:].lstrip() if cut else held
+            held = opening(held[cut:].lstrip() if cut else held)
             result_text += held
             if on_chunk:
                 on_chunk(held)
@@ -759,6 +772,7 @@ async def stream_and_collect(
                             echo_held = held
                             continue
                         echo_held = ""
+                        text = opening(text)
                     elif text and refusal.opens_after_call(result_text):
                         # What was said before the tool call and what is said after
                         # it are two messages of the reply.
@@ -953,6 +967,7 @@ async def stream_and_collect(
             if continuing:
                 continued_text = _join_continued(continued_text, result_text, heading)
                 heading = late.heading if late is not None and waits_after is not None else ""
+                cut_after_call = False
                 refused_kept = refusal.kept
                 calls_before = 0
                 continue
@@ -1040,8 +1055,8 @@ async def stream_and_collect(
                         # Filtered as the returned text is, so the two compare equal.
                         on_request_limit_continue(strip_steering_markers(continued_text))
                     if result_text:
-                        # A tool call ended what was said: what follows is a new message.
-                        heading = "" if refusal.opens_after_call(result_text) else None
+                        heading = None
+                        cut_after_call = refusal.opens_after_call(result_text)
                     refused_kept = refusal.kept
                     calls_before = tool_call_count
                     continuing = True

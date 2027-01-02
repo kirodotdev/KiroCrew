@@ -51,7 +51,7 @@ from kiro_crew.workflow_memory import (
 )
 
 from . import update_from_run
-from .agent_exec import build_agent_fn
+from .agent_exec import build_agent_fn, step_limit_continue
 from .agent_pool import admitted_agent_fn, build_pooled_agent_fn
 from .authoring_text import _authoring_references, _ends_mid_construct, _strip_fence
 from .events import EventStream
@@ -1102,6 +1102,7 @@ class WorkflowService:
                         prompt,
                         approval_policy=ToolApprovalPolicy.REJECT_ALL,
                         on_complete=_record_stop,
+                        request_limit_continue=step_limit_continue(),
                     )
                     billed.delivered = bool(text)
                 await memory_scope.validate()
@@ -1111,10 +1112,9 @@ class WorkflowService:
                 cut_off = _STOP_REASON_MAX_TOKENS in stop_reasons
                 if vr.ok and not cut_off:
                     _say(f"Script validated: {(vr.meta or {}).get('name', 'workflow')}")
-                    # The model may claim only a reference it actually saw in
-                    # this authoring attempt. Historical revisions remain valid
-                    # for explicit/session promotion, but they are not included
-                    # in the prompt and therefore cannot establish provenance.
+                    # The model may claim only a reference it actually saw in this authoring
+                    # attempt. Historical revisions remain valid for explicit/session promotion,
+                    # but they are not in the prompt and therefore cannot establish provenance.
                     derived_from = _verified_lineage(vr.meta or {}, matches)
                     return {
                         "ok": True,
