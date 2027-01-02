@@ -5,7 +5,7 @@
  */
 import type { ComponentProps } from 'react'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { render, screen, act, cleanup, fireEvent, within } from '@testing-library/react'
+import { render, screen, act, cleanup, fireEvent, within, waitFor } from '@testing-library/react'
 import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
@@ -32,6 +32,11 @@ vi.mock('../components/terminalSessions', () => ({
 vi.mock('../utils/terminalRegistry', () => ({
   useTerminalEnabled: () => false,
   useTerminalTitle: () => 'Terminal',
+}))
+// A clean file tab's close reads the disk copy first; report it still there.
+vi.mock('../utils/fileReadQuery', async (orig) => ({
+  ...(await orig<typeof import('../utils/fileReadQuery')>()),
+  fetchFileRead: vi.fn(async () => ({ ok: true, status: 200 })),
 }))
 const viewport = vi.hoisted(() => ({ mobile: false }))
 vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => viewport.mobile }))
@@ -273,6 +278,76 @@ describe('side panel "List all tabs" menu', () => {
     act(() => { ctl().closeTab('file:/repo/a.md') })
     expect(screen.queryByRole('menu')).toBeNull()
     expect(document.activeElement).toBe(trigger())
+  })
+
+  describe('closing from the menu', () => {
+    const rowFor = (id: string) => document.querySelector<HTMLElement>(`[role="menuitemradio"][data-row-id="${id}"]`)!
+    const xFor = (id: string) => rowFor(id)?.querySelector<HTMLElement>('[data-testid="all-tabs-close-row"]') ?? null
+
+    it('puts a close control on the dynamic rows only, not on leading or pinned ones', () => {
+      const leadingTabs: SidePanelLeadingTab[] = [{ id: 'crew-notes', title: 'Notes', icon: <span />, render: () => <div /> }]
+      const ctl = renderPanel({ leadingTabs, leadingIds: ['crew-notes'] })
+      act(() => { ctl().openFile('/repo/a.md', 'a', SLOT) })
+      act(() => { ctl().openTerminal({ cwd: '/repo' }) })
+      openAllTabs()
+      const ids = within(screen.getByRole('menu')).getAllByRole('menuitemradio').map(r => r.getAttribute('data-row-id')!)
+      const closable = ids.filter(id => xFor(id) != null)
+      expect(closable).toEqual(ids.filter(id => id.startsWith('file:') || id.startsWith('terminal:')))
+      expect(xFor('crew-notes')).toBeNull()
+      expect(xFor('files')).toBeNull()
+    })
+
+    it('closes a terminal tab, the active row and a row in the middle, keeping the menu open', async () => {
+      const ctl = renderPanel()
+      act(() => { ctl().openFile('/repo/a.md', 'a', SLOT) })
+      act(() => { ctl().openTerminal({ cwd: '/repo' }) })
+      act(() => { ctl().openFile('/repo/b.md', 'b', SLOT) })
+      act(() => { ctl().setActive('file:/repo/a.md') })
+      openAllTabs()
+      const terminalId = ctl().tabs.find(t => t.kind === 'terminal')!.id
+      act(() => { fireEvent.click(xFor(terminalId)!) })
+      await waitFor(() => expect(ctl().tabs.some(t => t.id === terminalId)).toBe(false))
+      expect(screen.getByRole('menu')).toBeTruthy()
+      const activeRow = within(screen.getByRole('menu')).getAllByRole('menuitemradio').find(r => r.getAttribute('aria-checked') === 'true')!
+      expect(activeRow.getAttribute('data-row-id')).toBe('file:/repo/a.md')
+      act(() => { fireEvent.click(xFor('file:/repo/a.md')!) })
+      await waitFor(() => expect(ctl().tabs.some(t => t.id === 'file:/repo/a.md')).toBe(false))
+      expect(screen.getByRole('menu')).toBeTruthy()
+    })
+
+    it('goes through the chip guard: a file with unsaved edits asks first, the menu makes way for the dialog, and the tab stays open', async () => {
+      const ctl = renderPanel()
+      act(() => { ctl().openFile('/repo/a.md', 'a', SLOT) })
+      const id = 'file:/repo/a.md'
+      act(() => { ctl().patchTab(id, { content: 'edited' }) })
+      openAllTabs()
+      act(() => { fireEvent.click(xFor(id)!) })
+      expect((await screen.findAllByText(/unsaved/i)).length).toBeGreaterThan(0)
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      expect(ctl().tabs.some(t => t.id === id)).toBe(true)
+    })
+
+    it('Delete closes the focused row, and focus moves to the next row', async () => {
+      const ctl = renderPanel()
+      act(() => { ctl().openFile('/repo/a.md', 'a', SLOT) })
+      act(() => { ctl().openFile('/repo/b.md', 'b', SLOT) })
+      openAllTabs()
+      act(() => { rowFor('file:/repo/a.md').focus() })
+      fireEvent.keyDown(rowFor('file:/repo/a.md'), { key: 'Delete' })
+      await waitFor(() => expect(ctl().tabs.some(t => t.id === 'file:/repo/a.md')).toBe(false))
+      expect(screen.getByRole('menu')).toBeTruthy()
+      expect(document.activeElement).toBe(rowFor('file:/repo/b.md'))
+    })
+
+    it('closes the menu after the last row is closed, returning focus to the trigger', async () => {
+      const ctl = renderPanel()
+      act(() => { ctl().openFile('/repo/a.md', 'a', SLOT) })
+      openAllTabs()
+      act(() => { rowFor('file:/repo/a.md').focus() })
+      fireEvent.keyDown(rowFor('file:/repo/a.md'), { key: 'Delete' })
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+      expect(document.activeElement).toBe(trigger())
+    })
   })
 
   it('is present on a narrow viewport and in the bottom dock', () => {

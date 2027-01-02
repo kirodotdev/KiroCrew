@@ -1143,7 +1143,14 @@ export default function SidePanel({
         <div aria-hidden="true" className="flex-1 min-w-0" />
         {/* Every open tab, for the ones the scrollers clip. Fixed at the trailing
             edge, outside both scrollers, so it never scrolls away or reads as part of +. */}
-        <AllTabsMenu groups={tabNav.groups} currentId={activeId} onSelect={tabNav.onSelect} label={i18nT('pages.chat.sidePanel.all_tabs')} />
+        <AllTabsMenu
+          groups={tabNav.groups}
+          currentId={activeId}
+          onSelect={tabNav.onSelect}
+          onCloseRow={(id) => { const t = dynamicTabs.find(tab => tab.id === id); if (t) closeTabFromChip(t) }}
+          closeLabel={i18nT('pages.chat.sidePanel.close_tab')}
+          label={i18nT('pages.chat.sidePanel.all_tabs')}
+        />
         {/* Panel chrome, trailing edge. Collapse (frequent) stays a one-tap
             button; the rarely-used dock toggle moves into a ⋯ menu so the two
             panel-square glyphs are never adjacent look-alikes. A permanent

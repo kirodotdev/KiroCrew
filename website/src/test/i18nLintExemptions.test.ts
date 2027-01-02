@@ -490,3 +490,10 @@ describe('tool-name leads in a call title are exempt', () => {
     expect(await lint("export const PROBE = ['Running: 3 tools']")).toHaveLength(1)
   })
 })
+
+describe('aria-keyshortcuts is a key token, not copy', () => {
+  it('exempts the attribute value but still reports a bare Delete label', async () => {
+    expect(await lint('export const A = () => <X aria-keyshortcuts="Delete" />')).toEqual([])
+    expect(await lint('export const B = () => <X title="Delete" />')).toHaveLength(1)
+  })
+})
