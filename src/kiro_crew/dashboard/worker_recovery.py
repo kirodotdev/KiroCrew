@@ -71,6 +71,8 @@ STARTUP_DELAY_SECS = 20.0
 #: Resumes started per second across the gateway. 1000 workers take about eight
 #: minutes to all be queued again, and each still waits in the turn queue.
 RESUMES_PER_SEC = 2.0
+#: The wait before a start asks again about a remote credential (:func:`credential_in_doubt`).
+DOUBT_SECS = 1.0
 #: How often a signed-out wait sends one parked worker ahead to see whether the
 #: sign-in is back. The engine's own answer is the test: no probe of ours can tell,
 #: on every backend, whether the credential the engine uses is good again.
@@ -645,6 +647,10 @@ class _Recovery:
     async def _send_due(self, name: str, picked: tuple[float, str, str]) -> None:
         """Resume a picked *name*: its entry stays in ``due`` with no time until its
         dispatch takes it (:meth:`_claim`), so a Stop before then finds and drops it."""
+        if self.due.get(name) is picked and credential_in_doubt(self.state, name):
+            self.due[name] = (time.monotonic() + DOUBT_SECS, picked[1], picked[2])  # no try spent
+            self.kick.set()
+            return
         try:
             await self._resume(name, picked[1], picked[2], picked)
         finally:
@@ -1320,6 +1326,27 @@ async def stop_held(state: Any, slot: Any) -> bool | None:
     dropped = on_stop is not None and _stopped_since_hold(lambda: on_stop(True), slot)
     saved = rec.stop_waits(slot, dropped)
     return await saved if saved is not None else (True if dropped else None)
+
+
+def credential_in_doubt(state: Any, name: str) -> bool:
+    """Whether chat *name* is or works for a Bot that a remote credential woke, and nobody can
+    say yet that this one still works (``remote_woken.unsettled``). Asked again a little later:
+    the answer comes, or the end has paused the Bot, which refuses what starts then."""
+    from kiro_crew.dashboard import remote_woken
+
+    watch = getattr(state, "_remote_woken_watch", None)
+    return isinstance(watch, remote_woken._Watch) and remote_woken.unsettled(state, name)
+
+
+def drop_waits(state: Any, slot: Any) -> None:
+    """The remote credential that woke *slot*'s Bot ended: drop each retry the slot waits for,
+    as a Stop does, so that neither the owner's Resume nor the next start sends it."""
+    from kiro_crew.dashboard import transient_resume
+
+    rec = recovery(state)
+    if not transient_resume.stop(rec, slot):  # an unbound chat's
+        rec.held_stops.pop(slot.key, None)
+        rec.stop_waits(slot, False)
 
 
 async def hold_instead_of_sleep(

@@ -1815,8 +1815,17 @@ paused and revoked as an entry grant is. What differs:
    end is applied, or a worker of any chat the Bot had still runs or will start a turn by
    itself, the kept store of a deleted Bot, and with it its chat, is not handed to a new one
    (409); the hand-over later deletes the old pause, so the new Bot is not born paused.
+   With the Runtime Fabric on, what goes on by itself follows the same rule. The batch route
+   (`/api/work-ledger/dispatch`) opens workers of the caller alone, so a limited Bot may use it
+   as it may use `work_dispatch` for one item. A retry that a worker or a chat waits for after a
+   fault (`worker_recovery`, `transient_resume`) is not sent while `unsettled` is true for its
+   chat (`credential_in_doubt`), and the end drops it as a Stop does (`worker_recovery.drop_waits`), so no resume and no
+   later start sends it. After a restart the unstarted items of such a Bot's board wait for the
+   same answer (`work_dispatch_batch._settled_slots`); once the Bot is paused each start is
+   refused and the item says why.
    Pinned by `test_remote_woken.py`, `test_remote_end_stages.py`, `test_remote_ended.py`,
-   `test_remote_release.py` and `test_member_memory_adopt.py`.
+   `test_remote_release.py`, `test_member_memory_adopt.py` and, for the fabric,
+   `test_remote_woken_recovery_fabric.py`.
 
 Three limits the owner accepts by making one. `responses:write` alone reaches every tool the
 owner approved in advance, a Bot's Trust included, which can include reading files and opening

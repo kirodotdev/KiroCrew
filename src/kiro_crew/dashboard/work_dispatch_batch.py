@@ -1278,6 +1278,22 @@ async def _restart_gate_refusal(
     return why
 
 
+async def _settled_slots(state: Any) -> AsyncIterator[Any]:
+    """The open chats; one whose Bot's remote credential may have ended once that is known
+    (``worker_recovery.credential_in_doubt``)."""
+    from kiro_crew.dashboard.worker_recovery import DOUBT_SECS, credential_in_doubt
+
+    left = list(getattr(state, "_slots", {}).values())
+    while left:
+        doubt = [slot for slot in left if credential_in_doubt(state, slot.key)]
+        for slot in left:
+            if slot not in doubt:
+                yield slot
+        if not (left := doubt) or _stopping():
+            return
+        await asyncio.sleep(DOUBT_SECS)
+
+
 async def restart_unstarted(state: Any) -> int:
     """After a restart: start again the unstarted batch items of every live conductor.
 
@@ -1286,7 +1302,7 @@ async def restart_unstarted(state: Any) -> int:
     fence and the conductor's own tool gate (:func:`_tool_gate_refusal`), through the
     route's own writes. A board it refuses gets a decide on each item it leaves and
     one notice in the conductor's chat (:func:`_tell_unstarted`). Returns how many
-    items it queued.
+    items it queued. Waits for the boards of :func:`_settled_slots`.
     """
     from kiro_crew import session_ledger
     from kiro_crew.dashboard import worker_recovery
@@ -1295,7 +1311,7 @@ async def restart_unstarted(state: Any) -> int:
 
     started = 0
     seen: set[str] = set()
-    for slot in list(getattr(state, "_slots", {}).values()):
+    async for slot in _settled_slots(state):
         try:
             sk = effective_session_key(slot)
             key = session_ledger.ledger_key(sk)

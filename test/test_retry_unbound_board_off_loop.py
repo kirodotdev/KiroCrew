@@ -41,7 +41,7 @@ def test_retry_unbound_resolves_the_board_off_the_loop(board_threads) -> None:
 def test_the_start_pass_resolves_the_board_off_the_loop(monkeypatch, board_threads) -> None:
     monkeypatch.setattr(fabric, "batch_board_ready", lambda key: True)
     monkeypatch.setattr("kiro_crew.dashboard.chat_utils.effective_session_key", lambda slot: "key")
-    state = SimpleNamespace(_slots={"a": object()})
+    state = SimpleNamespace(_slots={"a": SimpleNamespace(key="a")})
 
     async def run() -> int:
         await batch.restart_unstarted(state)
