@@ -254,8 +254,12 @@ def test_every_cancel_sent_for_a_session_is_recorded() -> None:
                 continue
             if "_cancelled = True" not in body and "_stray_cancel = True" not in body:
                 unrecorded.append(f"{path.name}:{node.name}")
-    # It repeats a cancel that ``cancel`` recorded, so it only reads the record.
-    assert unrecorded == ["session_handle_turn.py:_run_turn"]
+    assert unrecorded == [
+        # It is told of a cancel another function sent, and sends none.
+        "engine_stuck_fabric.py:note_notification",
+        # It repeats a cancel that ``cancel`` recorded, so it only reads the record.
+        "session_handle_turn.py:_run_turn",
+    ]
 
 
 # ── what the chat does with it: the runner ──────────────────────────────────
