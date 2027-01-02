@@ -220,15 +220,20 @@ def test_a_cancel_ends_the_blocked_deploy_and_the_cli_under_it(engine, tag, monk
 
     def descendants(pid: int) -> list:
         events.append("list the tree")
-        return [cli] if pid == proc.pid else []
+        return [(cli, f"start-{cli}")] if pid == proc.pid else []
 
     def terminate(targets: list, **_kw: Any) -> int:
         events.append(("end", targets))
         return len(targets)
 
-    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
+    monkeypatch.setattr(platform_compat, "pinned_descendants", descendants)
+    # Still read as alive, as an ended child its launcher has not reaped yet is.
     monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
     monkeypatch.setattr(platform_compat, "terminate_pids_pinned", terminate)
+    # The pidfd route ended every target: nothing is killed by pid after it.
+    monkeypatch.setattr(
+        platform_compat, "_signal_pinned_pid", lambda *a: events.append(("kill by pid", *a))
+    )
 
     def deploy(*, proc_sink: Any = None, **_kw: Any) -> SimpleNamespace:
         if proc_sink is not None:
@@ -247,6 +252,46 @@ def test_a_cancel_ends_the_blocked_deploy_and_the_cli_under_it(engine, tag, monk
     assert events == ["list the tree", ("end", [(cli, f"start-{cli}")]), "kill the deploy"]
 
 
+def test_a_cancel_without_a_pidfd_kills_the_cli_by_its_start_identity(engine, tag, monkeypatch):
+    """No usable pidfd (refused on this Linux host, or macOS): the pinned route ends nothing.
+
+    The CLI still holds the deploy's pipes, so it is killed by pid right after its
+    start id is read again, before the launcher, and the deploy returns at once.
+    """
+    monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001)  # flake-ok: poll interval
+    events: list = []
+    proc, cli, cancel = _DeployProc(events), 40002, threading.Event()
+
+    monkeypatch.setattr(
+        platform_compat,
+        "pinned_descendants",
+        lambda pid: [(cli, f"start-{cli}")] if pid == proc.pid else [],
+    )
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
+    monkeypatch.setattr(platform_compat, "terminate_pids_pinned", lambda targets, **_kw: 0)
+    monkeypatch.setattr(
+        platform_compat,
+        "_signal_pinned_pid",
+        lambda pid, start_id, sig: events.append(("kill by pid", pid, start_id, sig)),
+    )
+
+    def deploy(*, proc_sink: Any = None, **_kw: Any) -> SimpleNamespace:
+        proc_sink(proc)
+        cancel.set()
+        wait_until(proc.killed.is_set, describe=lambda: events)
+        raise RuntimeError("aws cloudformation deploy was killed")
+
+    monkeypatch.setattr(le.ec2, "deploy", deploy)
+    with pytest.raises(RuntimeError, match="was killed"):
+        engine.provision(
+            tag=tag, size_key="balanced", profile="", region="us-east-1", cancelled=cancel.is_set
+        )
+    assert events == [
+        ("kill by pid", cli, f"start-{cli}", platform_compat.SIGKILL),
+        "kill the deploy",
+    ]
+
+
 def test_a_cancel_also_ends_a_deploy_started_after_it_ended_one(engine, tag, monkeypatch):
     """``run_aws`` starts a launch a config save refused once more, on the same sink."""
     monkeypatch.setattr(le, "_CANCEL_POLL_S", 0.001)  # flake-ok: poll interval
@@ -258,7 +303,7 @@ def test_a_cancel_also_ends_a_deploy_started_after_it_ended_one(engine, tag, mon
         events.append(("list the tree", pid))
         return []
 
-    monkeypatch.setattr(platform_compat, "process_descendants", descendants)
+    monkeypatch.setattr(platform_compat, "pinned_descendants", descendants)
     monkeypatch.setattr(platform_compat, "get_process_start_id", lambda pid: f"start-{pid}")
     monkeypatch.setattr(platform_compat, "terminate_pids_pinned", lambda targets, **_kw: 0)
 
