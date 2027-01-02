@@ -5410,8 +5410,13 @@ recall commits nothing (its uses, receipts and `memory.recall` decision are kept
 only with an answer, and the keep hook appends to the route's pending list rather
 than recording). An answer to the second ask carries `asked_twice: true` in `auto`
 mode and the `ASKED_TWICE` line after `Took` in a text reply (a mode, `open`); a
-second timeout answers `RECALL_BUSY`, which says many searches are running and
-that this does not mean there is no memory. The tool call then takes about twice
+second timeout answers `RECALL_BUSY`, which says search is busy or slow and that
+this does not mean there is no memory. The client's own read timeout
+(`mcp_core._get` answering `timed out` with no `code`) is not asked again, since the
+request may still run at the route: it answers `RECALL_SLOW`, the same words for one
+ask. Twenty first searches at once right after a restart can still fail: the
+store's first load is the slow part, and the second ask meets the same queue. The
+tool call that times out twice takes about twice
 the route's deadline, about 20 s. Each harness's per-call MCP limit covers that:
 kiro-cli 120 s and KAS at least 120 s (`KIRO_CLI_MCP_TIMEOUT_MS`, the `timeout` Crew
 writes on each server); Codex 300 s (Crew sets no `tool_timeout_sec`, so codex-rs's

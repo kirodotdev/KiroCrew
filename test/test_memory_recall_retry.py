@@ -92,6 +92,21 @@ def test_a_second_timeout_keeps_the_routes_other_fields(gateway):
     assert result["took_ms"] == 9000
 
 
+def test_a_client_read_timeout_is_not_asked_again_and_says_busy(gateway):
+    gateway["answers"] = [{"error": "timed out"}]
+    result, _ = learn._timed_recall({"q": "alpha"}, "dashboard:alice")
+    assert len(gateway["paths"]) == 1
+    assert "does not mean there is no memory" in result["error"]
+    assert gateway["pauses"] == []
+
+
+def test_a_client_read_timeout_on_the_second_ask_says_timed_out_twice(gateway):
+    gateway["answers"] = [TIMEOUT, {"error": "timed out"}]
+    result, _ = learn._timed_recall({"q": "alpha"}, "dashboard:alice")
+    assert len(gateway["paths"]) == 2
+    assert result["error"].startswith("Memory recall timed out twice")
+
+
 def test_a_mode_recall_timed_out_twice_says_searches_are_busy(gateway):
     gateway["answers"] = [TIMEOUT, TIMEOUT]
     text = learn.memory_recall("memory_recall", {"query": "alpha", "mode": "words"})

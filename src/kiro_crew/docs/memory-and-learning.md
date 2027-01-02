@@ -130,8 +130,10 @@ On a very large memory, or a busy computer, that read can run out of time. Any
 2 seconds; an answer to that second ask ends with the line "Asked twice: the
 first search ran out of time." (an `auto` reply carries `asked_twice`). When the second
 ask runs out of time too, the call fails with "Memory recall timed out twice:
-many memory searches are running at once", says nothing about the rows, and
-tells the agent to call again in a minute.
+memory search is busy or slow", says nothing about the rows, and tells the agent
+that this does not mean there is no memory and to call again in a minute. Such a
+call takes about 20 seconds instead of 9. When the tool's own wait for the
+gateway runs out first, it is not asked again and says the same, once.
 
 Every `memory_recall` result that came back from the search says how many
 seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
