@@ -829,8 +829,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _history_is_incognito,
         _parse_iso_date_epoch,
         _redact_history_output,
+        _scrub_snippet,
         _search_history_scan,
+        _snippet_author,
         _snippet_contents,
+        _snippet_rows,
         _ws_bucket,
     )
     from kiro_crew.mcp_core_parts.identity import (  # noqa: F401

@@ -201,7 +201,7 @@ def _crew_search_history(crew: str, query: str, limit: int, session_key: str) ->
         if r.get("date"):
             lines.append(f"_{r['date']}_")
         if r.get("snippet"):
-            lines.append(f"\n{r['snippet']}")
+            lines.append(f"\n{mcp_core._scrub_snippet(str(r['snippet']))}")
     return mcp_core._redact_history_output("\n".join(lines))
 
 
@@ -462,7 +462,7 @@ def search_chat_history(name: str, args: dict[str, Any]) -> str:
             if meta.get("match") == "meaning":
                 # The matched chunk, read by the ranking under the same seam: the
                 # keyword excerpt would centre on a word the chunk need not hold.
-                snippet = meta.get("snippet") or ""
+                snippet = mcp_core._scrub_snippet(meta.get("snippet") or "")
             else:
                 snippet = mcp_core._extract_history_snippet(rows_for_snippet, snippet_query)
                 if (
