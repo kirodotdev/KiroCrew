@@ -8306,7 +8306,10 @@ uses is Pillow, for the JPEG).
   the grab probe below, the X focus read-back (`x11_input.require_focus`) and the
   embedded-window check run again, because the app answers `GrabFocus` as late as
   the call's deadline and the element's AT-SPI focus can take up to
-  `atspi_actions.FOCUS_SETTLE_SECS` more to show. Every AT-SPI focus grab, a click
+  `atspi_actions.FOCUS_SETTLE_SECS` more to show. It is read again 5 ms after the
+  first time and then less and less often, because GTK 3 shows it 2 to 7 ms after the
+  grab; in Firefox and in a web page every 50 ms, so that what the page selects on
+  focus shows before the caret is read. Every AT-SPI focus grab, a click
   on a text field's included, keeps the element's selection
   (`atspi_actions.grab_focus`): a GTK entry selects all its text on each `GrabFocus`
   while `gtk-entry-select-on-focus` is on, its default, even when its window does not
@@ -8314,19 +8317,42 @@ uses is Pillow, for the JPEG).
   the grab and again when the wait for FOCUSED ends, whether or not it showed. A
   selection the grab made or changed, or whose caret end it moved, is put back with
   one `SetSelection` (caret end last) or `SetCaretOffset` and read again, in Firefox
-  and in a web page until it shows, and marks
-  that still differ or cannot be read refuse before any key or text
-  (`ERR_FOCUS_SELECTED_TEXT`, `ERR_FOCUS_MARKS_UNREAD`), with the focus note. A
-  caret that moved with nothing selected is left where it is: it replaces no text,
-  and it is what a terminal's cursor does as output arrives, which VTE will not let
-  `SetCaretOffset` move. An element that vanished or turned secure is not written.
+  and in a web page until it shows, and marks that still differ or cannot be read
+  refuse before any key or text (`ERR_FOCUS_SELECTED_TEXT`, `ERR_FOCUS_MARKS_UNREAD`),
+  with the focus note once the focus was asked for. A caret that moved with nothing
+  selected is left where it is: it replaces no text, and it is what a terminal's
+  cursor does as output arrives, which VTE will not let `SetCaretOffset` move. An
+  element that vanished or turned secure is not written. For a key the first of the
+  two readings comes before the window gets the keyboard. A page hears that its window
+  gets it from another program's, and one that selects a field's text on focus does so
+  again then, which the tree shows a moment later: in Firefox after 18 to 44 ms, in
+  Chromium after 2 to 10 ms, on a page of 3,000 rows too. So where a tree can be late
+  (`atspi_actions.shows_late`), an editable element whose window had to take the
+  keyboard (`x11_input.focus_window` says so) is read again no sooner than
+  `atspi_actions.KEYBOARD_SETTLE_SECS` after it. A window that has the keyboard already
+  does not hear the focus move inside it, and GTK and Qt select nothing at that moment,
+  so neither waits. The residual is a page that selects the text later than that, such
+  as one whose script runs for longer: it does so unseen, and the key replaces it.
   XTEST input goes to whichever client holds a grab, whatever the focus says, so the
   keys, a `global` click and a `global` drag first take and at once release a grab
-  on the root (`x11_input.require_keyboard_free`, `require_pointer_free`). A grab
-  another client holds, which is a password prompt, a screen locker or an open menu,
-  refuses with nothing sent. After the last release the core state must show
-  every button and modifier the call pressed as up again, or the call reports
-  which may still be held (`x11_input.ERR_NOT_RELEASED`). A window manager that
+  (`x11_input.require_keyboard_free`, `require_pointer_free`). A grab another client
+  holds, which is a password prompt, a screen locker or an open menu, refuses with
+  nothing sent. Until it is let go a grab takes the focus or the pointer to its
+  window. On the root that is out of the app's window, and a page in Firefox acts on
+  both: it selects the text of a field that it selects on focus, so the next key would
+  replace what the field holds, and it closes a menu that is open under the pointer.
+  So the grab is taken where the app does not hear it (`x11_input._quiet_window`). For
+  the pointer that is the window it is in. For the keyboard it is the first window on
+  the screen inside the one that has the focus: a window keeps the focus while that is
+  in a window inside it, and GTK, which Firefox uses, has one in each of its windows. A
+  window with none inside, such as one of Chromium, is asked for itself and hears the
+  focus go and come back. The root is asked for while no window has the focus. A window
+  that closes or is hidden just before is looked for anew, and after
+  `x11_input.PROBE_TRIES` such windows nothing is sent (`ERR_GRAB_UNKNOWN`): the root
+  does not stand in for it, since the app would hear that.
+  After the last release the core state must show every button and modifier the call
+  pressed as up again, or the call reports which may still be held
+  (`x11_input.ERR_NOT_RELEASED`). A window manager that
   focuses on click grabs the button synchronously and freezes the pointer until
   it replays the press, so the release behind it lands a moment later (on
   Openbox the next read, about 20 ms): the state is read again on the driver's
@@ -8447,9 +8473,9 @@ uses is Pillow, for the JPEG).
   prefers a user install of the same id, whose program is the user's own file,
   so that launch is not confirmed. With `fs.protected_hardlinks=0`, which is not
   the kernel default, a user can hard-link a root-owned program under a launch
-  name and `exe_is_trusted` accepts it. The grab probe sends the focused window a `FocusOut` and `FocusIn` of mode
-  `NotifyGrab`, and a grab taken between the second probe and the input still
-  gets the input. An app's own open menu holds the grab, so keys refuse while it is open
+  name and `exe_is_trusted` accepts it. The grab probe sends a focused window with no window
+  inside it a `FocusOut` and `FocusIn` of mode `NotifyGrab`, and a grab taken between the
+  second probe and the input still gets the input. An app's own open menu holds the grab, so keys refuse while it is open
   (pick the item by `element_index`), and its screenshot is withheld.
   WebKitGTK publishes its tree only to a client that registered for events.
   Chromium and Electron publish nothing until desktop accessibility is on. An

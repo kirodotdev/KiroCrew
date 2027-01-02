@@ -17,7 +17,8 @@ from typing import Any
 
 import pytest
 from computer_use_atspi_fake import ACC, COMP, FAILED, TEXT, FakeAccessible
-from test_computer_use_linux_driver import CONSOLE, ENTRY, Desk, key_events
+from computer_use_x11_fake import FakeRequest
+from test_computer_use_linux_driver import CALC, CONSOLE, ENTRY, Desk, key_events
 
 from kiro_crew.computer_use import atspi_actions as aa
 from kiro_crew.computer_use import launch_linux
@@ -146,6 +147,65 @@ def _press(desk: Desk) -> Any:
 def _type(desk: Desk) -> Any:
     desk.node(ENTRY).interfaces = [ACC, COMP, TEXT]
     return desk.backend.type_text(desk.app, desk.rec("Display"), "ab")
+
+
+def _windows_inside(desk: Desk, obj: FakeAccessible, count: int) -> list[int]:
+    """Windows inside the app's. Its page selects the text of *obj* again each time its window
+    gets the keyboard back, as it does when a grab is let go that was on none of these."""
+    inside = [
+        desk.display.add_window(CALC + 2 + n, parent=CALC, x=-1, y=-1, width=1, height=1).xid
+        for n in range(count)
+    ]
+
+    def page(_device: str, window: int) -> None:
+        if desk.display.focus == CALC and window not in inside:
+            obj.caret, obj.selection = len(obj.text), (0, len(obj.text))
+
+    desk.display.on_grab = page
+    return inside
+
+
+@pytest.mark.parametrize(
+    ("send", "left"), [(_press, "he@@llo"), (_type, "heababllo")], ids=["press_key", "type_text"]
+)
+def test_keys_go_in_at_the_caret_where_a_page_selects_its_field_again(
+    desk: Desk, send: Any, left: str
+) -> None:
+    obj = gtk_entry(desk, "hello", caret=2)
+    typist = Typist(desk, obj)
+    _windows_inside(desk, obj, 1)
+    for _ in range(2):
+        result = send(desk)
+        assert result.ok, result.text
+        typist.deliver()
+    assert obj.text == left
+
+
+@pytest.mark.parametrize("hides", [True, False], ids=["hidden", "closed"])
+@pytest.mark.parametrize(
+    ("send", "left"), [(_press, "he@llo"), (_type, "heabllo")], ids=["press_key", "type_text"]
+)
+def test_keys_go_in_at_the_caret_when_the_window_inside_is_gone_by_then(
+    desk: Desk, send: Any, left: str, hides: bool
+) -> None:
+    """The last question before the keys is the one that nothing reads the field after."""
+    obj = gtk_entry(desk, "hello", caret=2)
+    typist = Typist(desk, obj)
+    first = _windows_inside(desk, obj, 2)[0]
+    window = desk.display.windows[first]
+
+    def app(req: FakeRequest) -> None:
+        if req.opcode == xw.OP_GRAB_KEYBOARD and desk.display.focus == CALC:
+            window.map_state = 0
+            if not hides and first in desk.display.windows:
+                desk.display.remove_window(first)
+
+    desk.display.other_client = app
+    result = send(desk)
+    assert result.ok, result.text
+    assert window.map_state == 0
+    typist.deliver()
+    assert obj.text == left
 
 
 @pytest.mark.parametrize("send", [_press, _type], ids=["press_key", "type_text"])

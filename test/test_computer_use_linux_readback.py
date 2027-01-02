@@ -29,11 +29,14 @@ from computer_use_atspi_fake import (
     VALUE,
     FakeAccessible,
 )
-from test_computer_use_linux_driver import BUS, CALC_BOUNDS, FRAME, Desk, make_desk
+from computer_use_x11_fake import FakeRequest
+from test_computer_use_linux_driver import BUS, CALC, CALC_BOUNDS, FRAME, Desk, make_desk
 
 from conftest import requires_symlinks
+from kiro_crew.computer_use import atspi_actions as aa
 from kiro_crew.computer_use import atspi_tree as at
 from kiro_crew.computer_use import effect, launch_linux
+from kiro_crew.computer_use import x11_wire as xw
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     ClickRequest,
@@ -146,10 +149,16 @@ def record(desk: Desk, write: Write, *, web: bool = True) -> ElementRec:
 
 def do(desk: Desk, write: Write, *, web: bool = True) -> tuple[DriverResult, str, float]:
     """The result, its words with ``{n}`` for the element, and the milliseconds the driver slept."""
+    done = again(desk, write, web=web)
+    assert len(desk.bus.members(write.sent)) == 1, done[1]
+    return done
+
+
+def again(desk: Desk, write: Write, *, web: bool = True) -> tuple[DriverResult, str, float]:
+    """:func:`do`, for a call that is not the first one."""
     rec, began = record(desk, write, web=web), desk.clock.monotonic()
     result = getattr(desk.backend, write.tool)(desk.app, rec, write.given)
     words = result.text.replace(f"element {rec.index}", "element {n}")
-    assert len(desk.bus.members(write.sent)) == 1, result.text
     return result, words, round(1000 * (desk.clock.monotonic() - began))
 
 
@@ -467,7 +476,9 @@ EVERY_FOCUS = pytest.mark.parametrize(
 
 
 def selecting(desk: Desk, *, web: bool = True) -> FakeAccessible:
-    """The text field as it is in such a page. It takes its text from keys alone."""
+    """The text field as it is in such a page. It takes its text from keys alone, and its window
+    has the keyboard."""
+    desk.display.focus = CALC
     node = desk.node(FIELD if web else BAR)
     node.interfaces.remove(EDIT)
     node.text, node.caret, node.select_on_focus = "1234", 2, True
@@ -557,6 +568,103 @@ def test_no_key_goes_to_a_field_whose_text_stays_selected(desk: Desk, write: Wri
     assert "selected its text when it was given keyboard focus" in words
     assert desk.display.fake_inputs == []
     assert LIMIT <= slept <= LIMIT + STEP
+
+
+KEYS = pytest.mark.parametrize(
+    "write",
+    [
+        Write("press_key", "a", "GrabFocus", "sent a", ()),
+        Write("type_text", "ab", "GrabFocus", "typed 2 character(s) into element {n}", ()),
+    ],
+    ids=["key", "typed keys"],
+)
+#: The milliseconds after which a window that had to take the keyboard first is read.
+HEARD = 100
+
+
+def selects_again(desk: Desk, node: FakeAccessible, millis: float) -> None:
+    """The page selects the text of *node*, which the tree shows *millis* later."""
+    shown_until = desk.clock.monotonic() + millis / 1000
+    node.unshown.append((shown_until, dataclasses.replace(node)))
+    node.caret, node.selection = len(node.text), (0, len(node.text))
+
+
+def another_program_has_the_keyboard(desk: Desk, node: FakeAccessible, millis: float = 0) -> None:
+    """The page selects the text of *node*, which has the focus in it, each time its window gets
+    the keyboard from another program. The tree shows that *millis* later."""
+    desk.display.focus = xw.REVERT_TO_POINTER_ROOT
+    node.select_on_focus = False
+    node.states.add(at.STATE_FOCUSED)
+
+    def page(req: FakeRequest) -> None:
+        if req.opcode == xw.OP_SET_INPUT_FOCUS and desk.display.focus != CALC:
+            selects_again(desk, node, millis)
+
+    desk.display.other_client = page
+
+
+@KEYS
+@pytest.mark.parametrize("toolkit", [GECKO, CHROMIUM], ids=["firefox", "chromium"])
+@pytest.mark.parametrize("millis", [0, 4, 21, 44, 99])
+@pytest.mark.parametrize(("caret", "part"), [(2, None), (3, (1, 3))], ids=["caret", "selection"])
+def test_keys_leave_the_field_its_text_when_the_keyboard_comes_from_another_program(
+    tmp_path: Path,
+    request: pytest.FixtureRequest,
+    write: Write,
+    toolkit: tuple[str, str],
+    millis: int,
+    caret: int,
+    part: tuple[int, int] | None,
+) -> None:
+    desk = make_desk(tmp_path, request, objects=browser(), toolkit=toolkit)
+    node = selecting(desk)
+    node.caret, node.selection = caret, part
+    another_program_has_the_keyboard(desk, node, millis)
+    result, words, slept = do(desk, write)
+    assert result.ok, words
+    assert desk.display.fake_inputs
+    assert (node.caret, node.selection, slept) == (caret, part, HEARD)
+    # It has the keyboard by now, and the page hears nothing of the next key.
+    result, words, slept = again(desk, write)
+    assert (result.ok, node.caret, node.selection, slept) == (True, caret, part, 0)
+
+
+@KEYS
+@pytest.mark.parametrize("toolkit", [GTK3, GTK4, QT5], ids=["gtk3", "gtk4", "qt"])
+def test_a_window_of_any_other_toolkit_gets_its_keys_at_once(
+    tmp_path: Path, request: pytest.FixtureRequest, write: Write, toolkit: tuple[str, str]
+) -> None:
+    desk = make_desk(tmp_path, request, objects=browser(), toolkit=toolkit)
+    node = selecting(desk, web=False)
+    desk.display.focus, node.select_on_focus = xw.REVERT_TO_POINTER_ROOT, False
+    result, words, slept = do(desk, write, web=False)
+    assert (result.ok, slept) == (True, 0), words
+
+
+def test_a_key_for_a_page_itself_goes_out_at_once(desk: Desk) -> None:
+    """No key replaces text in an element that is not editable."""
+    desk.node(PAGE).interfaces = [ACC, COMP, TEXT]
+    desk.display.focus = xw.REVERT_TO_POINTER_ROOT
+    rec = desk.rec("Page")
+    began = desk.clock.monotonic()
+    result = desk.backend.press_key(desk.app, rec, "a")
+    assert (result.ok, desk.clock.monotonic() - began) == (True, 0), result.text
+
+
+@KEYS
+def test_a_field_that_does_not_say_its_caret_gets_no_keyboard(desk: Desk, write: Write) -> None:
+    node = selecting(desk)
+    another_program_has_the_keyboard(desk, node)
+    rec = record(desk, write)
+    node.overrides["Get:CaretOffset"] = FAILED
+    result = getattr(desk.backend, write.tool)(desk.app, rec, write.given)
+    label = desk.app.bundle_id
+    assert result.text == aa.ERR_FOCUS_MARKS_UNREAD.format(index=rec.index, app=label)
+    assert (result.ok, result.took_focus, desk.display.focus) == (
+        False,
+        False,
+        xw.REVERT_TO_POINTER_ROOT,
+    )
 
 
 @pytest.mark.parametrize("toolkit", [GTK3, GTK4, QT5], ids=["gtk3", "gtk4", "qt"])

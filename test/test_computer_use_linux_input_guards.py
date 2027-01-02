@@ -129,6 +129,26 @@ def test_a_free_keyboard_is_let_go_before_the_keys_are_sent(desk: Desk) -> None:
     assert key_events(desk.display) == [(xw.KEY_PRESS, 36), (xw.KEY_RELEASE, 36)]
 
 
+def test_the_window_hears_nothing_of_the_questions_about_grabs(desk: Desk) -> None:
+    """It would lose the keyboard or the pointer for a moment, and a page in Firefox then selects
+    the text of a field or closes a menu. GTK keeps a window of its own inside each window."""
+    made: list[tuple[str, int]] = []
+    desk.display.on_grab = lambda device, window: made.append((device, window))
+    inside = desk.display.add_window(CALC + 2, parent=CALC, x=-1, y=-1, width=1, height=1).xid
+    for _ in range(2):
+        assert desk.backend.press_key(desk.app, desk.rec("Console"), "return").ok
+    # Before the first key it is the keyboard of no window.
+    root = desk.display.root
+    assert made == [("keyboard", root)] + 3 * [("keyboard", inside)]
+    made.clear()
+    clicked = _click(desk, None, method=CLICK_METHOD_GLOBAL, point=(150.0, 100.0), count=2)
+    assert clicked.ok, clicked.text
+    drag = DragRequest(start=(150.0, 100.0), end=(250.0, 200.0), method=CLICK_METHOD_GLOBAL)
+    assert desk.backend.drag(desk.app, drag).ok
+    # Once before the click moves it, where it is in no window, once after, and once for the drag.
+    assert made == [("pointer", root)] + 2 * [("pointer", CALC)]
+
+
 def test_a_typed_insert_needs_no_grab_probe(desk: Desk) -> None:
     # AT-SPI text goes to the element inside the app; no X input is sent at all.
     assert desk.backend.type_text(desk.app, desk.rec("Display"), "12").ok
