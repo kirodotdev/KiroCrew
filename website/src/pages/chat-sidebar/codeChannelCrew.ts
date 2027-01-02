@@ -271,9 +271,8 @@ export interface CrewFold {
 /**
  * Fold one container's code-channel crews (a folder body, or the ungrouped
  * rows). *all* is the container's whole membership; *fresh* and *stale* are its
- * split. Only a conductor drawn at the top of the body folds -- a fresh one, or
- * *alsoShown* (the folder's pinned card) -- so a folded worker is never hidden
- * behind a collapsed stale section. While the list is *narrowed* (a search, a
+ * split. Only a conductor drawn at the top of the body -- a fresh one -- folds,
+ * so a folded worker is never hidden behind a collapsed stale section. While the list is *narrowed* (a search, a
  * status chip, any filter) nothing folds: a filter must reach every match. A
  * worker *keepShown* answers true for (the open session, a pinned one) never
  * folds, and is not counted in its conductor's crew either -- it is on screen
@@ -285,7 +284,6 @@ export interface CrewFold {
  */
 export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale: Slot[], opts: {
   narrowed: boolean
-  alsoShown?: Slot | null
   keepShown?: (s: Slot) => boolean
   expanded: ReadonlySet<string>
   signals: CrewSignals
@@ -293,7 +291,6 @@ export function foldCodeChannelCrews(all: readonly Slot[], fresh: Slot[], stale:
   const none: CrewFold = { fresh, stale, viewOf: () => undefined, openWorkersOf: () => null }
   if (opts.narrowed) return none
   const shown = new Set(fresh.map(sessionRowIdentity))
-  if (opts.alsoShown) shown.add(sessionRowIdentity(opts.alsoShown))
   const keep = opts.keepShown
   const crews = new Map<string, Slot[]>()
   for (const [id, ws] of codeChannelCrews(all)) {

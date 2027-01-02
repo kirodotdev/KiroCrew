@@ -66,6 +66,7 @@ function readPanel(file: string): string {
  * an unlisted file fails, so the choice is always conscious.
  */
 const UNMAPPED_PANELS: Record<string, string> = {
+  'PreviewLockReadError.tsx': 'the notice and Retry for a failed edition read above the app access and Link peeks rows; it holds no setting',
   'SecurityPanelApprovalModes.tsx': "the top of the Security tab's How approvals work: the full text of each approval mode, read-only, no setting",
   'SecurityPanelApprovalFlow.tsx': "the Security tab's How approvals work explainer: eight fixed example cases stepped through a drawing; it reads none of the user's rules and holds no setting",
   'MemoryPanel.tsx': 'Settings > Memory, the memory page for Global memory and each bot: records, profile docs and backups, no config setting',

@@ -103,7 +103,7 @@ def may_continue(turn: GrantTurn) -> bool:
 def standing(turn: GrantTurn) -> Callable[[], bool] | None:
     """``None`` when *turn* may not run on now (:func:`may_continue`), else a check that
     answers from memory alone whether that still holds. False once its grant ran out, was
-    stopped or gives something else, or, for an installed App's, once the feature preview
+    stopped or gives something else, or, for an installed App's, once the Crew API switch
     is off or the App's record is or was written. Raises as :func:`may_continue` does."""
     # Deferred: the apps package and the decider's modules import dashboard modules.
     from kiro_crew.apps.crew_api_grant import record_writes

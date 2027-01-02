@@ -1,7 +1,7 @@
 /**
- * When the Automations route fails (the preview turned off in another tab answers
- * 404 `preview_off`), the notice hands "Ask the agent" the failed request's report,
- * not only the generic reload advice.
+ * When the Automations route fails (a session that is not the owner answers 403),
+ * the notice hands "Ask the agent" the failed request's report, not only the generic
+ * reload advice.
  */
 import { describe, expect, it, vi } from 'vitest'
 import { screen, waitFor } from '@testing-library/react'
@@ -20,9 +20,9 @@ import AutomationsTab from '../pages/overview/AutomationsTab'
 
 describe('Automations load failure', () => {
   it('hands the failed request report to the notice', async () => {
-    const report = { id: 'rep-preview-off', at: 0, message: 'The Automations preview is off.' } as unknown as ErrorReport
-    automations.mockRejectedValue(attachReport(new Error('The Automations preview is off.'), report))
+    const report = { id: 'rep-refused', at: 0, message: 'Owner only.' } as unknown as ErrorReport
+    automations.mockRejectedValue(attachReport(new Error('Owner only.'), report))
     renderWithProviders(<AutomationsTab />)
-    await waitFor(() => expect(screen.getByTestId('automations-error').textContent).toBe('rep-preview-off'))
+    await waitFor(() => expect(screen.getByTestId('automations-error').textContent).toBe('rep-refused'))
   })
 })

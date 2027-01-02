@@ -154,7 +154,10 @@ _CONTROL_ROW_LINKS = {
     "decisions.nudge_wake.provider": "developer.which-judge-answers",
     "decisions.nudge_wake.llm_model": "developer.model-for-the-small-model-judge",
     "instances.warm_set_cap": "instances.crews-kept-loaded",
-    "dashboard.crewmate_threads": "developer.reply-threads-on-bot-chat-messages",
+    "dashboard.crewmate_threads": "chat.reply-threads-on-bot-chat-messages",
+    "dashboard.feature_previews.link_peeks": "chat.link-peeks",
+    "dashboard.feature_previews.installed_app_crew_api": "security.let-installed-apps-chat-with-your-bots",
+    "dashboard.feature_previews.app_browser_sdk": "security.app-browser-access",
 }
 
 
@@ -289,6 +292,7 @@ _REVIEWED_EDITABLE = frozenset(
         # Whether a webhook message is kept on disk until its turn: durability only;
         # every check a message takes is the same with it on or off.
         "channel_servers.webhook_inbox",
+        "channel_servers.webhook_wake_inbox",
         # Whether a pref.* / user.* fact from a turn no person sent is written; an
         # enum whose opt-in values only hold writes back.
         "memory.fact_origin_gate",

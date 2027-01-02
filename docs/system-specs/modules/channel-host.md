@@ -3143,15 +3143,10 @@ the base on.
   one-time setup is done. Show me how", linking the configuration docs' "Chat inbox for
   events" command, which names the inbox the local schedules already use
   (`schedule-wakes.db`, account `crew`); while the status read is pending or failed those
-  two rows take no "on" and show no setup line. The webhook messages row
-  (`channel_servers.webhook_wake_inbox`) is drawn nested under the webhook inbox row as a
-  choice under it: held while that one is off ("Needs “Messages from other programs wait
-  safely for a busy chat” on", or saved on, "Saved on, but off until … is on"), the waiting-
-  updates row's pattern, and showing only that first missing step. It reads its own status,
-  `dev_switches_local_wake_inbox` (`webhook_wake_inbox_boot.local_inbox`, the test its start
-  makes: a chat inbox on this computer, the lazy default included, schedules on), and shows
-  the same setup line, once, while it is false (or, while an inbox runs on another
-  computer, "Not with this chat inbox: it works only with one on this computer."); or, on an LTS build, which starts no chat
+  two rows take no "on" and show no setup line. `channel_servers.webhook_wake_inbox` has no
+  row: it only chooses where a waiting message is stored, so it is set in the config
+  (`dev_switches_local_wake_inbox` on `/api/status` still says whether its start could
+  use a chat inbox on this computer); or, on an LTS build, which starts no chat
   inbox, no webhook inbox and no quiet-time schedule, "Not in this edition: this edition
   does not run it." on the four rows that need one (1, 3, 4 and 5). An LTS row is drawn locked like the dependent row; saved
   on, it says "Not in this edition: this edition does not run it. It is still saved on;

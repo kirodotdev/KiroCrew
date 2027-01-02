@@ -535,13 +535,6 @@ export default [
               // one. Never shown: a translated one would save the mark as the value.
               String.raw`^\[REDACTED: credential\]$`,
 
-              // The open prefix every server redaction mark starts with (`[REDACTED: credential]`
-              // and the like), matched with `startsWith`/`includes` to tell a masked text from
-              // a plain one, e.g. `REDACTION_MARK` in store/chat/crewApiItems.ts. Never shown:
-              // a translated prefix would stop matching the gateway's marks and let an unmasked
-              // text replace a masked one.
-              String.raw`^\[REDACTED$`,
-
               // The same sentinel standing in for a URL QUERY, e.g. `?token=<redacted>`
               // and `?<query>` — the two values `safePaneUrl` substitutes for a query it
               // will not journal. Deliberately a separate entry from the bare sentinel

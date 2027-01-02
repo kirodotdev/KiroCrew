@@ -8,10 +8,9 @@
 # The Mates page is always on; on older builds that put it behind a Feature
 # Previews switch, the tester turns it on first, exactly as members-dm-hello
 # does; the page and the member's card are hedged the same way that scenario
-# hedges them. Reply threads sit behind a second switch, the server-side
-# `dashboard.crewmate_threads` flag (default off), which lives on the same
-# Settings tab under a Mates heading; the harness seeds no config, so the
-# tester turns that one on too. The mate's reply to the thread lands in the thread, so the
+# hedges them. Reply threads are on by default (`dashboard.crewmate_threads`;
+# the switch is under Settings > Chat > Transcript) and the harness seeds no
+# config, so the tester changes nothing. The mate's reply to the thread lands in the thread, so the
 # footer reads "1 reply" right after sending and "2 replies" once the mate
 # has answered; either count is the feature working.
 name: crewmate-reply-thread
@@ -30,7 +29,6 @@ preconditions:
 steps:
   - You are on the Settings page. Open the Developer section and find the Feature Previews list.
   - If the Feature Previews list has a preview whose title starts with "Mates" (or "Crew Members", or "Crew Members and Crew Mode"), make sure it is ON -- click it once if it is off. Current builds have no such preview because Mates is always on; then go straight on. Ignore the Webhooks preview.
-  - Still in the Developer section, below the Feature Previews list, find the "Bots" heading and turn on the switch titled "Reply threads on bot chat messages".
   - Open the Bots page. A "Bots" item is in the left rail, directly under Sessions (older builds label it "Mates"); click it.
   - Click the search box at the top of the mates list (its placeholder reads "Search bots…") and type Nova. A mate you have not chatted with yet is hidden from the list until a search reaches it, so Nova Sky (its card may read "nova-sky" instead of a display name) is not in the list before you type; the Mate and default cards being there is normal.
   - Click the member named Nova Sky (its card may read "nova-sky" instead of a display name; that is the same member) to open its chat.

@@ -23,10 +23,6 @@ export function useFirstRunSignInHeld(): boolean {
   return useContext(HeldContext)
 }
 
-/** How the first setup step ended on this page load: not yet, passed (or never asked), or left with its Skip or by a read that failed. */
-const StartContext = createContext<'open' | 'passed' | 'skipped'>('passed')
-export const useFirstRunStart = () => useContext(StartContext)
-
 /** Whether this page load may still hold the app behind the Kiro sign-in, and how it lets go. */
 export interface SignInHold {
   /** A first run not admitted yet: the next resolved admission asks the gateway. */
@@ -151,9 +147,7 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   // first way past it is the answer ("Start chatting" after a saved pick is not
   // a second one). An admission the person did not choose reports nothing.
   const reported = useRef(false)
-  const skipped = useRef(false)
   const answer = useCallback((action: OnboardingStartAction) => {
-    if (action === 'skip') skipped.current = true
     if (reported.current) return
     reported.current = true
     reportOnboardingStep({ step: 'start', action })
@@ -167,9 +161,6 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
     if (signedInHere) answer('sign_in')
     if ((answered && !held) || (held && through)) admit()
   }, [answered, held, through, signedInHere, answer, admit])
-  // A read that failed lets the app go as a Skip does: nobody chose a harness or signed in.
-  // The setup step reads the same sign-in status, but no failure there lets the app go.
-  if ((answered && !bundle.isSuccess) || (held && needed.current === 'sign-in' && signIn.isError && !signIn.data)) skipped.current = true
   const waiting = undecided || (reading && !answered)
   const early = useQuery<KasBundleStatus>({
     queryKey: EARLY_BUNDLE_QUERY_KEY,
@@ -190,11 +181,9 @@ export default function FirstRunSignInHold({ hold, status, resolved, undecided =
   return (
     <>
       <HeldContext.Provider value={!shown}>
-        <StartContext.Provider value={skipped.current ? 'skipped' : asking || !resolved ? 'open' : 'passed'}>
-          <SetupUndecidedContext.Provider value={waiting && !chapterWaitedOut}>
-            <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
-          </SetupUndecidedContext.Provider>
-        </StartContext.Provider>
+        <SetupUndecidedContext.Provider value={waiting && !chapterWaitedOut}>
+          <div style={{ display: shown ? 'contents' : 'none' }}>{children}</div>
+        </SetupUndecidedContext.Provider>
       </HeldContext.Provider>
       {through ? null : needed.current === 'setup'
         ? <FirstRunHarnessSetup status={status} onDone={admit} onAnswer={answer} />

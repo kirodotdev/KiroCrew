@@ -112,20 +112,34 @@ def test_only_the_default_on_previews_are_on_by_default():
     assert KiroCrewConfig().dashboard.feature_previews == DEFAULTS
 
 
-def test_a_default_on_preview_is_on_until_the_owner_saves_false(tmp_config):
+@pytest.mark.parametrize("name", ["app_browser_sdk", "installed_app_crew_api", "link_peeks"])
+@pytest.mark.parametrize("local", [False, True], ids=["base", "overlay"])
+def test_default_on_switch_keeps_its_saved_false(tmp_config, name, local):
     from kiro_crew import edition_locks
 
-    assert KiroCrewConfig.load().dashboard.feature_previews == DEFAULTS
-    assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is True
-    tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {"installed_app_crew_api": False}}}),
-        encoding="utf-8",
+    assert edition_locks.preview_on(name, KiroCrewConfig.load()) is True
+    path = tmp_config.with_name("config.local.json") if local else tmp_config
+    if local:
+        tmp_config.write_text(
+            json.dumps({"dashboard": {"feature_previews": {name: True}}}), encoding="utf-8"
+        )
+    path.write_text(
+        json.dumps({"dashboard": {"feature_previews": {name: False}}}), encoding="utf-8"
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {
-        **DEFAULTS,
-        "installed_app_crew_api": False,
-    }
-    assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False
+    cfg = KiroCrewConfig.load()
+    assert not edition_locks.preview_on(name, cfg)
+    cfg.save()
+    assert (
+        json.loads(path.read_text(encoding="utf-8"))["dashboard"]["feature_previews"][name] is False
+    )
+    assert not edition_locks.preview_on(name, KiroCrewConfig.load())
+    if local:
+        assert (
+            json.loads(tmp_config.read_text(encoding="utf-8"))["dashboard"]["feature_previews"][
+                name
+            ]
+            is True
+        )
 
 
 @pytest.mark.parametrize("saved,on", [({}, False), ({"bot_messaging": True}, True)])
@@ -312,10 +326,14 @@ def test_a_config_whose_switches_cannot_be_read_reads_a_default_on_preview_as_of
 
     tmp_config.write_text(stored, encoding="utf-8")
     cfg = KiroCrewConfig.load()
-    assert edition_locks.preview_on("installed_app_crew_api", cfg) is False
+    for name in DEFAULTS:
+        assert not edition_locks.preview_on(name, cfg)
+    from kiro_crew.apps import browser_sdk
+
+    assert not browser_sdk.preview_on(cfg)
     # The dashboard shows the switch as the gateway acts on it.
     shown = _config_body(cfg)["dashboard"]["feature_previews"]
-    assert shown.get("installed_app_crew_api") is not True
+    assert not any(shown.get(name) for name in DEFAULTS)
 
 
 def test_an_overlay_with_an_over_long_integer_reads_a_default_on_preview_as_off(tmp_config):
@@ -332,7 +350,7 @@ def test_an_lts_build_reads_a_default_on_preview_as_off(tmp_config):
     from kiro_crew import edition_locks
 
     with patch.object(edition_locks, "local_enable_locked", return_value=True):
-        assert edition_locks.preview_on("installed_app_crew_api", KiroCrewConfig.load()) is False
+        assert not any(edition_locks.preview_on(name, KiroCrewConfig.load()) for name in DEFAULTS)
 
 
 @pytest.mark.parametrize(
@@ -342,8 +360,11 @@ def test_an_lts_build_reads_a_default_on_preview_as_off(tmp_config):
         ([], OFF),
         ("explore", OFF),
         ({"installed_app_crew_api": 0}, {**DEFAULTS, "installed_app_crew_api": False}),
-        ({"explore": True, "widgets": False}, {"explore": True, "widgets": False, **DEFAULTS}),
-        ({"explore": "yes", "widgets": 1, "layout_harness": None}, DEFAULTS),
+        (
+            {"explore": True, "decision_cards": False},
+            {"explore": True, "decision_cards": False, **DEFAULTS},
+        ),
+        ({"explore": "yes", "decision_cards": 1, "layout_harness": None}, DEFAULTS),
         ({"layout-harness": True}, DEFAULTS),
         ({"explore": True, "not_a_preview": True}, {"explore": True, **DEFAULTS}),
         ({"installed_app_crew_api": False}, {**DEFAULTS, "installed_app_crew_api": False}),
@@ -369,25 +390,40 @@ def test_a_stored_switch_loads(tmp_config):
 def test_a_stored_switch_for_conductor_mode_is_ignored(tmp_config):
     """Conductor mode left Feature previews, so an old ``crew_mode`` switch reads as nothing."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {"crew_mode": False, "widgets": True}}}),
+        json.dumps(
+            {"dashboard": {"feature_previews": {"crew_mode": False, "decision_cards": True}}}
+        ),
         encoding="utf-8",
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"widgets": True, **DEFAULTS}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"decision_cards": True, **DEFAULTS}
 
 
 @pytest.mark.parametrize("name", ["worker_grill", "conductor_worker_guidance"])
 def test_a_stored_switch_for_a_graduated_conductor_preview_is_ignored(tmp_config, name):
     """Both left Feature previews and are always on, so an old switch reads as nothing."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {name: False, "widgets": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {name: False, "decision_cards": True}}}),
         encoding="utf-8",
     )
-    assert KiroCrewConfig.load().dashboard.feature_previews == {"widgets": True, **DEFAULTS}
+    assert KiroCrewConfig.load().dashboard.feature_previews == {"decision_cards": True, **DEFAULTS}
 
 
 #: Retired switches. ``dashboard_stale_wake`` went into ``dashboard_stale_fields``, which
-#: left Feature previews (always on outside LTS); ``webhooks`` left it for its own Settings tab.
-_RETIRED_SWITCHES = ["dashboard_stale_wake", "dashboard_stale_fields", "webhooks"]
+#: left Feature previews (always on outside LTS); ``webhooks`` left it for its own Settings tab;
+#: ``automations`` and ``crew_reply_status`` are always on; ``widgets``, ``visual_refresh``,
+#: ``crew_api_data``, ``first_run_cards`` and ``folder_conductor`` were removed.
+_RETIRED_SWITCHES = [
+    "dashboard_stale_wake",
+    "dashboard_stale_fields",
+    "webhooks",
+    "automations",
+    "crew_reply_status",
+    "widgets",
+    "visual_refresh",
+    "crew_api_data",
+    "first_run_cards",
+    "folder_conductor",
+]
 
 
 @pytest.mark.parametrize("name", _RETIRED_SWITCHES)
@@ -395,15 +431,15 @@ def test_a_retired_switch_loads_as_nothing_and_save_drops_it(tmp_config, name):
     """A stored switch loads with no degraded section, turns nothing on or off, and the
     next save drops it."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {name: True, "widgets": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {name: True, "decision_cards": True}}}),
         encoding="utf-8",
     )
     cfg = KiroCrewConfig.load()
     assert cfg.degraded_sections == frozenset()
-    assert cfg.dashboard.feature_previews == {"widgets": True, **DEFAULTS}
+    assert cfg.dashboard.feature_previews == {"decision_cards": True, **DEFAULTS}
     cfg.save()
     stored = json.loads(tmp_config.read_text(encoding="utf-8"))
-    assert stored["dashboard"]["feature_previews"] == {"widgets": True, **DEFAULTS}
+    assert stored["dashboard"]["feature_previews"] == {"decision_cards": True, **DEFAULTS}
 
 
 @pytest.mark.asyncio
@@ -411,7 +447,7 @@ def test_a_retired_switch_loads_as_nothing_and_save_drops_it(tmp_config, name):
 async def test_a_settings_patch_drops_a_retired_switch(tmp_config, name):
     """The Settings PATCH edits the raw document, not through save()."""
     tmp_config.write_text(
-        json.dumps({"dashboard": {"feature_previews": {name: False, "widgets": True}}}),
+        json.dumps({"dashboard": {"feature_previews": {name: False, "decision_cards": True}}}),
         encoding="utf-8",
     )
     async with TestClient(TestServer(_make_app())) as c:
@@ -421,7 +457,24 @@ async def test_a_settings_patch_drops_a_retired_switch(tmp_config, name):
         )
         assert resp.status == 200, await resp.text()
     stored = json.loads(tmp_config.read_text(encoding="utf-8"))
-    assert stored["dashboard"]["feature_previews"] == {"widgets": True, "explore": True}
+    assert stored["dashboard"]["feature_previews"] == {"decision_cards": True, "explore": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["app_browser_sdk", "installed_app_crew_api", "link_peeks"])
+async def test_switch_patch_keeps_false_in_the_key_a_previous_release_reads(tmp_config, name):
+    from kiro_crew import edition_locks
+
+    async with TestClient(TestServer(_make_app())) as client:
+        for key, on in ((name, False), ("explore", True)):
+            resp = await client.patch(
+                "/api/config/kirocrew",
+                json={"path": f"dashboard.feature_previews.{key}", "value": on},
+            )
+            assert resp.status == 200, await resp.text()
+    saved = json.loads(tmp_config.read_text(encoding="utf-8"))
+    assert saved["dashboard"]["feature_previews"] == {name: False, "explore": True}
+    assert not edition_locks.preview_on(name, KiroCrewConfig.load())
 
 
 @pytest.mark.asyncio

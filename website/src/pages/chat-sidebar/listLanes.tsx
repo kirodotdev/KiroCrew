@@ -150,7 +150,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
             <Fragment key={sessionRowIdentity(s)}>
               {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider closesBand={!!pinnedBandCaption} />}
               {kindHeader && <KindSectionHeader kind={kindHeader} />}
-              {renderSessionRow(s, 0, crewWorkers ? null : dividerNext, treeRootScope, treeRootScope, treeRootContainer, undefined, undefined, crew)}
+              {renderSessionRow(s, 0, crewWorkers ? null : dividerNext, treeRootScope, treeRootScope, treeRootContainer, undefined, crew)}
               {crewWorkers && (
                 <CodeChannelCrewWorkers conductorId={sessionRowIdentity(s)}>
                   {crewWorkers.map((w, j) => renderSessionRow(w, 1, crewWorkers[j + 1] ?? null, treeRootScope, treeRootScope, crewHold!.container))}

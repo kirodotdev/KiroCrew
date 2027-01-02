@@ -21,7 +21,8 @@ kirocrew app install ./browser-reader
 Then, on the dashboard:
 
 1. Trust and enable the app from the App Store.
-2. Turn on **App browser access** in Settings > Developer > Feature previews.
+2. Check that **App browser access** is on in Settings > Security > Third-party apps
+   (it is on by default).
 3. Approve `read` and `act` on the app's page. Installing approves neither.
 
 Every answer is a JSON value, never an error page: `{"ok": true, ...}`, or

@@ -16,7 +16,7 @@
  * Below the picture it lists what the Bot did this turn, from the turn's `steps`
  * (the side panel's big view lists the same ones), so it shows only this slot's own browsing.
  *
- * Shows a placeholder instead of the page when the `app_browser_sdk` preview is
+ * Shows a placeholder instead of the page when App browser access is
  * off (`not enabled`) or the slot is not this app's (`denied`); see
  * `browserViewHooks.ts` for that rule and why it is not a security boundary.
  */

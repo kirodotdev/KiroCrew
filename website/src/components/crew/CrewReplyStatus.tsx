@@ -4,7 +4,7 @@
  *  (sidebar closed, a phone, split view), so it says what that row says, from
  *  the same data (`useCrewRootAttention`).
  *
- *  Drawn only when all hold: the Feature Preview is on, the chat is a
+ *  Drawn only when all hold: the chat is a
  *  conductor mode root and not a Bot's chat, this row is the newest reply that
  *  draws a footer (`latestFooterReply`), and some worker needs the person,
  *  stalled, runs or waits. A failed worker read says so in the line's place.
@@ -17,9 +17,7 @@ import { shallowEqual } from 'react-redux'
 import { useAppSelector } from '../../store'
 import type { ChatMessage } from '../../types'
 import { i18nT } from '../../i18n/t'
-import { usePreviewFlag } from '../../hooks/usePreviewFlag'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
-import { PREVIEW_CREW_REPLY_STATUS } from '../../utils/previewFlags'
 import { crewModeRoot } from '../../lib/crewMode'
 import { isMemberThreadSlot } from '../../hooks/unreadOnAttention'
 import { latestFooterReply } from '../../pages/chat/replyFooter'
@@ -53,14 +51,13 @@ function sameReply(row: ChatMessage | null, message: ChatMessage): boolean {
 export const CrewReplyStatus = memo(function CrewReplyStatus({ slotKey, message, messages, running, askAgent = true, onOpenWorkers }: CrewReplyStatusProps) {
   // Its words are translated: a language switch reaches a memo boundary only through this.
   useLanguageGeneration()
-  const on = usePreviewFlag(PREVIEW_CREW_REPLY_STATUS)
   // A pane hands its own rows; the page's rows are the store's active chat.
   const paneLatest = useMemo(
-    () => (on && messages ? sameReply(latestFooterReply(messages, !!running), message) : null),
-    [on, messages, running, message],
+    () => (messages ? sameReply(latestFooterReply(messages, !!running), message) : null),
+    [messages, running, message],
   )
   // One boolean per row: only the row whose answer flips re-renders.
-  const latest = useAppSelector(st => on && !!slotKey && (paneLatest !== null ? paneLatest
+  const latest = useAppSelector(st => !!slotKey && (paneLatest !== null ? paneLatest
     : st.chat.activeSlot === slotKey && sameReply(latestFooterReply(st.chat.messages, st.chat.slotRunning), message)))
   const root = useAppSelector(st => {
     if (!latest || !slotKey) return null

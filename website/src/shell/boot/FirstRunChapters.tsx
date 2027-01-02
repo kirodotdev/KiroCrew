@@ -20,7 +20,7 @@ export default function FirstRunChapters({ firstRun, onboarded, markOnboarded, m
   const {
     showAgentImport, setShowAgentImport, keepEmptyImport, showOnboarding, setShowOnboarding,
     continueTourAfterImport, openTour, endFirstRun,
-    ownerCheckFailed, bootReadFailed, retryHeld, importOnboarded, noScreens,
+    ownerCheckFailed, bootReadFailed, retryHeld, importOnboarded,
   } = firstRun
   // A chapter's exit is counted only while its own completion flag is still
   // unset: that is first run's one pass through it. A replay (Settings,
@@ -88,7 +88,7 @@ export default function FirstRunChapters({ firstRun, onboarded, markOnboarded, m
               if (exit === 'done' || exit === 'skip') reportImport(exit)
               markImportOnboarded()
               setShowAgentImport(false)
-              const wantsTour = (!onboarded && !noScreens) || continueTourAfterImport.current
+              const wantsTour = !onboarded || continueTourAfterImport.current
               continueTourAfterImport.current = false
               if (wantsTour) openTour()
             }}

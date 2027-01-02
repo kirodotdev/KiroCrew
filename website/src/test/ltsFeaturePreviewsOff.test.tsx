@@ -212,27 +212,6 @@ describe('LTS: Feature Previews off', () => {
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
-  it('Settings search offers no Worker status under the reply card', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.worker-status-under-the-reply')
-    expect(entry).toBeDefined()
-    lockLts()
-    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
-  })
-
-  it('Settings search offers no Artifacts via Crew API card', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.artifacts-via-crew-api')
-    expect(entry).toBeDefined()
-    lockLts()
-    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
-  })
-
-  it('Settings search offers no Visual refresh card', () => {
-    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.visual-refresh')
-    expect(entry).toBeDefined()
-    lockLts()
-    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
-  })
-
   it('draws no Kiro Workflows switch, and Settings search offers none', async () => {
     const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.use-kiro-workflows')
     expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(true)

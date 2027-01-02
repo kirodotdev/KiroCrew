@@ -106,7 +106,6 @@ import { createMessagingEndpoints } from './client/messaging'
 import { createBrowserLiveEndpoints } from './client/browserLive'
 import { createSharedCrewEndpoints } from './client/sharedCrew'
 import type { DecisionsConsentData } from './client/decisions'
-import { resetCrewChatIdCache } from './chatCrewApi'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 
 export type { TunnelStatus } from './client/system'
@@ -1472,7 +1471,6 @@ function callerMayHaveChanged(): void {
   callerGeneration += 1
   void queryClient.resetQueries({ queryKey: SOURCE_TITLE_QUERY_KEY }) // owner-only chip titles, a read in flight too
   refusedReads.clear()
-  resetCrewChatIdCache()
   if (typeof window !== 'undefined') window.dispatchEvent(new Event(CALLER_CHANGED_EVENT))
 }
 

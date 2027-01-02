@@ -183,7 +183,6 @@ _LISTING_IMPORTS = (
     "validation_parts/field_engine.py",
     "validation_parts/input_bounds.py",
     "validation_parts/wire_envelopes.py",
-    "widgets_preview.py",
     "work_preview.py",
     "work_vocab.py",
     "worker_guidance.py",

@@ -1,7 +1,6 @@
 /** The tree lane's folder blocks: each folder's header row (glyph, name, count,
- *  hover cluster), its two menus, its body with the pinned conductor card, the
- *  sorted and dormant rows and the hidden-folder reveal, and the folder-scoped
- *  create-failure notice. Built once per shell render (`createFolderBlocks`). */
+ *  hover cluster), its two menus, its body with the sorted and dormant rows and
+ *  the hidden-folder reveal, and the folder-scoped create-failure notice. Built once per shell render (`createFolderBlocks`). */
 import { Fragment } from 'react'
 import { X, Eye, EyeOff, FolderPlus, FolderX, XCircle, MessageSquare, MessageSquarePlus, Plus, Pencil, Pin, PinOff, Link2, MoreVertical, Settings, TextSearch } from 'lucide-react'
 import { FolderBody } from '../../components/FolderBody'
@@ -42,7 +41,7 @@ import { offlineMenuRow, offlineProps } from '../../utils/offline'
 export function createFolderBlocks(shell: SidebarScope & LaneRows) {
   const { activeDrag, armHold, boardLaneActive, connected, gatewayConnecting, createChatInFolder, deleteFolderWithConfirm,
     disarmHold, dispatch, editName, editScope, editingId, filterHiddenFolders, folderCompare, folderModeCompare,
-    folderConductorPin, countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderNameMatchIds,
+    countSubfolderContents, folderCreateError, folderDragWithheld, folderEditInputRef, folderCancelEscapeRef, folderNameMatchIds,
     folderReorderable, folderSortMode, folderSubtrees, folders, foldersHoldingSessions, foldersWithActiveSubtree, heldLane,
     hiddenByContainer, hideEmptyFolderBody, hideEmptyFolders, ime, instantCloseId, isFolderFilteredOut, keepCrewWorkerShown,
     isFolderHidden, listNarrowed, moveFolderTo, onMenuCloseAutoFocus, onOpenSlotInNewTab, onSelectSlot,
@@ -78,21 +77,20 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
    */
   /**
    * This folder's conductor AS A ROW ON SCREEN, or null. The one place either
-   * caller -- the folder menu's item and the pinned card -- asks the question.
+   * caller -- the folder menu's item and the row's chat button -- asks the question.
    *
    * Two sets, and they are different on purpose. Detection runs over
    * `allRowsIn`, the folder's whole membership: which session opened the others
    * is a fact about the folder, and reading it off the FILTERED lane meant a
    * search or a status hide that concealed the real root promoted whichever row
    * was left on top -- so the menu claimed a worker was "the chat that started
-   * this folder's other chats", which is false, and with the preview flag on
-   * that wrong card was pinned and tagged.
+   * this folder's other chats", which is false.
    *
    * The result is then required to be in `rowsIn`, the rows this folder draws,
    * because both callers put it on screen: offering a row the filter concealed
    * would either open a pane the list says is not there or re-admit a row the
    * person asked not to see. A filter that hides the root hides the FEATURE --
-   * no item, no pin -- rather than moving it to a different session.
+   * no item, no button -- rather than moving it to a different session.
    */
   const folderConductorOf = (folderId: string): Slot | null => {
     const key = detectFolderConductor(sidebarRows.folderTree.allRowsIn(folderId))
@@ -725,12 +723,6 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
            *  below is simply not emitted, so nothing about that row's geometry
            *  or markup is conditional on this feature.
            *
-           *  NOT gated on `folderConductorPin`: this ships always-on, while the
-           *  flag holds the pinned LAYOUT, which re-orders a list
-           *  people already read; a button on a row is an ingress they can
-           *  decline, and holding it would leave the row with no way to the
-           *  conversation it is drawn around.
-           *
            *  `title` AND `aria-label` carry the same string the menu item shows,
            *  so the action is named identically wherever it is reached and a
            *  screen reader gets it without hover.
@@ -867,35 +859,6 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     if (depth > 10 || visited.has(folder.id)) return []
     visited.add(folder.id)
     const allChildSlots = sidebarRows.folderTree.rowsIn(folder.id)
-    /**
-     * The one row this folder is drawn AROUND, or null.
-     *
-     * A conducted folder is one conversation that opened the rest, and reading
-     * it off the lane meant picking that card out of a time-sorted list where it
-     * sits wherever it last spoke, drawn exactly like the sessions it opened. So
-     * it is lifted to the top of the folder and marked, and the folder row plus
-     * that card read as the one thing they are.
-     *
-     * Null for an ordinary folder AND whenever the preview flag is off, and
-     * `allChildSlots` is then handed on UNTOUCHED -- same array, same order,
-     * same nodes. That is the whole fallback: nothing about an ordinary render
-     * is conditional on this feature, so the lane tens of thousands of people
-     * already read is unchanged for them.
-     *
-     * `folderConductorOf`, the same selector the folder menu's item asks, so
-     * the pin and the item can never name different sessions: it detects over
-     * the folder's unfiltered membership and then requires the row to be one
-     * this folder draws. Null while a filter conceals the root, which is also
-     * why the row it returns is always one of `allChildSlots` below.
-     */
-    const folderConductorSlot = folderConductorPin ? folderConductorOf(folder.id) : null
-    // What the body draws: every row in the folder except the pinned one. The
-    // folder HEADER's count still reads `rowsIn` and so still counts the
-    // conductor -- it says how many sessions are filed here, and that is still
-    // all of them.
-    const childSlots = folderConductorSlot == null
-      ? allChildSlots
-      : allChildSlots.filter(s => s !== folderConductorSlot)
     const childNodes: React.ReactNode[] = []
     // Nested subfolders are sortables, exactly as root folders are: dragging one
     // either re-orders it among its siblings (drop on a sibling's edges or body)
@@ -938,7 +901,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     // new-subfolder input, so it reads as part of the folder list.
     const hiddenHere = hiddenByContainer.get(folder.id)
     if (hiddenHere?.length) childNodes.push(renderHiddenReveal(folder.id, hiddenHere, depth + 1))
-    const { fresh: freshAll, stale: staleAll } = splitStale(childSlots)
+    const { fresh: freshAll, stale: staleAll } = splitStale(allChildSlots)
     /**
      * Slack code channel crews: each code-channel conductor's direct workers in
      * this folder fold under its row (`codeChannelCrew.ts`). Display only: the
@@ -946,7 +909,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
      * roll-up, reveal), and a typed search shows every row as before.
      */
     const crewFold = foldCodeChannelCrews(allChildSlots, freshAll, staleAll, {
-      narrowed: listNarrowed || slotFilter.trim() !== '', alsoShown: folderConductorSlot, expanded: conductorExpanded, signals: crewSignals,
+      narrowed: listNarrowed || slotFilter.trim() !== '', expanded: conductorExpanded, signals: crewSignals,
       keepShown: keepCrewWorkerShown,
     })
     const freshChildSlotsRaw = crewFold.fresh
@@ -970,54 +933,6 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     // because nothing is bumping them, so only the live list needs the hold.
     const { rows: freshChildSlots, navScope: treeChildScope, container: treeChildContainer } = heldLane(sectionRows(freshChildSlotsRaw, sidebarRows.isPinned, kindSections), 'list', `tree:folder:${folder.id}`, undefined, sectionRankOf(sidebarRows.isPinned, kindSections))
     const childHeaders = sectionHeaders(freshChildSlots, sidebarRows.isPinned, kindSections)
-    /**
-     * The pinned conductor card: the folder body's FIRST child, before the
-     * sibling folders and before the sorted rows.
-     *
-     * INSIDE `FOLDER_BODY_CLS`, which is load-bearing. An earlier revision drew
-     * it outside that div to put it at the folder row's own left edge, and that
-     * outdented its text 15px left of the folder name -- breaking the shared
-     * edge recorded in
-     * docs/decisions/2026-10-09-folder-glyph-sits-on-its-connector-line.md,
-     * whose guide 2 is that a folder name and the agent label of every session
-     * filed inside it sit on one column. Drawn here the card keeps that column:
-     * it is a row in the body like any other, so no guide moves and there is no
-     * per-depth term to get wrong.
-     *
-     * So the pin is POSITION ONLY. `childNodes.unshift` below puts it first,
-     * which is why it is not handed to the lane: `freshChildSlots` is in lane
-     * order (recency, or the search ranking), and pinning by sorting would mean
-     * teaching that comparator what a folder is.
-     *
-     * Same lane scope as its siblings, so keyboard roving reaches it as the
-     * folder's first row. Kept OUT of `heldLane`'s list because that list is
-     * the one a hover-hold displaces, and this row's position is the one thing
-     * about it that is fixed.
-     *
-     * A hold container of its OWN (`folderConductorContainer`), for the same
-     * reason. The hold captures every row stamped with a container as the
-     * frame of the one list `heldLane` seats rows in, so a row outside that
-     * list must not carry the list's container: counted there, its height
-     * enters the anchor of every row below it and seats the hovered row one
-     * place too low on the next render. Its open crew workers stay keyed off
-     * the lane's container, as every other conductor's are.
-     *
-     * The accent bar is drawn OUT OF FLOW -- an absolutely positioned 2px span
-     * in a `relative` wrapper -- for the same alignment reason. A `border-l-2`
-     * on the wrapper would push the card's content 2px right and break the same
-     * guide by 2px instead of 15. Out of flow it costs no width: it sits inside
-     * the card's own left pad, so it reads as a bar down the card's left edge
-     * while the text stays on the shared column. `inset-y-1` keeps it off the
-     * row divider above and below.
-     */
-    const folderConductorContainer = `${treeChildContainer}:conductor`
-    const folderConductorNode = folderConductorSlot && (
-      <div key={`folder-conductor-${folder.id}`} data-folder-conductor={folder.id} className="relative">
-        <span aria-hidden="true" className="absolute left-0 inset-y-1 w-0.5 rounded-full bg-accent" />
-        {renderSessionRow(folderConductorSlot, depth + 1, null, treeChildScope, treeChildScope, folderConductorContainer, undefined, true, crewViewOf(folderConductorSlot))}
-        {crewWorkerNodes(folderConductorSlot, treeChildScope, treeChildContainer)}
-      </div>
-    )
     freshChildSlots.forEach((s, i) => {
       const dividerNext = i < freshChildSlots.length - 1
         && !startsAutomaticSection(freshChildSlots, i + 1) && !childHeaders[i + 1] ? freshChildSlots[i + 1] : null
@@ -1030,7 +945,7 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
       const kindHeader = childHeaders[i]
       if (kindHeader) childNodes.push(<KindSectionHeader key={`kind-section-${kindHeader}-${folder.id}`} kind={kindHeader} />)
       const crew = crewViewOf(s)
-      childNodes.push(renderSessionRow(s, depth + 1, crew?.expanded ? null : dividerNext, treeChildScope, treeChildScope, treeChildContainer, undefined, undefined, crew))
+      childNodes.push(renderSessionRow(s, depth + 1, crew?.expanded ? null : dividerNext, treeChildScope, treeChildScope, treeChildContainer, undefined, crew))
       const workerNodes = crew ? crewWorkerNodes(s, treeChildScope, treeChildContainer) : null
       if (workerNodes) childNodes.push(workerNodes)
     })
@@ -1041,12 +956,6 @@ export function createFolderBlocks(shell: SidebarScope & LaneRows) {
     }
     const staleSection = renderStaleSection(folder.id, staleChildSlots, depth + 1, folder.name)
     if (staleSection) childNodes.push(staleSection)
-    // FIRST in the body, after everything else has been pushed. One `unshift`
-    // rather than a branch at each of the three places below that read
-    // `childNodes.length`: the pinned card is a child of this folder like any
-    // other, so counting it as one keeps the empty-body, narrowed-away and
-    // body-wrapper decisions exactly as they are on main.
-    if (folderConductorNode) childNodes.unshift(folderConductorNode)
     // Hide folders with no matching children while the list is narrowed —
     // unless this folder owns the active create-failure notice: a create fired
     // from the folder-picker menu can target a folder the narrow is hiding,

@@ -1,6 +1,6 @@
 /**
- * The Automations tab of Customize (`/capabilities?tab=automations`, Feature
- * Preview `automations`, default off): everything that starts work on its own,
+ * The Automations tab of Customize (`/capabilities?tab=automations`):
+ * everything that starts work on its own,
  * read-only, laid out as the Memory page lays out its categories.
  *
  * One underline tab per trigger, each with its count: Time (schedules, the
@@ -272,7 +272,7 @@ export default function AutomationsTab() {
   })
   const [tab, setTab] = useState<GroupId>(loadTab)
   // The report carries the failed request (route, status, a code such as
-  // `preview_off`), so "Ask the agent" hands over the real cause.
+  // `forbidden`), so "Ask the agent" hands over the real cause.
   if (error) return <ErrorNotice message={i18nT('pages.automationsPage.load_failed')} report={reportForError(error)} testId="automations-error" askAgent />
   if (!data) return null
   const partial = data.stores.some(s => s.state === 'unreadable')

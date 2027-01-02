@@ -47,6 +47,15 @@ describe('rows that left Feature previews', () => {
     expect(legacySettingsMove('developer', 'feature-previews', null, highlight)).toEqual({ path: advanced, highlight: id })
   })
 
+  it.each([
+    ['key:dashboard.feature_previews.link_peeks', '/settings/chat/transcript'],
+    ['key:dashboard.crewmate_threads', '/settings/chat/transcript'],
+    ['key:dashboard.feature_previews.app_browser_sdk', '/settings/security/apps'],
+    ['key:dashboard.feature_previews.installed_app_crew_api', '/settings/security/apps'],
+  ])('forwards the original %s bookmark to its row', (highlight, path) => {
+    expect(legacySettingsMove('developer', 'feature-previews', null, highlight)).toEqual({ path, highlight })
+  })
+
   it('leaves a preview that is still there on its own page', () => {
     expect(legacySettingsMove('developer', 'feature-previews', null, 'developer.kiro-agent-sub-agents')).toBeNull()
     expect(legacySettingsMove('developer', 'feature-previews', null, null)).toBeNull()

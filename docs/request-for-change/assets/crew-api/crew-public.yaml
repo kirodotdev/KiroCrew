@@ -2318,8 +2318,8 @@ paths:
         the owner approved it. The call also needs permissions.members, declared and approved: without it
         it is 403 entitlement_required and no Bot is made. Local authorization offers neither. A
         credential of another kind is 403 entitlement_required, and the machine owner''s own session is 422
-        capability_unavailable: the owner makes Bots in the dashboard. Behind the installed_app_crew_api feature
-        preview: while it is off, an installed App''s credential that holds the scope is 403 grant_paused (its grant is
+        capability_unavailable: the owner makes Bots in the dashboard. Behind the dashboard.feature_previews.installed_app_crew_api
+        switch: while it is off, an installed App''s credential that holds the scope is 403 grant_paused (its grant is
         paused, as on every route that serves an app), one without the scope is 403 entitlement_required, and
         a credential of another kind or a signed-in session is 404 not_found. (2) The consent
         is the App''s install: the
@@ -5539,7 +5539,7 @@ paths:
         installed may call it: the scope github:run and the entitlement github.run are held only by such a grant,
         and only while the App''s manifest lists github:run in permissions.crewApi and the owner approved it.
         A credential of another kind is 403 entitlement_required, and a first-party session, which has no App,
-        is 404 not_found. Behind the installed_app_crew_api feature preview: while it is off the operation is
+        is 404 not_found. Behind the dashboard.feature_previews.installed_app_crew_api switch: while it is off the operation is
         404 not_found. (2) It runs the command the path names, for the App the grant belongs to, with the checks
         the App''s ctx.github_cli makes on every call: the App''s live manifest lists the command in
         permissions.githubCli, the owner approved it, the App is on, the argv is exactly that command''s shape,

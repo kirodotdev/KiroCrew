@@ -341,33 +341,6 @@ def _tool_definitions() -> list[dict[str, Any]]:
                             "calls an hour for all of them, once your owner turns each on."
                         ),
                     },
-                    "widgets": {
-                        "type": "array",
-                        "maxItems": 4,
-                        "items": {"type": "object"},
-                        "description": (
-                            "Optional phone home-screen widgets for this page, shown "
-                            "to the Bot's owner only. Leave it out to keep the stored "
-                            "widgets; pass [] to remove them. Up to 4 widgets, each "
-                            '`{"id", "title", "sizes", "blocks", "tap"}`: `id` is '
-                            "lowercase letters, digits and '-' (at most 32, unique, "
-                            "never `status`); `title` 1-40 characters; `sizes` a subset "
-                            "of `small`, `medium`, `large`; `tap` only "
-                            '`{"open": "bot"}` (the default); 1-6 `blocks`, most '
-                            "important first (small draws 2, medium 4). A block's "
-                            "`type` is `title` (`text` or `field`), `metric` (`label`, "
-                            "`field`, `format`, `unit`, `warn_at`, `bad_at`, "
-                            "`higher_is_worse`), `list` (`label`, `field`, `item_text`, "
-                            "`item_detail`, `max_items` 1-5), `progress` (`label`, "
-                            "`field`, `total` or `total_field`), `sparkline` (`label`, "
-                            "`field`, `point`, `max_points` 2-48) or `status` (`label`, "
-                            "`field`, `tones` mapping values to ok/warn/bad/idle). "
-                            "`field` names a field of this `model.types`; a widget "
-                            "holds no HTML and no values, and the phone shows every "
-                            "string as plain text. An example and the block table "
-                            "follow."
-                        ),
-                    },
                 },
                 "required": ["model"],
             },
@@ -483,16 +456,12 @@ def _tool_definitions() -> list[dict[str, Any]]:
 
 
 def _list_tools() -> list[dict[str, Any]]:
-    """The tool surface, with one conditional part.
+    """The tool surface.
 
     Reaching this process at all means an agent spec referenced the set, so the
-    assignment already happened and there is nothing left to gate here, except
-    ``widgets`` on ``dashboard_save``, advertised only while the ``widgets``
-    feature preview is on (``widgets_preview``).
+    assignment already happened and there is nothing left to gate here.
     """
-    from kiro_crew.widgets_preview import widgets_enabled, with_widgets_schema
-
-    return with_widgets_schema(_tool_definitions(), widgets_enabled())
+    return _tool_definitions()
 
 
 def _redeem_pickup() -> None:

@@ -192,15 +192,6 @@ export interface RowPlacement {
    *  but snaps instead of springing and skips its mount slide-in (rowAnimSettle.ts). */
   rowMotionHeld?: boolean
   conductor?: ConductorRowView
-  /** This copy is the one its FOLDER is drawn around: lifted to the top of the
-   *  folder body, before the sub-folders and before the sorted rows. It is NOT a
-   *  parent of the rows below it -- they are its siblings at the same left edge,
-   *  drawn exactly as a plain folder's cards are, and only this one is marked.
-   *  One boolean rather than a `ConductorRowView`, because the folder lane knows
-   *  none of that view's facts -- it does not nest, so there is no depth, no
-   *  chevron and no collapsed aggregate to carry. All the row does with it is wear
-   *  the tag that says WHY it is up there. */
-  folderConductor?: boolean
   /** A Slack code channel's conductor in the folder view, with its workers folded
    *  under it (`codeChannelCrew.ts`). Absent on every other row. */
   crew?: CodeChannelCrewView
@@ -298,8 +289,6 @@ export interface SessionRowView {
   rowAnimEnabled: boolean
   rowMotionHeld: boolean
   conductor: ConductorRowView | null
-  /** See `RowPlacement.folderConductor`. False in every lane but the folder tree. */
-  folderConductor: boolean
   /** See `RowPlacement.crew`. */
   crew: CodeChannelCrewView | null
   // Active, the open-row reclick, the crew-parent mark and unread are not view
@@ -1147,7 +1136,6 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     rowAnimEnabled: placement.rowAnimEnabled,
     rowMotionHeld: placement.rowMotionHeld ?? false,
     conductor: placement.conductor ?? null,
-    folderConductor: placement.folderConductor ?? false,
     crew: placement.crew ?? null,
     // A crew window covers the chat pane, so no composer is visible to stage a
     // reference into — withhold "Reference in chat" on every row, same reason as
@@ -1193,7 +1181,7 @@ export function opensElsewhereOf(slot: Slot): string | null {
 const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   slot: true, identity: true, localKey: true, peerId: true, peerName: true, scope: true, navScope: true,
   holdContainer: true, dividerNext: true, rowAnimEnabled: true, rowMotionHeld: true, conductor: true,
-  folderConductor: true, crew: true,
+  crew: true,
   crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,

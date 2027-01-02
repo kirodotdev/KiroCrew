@@ -2,8 +2,7 @@ import { configureStore, type Middleware } from '@reduxjs/toolkit'
 import { useDispatch, useSelector, useStore } from 'react-redux'
 import dashboardReducer from './dashboardSlice'
 import notificationsReducer from './notificationsSlice'
-import chatReducer, { clearCrewItemsOverlay } from './chatSlice'
-import { observeCrewItemsPreviewOff } from './chat/crewApiItems'
+import chatReducer from './chatSlice'
 import instancesReducer from './instancesSlice'
 
 /**
@@ -34,7 +33,6 @@ export const store = configureStore({
     instances: instancesReducer,
   },
 })
-observeCrewItemsPreviewOff(() => { store.dispatch(clearCrewItemsOverlay()) })
 // The benchmark reads state to check that the frames it sent reached the store.
 if (perfHooks) perfHooks.__kcStore = store
 

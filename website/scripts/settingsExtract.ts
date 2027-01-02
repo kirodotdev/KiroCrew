@@ -175,6 +175,8 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelSoftConfirm.tsx': 'security',
   'SecurityPanelTailnet.tsx': 'security',
   'SecurityPanelTrust.tsx': 'security',
+  // Its rows draw only on the Third-party apps page.
+  'SecurityPanelAppAccess.tsx': { tab: 'security', params: { sub: 'apps' } },
   'SecurityPanelRedaction.tsx': 'security',
   'SecurityPanelSafetySwitches.tsx': 'security',
   'SecurityPanelBrowser.tsx': 'security',
@@ -250,10 +252,6 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'FeaturePreviewsSection.tsx': DEVELOPER_PREVIEWS,
   // The URL is offered only while its preview is enabled (settingsSearchCore).
   'SessionEnvironmentsCard.tsx': 'session-environments',
-  // The Reply threads row FeaturePreviewsSection mounts in its Crew and bots
-  // group (`dashboard.crewmate_threads`). Same tab, so a SettingRef to that
-  // key deep-links to the row.
-  'ReplyThreadsRow.tsx': DEVELOPER_PREVIEWS,
 
   // The per-harness switches under ACP runtime sharing, mounted inside that
   // preview's row while it is on. Their labels come from a table, so the
@@ -385,6 +383,10 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'OptimizerInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'composer' } },
   // The Title instructions editor ChatPanel's Sessions page mounts.
   'TitleInstructionsSetting.tsx': { tab: 'chat', params: { sub: 'sessions' } },
+  // The link peeks and reply threads rows ChatPanel mounts in its Transcript card
+  // (`dashboard.feature_previews.link_peeks`, `dashboard.crewmate_threads`), so a SettingRef
+  // deep-links to them.
+  'ChatMessageFeatureRows.tsx': { tab: 'chat', params: { sub: 'transcript' } },
   // The all-bots Sessions list switch ChatPanel's Sessions page mounts.
   'ShowAllBotsSessionsRow.tsx': { tab: 'chat', params: { sub: 'sessions' } },
   // The Auto background row ChatPanel mounts in its Advanced > Turns card

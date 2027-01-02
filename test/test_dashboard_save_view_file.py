@@ -258,23 +258,18 @@ def _no_read(monkeypatch) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("exists", [False, True], ids=["missing-file", "existing-file"])
-async def test_widgets_with_the_preview_off_are_refused_before_the_file_is_read(
-    monkeypatch, store, tmp_path, exists
-):
-    from kiro_crew import widgets_preview
-
+async def test_widgets_are_refused_before_the_file_is_read(monkeypatch, store, tmp_path, exists):
     work, provider = _work(tmp_path)
     page = work / "page.html"
     if exists:
         page.write_bytes(_PAGE.encode("utf-8"))
-    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: False)
     _no_read(monkeypatch)
 
     status, reply = await _save_with_provider(
         monkeypatch, provider, {**_body_with_file(page), "widgets": []}
     )
 
-    assert (status, reply["code"]) == (403, widgets_preview.PREVIEW_OFF_CODE)
+    assert (status, reply["code"]) == (400, "validation_error")
     assert store.records == {}
 
 
@@ -487,26 +482,6 @@ def test_the_tool_refuses_both_page_keys_when_one_is_null(monkeypatch, body):
     out = mcp_panel._call_tool_inner("dashboard_save", body)
 
     assert out == "Error: send the page as `view` or as `view_file`, not both"
-
-
-@pytest.mark.parametrize("enabled", [True, False], ids=["preview-on", "preview-off"])
-def test_the_tool_saves_with_null_widgets_and_keeps_the_stored_ones(monkeypatch, enabled):
-    # An MCP client fills an unset optional argument with null, so null is not sent.
-    from kiro_crew import widgets_preview
-
-    sent: dict[str, Any] = {}
-    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: enabled)
-    monkeypatch.setattr(mcp_panel, "_strict_session_key", lambda: ("sk", ""))
-
-    def _post(path: str, payload: dict[str, Any], **_kw: Any) -> dict[str, Any]:
-        sent["payload"] = payload
-        return {"saved": {"package": "p", "package_version": 1, "fields": 2}}
-
-    monkeypatch.setattr(mcp_panel, "_post", _post)
-    out = mcp_panel._call_tool_inner("dashboard_save", {**_package_body(), "widgets": None})
-
-    assert not out.startswith("Error"), out
-    assert "widgets" not in sent["payload"]
 
 
 # A template past the ceiling keeps its card

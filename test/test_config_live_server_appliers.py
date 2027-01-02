@@ -706,7 +706,17 @@ class TestServerAppliers:
         assert sub.prefixes == ("agent.log_level",)
         assert sub.callback() is apply_log_level_from_config
 
-    def test_a_feature_preview_change_tells_every_dashboard_to_refresh(self) -> None:
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "dashboard.feature_previews.explore",
+            "dashboard.feature_previews.app_browser_sdk",
+            "dashboard.feature_previews.installed_app_crew_api",
+            "dashboard.feature_previews.link_peeks",
+            "dashboard.crewmate_threads",
+        ],
+    )
+    def test_a_switch_change_tells_every_dashboard_to_refresh(self, path: str) -> None:
         """A switch saved from one dashboard reaches the other open ones.
 
         They read the switches from a config query that never goes stale on its
@@ -717,16 +727,12 @@ class TestServerAppliers:
             workflow_service=None, channel_manager=None, push_refresh=MagicMock()
         )
         sub = self._register(state)["dashboard.feature_previews"]
-        assert sub.prefixes == ("dashboard.feature_previews",)
+        assert sub.prefixes == ("dashboard.feature_previews", "dashboard.crewmate_threads")
         apply = sub.callback()
         cfg = KiroCrewConfig()
         apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({"agent.log_level"})))
         state.push_refresh.assert_not_called()
-        apply(
-            ConfigChange(
-                old=cfg, new=cfg, changed=frozenset({"dashboard.feature_previews.explore"})
-            )
-        )
+        apply(ConfigChange(old=cfg, new=cfg, changed=frozenset({path})))
         state.push_refresh.assert_called_once_with("config")
 
     def test_a_command_bar_switch_change_tells_every_dashboard_to_refresh(self) -> None:

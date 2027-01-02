@@ -31,7 +31,6 @@ import type { PierreEditorHandle } from '../pierre'
 import type { PartialCause } from '../utils/fileReadQuery'
 import { filePeekQueryKey, filePeekWindow } from '../components/markdown/filePeekRead'
 import { queryClient } from '../api/queryClient'
-import { cachePreviewFlag, PREVIEW_LINK_PEEKS } from '../utils/previewFlags'
 import { __resetPathKindCache } from '../hooks/usePathKind'
 import { isKindsRequest, kindsRequestPaths, kindsResponse } from './pathKindStub'
 
@@ -284,7 +283,7 @@ beforeEach(() => {
   __resetPathKindCache()
   highlightRegistry.clear()
   localStorage.clear()
-  cachePreviewFlag(PREVIEW_LINK_PEEKS, false)
+  queryClient.setQueryData(['kirocrewConfig'], { dashboard: { feature_previews: { link_peeks: false } } })
   StubEventSource.instances = []
   disk.clear()
   fileReads.length = 0
@@ -309,7 +308,6 @@ afterEach(() => {
   cleanup()
   queryClient.clear()
   __resetPathKindCache()
-  cachePreviewFlag(PREVIEW_LINK_PEEKS, false)
   vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
@@ -893,7 +891,7 @@ describe('MarkdownPanel — the first local edit fences the disk read', () => {
       })
     }))
 
-    cachePreviewFlag(PREVIEW_LINK_PEEKS, true)
+    queryClient.setQueryData(['kirocrewConfig'], { dashboard: { feature_previews: { link_peeks: true } } })
     disk.set(CODE, CODE_AS_OPENED)
     render(
       <MemoryRouter>

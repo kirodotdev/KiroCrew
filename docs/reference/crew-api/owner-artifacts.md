@@ -15,7 +15,7 @@ The artifact library (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment. Every artifact of any kind that the filters match, in one answer with no paging, with the fields the dashboard's library shows: the record's own fields, the title of the chat that made it, its folder and its pin. It returns the same body as GET /api/artifacts with the same query, from the same handler. The dashboard's library, command palette and in-chat Artifacts tab read it while the crew_api_data feature preview is on. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Proposed amendment. Every artifact of any kind that the filters match, in one answer with no paging, with the fields the dashboard's library shows: the record's own fields, the title of the chat that made it, its folder and its pin. It returns the same body as GET /api/artifacts with the same query, from the same handler. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
 
 Query parameters:
 
@@ -75,7 +75,7 @@ An artifact's versions (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment, 2026-12-15. Every version number an artifact of any kind keeps, in one answer with no paging. It returns the same body as GET /api/artifacts/{slug}/versions, from the same handler. The dashboard's version list reads it while the crew_api_data feature preview is on. A malformed id is 400 and an id no artifact has is 404. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Proposed amendment, 2026-12-15. Every version number an artifact of any kind keeps, in one answer with no paging. It returns the same body as GET /api/artifacts/{slug}/versions, from the same handler. A malformed id is 400 and an id no artifact has is 404. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
 
 Path parameters:
 
@@ -126,7 +126,7 @@ An artifact's comments (Owner view).
 | Stability | experimental |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Proposed amendment. Every comment on an artifact of any kind, with its author, its anchor and its thread, in one answer with no paging. It returns the same body as GET /api/artifacts/{slug}/comments with the same query, from the same handler: the author, the body and the anchor text are redacted the same way, and an artifact published to a provider that has comments has the provider's comments fetched and merged first. The dashboard's comments read it while the crew_api_data feature preview is on. A malformed id is 400 and an id no artifact has is 404. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
+Proposed amendment. Every comment on an artifact of any kind, with its author, its anchor and its thread, in one answer with no paging. It returns the same body as GET /api/artifacts/{slug}/comments with the same query, from the same handler: the author, the body and the anchor text are redacted the same way, and an artifact published to a provider that has comments has the provider's comments fetched and merged first. A malformed id is 400 and an id no artifact has is 404. The host owner's credential is required; authenticated remote access is allowed. Shared Crew teammates, app tokens and loopback internal callers receive 403 owner_only.
 
 Path parameters:
 

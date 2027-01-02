@@ -224,6 +224,9 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
         config_roots=(
             "security",
             "agent.session_control",
+            # Whether apps may use what was approved on their pages.
+            "dashboard.feature_previews.app_browser_sdk",
+            "dashboard.feature_previews.installed_app_crew_api",
             # The keys a harness signs in with.
             "agent.deepseek_env",
             "agent.strands_env",

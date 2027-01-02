@@ -562,8 +562,6 @@ export interface AgentImportApplyResponse {
   ok: true
   conflict_strategy: AgentImportConflictStrategy
   summary: AgentImportSummary
-  /** Skills that came over, and the ids of the sources that instructions came from. */
-  came_over?: { skills: number; instructions: string[] }
   /** Present when MCP servers were imported; false when the agent spec was not rewritten. */
   agent_spec_rewritten?: boolean
 }

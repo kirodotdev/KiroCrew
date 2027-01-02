@@ -59,12 +59,9 @@ describe('Feature previews section, refused toggles', () => {
   it.each([
     [/artifact deploy/i, 'Artifact Deploy'],
     [/chat on a crew/i, 'Chat on a crew'],
-    [/folder conductor/i, 'Folder conductor'],
     [/session environments/i, 'Session Environments'],
     [/app tools in bot chats/i, 'App tools in bot chats'],
     [/^explore/i, 'Explore'],
-    [/visual refresh/i, 'Visual refresh'],
-    [/phone widgets/i, 'Phone widgets'],
   ])('names the %s switch when the owner-only write is refused', async (name, label) => {
     vi.spyOn(api, 'patchConfig').mockRejectedValue(Object.assign(new Error('owner only'), { status: 403 }))
     renderSection()

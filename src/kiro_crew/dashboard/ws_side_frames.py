@@ -142,8 +142,8 @@ def broadcast_thread_reply(
     running when the flag went off: its frames are dropped, and the reply it
     stores is served again once the flag is back on. The watcher's snapshot is
     the read (a plain attribute, never a disk load on the loop); before the
-    watcher has one, the frame is dropped too -- the flag is off by default and
-    a frame nobody can act on is the cheaper mistake.
+    watcher has one, the frame is dropped too -- the stored switch may be off,
+    and the thread read serves the stored reply either way.
     """
     from kiro_crew.config import live
 

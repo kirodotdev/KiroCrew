@@ -594,7 +594,6 @@ export function useAppShell() {
     importOnboarded,
     themeBootReady,
     themeBootRead,
-    firstRunCards,
     retryThemeBoot,
     markOnboarded,
     markImportOnboarded,
@@ -642,8 +641,6 @@ export function useAppShell() {
       if (replayNeedsBootRead) retryThemeBoot()
     },
     markOnboarded,
-    // The look preview shows no chapter and cannot save, so it never ends first run.
-    noScreens: firstRunCards && !lookPreviewFrame,
   })
   // Capture Electron update lifecycle events app-wide so the update pill and
   // nav dot light on any page, not just after the user has opened Settings > About.

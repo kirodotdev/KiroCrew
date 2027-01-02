@@ -12661,10 +12661,12 @@
         "sessionless_internal_calls": "log",
         "unattested_session_keys": "log",
         "turn_cache_estimate": false,
-        "crewmate_threads": false,
+        "crewmate_threads": true,
         "crewmates_in_agent_picker": false,
         "feature_previews": {
-          "installed_app_crew_api": true
+          "app_browser_sdk": true,
+          "installed_app_crew_api": true,
+          "link_peeks": true
         },
         "qr_session_until_restart": true,
         "qr_session_persist_across_restart": false,
@@ -13214,10 +13216,10 @@
       "sensitive": false,
       "tags": [],
       "label": "Reply threads on Bot chat messages",
-      "help": "Let any message in a Bot's chat carry its own reply thread, opened in the side panel while the main chat stays visible. Off by default: the thread routes answer not-found, no thread frame is sent, and the dashboard draws no Reply in thread control. Takes effect on the next request; no restart.",
+      "help": "Let any message in a Bot's chat carry its own reply thread, opened in the side panel while the main chat stays visible. On by default. Off: the thread routes answer not-found, no thread frame is sent, and the dashboard draws no Reply in thread control. Takes effect on the next request; no restart.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.crewmates_in_agent_picker",
@@ -13242,11 +13244,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Feature previews",
-      "help": "Which unreleased dashboard features are turned on under Settings > Developer > Feature previews, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except installed_app_crew_api, which reads as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
+      "help": "Dashboard feature switches, by name, each true or false. Kept here so a switch stays as set on every browser, device and dashboard address of this gateway. A name that is absent reads as off, except app_browser_sdk, installed_app_crew_api and link_peeks, which read as on until set false. The dashboard reads a change on its next read; a preview the gateway reads at start (bot_messaging, slack_v2, mcp_events, channel_servers) starts or stops only after a gateway restart.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {
-        "installed_app_crew_api": true
+        "app_browser_sdk": true,
+        "installed_app_crew_api": true,
+        "link_peeks": true
       }
     },
     {
@@ -13261,7 +13265,7 @@
       "help": "Turn on the 'app_browser_sdk' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.artifact_deploy",
@@ -13287,20 +13291,6 @@
       "tags": [],
       "label": "Feature preview: ask_kiro_crew",
       "help": "Turn on the 'ask_kiro_crew' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.automations",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: automations",
-      "help": "Turn on the 'automations' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13390,20 +13380,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.crew_api_data",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: crew_api_data",
-      "help": "Turn on the 'crew_api_data' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.crew_client",
       "kind": "core",
       "type": "boolean",
@@ -13432,20 +13408,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.crew_reply_status",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: crew_reply_status",
-      "help": "Turn on the 'crew_reply_status' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.decision_cards",
       "kind": "core",
       "type": "boolean",
@@ -13469,34 +13431,6 @@
       "tags": [],
       "label": "Feature preview: explore",
       "help": "Turn on the 'explore' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.first_run_cards",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: first_run_cards",
-      "help": "Turn on the 'first_run_cards' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.folder_conductor",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: folder_conductor",
-      "help": "Turn on the 'folder_conductor' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -13541,7 +13475,7 @@
       "help": "Turn on the 'link_peeks' feature preview.",
       "hasChildren": false,
       "enumValues": null,
-      "defaultValue": false
+      "defaultValue": true
     },
     {
       "path": "dashboard.feature_previews.mcp_events",
@@ -13628,20 +13562,6 @@
       "defaultValue": false
     },
     {
-      "path": "dashboard.feature_previews.visual_refresh",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: visual_refresh",
-      "help": "Turn on the 'visual_refresh' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
       "path": "dashboard.feature_previews.wecom_v2",
       "kind": "core",
       "type": "boolean",
@@ -13651,20 +13571,6 @@
       "tags": [],
       "label": "Feature preview: wecom_v2",
       "help": "Turn on the 'wecom_v2' feature preview.",
-      "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
-    },
-    {
-      "path": "dashboard.feature_previews.widgets",
-      "kind": "core",
-      "type": "boolean",
-      "required": false,
-      "deprecated": false,
-      "sensitive": false,
-      "tags": [],
-      "label": "Feature preview: widgets",
-      "help": "Turn on the 'widgets' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false

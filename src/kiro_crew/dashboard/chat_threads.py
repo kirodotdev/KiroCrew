@@ -525,7 +525,7 @@ async def threads_enabled() -> bool:
     """Whether ``dashboard.crewmate_threads`` is on, read live.
 
     The watcher's snapshot when it has one (a plain attribute read), else a disk
-    load off the loop. The flag is off by default; nothing about a thread is
+    load off the loop. The flag is on by default; nothing about a thread is
     served, stored or sent while it is off.
     """
     from kiro_crew.config import live

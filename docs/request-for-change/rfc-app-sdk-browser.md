@@ -1,6 +1,6 @@
 ---
 title: "App SDK browser: let an app show, read and annotate the browser that its Bot uses"
-summary: "Accepted 2026-11-18 when the maintainer Joe Guo (@iamwhatever) approved and merged [#38322](https://github.com/kirodotdev/KiroCrew/pull/38322). Step 1 is on main behind the default-off `app_browser_sdk` Feature Preview: `permissions.browser` and `ctx.browser` ([#39018](https://github.com/kirodotdev/KiroCrew/pull/39018), `apps/browser_sdk.py`), `BrowserView` (`app-sdk/BrowserView.tsx`), and the gateway door and `PagePort` ([#39022](https://github.com/kirodotdev/KiroCrew/pull/39022), `apps/browser_page_port.py`), tracked in [#39017](https://github.com/kirodotdev/KiroCrew/issues/39017); [#39532](https://github.com/kirodotdev/KiroCrew/pull/39532) is open. Steps 2 and 3 are not built. Re-audited 2026-11-20 against `2a6a591c20`. Amendment A (browser recipes) is proposed in [#41783](https://github.com/kirodotdev/KiroCrew/pull/41783), not signed."
+summary: "Accepted 2026-11-18 when the maintainer Joe Guo (@iamwhatever) approved and merged [#38322](https://github.com/kirodotdev/KiroCrew/pull/38322). Step 1 is on main behind App browser access (`dashboard.feature_previews.app_browser_sdk`), on by default: `permissions.browser` and `ctx.browser` ([#39018](https://github.com/kirodotdev/KiroCrew/pull/39018), `apps/browser_sdk.py`), `BrowserView` (`app-sdk/BrowserView.tsx`), and the gateway door and `PagePort` ([#39022](https://github.com/kirodotdev/KiroCrew/pull/39022), `apps/browser_page_port.py`), tracked in [#39017](https://github.com/kirodotdev/KiroCrew/issues/39017); [#39532](https://github.com/kirodotdev/KiroCrew/pull/39532) is open. Steps 2 and 3 are not built. Re-audited 2026-11-20 against `2a6a591c20`. Amendment A (browser recipes) is proposed in [#41783](https://github.com/kirodotdev/KiroCrew/pull/41783), not signed."
 status: partial
 author: chenmingwei23
 created: 2026-11-17
@@ -18,7 +18,8 @@ superseded-by: []
 - Status: partial. Accepted 2026-11-18, when the maintainer Joe Guo
   (@iamwhatever) approved and merged
   [#38322](https://github.com/kirodotdev/KiroCrew/pull/38322). Step 1 is on
-  main behind the default-off `app_browser_sdk` Feature Preview:
+  main behind App browser access (`dashboard.feature_previews.app_browser_sdk`, on by default;
+  section 9):
   [#39018](https://github.com/kirodotdev/KiroCrew/pull/39018) (the
   `permissions.browser` grant, `ctx.browser` and `BrowserView`; `apps/browser_sdk.py`,
   `app-sdk/BrowserView.tsx`) and
@@ -62,7 +63,7 @@ left to a second RFC (see Non-goals and section 8).
 | `BrowserView`, `useBrowserView`, `useBrowserCoords` (frontend) | The live view, takeover, coordinate mapping | the dashboard's existing live-view component and hooks, wrapped; no new channel, no new route |
 | App agent tools | Browser Collab's own tools reach its Bot | `kirocrew-apps` of #17015 and `rfc-app-agent-tools-third-party-grant.md`; this RFC adds none |
 
-One preview flag, `app_browser_sdk`, default off, covers the whole surface.
+One switch covers the whole surface (section 9).
 
 ## Motivation
 
@@ -359,10 +360,10 @@ useBrowserCoords(slot): { toPage(x, y), toView(x, y) }
 What Browser Collab does with `inject` today (its edit-the-page feature) is
 removed from its first SDK release and returns with the second RFC.
 
-Acceptance, on a Crew with no patch: install the app, turn on `app_browser_sdk`,
+Acceptance, on a Crew with no patch: install the app, with App browser access on,
 and run view, takeover, Bot-opens-page, compare and annotate. Remove one verb
 from the grant and the matching call returns `permission_denied`. Turn the
-preview off and the app installs and shows "not enabled".
+switch off and the app installs and shows "not enabled".
 
 ### 7. App Bot tools: depend on the accepted RFC
 
@@ -429,21 +430,19 @@ A second RFC must at least specify:
 5. A separate verb, a separate preview flag, and a trust prompt that says what it
    allows in plain words.
 
-### 9. Preview flag
+### 9. The switch
 
-`dashboard.feature_previews.app_browser_sdk`, default off, in Settings >
-Developer > Feature previews. It is added to `FEATURE_PREVIEW_FLAGS`
-(`config/sections_dashboard.py`) and to `website/src/utils/previewFlags.ts`; the
-existing test pins the two lists together.
+`dashboard.feature_previews.app_browser_sdk` (**App browser access**), on by default, in Settings >
+Security > Third-party apps. A saved `false` keeps it off. An LTS build
+reads it as off. It approves nothing: each app's verbs and recipes are approved on the
+app's page.
 
-With the flag off: `ctx.browser` is absent; `BrowserView` renders a "not
+With the switch off: `ctx.browser` is absent; `BrowserView` renders a "not
 enabled" placeholder; an app that declares `permissions.browser` still installs,
-its trust prompt says the feature is off, and the grant has no effect.
+its trust prompt says access is off, and the grant has no effect.
 
-With the flag on and the on/off switch (`capabilities.browse`) off, every
+With the switch on and `capabilities.browse` off, every
 `PagePort` method returns `policy_denied`.
-
-No default is changed. Turning a default on is a later decision.
 
 ### 10. SDK level
 
@@ -617,15 +616,15 @@ takes its chat window's lock (`windows.window_lock`) and `LiveHub.op_fence`, jud
 session's sites before and after each click, and blanks a page off the list. A
 recipe never starts the browser and never runs while the person holds the tab.
 
-### A.2 Behind the same preview
+### A.2 Behind the same switch
 
-Recipes sit behind the `app_browser_sdk` Feature Preview of section 9. No new
-flag is added. With the preview off:
+Recipes sit behind the switch of section 9. No new
+switch is added. With it off:
 
 - `app_browser_recipes` and `app_watch_recipes` return nothing, so no recipe runs
   on demand or by itself;
 - the route answers 403 `preview_off` with the same text `ctx.browser` uses
-  (`browser_sdk.PREVIEW_OFF_TEXT`), checked again after the lock is taken;
+  (`browser_sdk.SWITCH_OFF_TEXT`), checked again after the lock is taken;
 - an app that declares recipes still installs; its trust prompt and its page say
   the preview is off, and an approval the owner gives is stored but has no
   effect. Turning the preview off withdraws no approval, and nothing is approved

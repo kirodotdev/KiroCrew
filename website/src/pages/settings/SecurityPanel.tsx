@@ -10,6 +10,7 @@
  * - `SecurityPanelDeniedCommands.tsx`: Denied commands
  * - `SecurityPanelTailnet.tsx`: Tailnet
  * - `SecurityPanelTrust.tsx`: Third-party apps, Registry trust
+ * - `SecurityPanelAppAccess.tsx`: the two app access switches, beside Third-party apps
  * - `SecurityPanelRedaction.tsx`: Redaction
  * - `SecurityPanelBodyFields.tsx`: Message body fields
  * - `SecurityPanelSafetySwitches.tsx`: Safety switches
@@ -37,6 +38,7 @@ import { DeniedCommandsSection } from './SecurityPanelDeniedCommands'
 import { SoftConfirmSection } from './SecurityPanelSoftConfirm'
 import { TAILNET_STATE_KEY, TailnetOriginCard } from './SecurityPanelTailnet'
 import { ThirdPartyAppsCard, TrustedRegistriesCard } from './SecurityPanelTrust'
+import { AppAccessCard } from './SecurityPanelAppAccess'
 import { RedactionSection } from './SecurityPanelRedaction'
 import { BodyFieldsSection } from './SecurityPanelBodyFields'
 import { SafetySwitchesSection } from './SecurityPanelSafetySwitches'
@@ -321,9 +323,14 @@ export function SecurityPanel({ basePath }: { basePath?: string } = {}) {
               </SettingsSection>
             )}
             {key === 'apps' && (
-              <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} description={i18nT('pages.settings.securityPanel.trustedApps.description')}>
-                <OwnerOnly action="security_policy.write" askAgent><ThirdPartyAppsCard /></OwnerOnly>
-              </SettingsSection>
+              <>
+                <SettingsSection title={i18nT('pages.settings.securityPanel.third_party_apps_section')} description={i18nT('pages.settings.securityPanel.trustedApps.description')}>
+                  <OwnerOnly action="security_policy.write" askAgent><ThirdPartyAppsCard /></OwnerOnly>
+                </SettingsSection>
+                <SettingsSection title={i18nT('pages.settings.securityPanel.appAccess.section')}>
+                  <OwnerOnly action="config.security" askAgent><AppAccessCard /></OwnerOnly>
+                </SettingsSection>
+              </>
             )}
             {key === 'registries' && (
               <SettingsSection title={i18nT('pages.settings.securityPanel.trustedRegistries.section_title')} description={i18nT('pages.settings.securityPanel.trustedRegistries.description')}>

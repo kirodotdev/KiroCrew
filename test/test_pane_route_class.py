@@ -96,8 +96,7 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         # crew must neither read nor revoke them.
         ("GET", "/api/owner-actions/grants"),
         ("POST", "/api/owner-actions/grants/revoke"),
-        # The crew_api_data preview reads items only after slot detail gives the host
-        # owner's own dashboard a chat id. A relayed pane keeps the /api rows.
+        # The chat's Crew API items are an Owner read: a relayed pane keeps the /api rows.
         ("GET", "/v1/crew/chats/{chat_id}/items"),
         # Kiro Workflows' routes and a chat's Use workflows pick stay deny-other in
         # the baseline: a relayed pane does not read or drive the remote's workflow
@@ -148,8 +147,15 @@ _SPA_CALLS_DENIED_BY_DECISION: frozenset[Route] = frozenset(
         ("PUT", "/api/agents/b64/{name_b64}/worker-kit"),
         ("POST", "/api/agents/{name}/worker-kit/preview"),
         ("POST", "/api/agents/b64/{name_b64}/worker-kit/preview"),
-        # A Bot's goal check-in schedule, another members write.
+        # A Bot's goal check-in schedule, its goals and its key results: more
+        # members writes. A relayed pane reads the goals and stays deny-other here.
         ("PUT", "/api/members/{slug}/goals/schedules"),
+        ("PUT", "/api/members/{slug}/goals/long-term"),
+        ("DELETE", "/api/members/{slug}/goals/items/{goal_id}"),
+        ("POST", "/api/members/{slug}/goals/items/{goal_id}/restore"),
+        ("PUT", "/api/members/{slug}/goals/key-results"),
+        ("DELETE", "/api/members/{slug}/goals/key-results/{kr_id}"),
+        ("POST", "/api/members/{slug}/goals/key-results/{kr_id}/restore"),
         # A per-tool grant widens what the remote's agents may run.
         ("POST", "/api/security/tool-grants"),
         ("POST", "/api/security/tool-grants/remove"),

@@ -764,9 +764,9 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
     (`rfc-crewmate-dynamic-dashboard.md`, "a page goes live on apply").
 
     The body carries the three declarations -- ``model``, ``view`` and ``theme`` --
-    and optional ``widgets`` and ``refresh`` lists (sent, each replaces the stored one;
-    left out, the stored one is kept), and the gateway supplies the other two keys of the package: ``kind``, which is
-    fixed, and ``bound_to``, which is the authorization decision. A caller that sends
+    and optional ``refresh`` and ``summaries`` lists (sent, each replaces the stored
+    one; left out, the stored one is kept), and the gateway supplies the other two
+    keys of the package: ``kind``, which is fixed, and ``bound_to``, which is the authorization decision. A caller that sends
     either is refused by the argument schema. Because ``bound_to`` is derived from the
     vetted caller, this route only ever writes the caller's OWN package.
 
@@ -803,25 +803,8 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
             status=400,
         )
 
-    # Sent widgets REPLACE the stored ones (an empty list removes them); a save
-    # that leaves the key out keeps what is stored, as before widgets existed.
-    widgets_sent = "widgets" in args
-    if widgets_sent:
-        from kiro_crew import widgets_preview
-
-        # Behind the `widgets` feature preview: refused before anything is read or
-        # written, so ahead of the `view_file` read below. A save without `widgets`
-        # is not gated and keeps stored widgets.
-        if not await asyncio.to_thread(widgets_preview.widgets_enabled):
-            return web.json_response(
-                {
-                    "error": widgets_preview.PREVIEW_OFF_MESSAGE,
-                    "code": widgets_preview.PREVIEW_OFF_CODE,
-                },
-                status=403,
-            )
-    # The page's refresh scripts follow the same rule: sent, they replace the stored
-    # ones; left out, the stored ones are kept.
+    # The page's refresh scripts: sent, they replace the stored ones; left out, the
+    # stored ones are kept.
     refresh_sent = "refresh" in args
     summaries_sent = "summaries" in args
     # Asked of the model and theme only, so it too runs before any read.
@@ -862,8 +845,6 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         "view": view,
         "theme": args.get("theme"),
     }
-    if widgets_sent:
-        package["widgets"] = args["widgets"]
     if refresh_sent:
         package["refresh"] = args["refresh"]
     if summaries_sent:
@@ -894,14 +875,13 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
         """*content* with the stored ``widgets``, ``refresh`` and ``summaries`` carried
         forward.
 
-        Each is carried only when this save left its key out.
-
-        A save that leaves ``widgets`` out sends only ``model`` / ``view`` / ``theme``,
-        so rebuilding the package from them alone would silently erase widgets written another way. They are
-        re-validated against the NEW model: a save that drops a field a widget binds
-        is refused, saying so, rather than storing widgets that point at nothing.
+        ``refresh`` and ``summaries`` are carried only when this save left the key out.
+        ``widgets`` are always carried: this route takes none, so rebuilding the
+        package from what was sent would silently erase widgets written another way.
+        They are re-validated against the NEW model: a save that drops a field a widget
+        binds is refused, saying so, rather than storing widgets that point at nothing.
         """
-        widgets = stored.get("widgets") if not widgets_sent else None
+        widgets = stored.get("widgets")
         refresh = stored.get("refresh") if not refresh_sent else None
         summaries = stored.get("summaries") if not summaries_sent else None
         if not widgets and not refresh and not summaries and not summaries_sent:
@@ -979,8 +959,7 @@ async def api_dashboard_save(request: web.Request) -> web.Response:
                     f"the dashboard package {existing!r} is not bound to you any more; "
                     "nothing was written -- save again"
                 )
-            if not (widgets_sent and refresh_sent and summaries_sent):
-                content = _keep_stored_widgets(content, stored)
+            content = _keep_stored_widgets(content, stored)
             # Fenced on that read's token AND its kind, under the store's lock: the
             # decoded check above skips layout validation, so a record converted to
             # another kind with the same binding text must not be written.

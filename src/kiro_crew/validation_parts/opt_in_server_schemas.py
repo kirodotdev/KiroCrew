@@ -557,12 +557,9 @@ DASHBOARD_SAVE_SCHEMA = ToolSchema(
         # Optional: a client can drop an empty object, and the package store reads a
         # missing theme as ``{"tokens": {}}``.
         FieldSpec("theme", dict),
-        # Optional, and absent means "keep the stored widgets": a save without it
-        # behaves as it did before widgets existed. Typed only as a list for the same
-        # reason as above; ``dashboard_widgets`` owns the shape and its refusals.
-        FieldSpec("widgets", list),
-        # Optional, with the same keep-when-absent rule as ``widgets``: the page's own
-        # refresh scripts. ``artifact_store.dashboard_refresh`` owns the shape.
+        # Optional, and absent means "keep the stored ones": the page's own refresh
+        # scripts. Typed only as a list for the same reason as above;
+        # ``artifact_store.dashboard_refresh`` owns the shape and its refusals.
         FieldSpec("refresh", list),
         # The same again: summaries of the refresh data (``dashboard_summaries``).
         FieldSpec("summaries", list),

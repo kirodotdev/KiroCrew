@@ -94,10 +94,10 @@ PAUSED_TURN_REFUSAL: Final = (
     "This app is paused, so this chat can't run turns now. "
     "Resume it with kirocrew grants resume {grant_id} to keep going."
 )
-#: The row the owner's turn ends on while the installed App, or its feature preview, is off.
+#: The row the owner's turn ends on while the installed App, or its Crew API switch, is off.
 OFF_TURN_REFUSAL: Final = (
     'This app is off. Turn on "Let installed Apps chat with your Bots" in Settings > '
-    "Developer > Feature previews and try again. If it is still off, enable the App in Apps, "
+    "Security > Third-party apps and try again. If it is still off, enable the App in Apps, "
     "turning it off first if it is on. Scheduled jobs of the App that you deleted will come back."
 )
 _STOP_TEXT: Final = {

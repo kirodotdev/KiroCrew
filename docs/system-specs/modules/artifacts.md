@@ -62,8 +62,6 @@ when no discovery-capable provider is available. With an available discovery
 provider, the page keeps its scroll axis and the saved masonry uses a bounded
 60vh viewport. Chat documents and remote lists stay in normal page flow, so
 expanding a section cannot compress the toolbar or hide later provider rows.
-The page keeps its scroll axis, with the same 60vh gallery, while its
-[page guide](learn-cron-dashboard.md#page-guides) shows.
 Provider capability selects the layout, not the result of a remote fetch.
 Loading, empty results, filtering, and read errors therefore keep the same mode.
 
@@ -1998,7 +1996,7 @@ counted from the save: at it the browser's whole process group is killed and the
 limit starts no browser, and the save route waits at most `REPLY_SECONDS` for the check
 whatever it is doing. The page stays saved, and not live, whatever the run finds.
 
-**Save stores the page; apply puts it live, with no preview step** (rfc-crewmate-dynamic-dashboard, amendment 2026-10-15, decision 1). A person cannot judge a page's script by looking at it, so a preview step would add a click and no safety. `dashboard_save` takes the page as `view` or, for a page too large for one tool call, as `view_file` (never both: the tool and the route both count a key that is present as sent, a null value included; the route counts a null `widgets` as sent too, but the tool drops it, so a tool save with `widgets: null` keeps the stored widgets): an absolute path the gateway reads through the outbound-file gate (`dashboard/handlers/dashboard_view_file.py`; roots are the vetted session's working directory and its own `$KIROCREW_SCRATCH` allocation, a sensitive path or a leaf link is refused, the operator's `filesystem.read` ceiling (POLICY ∩ PROFILE) must permit the path as given before anything touches the disk (a path that cannot name a file, a NUL in it, is refused as a missing file) and then the real path of the descriptor actually opened, so a link swapped after the first check reads nothing, through `dashboard/handlers/governance_reads.read_permitted`, which the browser's own reads share and which records each `dashboard_save` decision as a SEL governance event, because the PreToolUse gate never judges `view_file`, the read is descriptor-pinned and bounded by `MAX_VIEW_HTML_BYTES`, and every refusal before the read answers as a missing file does). It then runs the store's own write gate (`canonical_package_content`), then creates the caller's package or updates the one already bound to it (a fenced `update` naming the `content_token` it read); the page in force does not move. `dashboard_apply` with no `template_id` re-gates that package's current bytes and commits an instance version through `instance.apply_package`, which pins a gateway-owned snapshot of them. A root session's save or package apply is refused `session_package_unsupported`, because the hosted-page reader resolves a Bot's binding only.
+**Save stores the page; apply puts it live, with no preview step** (rfc-crewmate-dynamic-dashboard, amendment 2026-10-15, decision 1). A person cannot judge a page's script by looking at it, so a preview step would add a click and no safety. `dashboard_save` takes the page as `view` or, for a page too large for one tool call, as `view_file` (never both: the tool and the route both count a key that is present as sent, a null value included): an absolute path the gateway reads through the outbound-file gate (`dashboard/handlers/dashboard_view_file.py`; roots are the vetted session's working directory and its own `$KIROCREW_SCRATCH` allocation, a sensitive path or a leaf link is refused, the operator's `filesystem.read` ceiling (POLICY ∩ PROFILE) must permit the path as given before anything touches the disk (a path that cannot name a file, a NUL in it, is refused as a missing file) and then the real path of the descriptor actually opened, so a link swapped after the first check reads nothing, through `dashboard/handlers/governance_reads.read_permitted`, which the browser's own reads share and which records each `dashboard_save` decision as a SEL governance event, because the PreToolUse gate never judges `view_file`, the read is descriptor-pinned and bounded by `MAX_VIEW_HTML_BYTES`, and every refusal before the read answers as a missing file does). It then runs the store's own write gate (`canonical_package_content`), then creates the caller's package or updates the one already bound to it (a fenced `update` naming the `content_token` it read); the page in force does not move. `dashboard_apply` with no `template_id` re-gates that package's current bytes and commits an instance version through `instance.apply_package`, which pins a gateway-owned snapshot of them. A root session's save or package apply is refused `session_package_unsupported`, because the hosted-page reader resolves a Bot's binding only.
 
 **The page in force is a gateway-owned snapshot, named by the instance record.** `apply_package` writes the saved bytes to `crew-panels/<slug>.dashboard-page.<digest>.json` — outside the `members/<slug>/` tree the Bot's shell can write — and the instance version pins `{slug, version, digest}`. A template version writes `package: null`. `instance.pinned_package(record)` reads the snapshot and checks its digest; `instance.keeps_older_package_rule(record)` is true only for a record written before the `package` key existed. `member_dashboard.package_for_reader` (the one package selection, which `_serve` calls) and `dashboard_package.read_package_model` both ask those two questions, so the page and the write check name one Model: a pinned snapshot is drawn and checked as-is; otherwise a released record uses its template copy; only an older record looks a package up by binding and draws the newest version a person cut (`applied_package_version`), with writes falling to the template when there is none. Because the page is the snapshot, no later `artifact_update`, delete-and-save under the same slug, or artifact version pruning moves or drops it. `dashboard_write` is checked against the snapshot's `model.types` (translated by `member_dashboard_fields.package_manifest`), and `dashboard_fields` lists those fields with the instance version beside them.
 
@@ -2030,18 +2028,12 @@ folds and the agentic projection only. Every widget refusal is passed through
 `redact_via_context` before it is raised, since it quotes what the author wrote.
 `widgets` is layout: `_layout_fingerprint` hashes it when present, so a
 widgets-only edit is a new version, and `revert_package` brings the target
-version's widgets back with the rest of its layout. `dashboard_save` takes an
-optional `widgets` argument: sent, it replaces the stored widgets (`[]` removes
-them); left out, the save carries the stored widgets forward and refuses a new
-model that would break them. All of this sits behind the `widgets` feature
-preview (`dashboard.feature_previews.widgets`, default off, `widgets_preview.py`):
-off, the `dashboard_save` schema has no `widgets`, the tool and the save route
-refuse one (`widgets_preview_off`) and store nothing (the route before it reads a
-`view_file`, as it refuses an `unsafe_declared_name`), and a save that leaves it
-out still keeps stored widgets. The guide an agent writes one from
-(`widgets_preview.GUIDE`, its example validated by a test) is not in the
-dashboard skill, which is copied to disk whole; it rides in the `widgets`
-argument's description, so only an agent offered the argument reads it.
+version's widgets back with the rest of its layout. `dashboard_save` takes no
+`widgets` argument, in the tool or in the save route: sent, it is refused as an
+unknown field and nothing is stored. A package that already holds widgets (an
+`artifact_update` can write them) keeps them: a save carries them forward and
+refuses a new model that would break them. Nothing an agent reads describes how
+to write widgets, and no HTTP route serves a widget snapshot.
 
 ### Canvases (`kind="canvas"`)
 
@@ -3032,11 +3024,9 @@ artifacts of every kind with every filter the library sends, every version, and 
 comment with the same redaction and the same fetch-on-view of a published artifact's
 provider comments, each in one answer. They serve the machine owner alone: `owner_route`
 refuses an app credential, and `_host_owner_refusal` refuses a Shared Crew teammate, each
-403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). With the
-`crew_api_data` feature preview on, the dashboard's list (`api.artifacts`: the Artifacts
-page, the command palette and a chat's Artifacts tab), version list
-(`api.artifactVersions`) and comments (`api.artifactComments`) read them, and each falls
-back to `/api` on `owner_only`; off, they read `/api` alone.
+403 `owner_only` before the store is read (`test_crew_api_owner_artifacts.py`). The
+dashboard's list (`api.artifacts`), version list (`api.artifactVersions`) and comments
+(`api.artifactComments`) read the `/api` twins.
 
 **Forwarding filter.** `GET /api/artifacts/{slug}/comments?exclude_resolved=1`
 (or `=true`) drops resolved threads at thread-root granularity: a reply inherits

@@ -2018,10 +2018,10 @@ if (!played.ok) chat.send('The play button did not work. Press play on the video
 
 The route is the same `POST /api/browser/media`, with every gate above, and body
 `{"session_key", "action": "recipe", "recipe": "<name>"}` (success adds `"click":
-"script"`). Recipes sit behind the
-`app_browser_sdk` Feature Preview (Settings > Developer > Feature previews), off by
+"script"`). Recipes sit behind **App browser
+access** (Settings > Security > Third-party apps, `dashboard.feature_previews.app_browser_sdk`), on by
 default. Answers: `{"ok": true, "session_key", "recipe", "steps"}`; HTTP 403
-`preview_off` while that preview is off; HTTP 403 `recipe_not_approved` for a name that is
+`preview_off` while that switch is off; HTTP 403 `recipe_not_approved` for a name that is
 not an approved recipe (undeclared, waiting for the owner, or changed since approval); or
 `{"ok": false, "code", "error", "recipe", "step"}` with `code` one of `not_found` (no
 element matches), `hidden` (it matches but is not shown in the viewport), `covered` (something else is
@@ -2037,7 +2037,7 @@ tab (above), each 3-second tick while the media plays (never while it is paused 
 `{"name": "skip_ad", "watch": true, "steps": [{"click": "button.ytp-skip-ad-button"}]}`
 presses "Skip ad" with nobody in a turn. Each run writes an audit row. It is skipped while
 the person has taken the tab over, and stops when the tab closes, the app is turned off or
-untrusted, the preview is turned off, or the recipe is no longer approved. Every click lands in the owner's own
+untrusted, App browser access is turned off, or the recipe is no longer approved. Every click lands in the owner's own
 signed-in browser; it is bounded to the selectors the owner approved, on your approved
 sites.
 
@@ -2046,10 +2046,11 @@ sites.
 `BrowserView` shows the live browser of one of your app's own chat slots, and lets the
 person take it over and hand it back. `useBrowserView(slot)` gives the same state and the
 same two acts without the picture, and `useBrowserCoords(slot)` converts between the view's
-coordinates and the page's. They need `APP_SDK_LEVEL >= 11` and the `App browser access`
-feature preview (Settings > Developer > Feature previews, `app_browser_sdk`), and the
+coordinates and the page's. They need `APP_SDK_LEVEL >= 11`, **App browser
+access** on (Settings > Security > Third-party apps, `dashboard.feature_previews.app_browser_sdk`; on by
+default), and the
 owner's approval of your `permissions.browser` `view` verb (install approves none; the
-owner approves it on your app's page). With the preview off the view says so and sends
+owner approves it on your app's page). With the switch off the view says so and sends
 nothing; without `view` approved it says the owner has not approved it yet. The approved
 verbs reach your page as `useAppInfo().permissions.browser`.
 While your app is turned off, no one sees or drives the browser of its slots: the
@@ -4728,9 +4729,9 @@ token. There is no MCP tool for it.
 
 The browser tabs of your app's own chat slots
 ([rfc-app-sdk-browser](../request-for-change/rfc-app-sdk-browser.md)). Present only
-when the manifest declares `permissions.browser` and the owner turned on **App
-browser access** (`dashboard.feature_previews.app_browser_sdk`) in Settings >
-Developer > Feature previews; `None` otherwise, so feature-detect it:
+when the manifest declares `permissions.browser` and **App browser access**
+(`dashboard.feature_previews.app_browser_sdk`, Settings > Security > Third-party apps; on by default)
+is on; `None` otherwise, so feature-detect it:
 
 ```python
 browser = getattr(ctx, "browser", None)
@@ -4951,9 +4952,9 @@ the person try again once the removal finishes.
 
 List the Crew API scopes your App needs in `permissions.crewApi`. When the owner turns
 your App on, the Gateway gives it its own Crew API grant with the scopes the owner
-approved (the Crew API RFC, "Installed Apps"), while the **Let installed Apps chat with your Bots**
-feature preview (`installed_app_crew_api`) is on; it is on by default, and the owner can
-turn it off. Your hooks call
+approved (the Crew API RFC, "Installed Apps"), while **Let installed Apps chat with your Bots**
+(Settings > Security > Third-party apps, `dashboard.feature_previews.installed_app_crew_api`) is on; it is on by default,
+and the owner can turn it off. Your hooks call
 `await ctx.crew_api_token()` for a 5-minute access token of that grant, and send it as
 `Authorization: Bearer` to the `/v1` routes. Your backend posts `{"audience": "crew-api"}`
 with its `X-App-Secret` to `POST /api/apps/<name>/token` for the same token, and asks

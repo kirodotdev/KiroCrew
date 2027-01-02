@@ -140,7 +140,7 @@
       "new_messages_other": "{{count}} new messages"
     },
     "browserView": {
-      "not_enabled": "This browser view is off. Turn on App browser access in Settings > Developer > Feature previews.",
+      "not_enabled": "This browser view is off. Turn on App browser access in Settings > Security > Third-party apps.",
       "denied": "This app can't show that browser: the chat isn't one of its own.",
       "no_page": "No page is open in this chat yet.",
       "waiting_for_frame": "Waiting for the first picture of the page...",

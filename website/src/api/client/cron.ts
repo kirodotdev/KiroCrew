@@ -74,7 +74,7 @@ export type AutomationsResponse = {
 export function createCronEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const jobs = {
     // Crons
-    /** Every trigger store's rows, read-only (Feature Preview `automations`). */
+    /** Every trigger store's rows, read-only. */
     automations: (): Promise<AutomationsResponse> => fetch('/api/automations').then(j),
     crons: latestRead((): Promise<{ jobs?: CronJob[]; server_tz?: string | null; default_tz?: string; host_tz?: string | null; host_sign_in?: boolean }> => fetch('/api/crons').then(j)),
     /** One job, with the whole `last_result` and `last_error` the list cuts to a preview. */

@@ -17,7 +17,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import { Link, Navigate, matchPath, useLocation, useNavigate } from 'react-router-dom'
+import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom'
 import { AlertTriangle, CheckCircle2, RefreshCw, ShoppingBag, X } from 'lucide-react'
 import { Btn, EmptyState, IconButton, PageHeader, SearchInput } from '../../components/ui'
 import { uiLocation } from '../../uiLocations/uiLocation'
@@ -45,9 +45,6 @@ import { compareRecentlyUpdated } from '../../components/appstore/updatedOrder'
 import ErrorNotice from '../../components/ErrorNotice'
 import StatusNotice from '../../components/StatusNotice'
 import ErrorBoundary from '../../components/ErrorBoundary'
-import PageIntro from '../../components/PageIntro'
-import { usePageIntro } from '../../hooks/usePageIntro'
-import { appPathname } from '../../lib/basePath'
 import useAppsData from './useAppsData'
 import { useAppActions } from './useAppActions'
 import { useAppUpdates } from './useAppUpdates'
@@ -158,16 +155,6 @@ function DiscoverPageBody() {
   // still across refreshes.
   const [seed] = useState(() => exploreSeed())
   const [sourcesOpen, setSourcesOpen] = useState(false)
-  // One visit for both tabs. Sources as it is now, for a new chat that is ready
-  // after the guide's button was pressed: open, the user stays on this page.
-  // Once this visit is over it stays true, so that chat never takes a later visit away.
-  // The browser already on another page's address, while this one is still drawn, stays too.
-  const intro = usePageIntro('discover')
-  const sourcesOpenNow = useRef(sourcesOpen)
-  useEffect(() => {
-    sourcesOpenNow.current = sourcesOpen
-    return () => { sourcesOpenNow.current = true }
-  }, [sourcesOpen])
   const [successMsg, setSuccessMsg] = useState('')
   /* Whether the success notice carries the Library link. Only the
      install-from-path flow sets it — that notice hands off to another page
@@ -526,8 +513,7 @@ function DiscoverPageBody() {
         </>}
       />
 
-      <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0 ${intro.focusable ? 'outline-none' : ''}`}>
-        {intro.shown && <PageIntro page="discover" className="pl-rail-offset-0 pr-rail-offset-0" stay={() => sourcesOpenNow.current || !['/apps', UPDATES_PATH].some(path => matchPath(path, appPathname()))} onClose={intro.close} onTurnOff={intro.turnOff} />}
+      <div className="px-4 md:px-6 pb-8 overflow-y-auto flex-1 min-h-0">
         {/* Width cap on the content column only (the scrollbar stays at the
             viewport edge). Discover is the one storefront surface: uncapped,
             an ultrawide monitor stretches the lead card's 16:9 art and the

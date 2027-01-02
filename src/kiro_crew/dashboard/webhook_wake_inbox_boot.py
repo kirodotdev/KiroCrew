@@ -32,8 +32,8 @@ def local_entry(entry: object) -> bool:
 
 def local_inbox(cfg: Any, *, no_crons: bool = False) -> bool:
     """Whether the gateway that boots from *cfg* starts a chat inbox on this computer: the
-    one test the start of webhook messages through it makes, also what the Developer row
-    reads (``dev_switches_at_start``). Schedules off, or an inbox elsewhere, is no."""
+    one test the start of webhook messages through it makes, also what ``/api/status``
+    reports (``dev_switches_at_start``). Schedules off, or an inbox elsewhere, is no."""
     from kiro_crew.scheduling.chat_wakes import entry_error
     from kiro_crew.scheduling.default_store import inbox
 
@@ -163,7 +163,7 @@ async def takes(inbox: str, event: dict[str, Any]) -> bool:
 
 def switched_on(cfg: Any) -> bool:
     """Whether new messages are kept through the chat's inbox: only with
-    ``channel_servers.webhook_inbox`` on too, as the Developer page draws it (a choice of
+    ``channel_servers.webhook_inbox`` on too (a choice of
     where the messages that switch keeps wait). The one test the start and its mark make;
     with the parent off, messages kept earlier still run (:func:`start`)."""
     servers = getattr(cfg, "channel_servers", None)

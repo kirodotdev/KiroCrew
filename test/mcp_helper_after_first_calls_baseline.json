@@ -3271,7 +3271,6 @@
    "kiro_crew.validation_parts.opt_in_server_schemas",
    "kiro_crew.validation_parts.text_sanitizer",
    "kiro_crew.validation_parts.wire_envelopes",
-   "kiro_crew.widgets_preview",
    "kiro_crew.windows_acl",
    "kiro_crew.work_vocab",
    "kiro_crew.yaml_safe",

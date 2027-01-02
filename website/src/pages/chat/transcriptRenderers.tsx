@@ -124,9 +124,6 @@ export interface TranscriptRendererOptions {
   /** The transcript is scrolling / streaming hard; tool rows defer their
    *  heavier work. */
   transcriptHot?: boolean
-  /** The Crew API items overlay the host draws these rows with; the tool line
-   *  builds its row indexes from the same rows. */
-  crewItemsOverlay?: React.ComponentProps<typeof ToolCallLine>['crewItemsOverlay']
   /** What to draw for a `file` row whose content is not a file record (see
    *  lib/fileRecord.ts: not JSON, or no non-empty `filename`, or malformed
    *  metadata). Default: nothing (a pane); the single-chat surface falls
@@ -588,7 +585,6 @@ export function createTranscriptRenderers(
         appInPanel={o.appInPanel}
         onOpenApp={o.onOpenApp}
         transcriptHot={o.transcriptHot}
-        crewItemsOverlay={o.crewItemsOverlay}
       />
     )
   }
@@ -1310,9 +1306,9 @@ export function createTranscriptRenderers(
           render: (m: ChatMessage, ctx: MessageRenderContext) => {
             const bubble = renderAssistantBubble(m, ctx, undefined, { redactionSlot: o.revealSlot, messageTs: m.ts, copyOnSelect: o.copyOnSelect, linkPreviews: o.linkPreviews })
             if (bubble === null) return null
-            // Workers under the pane's latest conductor reply (Feature Preview, off
-            // by default), read from this pane's own rows: split view is one of
-            // the places the sidebar row is out of sight.
+            // Workers under the pane's latest conductor reply, read from this pane's
+            // own rows: split view is one of the places the sidebar row is out of
+            // sight.
             const workers = o.onOpenCrewTab && m.role === 'assistant'
               ? <CrewReplyStatus slotKey={o.revealSlot} message={m} messages={ctx.messages} running={ctx.running} askAgent={ctx.handOff !== false} onOpenWorkers={o.onOpenCrewTab} />
               : null

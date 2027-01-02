@@ -1674,6 +1674,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "dashboard.side_panel_always_open"
   },
   {
+    "id": "chat.link-peeks",
+    "label": "Link peeks",
+    "labelKey": "pages.settings.chatPanel.link_peeks",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "transcript"
+    },
+    "configKey": "dashboard.feature_previews.link_peeks"
+  },
+  {
     "id": "chat.link-previews",
     "label": "Link Previews",
     "labelKey": "pages.settings.chatPanel.link_previews",
@@ -1992,6 +2004,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "sessions"
     },
     "configKey": "dashboard.title_refresh_enabled"
+  },
+  {
+    "id": "chat.reply-threads-on-bot-chat-messages",
+    "label": "Reply threads on bot chat messages",
+    "labelKey": "pages.settings.crewmatesSection.reply_threads",
+    "description": "Off hides existing threads. It deletes none.",
+    "tab": "chat",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "transcript"
+    },
+    "configKey": "dashboard.crewmate_threads"
   },
   {
     "id": "chat.response-verbosity",
@@ -2764,18 +2789,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Lets what a watching loop reads go to the decision model, or to your model provider where that one decides. Your model provider can decide for a loop with its own wake or quiet conditions without this."
   },
   {
-    "id": "developer.app-browser-access",
-    "label": "App browser access",
-    "labelKey": "pages.developer.featurePreviewsTab.app_browser_sdk",
-    "description": "You approve each app on its own page.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.app-tools-in-bot-chats",
     "label": "App tools in bot chats",
     "labelKey": "pages.developer.featurePreviewsTab.bot_chat_app_tools",
@@ -2792,18 +2805,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Artifact Deploy",
     "labelKey": "pages.developer.featurePreviewsTab.artifact_deploy",
     "description": "Each deploy costs money in your AWS account and is public.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.artifacts-via-crew-api",
-    "label": "Artifacts via Crew API",
-    "labelKey": "pages.developer.featurePreviewsTab.crew_api_data",
-    "description": "Turn this off if artifacts fail to load.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -2835,17 +2836,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "dashboard.dynamic_dashboard_cards"
-  },
-  {
-    "id": "developer.automations-tab",
-    "label": "Automations tab",
-    "labelKey": "pages.developer.featurePreviewsTab.automations",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "developer.bot-messaging",
@@ -2953,17 +2943,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "mcp_gateway.resource_subscriptions.event_service"
   },
   {
-    "id": "developer.folder-conductor",
-    "label": "Folder conductor",
-    "labelKey": "pages.developer.featurePreviewsTab.folder_conductor",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.give-each-bot-its-own-slack-app-and-full-slack-tools",
     "label": "Give each bot its own Slack app and full Slack tools",
     "labelKey": "pages.developer.featurePreviewsTab.slack_v2",
@@ -3009,18 +2988,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "channel_servers.loops_on_schedule"
-  },
-  {
-    "id": "developer.keep-waiting-messages-with-the-chat-s-scheduled-wake-ups",
-    "label": "Keep waiting messages with the chat's scheduled wake-ups",
-    "labelKey": "pages.settings.devSwitchesSection.webhook_wake_inbox",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    },
-    "configKey": "channel_servers.webhook_wake_inbox"
   },
   {
     "id": "developer.kiro-agent-sub-agents",
@@ -3072,18 +3039,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
-    "id": "developer.let-installed-apps-chat-with-your-bots",
-    "label": "Let installed Apps chat with your Bots",
-    "labelKey": "pages.developer.featurePreviewsTab.installed_app_crew_api",
-    "description": "Only the Bots you tick on the App's page, and its own.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.let-tools-on-this-computer-message-a-chat-on-their-own",
     "label": "Let tools on this computer message a chat on their own",
     "labelKey": "pages.settings.devSwitchesSection.event_subscriptions",
@@ -3094,18 +3049,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "mcp_gateway.event_subscriptions.enabled"
-  },
-  {
-    "id": "developer.link-peeks",
-    "label": "Link peeks",
-    "labelKey": "pages.developer.featurePreviewsTab.link_peeks",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    },
-    "configKey": "dashboard.feature_previews.link_peeks"
   },
   {
     "id": "developer.mcp-events",
@@ -3157,18 +3100,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "decisions.nudge_wake.llm_model"
   },
   {
-    "id": "developer.phone-widgets",
-    "label": "Phone widgets",
-    "labelKey": "pages.developer.featurePreviewsTab.widgets",
-    "description": "The Kiro Mobile app can't show them yet.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.recheck-scheduled-messages-that-wait",
     "label": "Recheck scheduled messages that wait",
     "labelKey": "pages.settings.devSwitchesSection.wake_policy_at_claim",
@@ -3191,19 +3122,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "work_ledger.remote_dispatch"
-  },
-  {
-    "id": "developer.reply-threads-on-bot-chat-messages",
-    "label": "Reply threads on bot chat messages",
-    "labelKey": "pages.settings.crewmatesSection.reply_threads",
-    "description": "Off hides existing threads. It deletes none.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    },
-    "configKey": "dashboard.crewmate_threads"
   },
   {
     "id": "developer.resend-work-reports-cut-off-by-a-kiro-crew-restart",
@@ -3302,33 +3220,9 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "configKey": "mcp_gateway.resource_subscriptions.enabled"
   },
   {
-    "id": "developer.three-starter-cards-on-a-new-chat",
-    "label": "Three starter cards on a new chat",
-    "labelKey": "pages.developer.featurePreviewsTab.first_run_cards",
-    "description": "A click on a card sends its text at once.",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
     "id": "developer.use-kiro-workflows",
     "label": "Use Kiro Workflows",
     "labelKey": "pages.developer.featurePreviewsTab.kas_workflows",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
-  },
-  {
-    "id": "developer.visual-refresh",
-    "label": "Visual refresh",
-    "labelKey": "pages.developer.featurePreviewsTab.visual_refresh",
-    "description": "Nothing is restyled yet.",
     "tab": "developer",
     "type": "toggle",
     "occurrence": 1,
@@ -3347,17 +3241,6 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
       "sub": "feature-previews"
     },
     "configKey": "decisions.nudge_wake.provider"
-  },
-  {
-    "id": "developer.worker-status-under-the-reply",
-    "label": "Worker status under the reply",
-    "labelKey": "pages.developer.featurePreviewsTab.crew_reply_status",
-    "tab": "developer",
-    "type": "toggle",
-    "occurrence": 1,
-    "params": {
-      "sub": "feature-previews"
-    }
   },
   {
     "id": "display.bot-status-mark",
@@ -4263,6 +4146,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "description": "Authenticates coding-activity sync when WakaTime is enabled."
   },
   {
+    "id": "security.app-browser-access",
+    "label": "App browser access",
+    "labelKey": "pages.settings.securityPanel.appAccess.browser_access",
+    "tab": "security",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "apps"
+    },
+    "configKey": "dashboard.feature_previews.app_browser_sdk"
+  },
+  {
     "id": "security.ask-me-before-running-tools-set-to-auto-approve-in-a-tool-server-s-settings",
     "labelKey": "pages.settings.securityPanel.safetySwitches.ask_label",
     "tab": "security",
@@ -4321,6 +4216,18 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     },
     "configKey": "agent.yolo_duration",
     "label": "How long auto-approve stays on"
+  },
+  {
+    "id": "security.let-installed-apps-chat-with-your-bots",
+    "label": "Let installed Apps chat with your Bots",
+    "labelKey": "pages.settings.securityPanel.appAccess.crew_api",
+    "tab": "security",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "apps"
+    },
+    "configKey": "dashboard.feature_previews.installed_app_crew_api"
   },
   {
     "id": "security.let-the-agent-s-browser-reach-your-local-network",

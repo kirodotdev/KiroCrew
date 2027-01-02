@@ -26,9 +26,7 @@ import { crewDisplayName, type KiroCrewAgent } from '../components/AgentSelector
 import CrewAvatar from '../components/CrewAvatar'
 import SimpleSelect from '../components/SimpleSelect'
 import InfoTip from '../components/InfoTip'
-import PageIntro from '../components/PageIntro'
 import type { CronJob } from '../types'
-import { usePageIntro } from '../hooks/usePageIntro'
 import { useAgents } from '../hooks/useAgents'
 import { useCronActions } from '../hooks/useCronActions'
 import RoutineStart from '../components/RoutineStart'
@@ -330,7 +328,6 @@ function useRepeatedPress(): (e: { detail: number; timeStamp: number; currentTar
 
 export default function SchedulePage() {
   const [jobs, setJobs] = useState<CronJob[]>([])
-  const intro = usePageIntro('schedule')
   // A held job's note sits in its Next Run cell, or on a phone (that column off
   // screen) on its own row under the job.
   const isMobile = useIsMobile()
@@ -807,8 +804,7 @@ export default function SchedulePage() {
             />
           }
         />
-        <div ref={intro.contentRef} tabIndex={intro.focusable ? -1 : undefined} className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${intro.focusable ? 'outline-none' : ''} ${showEmptyState ? 'pb-2' : 'pb-8'} ${showEmptyState && intro.shown ? 'sm:flex sm:flex-col' : ''}`}>
-          {intro.shown && <PageIntro page="schedule" className="-ml-3 sm:-ml-6 pl-rail-offset-4 md:pl-rail-offset-6" onClose={intro.close} onTurnOff={intro.turnOff} />}
+        <div className={`flex-1 overflow-y-auto px-3 sm:px-6 min-h-0 ${showEmptyState ? 'pb-2' : 'pb-8'}`}>
           {/* Read failures that used to be silent on the list page: a failed
               agent roster was only forwarded into the job dialog, and a failed
               folder or default-agent fetch fell back to a flat list / the

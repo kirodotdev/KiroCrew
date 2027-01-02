@@ -685,6 +685,18 @@ def test_the_old_background_compaction_preview_is_ignored(cfg_home, caplog, stor
     assert written["session"]["background_compaction"] is True
 
 
+@pytest.mark.parametrize(
+    "dashboard,on",
+    [({}, True), ({"crewmate_threads": False}, False), ({"crewmate_threads": True}, True)],
+)
+def test_reply_threads_are_on_unless_saved_off(cfg_home, dashboard, on):
+    _write(cfg_home, {"dashboard": dashboard})
+    cfg = KiroCrewConfig.load()
+    assert cfg.dashboard.crewmate_threads is on
+    cfg.save()
+    assert KiroCrewConfig.load().dashboard.crewmate_threads is on
+
+
 @pytest.mark.asyncio
 async def test_a_settings_patch_drops_the_retired_cpu_cost_and_layout_switch(cfg_home):
     """The Settings PATCH edits the raw document, not through save()."""

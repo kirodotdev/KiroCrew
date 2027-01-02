@@ -1385,6 +1385,7 @@ names that test; every other report-only row gives its plain reason:
 | `memory.lesson_fold` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
 | `memory.rule_authority_order` | "off" -> "enforce", #40085 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
 | `memory.relevance_rule` | "off" -> "enforce", #43098 | reports | `off` is the stage's documented rollback, so a stored `off` may be the owner's choice. No `applies` stamp test, for the reason of `memory.lesson_origin_gate`. Its `note` says what `off` keeps |
+| `dashboard.crewmate_threads` | false -> true, #64103 | reports | false is the off of the switch in Settings > Chat > Transcript, so a stored false may be the owner's choice; holding it only hides the Reply in thread control. Its `note` names the switch |
 
 A row whose old value is a supported configuration is not stale noise, whatever
 its type. `test_only_unpinned_broken_budgets_adopt_themselves` pins both sets by
@@ -4508,6 +4509,8 @@ dispatcher; `WorkflowService` binds `agent.workflow_run_timeout_secs` to its
 ones whose holder is `DashboardState`, that must rebuild agent artifacts, or that set
 process-wide registry state
 live in `dashboard/server_runtime/config_watch.py::_register_config_watch` —
+`dashboard.feature_previews` and `dashboard.crewmate_threads` (a `config` refresh frame makes
+open dashboards read the saved switches again),
 `agents` (→ `dashboard/bot_chat_follow.py::follow_config_change`: a Bot's changed `model` or
 `reasoning_effort` clears its own chat's pick, after the session manager's applier),
 `agents`, `agent.acp_backend`, `agent.member_acp_backend` and `agent.default_agent` (→ an
@@ -6614,19 +6617,6 @@ gate, while a new or not-yet-onboarded workspace sees import before the existing
 onboarding. `GET /api/theme/boot` exposes the resolved `import_onboarded` boolean
 alongside the existing non-secret theme boot fields.
 
-With the `dashboard.feature_previews.first_run_cards` preview on, first run opens neither
-the import nor the tour: the boot answer carries `first_run_cards: true`, and the owner's
-first page saves both flags in one `PUT /api/config/theme`. The harness choice and sign-in
-before them (`FirstRunSignInHold`) are unchanged, and the save waits until they let the app
-go. A page load that left a setup screen for Settings saves nothing. After their Skip or
-"Set up later", or when their status cannot be read, both chapters still open on that page
-load, as the tour's last card names the sign-in. In a tab that holds "Tell Kiro about you"
-answers not saved yet, the tour goes on after a reload. A save that is refused
-is said once, and the next page load tries again. A flag that `config.local.json` holds at
-`false` is no refusal: it asks for first run on each page load, and this one has no
-screens, so nothing is said. `/onboarding` still plays both chapters, and
-Settings > General still opens the import alone.
-
 The frontend also recognizes the older browser-only `mc-onboarded` marker when
 no `mc-import-onboarded` marker exists. Before applying false server defaults,
 it persists both onboarding flags through `PUT /api/config/theme`; an explicit
@@ -6820,9 +6810,9 @@ corrupt existing document as described above.
 
 - Missing file → defaults. Only a path `lstat` does not find is missing: a link at
   `config.json` or `config.local.json` whose target cannot be read, with no endorsed
-  copy, loads every setting as for an absent file but sets `_config_layer_unread`, so a
-  default-on Feature Preview reads off; the read is not cached, and the next read after
-  the target returns is clean.
+  copy, loads every setting as for an absent file but sets `_config_layer_unread`, so the
+  `FEATURE_PREVIEW_NEEDS_WHOLE_CONFIG` previews read off; the read is not cached, and the
+  next read after the target returns is clean.
 - Invalid JSON, or a document that is not a JSON object → defaults (warning
   logged), with the base file marked unreadable and its sections degraded (see the
   degraded-sections rules above)

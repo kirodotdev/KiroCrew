@@ -172,10 +172,8 @@ async def test_a_page_with_every_stored_part_refused_is_repaired_step_by_step(mo
     ends in a saved page."""
     import json
 
-    from kiro_crew import widgets_preview
     from kiro_crew.testing.synthetic_credentials import github_classic
 
-    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
     masked_script = {
         **_ENTRY,
         "type": "deploys",
@@ -196,7 +194,11 @@ async def test_a_page_with_every_stored_part_refused_is_repaired_step_by_step(mo
         renamed_error = (await renamed.json())["error"]
         scripts_gone = await _save(client, {**_package_body(), "refresh": []})
         scripts_gone_error = (await scripts_gone.json())["error"]
-        saved = await _save(client, {**_package_body(), "refresh": [_ENTRY], "widgets": []})
+        # Then the widgets, which ``dashboard_save`` does not take: as ``artifact_update``.
+        stored = json.loads(store.records[slug].content)
+        del stored["widgets"]
+        store.records[slug].content = json.dumps(stored)
+        saved = await _save(client, {**_package_body(), "refresh": [_ENTRY]})
         assert saved.status == 200, await saved.text()
 
     assert first.status == 400 and "stored refresh scripts no longer pass" in first_error
@@ -212,10 +214,10 @@ async def test_a_page_with_every_stored_part_refused_is_repaired_step_by_step(mo
 async def test_a_save_over_the_package_cap_is_not_said_as_a_widget_problem(monkeypatch, store):
     """Valid stored widgets and scripts carried forward past the package cap: the cap
     is what the Bot is told, since repairing widgets could not save the page."""
-    from kiro_crew import widgets_preview
+    import json
+
     from kiro_crew.artifact_store import dashboard_package
 
-    monkeypatch.setattr(widgets_preview, "widgets_enabled", lambda: True)
     widget = {
         "id": "build-health",
         "title": "Build health",
@@ -226,9 +228,14 @@ async def test_a_save_over_the_package_cap_is_not_said_as_a_widget_problem(monke
         "tap": {"open": "bot"},
     }
     async with _client(monkeypatch) as client:
-        first = await _save(client, {**_package_body(), "refresh": [_ENTRY], "widgets": [widget]})
+        first = await _save(client, {**_package_body(), "refresh": [_ENTRY]})
         assert first.status == 200, await first.text()
         [slug] = store.records
+        stored = json.loads(store.records[slug].content)
+        stored["widgets"] = [widget]  # written as ``artifact_update`` could
+        store.records[slug].content = dashboard_package.canonical_package_content(
+            json.dumps(stored)
+        )
         before = store.records[slug].content
         real = dashboard_package.canonical_package_content
 

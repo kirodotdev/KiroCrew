@@ -17,7 +17,7 @@ import {
 import * as previewFlags from '../utils/previewFlags'
 import {
   PREVIEW_ARTIFACT_DEPLOY, PREVIEW_EXPLORE, PREVIEW_FLAGS, PREVIEW_FLAG_PREFIX, PREVIEW_INSTANCE_SESSIONS,
-  PREVIEW_REMOTE_CREW_CHAT, PREVIEW_WIDGETS, previewFlagConfigPath, readPreviewFlag, setPreviewFlag,
+  PREVIEW_REMOTE_CREW_CHAT, PREVIEW_DECISION_CARDS, previewFlagConfigPath, readPreviewFlag, setPreviewFlag,
   setRemoteCrewChat,
 } from '../utils/previewFlags'
 
@@ -220,7 +220,7 @@ describe('usePreviewFlagServerSync', () => {
   })
 
   it('keeps another switch\'s notice when a different switch saves', async () => {
-    server = { explore: false, widgets: false }
+    server = { explore: false, decision_cards: false }
     patchSpy.mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
     const qc = newClient()
     const { result } = renderHook(() => {
@@ -230,8 +230,8 @@ describe('usePreviewFlagServerSync', () => {
     await waitFor(() => expect(api.kirocrewConfig).toHaveBeenCalled())
     act(() => { setPreviewFlag(PREVIEW_EXPLORE, true) })
     await waitFor(() => expect(result.current).toEqual({ flag: PREVIEW_EXPLORE, denied: false }))
-    act(() => { setPreviewFlag(PREVIEW_WIDGETS, true) })
-    await waitFor(() => expect(server.widgets).toBe(true))
+    act(() => { setPreviewFlag(PREVIEW_DECISION_CARDS, true) })
+    await waitFor(() => expect(server.decision_cards).toBe(true))
     expect(result.current).toEqual({ flag: PREVIEW_EXPLORE, denied: false })
   })
 

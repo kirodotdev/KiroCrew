@@ -834,7 +834,7 @@ class Permissions:
     #: The verbs (``"view"``, ``"read"``, ``"act"``) the app may use on the browser
     #: tabs of its own slots through ``ctx.browser`` (``apps/browser_sdk.py``). Empty =
     #: none, which is the default. Never approved by an install: the owner approves
-    #: each verb on the app's page. Behind the ``app_browser_sdk`` feature preview.
+    #: each verb on the app's page. Behind the App browser access switch.
     browser: list[str] = field(default_factory=list)
     #: Takes inbound webhook deliveries on its own routes, governed as the
     #: ``webhooks`` source named by the app's name (``webhook_sources``) and asked
