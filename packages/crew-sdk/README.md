@@ -66,8 +66,11 @@ Streaming sends a request once and never retries it, because a second `POST /v1/
 runs a second turn.
 
 To create an empty chat in the owner's dashboard, the machine owner uses `createChat`
-(`create_chat` in Python and Rust). It takes no body. The answer is the chat's row, whose `id`
-the other chat calls take. Give each create its own `Idempotency-Key`: a retry
+(`create_chat` in Python and Rust). The body is optional: `model` names the agent or Bot,
+`llm` the language model, and `reasoning_effort` how much it reasons (`create_chat_with` in
+Rust). An app whose grant holds `chats:write` sends `bot` and `title` instead. The answer is
+the chat's row, whose `id` the other chat calls take. Give each create its own
+`Idempotency-Key`: a retry
 then gets the same chat, within 24 hours of the first request's arrival and while the gateway has
 not stopped. While Shared Crew is on it is refused (422 `capability_unavailable`).
 
