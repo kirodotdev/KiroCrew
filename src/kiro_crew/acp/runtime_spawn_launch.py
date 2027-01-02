@@ -1312,7 +1312,10 @@ async def _spawn_admitted(self: AcpRuntime) -> None:
 
         # Start the process-exit watcher — fails the runtime on the root's
         # own exit even when stdout stays open behind a surviving descendant.
-        self._exit_watch_task = asyncio.ensure_future(self._exit_watch_loop())
+        if runtime_fabric_on():
+            self._exit_watch_task = outliving_task(self._exit_watch_loop())
+        else:
+            self._exit_watch_task = asyncio.ensure_future(self._exit_watch_loop())
 
         # Scope admission, then the protocol handshake ("initialize"), in ONE
         # cold-start window of _INITIALIZE_TIMEOUT: the agent does not exist until

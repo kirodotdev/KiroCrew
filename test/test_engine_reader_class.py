@@ -1,10 +1,11 @@
-"""An engine's reader does not keep the class of the work that opened the engine.
+"""An engine's reader and its exit watch do not keep the class of the work that opened it.
 
 A pre-warm opens an engine as background work and people's chats join it later. A task
 copies its creator's context, so the reader stayed marked background for the engine's
 life, and every call it made for a joined chat (``_kiro/secret/get``, six in a row on
 one ``session/load``) waited out ``cpu_lane.THREAD_HOLD_MAX_SECS`` behind that chat's
-own turn: 13 s more to the first token.
+own turn: 13 s more to the first token. The watch ends the commands a dead engine left
+running, which would wait behind the turn that goes on in their place.
 """
 
 from __future__ import annotations
@@ -83,44 +84,50 @@ def _fake_engine(tmp_path, monkeypatch):
     return AcpRuntime(work_dir=tmp_path / "workspace")
 
 
-async def _classes_of_a_background_start(runtime, monkeypatch) -> tuple[bool, bool]:
-    """Open *runtime* as background work; (the reader's, the opener's) background class."""
-    seen: list[bool] = []
+async def _classes_of_a_background_start(runtime, monkeypatch) -> tuple[dict[str, bool], bool]:
+    """Open *runtime* as background work; ({the reader's, the watch's}, the opener's)
+    background class."""
+    seen: dict[str, bool] = {}
 
-    async def reader(_self) -> None:
-        seen.append(cpu_lane.THREAD_GATE.background_now())
+    def noting(name: str):
+        async def body(_self) -> None:
+            seen[name] = cpu_lane.THREAD_GATE.background_now()
 
-    monkeypatch.setattr(AcpRuntime, "_reader_loop", reader)
+        return body
+
+    monkeypatch.setattr(AcpRuntime, "_reader_loop", noting("reader"))
+    monkeypatch.setattr(AcpRuntime, "_exit_watch_loop", noting("exit watch"))
 
     async def prewarm() -> bool:
         cpu_lane.set_priority(StartPriority.BACKGROUND)
         with pytest.raises(_StopSpawn):
             await runtime.spawn()
         await finished(runtime._reader_task, "the reader")
+        await finished(runtime._exit_watch_task, "the exit watch")
         return cpu_lane.THREAD_GATE.background_now()
 
     opener = await asyncio.create_task(prewarm(), context=contextvars.copy_context())
-    assert len(seen) == 1
-    return seen[0], opener
+    return seen, opener
 
 
 @pytest.mark.asyncio
-async def test_a_reader_opened_by_background_work_is_not_background(
+async def test_an_engine_opened_by_background_work_serves_its_chats_as_nobodys_work(
     _fake_engine, runtime_fabric_on, monkeypatch
 ):
-    reader, opener = await _classes_of_a_background_start(_fake_engine, monkeypatch)
-    assert reader is False
+    seen, opener = await _classes_of_a_background_start(_fake_engine, monkeypatch)
+    assert seen == {"reader": False, "exit watch": False}
     assert opener is True  # the work that opened it still yields to a person
 
 
 @pytest.mark.asyncio
-async def test_with_the_fabric_off_the_reader_starts_as_on_main(_fake_engine, monkeypatch):
+async def test_with_the_fabric_off_both_start_as_on_main(_fake_engine, monkeypatch):
     monkeypatch.delenv("KIROCREW_RUNTIME_FABRIC", raising=False)
     monkeypatch.setattr(
         cpu_lane, "outliving_task", lambda _c: pytest.fail("off never asks for the fabric's task")
     )
-    reader, opener = await _classes_of_a_background_start(_fake_engine, monkeypatch)
-    assert reader is opener is True  # the creator's context, whole
+    seen, opener = await _classes_of_a_background_start(_fake_engine, monkeypatch)
+    assert seen == {"reader": True, "exit watch": True}  # the creator's context, whole
+    assert opener is True
 
 
 @pytest.mark.asyncio
