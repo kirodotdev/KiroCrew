@@ -348,7 +348,8 @@ def render_live_program(target_bin: str, *, working_dir: str | None = None,
         lines.append("export PATH")
     if app_executable:
         lines += [
-            f"if [ -x {_sh_quote(app_executable)} ]; then",
+            f"if [ -x {_sh_quote(app_executable)} ]"
+            f" && ELECTRON_RUN_AS_NODE=1 {_sh_quote(app_executable)} -e 0; then",
             "    ELECTRON_RUN_AS_NODE=1",
             "    export ELECTRON_RUN_AS_NODE",
             f"    exec {_sh_quote(app_executable)} -e {_sh_quote(APP_GATEWAY_SHIM)}"

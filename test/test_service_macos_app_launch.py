@@ -80,7 +80,10 @@ class TestRender:
             "/opt/kirocrew", app_executable="/A/KiroCrew.app/Contents/MacOS/KiroCrew"
         )
         lines = text.splitlines()
-        assert "if [ -x '/A/KiroCrew.app/Contents/MacOS/KiroCrew' ]; then" in lines
+        assert (
+            "if [ -x '/A/KiroCrew.app/Contents/MacOS/KiroCrew' ]"
+            " && ELECTRON_RUN_AS_NODE=1 '/A/KiroCrew.app/Contents/MacOS/KiroCrew' -e 0; then"
+        ) in lines
         assert "    ELECTRON_RUN_AS_NODE=1" in lines
         assert "    export ELECTRON_RUN_AS_NODE" in lines
         hop = next(line for line in lines if line.startswith("    exec "))
@@ -209,7 +212,11 @@ class TestAppDetection:
     @pytest.mark.skipif(sys.platform != "darwin", reason="reads a macOS sysctl")
     def test_reads_the_arm64_sysctl(self):
         shown = subprocess.run(
-            ["sysctl", "-n", "hw.optional.arm64"], capture_output=True, text=True, check=False
+            ["sysctl", "-n", "hw.optional.arm64"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
         ).stdout.strip()
         assert svc._sysctl_is_one(b"hw.optional.arm64") is (shown == "1")
 
@@ -548,6 +555,7 @@ const fs = require("fs");
 const os = require("os");
 const vm = require("vm");
 const shim = process.execArgv[process.execArgv.indexOf("-e") + 1];
+if (shim === "0") return;
 const on = process.on.bind(process);
 let armed = false;
 process.on = (event, fn) => {
@@ -743,6 +751,66 @@ class TestLauncherFallback:
             timeout=default_timeout(),
         )
         assert res.stdout.strip() == "direct gateway"
+
+    @pytest.mark.parametrize(
+        "app_bytes",
+        [
+            b"#!/bin/sh\nexit 1\n",
+            b"\xcf\xfa\xed\xfe" + struct.pack("<iii", 0x01000012, 0, 2) + b"\0" * 16,
+        ],
+        ids=["exits-with-an-error", "built-for-another-processor"],
+    )
+    def test_falls_back_to_the_direct_launch_when_the_app_does_not_start(self, tmp_path, app_bytes):
+        target = _exe(
+            tmp_path / "target", '#!/bin/sh\necho direct "${ELECTRON_RUN_AS_NODE-unset}" "$@"\n'
+        )
+        app = tmp_path / "app" / "main"
+        app.parent.mkdir()
+        app.write_bytes(app_bytes)
+        app.chmod(0o755)
+        launcher = tmp_path / "live-gateway"
+        svc.write_live_program(
+            svc.render_live_program(str(target), app_executable=str(app)), launcher
+        )
+        env = {k: v for k, v in os.environ.items() if k != "ELECTRON_RUN_AS_NODE"}
+        res = subprocess.run(
+            [str(launcher), "gateway"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            env=env,
+            timeout=default_timeout(),
+        )
+        assert res.stdout.splitlines() == ["direct unset gateway"]
+        assert res.returncode == 0
+
+    def test_a_gateway_the_app_started_is_not_started_again_directly(self, tmp_path):
+        probes = tmp_path / "probes"
+        target = _exe(tmp_path / "target", '#!/bin/sh\necho direct "$@"\n')
+        app = _exe(
+            tmp_path / "app" / "main",
+            "#!/bin/sh\n"
+            'if [ "$1 $2" = "-e 0" ]; then\n'
+            f'    echo "$ELECTRON_RUN_AS_NODE" >> {shlex.quote(str(probes))}\n'
+            "    exit 0\n"
+            "fi\n"
+            'echo app "$ELECTRON_RUN_AS_NODE"\n'
+            "exit 5\n",
+        )
+        launcher = tmp_path / "live-gateway"
+        svc.write_live_program(
+            svc.render_live_program(str(target), app_executable=str(app)), launcher
+        )
+        res = subprocess.run(
+            [str(launcher), "gateway"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=default_timeout(),
+        )
+        assert res.stdout.splitlines() == ["app 1"]
+        assert res.returncode == 5
+        assert probes.read_text().splitlines() == ["1"]
 
 
 @POSIX_ONLY

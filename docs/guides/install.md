@@ -961,7 +961,10 @@ started through it), or one with no build this Mac can run, is skipped. On
 Apple silicon an Intel-only app counts only when Rosetta is installed.
 Without a usable app, the agent starts the gateway directly, as before, and
 an agent already starting through an app that stops qualifying goes back to
-the direct start by itself. An agent installed before this change switches
+the direct start by itself. Before each start through the app, the agent
+runs the app once as Node. If that run fails, for example because the app was
+replaced by a build this Mac can't run, the agent starts the gateway directly.
+An agent installed before this change switches
 over by itself: its next gateway start rewrites the launcher, and the start
 after that runs through the app.
 
