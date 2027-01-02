@@ -400,7 +400,7 @@ while its chat closes does not open it again: it is 404 `not_found` until the cl
 | `conversations:read` | Read its own conversations, their events and approvals | Yes | Checked |
 | `instance:read` | Receive instance-level notices sent to this grant that belong to no conversation | Yes | — |
 | `bots:read` | Read the roster and status of the Bots in the grant's range, and their goals, key results, progress and reports. Never private chat, briefing or rules | Yes | Checked |
-| `bots:chat` | Give work to the Bots in the grant's range and read their answers. In such a conversation the Bot uses its own tools under its own permissions and reads its memory as the grant's memory setting says. The conversation is the app's own, never the Bot's private chat. A grant issued to a third party's product can hold a Bot only while every tool that Bot runs without asking is read-only | Yes | Never checked by default |
+| `bots:chat` | Give work to the Bots in the grant's range and read their answers. In such a conversation the Bot uses its own tools under its own permissions and reads its memory as the grant's memory setting says. Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): with `memory: false` in the Bot's [`behavior`](#a-bot-that-works-by-the-owners-instructions) it reads none. The conversation is the app's own, never the Bot's private chat. A grant issued to a third party's product can hold a Bot only while every tool that Bot runs without asking is read-only | Yes | Never checked by default |
 | `bots:wake` | Wake a Bot in the grant's range, passing only a reference number | Yes | Not checked by default |
 | `bots:create` | Make Bots from the App's own agents, the agent files its manifest ships (amendment, 2026-12-21; accepted by maintainer Bolin Chen on 2026-12-22, as recorded in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569) | **No**: only a grant of kind `installed` | — |
 | `chats:list` | List the user's chats, metadata only, never message text. Incognito and temporary chats, other apps' chats, channel chats and the chats Crew API turns run in are never listed (proposed amendment, 2026-12-06), except an app's own chats, listed to that app (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) | Yes | Not checked by default |
@@ -496,7 +496,7 @@ The rule has three parts:
 | `tool_choice` | `auto` or `none`; any other value is 400 |
 | `store` | Only `true`; `false` is 400. Conversations always live in the user's Kiro Crew |
 | `text.format` | `text` in phase 1; `json_schema` in phase 2, when the agent reports `structured_output`. Proposed amendment, 2026-12-18, in place of a failed turn with `structured_output_invalid`: the gateway does not rely on the reply's text. It gives the turn's session one tool, `submit_result`, whose input schema is the request's schema, and the prompt tells the agent to call it. Arguments that do not match the schema are answered as the tool's error, so the agent can call again in the same turn. The call runs without asking the owner, an app's turn included: it only hands the result to this turn, so it is the one exception to "every tool call waits for the owner", for that tool on that turn alone. On an engine that does not mark which calls are a sub-agent's, the call is approved as any other tool call of the turn is: in an app's turn it waits until the owner approves it once. An agent whose own spec withholds the kirocrew-core server, or that is given no tools at all, can never call the tool: it reports `structured_output` false and the request is 422 `capability_unavailable`. The answer's `output_text` is the last matching arguments, as JSON, each string redacted as reply text is (a result whose redaction would change a property name or break the schema is answered as the tool's error); the reply's own text is not sent. A turn that ends without a result is asked once more; with still none it is `incomplete`, `incomplete_details.reason` `output_schema_mismatch`, with no output. A turn that runs out of time is `incomplete`, reason `turn_time_limit`, and gives the last matching result when it handed one in. A schema outside the subset the gateway checks (at most 5 levels and 100 properties, and at most 64 KiB of schema and description together, a proposed limit; `oneOf`, `anyOf`, `$ref` and other keywords it cannot check) is 400 `invalid_request` |
-| `crew.max_credits` | Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667. A soft cap, above 0, on the credits this request's own turns are billed: the first one, each continuation of it, and a second `json_schema` attempt. **With a cap, an error or a refusal is not retried automatically**: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. When a person's message already waits on the session, that message runs in place of most such continuations, as without a cap, and the request is `completed`, its cap spent or not. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. At the cap the request sends no further prompt; one that still needed one is `incomplete`, `incomplete_details.reason` `budget_exceeded`. What was billed is compared with the cap to nine decimal places: engines bill up to 17 decimals, and a running total is a float whose last digit can move. `usage.credits` is not rounded. It is not a limit on the total cost: what a sub-agent spends, and a sub-agent report, workflow result or wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A finished answer is `completed` over the cap too: read `usage.credits`. An agent whose engine does not report credits answers 422 `capability_unavailable`; when the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`, except that a `json_schema` result already handed in is given and the response is `completed`. Any other field in `crew` is 400 `unsupported_parameter` |
+| `crew.max_credits` | Amendment, 2026-12-22, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541#issuecomment-8084440667. A soft cap, above 0, on the credits this request's own turns are billed: the first one, each continuation of it, and a second `json_schema` attempt. **With a cap, an error or a refusal is not retried automatically**: the first failure ends the request as `failed`, with the error and what was billed, and the caller decides whether to send it again. A turn that ended normally with its work unfinished, such as an empty reply or a promise to act with no action, is no error: it is continued as without a cap, until the cap is spent. Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): item 10 of a Bot's [`behavior`](#a-bot-that-works-by-the-owners-instructions). When a person's message already waits on the session, that message runs in place of most such continuations, as without a cap, and the request is `completed`, its cap spent or not. The engine reports credits when a prompt ends, so a running prompt is not cut and the request can pass the cap by any amount. At the cap the request sends no further prompt; one that still needed one is `incomplete`, `incomplete_details.reason` `budget_exceeded`. What was billed is compared with the cap to nine decimal places: engines bill up to 17 decimals, and a running total is a float whose last digit can move. `usage.credits` is not rounded. It is not a limit on the total cost: what a sub-agent spends, and a sub-agent report, workflow result or wake that comes later, is handled as without a cap, and whatever of it runs is billed and not counted. One exception: a message steered into a prompt the request is already running is part of that prompt, so what it costs counts. Helpers the engine runs inside that prompt and bills with it count toward the cap. (amendment, 2026-12-25, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57541). A finished answer is `completed` over the cap too: read `usage.credits`. An agent whose engine does not report credits answers 422 `capability_unavailable`; when the engine is changed to such a one while the request waits, its next prompt is not sent and the response is `failed`, except that a `json_schema` result already handed in is given and the response is `completed`. Any other field in `crew` is 400 `unsupported_parameter` |
 | `reasoning.summary` | Phase 2, off by default. Summaries only, never the raw reasoning |
 | `prompt` | 400 `unsupported_parameter`. It points to a prompt template stored at OpenAI, which Kiro Crew cannot fetch |
 | `include`, `truncation`, `service_tier`, `user`, `parallel_tool_calls`, `max_tool_calls`, `top_logprobs`, and other OpenAI fields the server does not know | Accepted and ignored; listed in `crew.ignored_parameters` |
@@ -1394,8 +1394,8 @@ sign-off, and can be withdrawn.
 |---|---|---|
 | Caller | The machine owner alone, on this machine; every app credential, and a request a proxy or the relay forwarded, is 403 `owner_only` | An app with `bots:wake`, or the owner |
 | Runs in | The Bot's own chat, opened if it is not open | A session of its own |
-| Memory | Read and written | Read only |
-| Tools | The Bot's approval mode; none set is 409 `approval_mode_unset` | Every call asks |
+| Memory | Read and written. Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): neither with `memory: false` in the Bot's [`behavior`](#a-bot-that-works-by-the-owners-instructions) | Read only, with the same exception |
+| Tools | The Bot's approval mode; none set is 409 `approval_mode_unset`. Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): a tool that the file of a helper of the Bot's [`behavior`](#a-bot-that-works-by-the-owners-instructions) approves beforehand runs without asking in that helper, in every mode | Every call asks |
 | A second wake while the Bot is busy | Waits, up to 10 refs; one turn takes them all | Replaces the one that waits |
 
 1. The body is `ref` alone. The gateway writes every other word the Bot reads, and that text says
@@ -1772,6 +1772,9 @@ dashboard can read the tools a Bot has:
    the code a list holding anything but a name already gets. It is never read as a list of letters.
 4. The servers reach the Bot's worker sessions, not the Bot's own chat, as in the dashboard. A
    `POST /v1/responses` turn that names the Bot runs in the Bot's chat session, so it does not have them.
+   - Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): for a Bot with `behavior`, the servers that its
+     `tools` name reach the Bot's own chat too, and so a turn that runs in it or names the Bot. See
+     [A Bot that works by the owner's instructions](#a-bot-that-works-by-the-owners-instructions).
 5. A status is `disabled` or `not_checked`. Values will be added, so a client treats one it does not know
    as not known. `not_checked` does not mean the server works: no route here tries a server.
 
@@ -1806,12 +1809,18 @@ tool, change it and take it away. The numbers go on from the list above:
    ends. The MCP gateway that sessions share keeps it until nothing has used it for
    `mcp_gateway.idle_timeout_secs`. A session that was already closing before the removal is not counted.
    Both answers give the new `revision`.
+   - Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): for a Bot with
+     [`behavior`](#a-bot-that-works-by-the-owners-instructions), its own chat and its other conversations
+     count as workers here and in item 11.
 10. `autoApprove` is the list of the server's tools that run without asking. A `PATCH` that sends it
     replaces every approval of that server in the file. A pattern that can cover other servers too stays. A
     write lists in `newly_auto_approved` each approval the file gives the server now and did not give it
     before, so none widens unseen. Calling the route is the owner's confirmation. The policy can refuse an
     approval, and always does for a server that an app starts. The write is then made without it and lists
     it in `withheld_approvals`.
+   - Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): for a Bot with
+     [`behavior`](#a-bot-that-works-by-the-owners-instructions), this list counts for the Bot's workers
+     only. In a turn of the Bot, a call of such a tool comes to Crew's own approval step, as item 7 there says.
 11. A write reloads the Bot's running workers onto the new file: a busy one after its turn ends, an idle
     one at once. The answer waits up to 20 seconds for the idle ones. `pending_workers` counts those that
     still have their old session when the answer leaves, not one whose session is gone and whose process is
@@ -1824,6 +1833,9 @@ tool, change it and take it away. The numbers go on from the list above:
     machine owner's account can read. While the MCP gateway shares the server it keeps a copy that only that
     account can read, and a copy can stay after a removal until the gateway next starts. A `secret://`
     reference to the vault is stored as the reference.
+   - Correction (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641): a session can hold a copy of its own too. One that was left
+     behind can stay until a start of the gateway 7 days or more after it was written, for a Bot with or without
+     [`behavior`](#a-bot-that-works-by-the-owners-instructions).
 13. A write sends the `revision` of the last read, `DELETE` in the query. Of two changes on one revision, one
     is made and the other is 409 `stale_revision`. `POST` accepts `Idempotency-Key`, so a resent add is not
     made twice. If the gateway stops before it answers, the key is not kept: the resent add then runs as a
@@ -1836,6 +1848,156 @@ tool, change it and take it away. The numbers go on from the list above:
 
 The feature `owner_bot_mcp_servers_change` of `GET /v1/crew/capabilities` says the writes are served; an app
 reads it as `false`.
+
+#### A Bot that works by the owner's instructions
+
+Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641. Not built: nothing below is served, and a request that sends
+`behavior` is 400 `invalid_request` today. An owner who automates a gateway can have a Bot whose own chat
+works by the owner's instructions in place of Crew's, and only with the tools that the owner lists. The Bot
+keeps its chat, its memory, its wakes, its health and its restart.
+
+`PUT` and `PATCH /v1/crew/owner/bots/{slug}` take one more optional field, `behavior`:
+
+| Field of `behavior` | When left out | Meaning |
+|---|---|---|
+| `instructions` | Required | How the Bot works and answers, at most 32,000 characters, within the body limit of the route (a proposal: about half of the 65,000 that a Bot's fixed context may hold) |
+| `tools` | `[]` | Every tool the Bot's own chat has |
+| `keep` | `["identity"]` | The sections of Crew's own text that stay |
+| `memory` | `true` | Whether the Bot's memory is used |
+| `helpers` | `[]` | The agents that the Bot may start as sub-agents |
+
+`PUT` sets it only when it makes the Bot. For a Bot that is there, `PUT` writes nothing and answers
+`created: false`, as it does for every field; `PATCH` changes it.
+
+Below, a turn of the Bot is a turn in its own chat or in another conversation with the Bot, whoever starts it:
+the owner, a teammate, an app, its wake included, or a remote owner credential. `behavior` holds for all of
+these. It does not hold for the Bot's worker sessions, for a schedule that runs in a session of its own, for a
+workflow or a task, or for a sub-agent that another agent starts as this Bot. These stay as they are, with
+Crew's instructions and tools; only item 9 reaches them.
+
+1. A Bot without `behavior` gets the text and the tools it gets today. `behavior: null` takes the setting
+   away and brings Crew's own instructions and tools back.
+2. `instructions` take the place of Crew's own instructions on how a Bot works and replies, the reply style
+   and the Bot's Focus included. They are sent where Crew's are: when an engine session starts or is resumed,
+   and after the context was compacted. Crew's own are left out of every turn, a reminder of the reply style
+   included.
+3. Four things are always sent: a short safety text of Crew's, the owner's permanent rules for the Bot, the
+   marks that tell the request from other content, and the date. A turn that the gateway starts by itself,
+   such as a wake, a report or a patrol of open work, says what happened and what it cannot approve, and
+   carries none of Crew's instructions on how to work. The permanent rules outrank `instructions`.
+4. `keep` names the sections that stay, such as `identity` (the Bot's name and role) and `goals`. `[]` keeps
+   none; the Bot then does not know its own name. A section that a later version adds stays out until `keep`
+   names it. Only a text about safety or approval is added without being named.
+5. `tools` is the complete list for the turns of the Bot. Each entry is one tool of a server (`@server/tool`) or
+   one built-in tool of the engine, but not the engine's own sub-agent tool (400 `invalid_request`). Crew adds
+   no other tool and no other server, in a later version either. A `POST /v1/responses` turn that asks for
+   `json_schema` needs Crew's result tool in the list; without it the answer is 422 `capability_unavailable`.
+   With an empty list the Bot has no tool in them. A shell or a file tool is there only when the list names it.
+6. A section in `keep` brings no tool with it. The answer lists in `missing_tools` the tools that a kept
+   section or `memory` would use and that `tools` does not name.
+7. `behavior` adds no approval and takes none away. In each turn a call of a listed tool is asked about and
+   answered as a call in such a turn is today. `autoApprove` in the Bot's file stays what it is today, an
+   approval for the Bot's workers: it does not count in a turn of the Bot, and Crew does not give it to the
+   engine there, so a call of such a tool comes to Crew's own approval step. An engine on which Crew cannot
+   keep this is 422 `capability_unavailable`. The denied commands, the policy, the sandbox and the masking of
+   credentials apply as they do without `behavior`. So do the limits in the Bot's own file: a server or a tool
+   that is switched off or excluded, a permission rule, a tool setting and a hook. `tools` does not give back
+   what one of them takes away.
+8. A turn that an app or a remote owner credential starts with the Bot has the listed tools too. Who answers
+   its calls does not change. For an app that is the owner, or the list of the App's own `turns.unattended`
+   that the owner approved, where that list counts today; an entry of it also runs a listed tool of the Bot's
+   own server when the names are the same. For a remote owner credential it is as its own section says. In a
+   turn in which the chat's Trust setting may not answer for the owner today, the Bot starts, continues and
+   steers no helper. What a turn may not hand to another session, workflow or schedule today, it may not hand
+   on when `tools` names the tool for it either.
+9. With `memory: false` Crew does not use the Bot's memory: it puts none of it into a session that runs on it,
+   its memory tools neither read it nor write to it there, and it makes none from such a session later. That
+   covers the Bot's chats, a wake in them included, its workers and its sub-agents alike, because each session
+   records whose memory it runs on. The Bot can still open workers when `tools` names the tool for it. What is
+   stored is kept, and is used again when `memory` is `true`. The history of its chats and its knowledge
+   library are not its memory: who can search them today still can. The Bot's own chat can only with a tool
+   that `tools` names, and a helper only with one that its own file gives it. A worker can, as today, and so
+   can another session of the owner's that has such a tool. The owner takes the search tools from the workers
+   with `excludedTools` in the Bot's agent file, which then holds for the Bot's own chat too; no field here
+   does it. A shell or a file tool can still read the files of the memory and of the chats where it can read
+   them today. Where a grant has a memory setting of its own, the stricter of the two holds.
+10. A turn whose tools ran and that the engine then ended by itself without text after the last tool has ended
+    normally, unless the context was compacted during it. Crew does not ask the Bot for a closing reply. This
+    is an exception to the sentence on an empty reply at `crew.max_credits`. Any other turn without text is
+    handled as today.
+11. `helpers` names agents from the gateway's own machine, each by its full name and not by a pattern. A name
+    means the file in the owner's own agents folder, never one in a project folder. A name that is a Bot's
+    when it is saved is 400 `invalid_request`; a Bot made later with that name changes nothing. As sub-agents
+    the Bot can start, continue or steer only these, and only when `tools` names the tool that starts a
+    sub-agent. A helper runs by its own file. When that file lets it start sub-agents, it can start only those
+    that `helpers` names. Crew adds no server and no tool to it, and of its own text only what item 3 names.
+    It has the tools that its file gives it, a shell included, and a tool that the file approves beforehand
+    runs without asking, as for every sub-agent. When the file cannot be read, or the engine that would run it
+    cannot keep other tools out, the helper does not start and the Bot is told why. The rest of item 7 and
+    item 3 hold for it too. A restart of the Bot ends it. A Stop of the turn does not, as today. A
+    `POST /v1/responses` turn of a remote owner credential starts no helper, as it starts no Crew sub-agent today.
+12. Only the machine owner sets `behavior`, as with the writes of a Bot's MCP servers. An app and a teammate get
+    403 `owner_only`. A remote owner credential gets 403 `insufficient_scope`, on a Bot it made too, and its
+    read of the Bot leaves `behavior` and `behavior_error` out. No list of Bots carries the two. A credential
+    that deletes a Bot it made deletes its `behavior` too, and a Bot it makes again has none. A change is
+    recorded in the audit log first, and is not made when it cannot be recorded (503 `audit_unavailable`).
+13. A change ends no turn: the running one ends on what it started with. The next turn, one that already
+    waited included, runs on the new instructions and tools in a new engine session. That session is given the
+    earlier messages of its conversation and Crew does not send the old instructions again; an earlier message
+    or a summary can still repeat them. While a helper runs, the Bot keeps its old session and the change
+    waits until the helper ends, as today, because a new session would end the helper. All this holds for the Bot's own chat
+    and for each other conversation with the Bot. In the Bot's own chat a restart of the Bot applies the change
+    at once.
+14. In a turn of the Bot, Crew never falls back to its own instructions or tools. A request that cannot be
+    applied saves nothing: a field that is not valid is 400 `invalid_request`, and an engine that cannot keep
+    its built-in tools out is 422 `capability_unavailable`. When a stored `behavior` cannot be read, is not
+    valid or can no longer be applied, for example after the Bot's engine was changed, no turn of the Bot
+    starts. A new wake and a `POST /v1/responses` turn are answered 422 `capability_unavailable`, a wake that
+    waited ends `failed`, and the chat says why. `behavior_error` in the owner's read of the Bot and in its
+    `health` gives the reason. This ends with a valid `behavior` or with `null`, and no other save removes the
+    stored value. A listed tool whose server is missing or does not answer is left out, and nothing takes its
+    place. A gateway older than this amendment does not know the field: after a downgrade the Bot runs on Crew's
+    own instructions and tools.
+15. `GET /v1/crew/owner/bots/{slug}` returns `behavior` to the machine owner. The Bot's page in the dashboard
+    says that the Bot works by the owner's instructions. To the machine owner alone it shows them, with a
+    control that brings the default back.
+16. When the gateway starts, the step that moves a Bot from an agent file to Crew's own agent leaves a Bot
+    with `behavior` alone. While `behavior` is set, the file that `kiro_agent` names adds no text to the turns
+    of the Bot, and no tool that `tools` does not name. A file that the engine loads by itself from the Bot's
+    folder, such as `AGENTS.md`, still reaches the Bot, as today.
+17. The machine owner can read what a turn ran on. `bot.turn.completed` on the owner's stream says so beside
+    `model`, and `health` says so for the Bot's engine session: `agent`, the agent that the engine ran, and
+    `instructions`, `owner` or `crew`. Each is left out when it is not known. They come from the session that
+    ran, not from the settings. A remote owner credential does not get these two or `behavior_error`.
+18. `behavior` holds no server, model or effort. `PATCH` takes `model` and `reasoning_effort` already, and
+    they apply to the Bot's own chat from its next turn, or once its running sub-agents have ended. A turn
+    that no person sent keeps the effort for background turns when one is set. The Bot's servers, each with
+    its own address and headers, are kept with the routes under "Changing a Bot's MCP servers" above, and
+    `tools` says which of their tools the Bot has. A Bot without an agent file of its own gets 409
+    `bot_file_required` from them, as today. A change made there reaches the turns of the Bot as item 13 says,
+    with the conversation kept, and without a restart of the gateway unless the answer says
+    `gateway_restart_required`. A running turn keeps the old value of a header until it ends, except that
+    sessions which share an engine process can get the new one earlier. An idle session ends at once, as a
+    worker's does today; one with a running helper is not idle. The copy that Crew keeps for a session is
+    removed when the last session that uses it ends. A copy that was left behind, for example by a failed
+    start, can stay on this machine, readable by the owner's account alone, until a start of the gateway 7
+    days or more after it was written. Item 12 of those routes says when a shared server's copy goes. A
+    restart of the Bot ends the use of an old token in the Bot's own chat only. To end every use at once, the
+    owner ends the token where it was made.
+
+A condition for the code: an engine accepts `behavior` only after a run on that real engine, not on a stand-in
+for it, has shown that it keeps to the list. In the run the model calls tools that `tools` does not name: one of
+a server that is not listed, another one of a listed server, and a shell. None of them runs, with YOLO on too, in
+a new session and in a resumed one. The run for the default engine is part of CI: the pinned version of the real
+engine with a local stand-in for the model service, as in `test/kas_real/`, without a sign-in. Any other engine
+that can be selected, such as Claude Code or Codex, needs an account. The author of the change that lets it
+accept `behavior` does that run on a throwaway gateway, and its pull request gives the version of the engine,
+the calls and the result. An engine without such a run answers 422 `capability_unavailable`, as in item 14.
+
+The OpenAPI documents keep today's text until the change that builds this.
+
+The feature `owner_bot_behavior` of `GET /v1/crew/capabilities` says the field is served; an app reads it as
+`false`.
 
 #### Remote owner credential
 
@@ -1967,6 +2129,9 @@ another machine can make a Bot, see whether it is stuck and restart it, but it c
    - It does not cover a turn that the owner starts by sending a message in the Bot's chat, until text
      from anyone else enters that turn. A worker or a sub-agent that such a turn started is covered: a
      limited turn could give it work too.
+   - Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built: a Bot with `helpers` in its
+     [`behavior`](#a-bot-that-works-by-the-owners-instructions) can start those sub-agents from its own chat
+     in such a turn. This limit and item 6 cover them as they cover every sub-agent of that chat.
    - A schedule that the owner made for the Bot runs as before. While the Bot is paused, a schedule
      that runs as this Bot alone is skipped, as with every Pause.
 6. **When the credential ends.** A revoke, a pause or the credential's own end cancels its waiting
@@ -2028,11 +2193,18 @@ another machine can make a Bot, see whether it is stuck and restart it, but it c
    can do what the owner's shell can, so a process it left running can go on.
 7. **A restart** means what it means for the owner, so it stops a turn that the owner started in that
    Bot too.
+   - Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built): `bots:restart` also allows `conversation: new`
+     (8.2), for a credential that was made before this amendment too.
 8. **The risk the owner takes.** `bots:wake` alone is enough to have tools used without asking: nearly
    every tool while YOLO is on, and every ordinary tool on a Bot in `trust`. That can include running
    commands and reading files. A credential that also holds `approvals:answer` can wake a Bot and then
    allow the tools it asks for. The command that makes a credential says both before the owner
    confirms.
+   - Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built: on a Bot with `helpers` in its
+     [`behavior`](#a-bot-that-works-by-the-owners-instructions), a turn that the credential woke can
+     start, continue and steer those sub-agents. A tool that a helper's own file approves beforehand, a
+     shell included, then runs without asking, also when the Bot is not in `trust` and YOLO is off. The
+     start asks for the approval it asks for today. The command that makes a credential says this too.
 9. **What its wakes used.** When "What the workers of a wake used" above is built, a wake of this
    credential gets a row there too. The row names the credential in `grant_id`; a row of the owner's own
    wake has no such field. As item 1 there says, the two never share a row: an equal ref of the owner
@@ -2101,6 +2273,25 @@ https://github.com/kirodotdev/KiroCrew/issues/61669#issuecomment-8168234728.
 `POST /v1/crew/owner/bots/{slug}/restart` does for the owner what Stop and then Reload session do on
 the dashboard. It keeps the same conversation and gives it another engine process; the Bot remembers
 what was said.
+
+Exception (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-02, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64075#issuecomment-8310655641, not built). The body may hold `conversation`. `keep`, the
+default, is the restart described here. `new` starts an empty conversation in the same chat:
+
+- The Bot no longer has what was said before. Its memory, its settings and its chat's address stay, and the
+  owner can still read the earlier messages in the chat. The report of a sub-agent of the old
+  conversation, stopped by this restart or ended before it, is kept and is not given to the new conversation.
+  What a worker reports is, a report that already waits included. When the answer has `replaced: false`, the
+  old conversation is kept.
+- With `new`, a new engine that cannot start right away is no error, unlike in item 4: the old conversation is
+  gone by then, so the answer is 200 with `replaced: true`, the engine is tried again with the chat's next
+  turn, and `health` shows that it did not start.
+- A message that already waits in the chat's queue belongs to the old conversation. The answer is then
+  409 `slot_queue_pending`, nothing is stopped and the conversation is kept. A message that arrives during
+  the restart runs after it, in the new conversation, or in the old one when the answer has
+  `replaced: false`. So does a wake that waits: it is not in that queue.
+- A remote owner credential with `bots:restart` may send it for the Bots it made, a credential that was made
+  before this amendment included.
+- Today any field in the body is 400 `invalid_request`.
 
 1. A running turn is stopped the way the dashboard's Stop stops it: its approvals are rejected and
    its questions withdrawn. An engine that does not answer the cancel in time is ended hard, and the
