@@ -16,14 +16,20 @@ gateway signs what it writes, so no agent can name the words a resume sends. The
 and the stop's name lists keep their format, so a record an earlier build wrote reads as
 before and its chats resume with the usual body.
 
-The next start takes the record once, deleting it before it acts, and keeps the entries of
-the chats it resumes (:func:`take`, :func:`hold`). The Continue that resumes a chat binds
-its entry to the interruption row the restore wrote (:func:`bind`), and only while the chat
-still shows that turn as its last: the restored marker names the same opening row and
-generation, the newest turn row is the restart's interruption row, and the turn row before
-it is that opening row. From there the in-memory rule applies (``continue_turn.unsent_resend``):
-a later turn or a newer row keeps the usual body. The resend runs with the resume's own
-rights, so a restart's resume gives it no person's provenance.
+The next start takes the record once, deleting it before it acts, and keeps its entries
+(:func:`take`, :func:`hold`): for the resume of a chat it resumes, or for the Resume a person
+presses in one it does not (a person's stop). The Continue that resumes a chat binds its
+entry to the interruption row the restore wrote (:func:`bind`), and only while the entry is
+within the restart record's age bound and the chat still shows that turn as its last: the
+restored marker names the same opening row and generation, the newest turn row is the
+restart's interruption row, and the turn row before it is that opening row. From there the
+in-memory rule applies (``continue_turn.unsent_resend``): a later turn or a newer row keeps
+the usual body. The resend runs with the Continue's own rights, so a restart's resume gives
+it no person's provenance.
+
+A restart that cuts the resend too before it hands its prompt over records it again
+(:func:`note_sent`), with the entry's words and first cut time, so the age bound still ends
+a resend that every start cuts.
 """
 
 from __future__ import annotations
@@ -45,6 +51,8 @@ RECORD = kept_grants.UNSENT_RESENDS_RECORD
 _KIND = "unsent_resends"
 #: The ``DashboardState`` attribute holding the entries this start took and has not bound.
 _ATTR = "_restart_unsent"
+#: The one holding, per chat, the queue id of the resend a Continue queued and its entry.
+_SENT_ATTR = "_restart_unsent_sent"
 #: Most characters of one kept message; a longer one resumes with the usual body.
 _TEXT_MAX = 64 * 1024
 #: Most characters of the record's messages, below ``kept_grants``' bound on a record.
@@ -90,15 +98,47 @@ def cut_before_handoff(state: DashboardState, names: Iterable[str]) -> dict[str,
             continue
         try:
             opener = turn._current_replay_message
-            resend = _unsent_resend(turn)
+            # A resend this start queued from its record keeps that record's words and time.
+            sent = _resent(state, name, turn)
+            resend = _unsent_resend(turn) if sent is None else (sent.text, dict(sent.meta))
         except (NameError, AttributeError):
             # Cut before the turn bound what the rule reads: its usual body.
             continue
         mid = anchor.get("mid")
         if resend is None or not isinstance(mid, str) or not mid or row_mid(opener) != mid:
             continue
-        found[name] = Unsent(mid, generation, resend[0], resend[1], now)
+        found[name] = Unsent(mid, generation, *resend, now if sent is None else sent.at)
     return found
+
+
+def note_sent(state: DashboardState, slot: _ChatSlot, queue_id: str, entry: Unsent) -> None:
+    """Note that the Continue queued *entry*'s resend as *queue_id*. On the loop."""
+    held = getattr(state, _SENT_ATTR, None)
+    if not isinstance(held, dict):
+        held = {}
+        setattr(state, _SENT_ATTR, held)
+    held[slot.key] = (queue_id, entry)
+
+
+def _resent(state: DashboardState, name: str, turn: Any) -> Unsent | None:
+    """The entry *turn* runs, when it is the resend :func:`note_sent` noted and it has not
+    handed its prompt over, by the rule ``_unsent_resend`` reads."""
+    noted = (getattr(state, _SENT_ATTR, None) or {}).get(name)
+    entries = turn._queued_entries
+    if not (
+        noted is not None
+        and turn._synthetic_recovery_turn
+        and len(entries) == 1
+        and entries[0].get("id") == noted[0]
+        and turn._incoming_message == noted[1].text
+    ):
+        return None
+    slot = turn.slot
+    if turn._consumed_reported or turn._commands_off or turn._prompt_depth != 0:
+        return None
+    if getattr(slot, "_handoff_generation", None) == getattr(slot, "_turn_generation", None):
+        return None
+    return noted[1]
 
 
 def carried(state: DashboardState, names: Collection[str]) -> dict[str, Unsent]:
@@ -136,30 +176,36 @@ def take() -> dict[str, Unsent]:
     return entries if kept_grants.void_record(RECORD) else {}
 
 
-def hold(state: DashboardState, entries: dict[str, Unsent], names: Collection[str]) -> None:
-    """Keep the entries of the chats this start resumes (*names*) for :func:`bind`."""
-    setattr(state, _ATTR, {name: entry for name, entry in entries.items() if name in names})
+def hold(state: DashboardState, entries: dict[str, Unsent]) -> None:
+    """Keep the entries for :func:`bind`: the resume of a chat this start resumes, or the
+    Resume a person presses in one it does not."""
+    setattr(state, _ATTR, dict(entries))
 
 
-def bind(state: DashboardState, slot: _ChatSlot) -> None:
-    """Give *slot* its entry as the in-memory resend, when it still shows the turn cut.
+def bind(state: DashboardState, slot: _ChatSlot) -> Unsent | None:
+    """Give *slot* its entry as the in-memory resend, when it still shows the turn cut and
+    the entry is within the restart record's age bound. Returns the entry it gave.
 
     The entry is taken either way: what the chat shows now decides once.
     """
+    from kiro_crew.dashboard.restart_resume import record_resumes
+
     held = getattr(state, _ATTR, None)
     entry = held.pop(slot.key, None) if isinstance(held, dict) else None
-    if entry is None or slot._unsent_resends is not None:
-        return
+    if entry is None or slot._unsent_resends is not None or not record_resumes(entry.at):
+        return None
     marker = getattr(slot, "_restored_turn_marker", None)
     if not (
         isinstance(marker, dict)
         and marker.get("mid") == entry.mid
         and marker.get("generation") == entry.generation
     ):
-        return
+        return None
     cut, opener = _last_two_turn_rows(slot.messages)
-    if cut is not None and _restart_cut(cut) and _opened(opener, entry.mid):
-        slot._unsent_resends = (cut, entry.text, dict(entry.meta))
+    if cut is None or not _restart_cut(cut) or not _opened(opener, entry.mid):
+        return None
+    slot._unsent_resends = (cut, entry.text, dict(entry.meta))
+    return entry
 
 
 def _last_two_turn_rows(messages: list[dict]) -> tuple[dict | None, dict | None]:
@@ -186,9 +232,15 @@ def _restart_cut(row: dict | None) -> bool:
 
 
 def _opened(row: dict | None, mid: str) -> bool:
+    """Whether *row* is the opener named *mid*: the person's row, or the replay row a resend
+    opened (a resend a restart cut again)."""
     from kiro_crew.dashboard.state import row_mid
 
-    return row is not None and row.get("role") == "user" and row_mid(row) == mid
+    if row is None or row_mid(row) != mid:
+        return False
+    meta = row.get("meta")
+    replay = isinstance(meta, dict) and meta.get("injectKind") == "user_replay"
+    return row.get("role") == "user" or (row.get("role") == "inject" and replay)
 
 
 def _read() -> dict[str, Unsent]:

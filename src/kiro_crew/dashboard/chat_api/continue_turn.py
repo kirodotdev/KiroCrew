@@ -564,11 +564,10 @@ async def continue_slot_turn(
             resume = _MANUAL_RESUME_MSG if asked else _AUTO_RESUME_MSG
         resume_payload = ""
         resend_meta: dict[str, Any] = {}
-        if interrupted:
-            # A restart's cut turn whose message never reached the agent gets that message.
-            from kiro_crew.dashboard import restart_unsent
+        # A restart's cut turn whose message never reached the agent gets that message.
+        from kiro_crew.dashboard import restart_unsent
 
-            restart_unsent.bind(state, slot)
+        restarted = restart_unsent.bind(state, slot) if interrupted else None
         unsent = unsent_resend(turn_rows, slot._unsent_resends) if interrupted else None
         if unsent is not None:
             # Function-local: this owner runs on chat_handlers' globals, which do
@@ -672,6 +671,9 @@ async def continue_slot_turn(
                     ),
                     directive_channel_origin=directive_channel_origin,
                 )
+                if restarted is not None and unsent is not None:
+                    # A restart that cuts this resend too records it again.
+                    restart_unsent.note_sent(state, slot, _queue_id, restarted)
                 if _is_senders:
                     from kiro_crew.dashboard.slot_queue_repository import stamp_outside_sender
 

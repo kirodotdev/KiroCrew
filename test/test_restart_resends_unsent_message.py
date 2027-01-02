@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -22,7 +23,7 @@ from chat_test_helpers import _make_state
 from kiro_crew import executors, kept_grants
 from kiro_crew.context import ContextBuilder
 from kiro_crew.dashboard import chat_runner, crew_api_approvals, restart_resume
-from kiro_crew.dashboard.chat_utils import _AUTO_RESUME_MSG, RecoveryPayload
+from kiro_crew.dashboard.chat_utils import _AUTO_RESUME_MSG, _MANUAL_RESUME_MSG, RecoveryPayload
 from kiro_crew.dashboard.slot_persistence.turn_marker import _reconcile_local_turn_marker
 from kiro_crew.executors import _MAX_EMBED_WORKERS
 from kiro_crew.memory import MemoryStore
@@ -221,6 +222,116 @@ def test_a_cut_before_the_start_took_its_record_keeps_the_record(ru):
     ru.save({"b": _unsent(ru)}, keep={"c": _unsent(ru)}, owed=False)
     assert set(ru.take()) == {"b", "c"}
     assert ru.take() == {}
+
+
+async def _resend_cut_again(state, slot, *, stop: bool = False) -> tuple[int, dict, list]:
+    """Run the resend the boot queued into the memory wait and record the restart that cuts
+    it. Returns its marker and the rows on disk, which the next start restores."""
+    admission = executors._memory_admission(asyncio.get_running_loop())
+    for _ in range(_MAX_EMBED_WORKERS):
+        await admission.acquire()
+    try:
+        assert await chat_runner._start_next_queued_turn(state, slot)
+        await until_parked(admission, count=1)
+        mark = (slot._turn_in_flight_generation, slot._turn_in_flight_prompt)
+        rows = [dict(row) for row in slot.messages]
+        await restart_resume.record_running_slots(state, stop=stop)
+        slot.task.cancel()
+        await await_until(
+            asyncio.gather(slot.task, return_exceptions=True), what="the cut resend's end"
+        )
+    finally:
+        for _ in range(_MAX_EMBED_WORKERS):
+            admission.release()
+    return (*mark, rows)
+
+
+def _restored_from(state, generation: int, prompt: dict, rows: list, name: str = "chat"):
+    """The chat as the next start rebuilds it: its rows from disk, then its marker."""
+    slot = state.get_or_create_slot(name)
+    slot.messages.extend(dict(row) for row in rows)
+    assert _reconcile_local_turn_marker(slot, generation, prompt)
+    return slot
+
+
+@pytest.mark.asyncio
+async def test_a_resend_cut_again_is_resent_by_the_next_restart(home, dispatched):
+    """The resend waits in the memory pool and a second restart cuts it: the next start
+    still sends the message, with the resume's rights."""
+    marks = await _cut_in_the_memory_wait(home)
+    first = _turn_state(home / "first")
+    slot = _restored(first, *marks["chat"])
+    await _boot(first)
+    assert [e["content"] for e in slot._queue] == [_TEXT]
+
+    again = await _resend_cut_again(first, slot)
+    second = _make_state(home / "second")
+    slot = _restored_from(second, *again)
+    await _boot(second)
+
+    (entry,) = list(slot._queue)
+    assert entry["content"] == _TEXT
+    assert entry["payload"] == RecoveryPayload.ORIGINAL
+    assert entry.get("_directive_user_origin") is not True
+    assert entry.get("_directive_owner_origin") is not True
+
+
+@pytest.mark.asyncio
+async def test_a_resend_past_the_age_bound_is_not_resent_again(home, dispatched, ru, monkeypatch):
+    """Each cut of the resend keeps the first cut's time, so the age bound still ends it."""
+    clock = [time.time()]
+    monkeypatch.setattr(ru, "time", SimpleNamespace(time=lambda: clock[0]))
+    marks = await _cut_in_the_memory_wait(home)
+    cut_at = _kept_messages()["chat"]["at"]
+    first = _turn_state(home / "first")
+    slot = _restored(first, *marks["chat"])
+    await _boot(first)
+    clock[0] += restart_resume._INTENT_MAX_AGE_SECS + 60
+    again = await _resend_cut_again(first, slot)
+    # Recorded again, with the first cut's time.
+    assert _kept_messages()["chat"]["at"] == cut_at
+    second = _make_state(home / "second")
+    slot = _restored_from(second, *again)
+
+    await _boot(second)
+
+    assert [e["content"] for e in slot._queue] == [_AUTO_RESUME_MSG]
+
+
+async def _press_resume(state, slot) -> str:
+    """A person's Resume; returns what it queued, as the turn it starts takes it."""
+    from kiro_crew.dashboard.chat_api.continue_turn import continue_slot_turn
+
+    await continue_slot_turn(state, slot, directive_user_origin=True)
+    return slot.queue_pop()["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("newer", [False, True], ids=["resume", "newer-row"])
+async def test_a_chat_the_start_does_not_resume_gets_its_message_on_resume(
+    home, dispatched, ru, newer
+):
+    """A person's stop records the chat but the next start does not resume it: the Resume
+    the person presses later sends the message, once, unless a newer row came first."""
+    marks = await _cut_in_the_memory_wait(home, stop=True)
+    # The record holds the message, but no start resumes a person's stop by itself.
+    assert _kept_messages()["chat"]["text"] == _TEXT
+    booted = _make_state(home / "after")
+    slot = _restored(booted, *marks["chat"])
+    await _boot(booted)
+    assert list(slot._queue) == []
+    # Kept for the chat's own Resume: what the chat shows when it is pressed decides.
+    assert set(ru.carried(booted, {"chat"})) == {"chat"}
+    if newer:
+        slot.append("user", "something else", "msg msg-u")
+        slot.append("error", "cut", "msg msg-err")
+
+    first = await _press_resume(booted, slot)
+    # The turn that press starts settles the in-memory resend; the record's entry is spent.
+    slot._unsent_resends = None
+    second = await _press_resume(booted, slot)
+
+    assert (first, second) == ((_MANUAL_RESUME_MSG,) * 2 if newer else (_TEXT, _MANUAL_RESUME_MSG))
 
 
 @pytest.mark.asyncio

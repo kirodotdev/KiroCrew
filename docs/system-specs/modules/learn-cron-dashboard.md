@@ -697,14 +697,20 @@ and one after keeps the entries of the chats the boot still holds. The name reco
 their format, so the first boot of a new build reads an older build's record as before,
 and its chats resume with the usual body. The boot takes the message record with the
 others (read, then deleted before acting; one that cannot be deleted sends nothing; an
-entry older than 30 minutes, malformed or unsigned is dropped) and keeps the entries of
-the chats it resumes. The Continue that resumes a chat binds its entry to the chat's
+entry older than 30 minutes, malformed or unsigned is dropped) and keeps every entry: for
+the resume of a chat it resumes, or for the Resume a person presses in a chat it does not
+(a person's stop). The Continue that resumes a chat binds its entry to the chat's
 restart interruption row as the in-memory resend (`restart_unsent.bind`) only when the
-restored marker names the same opener and generation, the newest turn row is that
-interruption row and the turn row before it is that opener; either way the entry is used
-once. From then on `continue_turn.unsent_resend` decides as after a `memory_unavailable`
-end, so a later turn or a newer row keeps the usual body. The resent message runs with the
-resume's rights: from the boot, `user_origin=False`, no person's provenance.
+entry is still within the 30 minutes, the restored marker names the same opener and
+generation, the newest turn row is that interruption row and the turn row before it is
+that opener (the person's row, or the `user_replay` row of a resend); either way the entry
+is used once. From then on `continue_turn.unsent_resend` decides as after a
+`memory_unavailable` end, so a later turn or a newer row keeps the usual body. The resent
+message runs with the Continue's rights: from the boot, `user_origin=False`, no person's
+provenance. The Continue notes the resend's queue id with its entry
+(`restart_unsent.note_sent`); a restart that cuts that turn before it hands its prompt
+over records it again, with the entry's text and first cut time, so the 30-minute bound
+still ends a resend every start cuts.
 
 **A stop records the chats it cuts, and a boot resumes them only after an update.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or

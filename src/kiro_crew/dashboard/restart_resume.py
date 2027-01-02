@@ -767,7 +767,7 @@ async def resume_after_restart(state: DashboardState) -> None:
         ordered = [name for name in ordered if not remote_turn.is_turn(name)]
         state._boot_resume_held = list(ordered)
         # The messages the cut turns had not handed over, sent again by their resume.
-        restart_unsent.hold(state, unsent, frozenset(ordered))
+        restart_unsent.hold(state, unsent)
         setattr(state, _TAKEN_ATTR, True)
         if not cut_by_update:
             await asyncio.to_thread(log_last_stop, frozenset(ordered))
