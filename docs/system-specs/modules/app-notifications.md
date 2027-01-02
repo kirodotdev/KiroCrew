@@ -488,7 +488,8 @@ count, `dashboard/server_runtime/safety_grants.py::_notify_unattended_expiry`; t
 stays in English);
 and the note on `agent` that a resource subscription used its wakes for the UTC day and is
 paused (`resource_wake_budget_paused`, with the `subscription`, `server`, `limit` and `day`
-params the transcript row also fills; the body reads that row's copy
+params the transcript row also fills. Both show the daily limit that stopped the wake,
+including after a live change to `wakes_per_day`. The body reads that row's copy
 `pages.chat.gatewayNotice.resource_wake_budget_paused`,
 `dashboard/resource_wakes.py::_report_budget_pause`;
 a pause the holder reports keeps its English);

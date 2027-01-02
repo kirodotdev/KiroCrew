@@ -734,11 +734,12 @@ class ResourceWakeDispatcher:
             return
         day = self._today()
         used = meta.wakes if meta.wake_day == day else 0
-        if self._limit and used >= self._limit:
+        limit = self._limit
+        if limit and used >= limit:
             self._missed.add(key)
             pending.may_have_changed = True
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
-            await self._report_budget_pause(state, slot, key, meta.id, day)
+            await self._report_budget_pause(state, slot, key, meta.id, day, limit)
             return
         may_have_changed = notice
 
@@ -764,7 +765,7 @@ class ResourceWakeDispatcher:
         # take the charge delivers nothing and the wake stays owed as it was.
         charge = asyncio.create_task(
             self._service.charge_wake(
-                session_key, server, uri, meta.id, day=day, limit=self._limit or sys.maxsize
+                session_key, server, uri, meta.id, day=day, limit=limit or sys.maxsize
             )
         )
         try:
@@ -792,7 +793,7 @@ class ResourceWakeDispatcher:
             self._missed.add(key)
             pending.may_have_changed = True
             self._owe(key, pending, delay_secs=self._delay_until_day_after(day))
-            await self._report_budget_pause(state, slot, key, meta.id, day)
+            await self._report_budget_pause(state, slot, key, meta.id, day, limit)
             return
         if not self._slot_is_current(state, slot, session_key):
             await self._refund(key, meta.id, day)
@@ -974,7 +975,13 @@ class ResourceWakeDispatcher:
     # -- reports -------------------------------------------------------------
 
     async def _report_budget_pause(
-        self, state: "DashboardState", slot: "_ChatSlot", key: Key, subscription_id: str, day: str
+        self,
+        state: "DashboardState",
+        slot: "_ChatSlot",
+        key: Key,
+        subscription_id: str,
+        day: str,
+        limit: int,
     ) -> bool:
         session_key, server, uri = key
         note = asyncio.create_task(
@@ -1005,12 +1012,12 @@ class ResourceWakeDispatcher:
         copy: dict[str, str | int] = {
             "subscription": subscription_id,
             "server": label,
-            "limit": self._limit,
+            "limit": limit,
             "day": day,
         }
         body = (
             f"Resource subscription {subscription_id} on {label} reached its "
-            f"{self._limit} wakes for {day} (UTC) and is paused until the next UTC day. "
+            f"{limit} wakes for {day} (UTC) and is paused until the next UTC day. "
             "Updates meanwhile are folded into one wake after the pause."
         )
         try:

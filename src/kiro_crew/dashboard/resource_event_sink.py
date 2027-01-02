@@ -164,12 +164,8 @@ def build_source(
     from kiro_crew.events.resource_source import OTHER, THIS, UNKNOWN
     from kiro_crew.scheduling.chat_wakes import conversation_in, conversation_of
 
-    # Fed no events: it is here for its notices and its lookup of the own chat. Its limit
-    # is the source's, so a budget-pause notice names the one in force.
-    timing = _timing(window_secs, wakes_per_day)
-    reports = ResourceWakeDispatcher(
-        service, state, slot_key=own_tab, wakes_per_day=timing["wakes_per_day"]
-    )
+    # Only the source counts wakes. The dispatcher looks up the own chat and posts notices.
+    reports = ResourceWakeDispatcher(service, state, slot_key=own_tab)
 
     async def holds(session_key: str) -> Optional[str]:
         """The inbox of the conversation the own chat holds now; ``""`` when it runs
@@ -196,12 +192,14 @@ def build_source(
             return row_to  # The row's own conversation, birth and all.
         return await holds(session_key) or None
 
-    async def budget_paused(session_key: str, server: str, uri: str, sub_id: str, day: str) -> None:
+    async def budget_paused(
+        session_key: str, server: str, uri: str, sub_id: str, day: str, limit: int
+    ) -> None:
         current = state()
         slot = await reports._resolve_slot(current, session_key) if current else None
         if current is not None and slot is not None:
             await reports._report_budget_pause(
-                current, slot, (session_key, server, uri), sub_id, day
+                current, slot, (session_key, server, uri), sub_id, day, limit
             )
 
     from kiro_crew.platform import redact_via_context
@@ -216,7 +214,7 @@ def build_source(
         build_event=signed_event,
         redact=redact_via_context,
         async_send=ChatInbox(wakes),
-        **timing,
+        **_timing(window_secs, wakes_per_day),
     )
 
 

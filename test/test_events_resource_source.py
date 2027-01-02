@@ -173,7 +173,7 @@ class Rig:
         async def fill(_session_key: str, _row_to: str) -> str | None:
             return self.filled
 
-        async def budget_paused(*args: str) -> None:
+        async def budget_paused(*args: str | int) -> None:
             self.paused.append(args)
 
         source = ResourceSource(
@@ -245,7 +245,7 @@ async def test_the_daily_cap_pauses_the_row_and_the_next_day_says_it_may_have_ch
     rig.source.handle(update())
     # The cap holds the wake until the next UTC day, which then wakes once.
     await rig.settle()
-    assert rig.paused == [("chat-1", "files", "file:///a", "rs1", utc_day(T0))]
+    assert rig.paused == [("chat-1", "files", "file:///a", "rs1", utc_day(T0), 2)]
     got = rig.drain()
     assert [e["data"]["text"] for e in got] == ["rs1 file:///a may "]
     assert utc_day(got[0]["data"]["due"]) != utc_day(T0)

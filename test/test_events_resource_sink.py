@@ -7,6 +7,7 @@ import asyncio
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -92,6 +93,44 @@ async def test_the_configured_daily_limit_reaches_the_source_and_the_service(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [1, 3])
+async def test_pause_notice_uses_the_live_daily_limit(tmp_path: Path, limit: int) -> None:
+    slot = SimpleNamespace(
+        key=CHAT.tab,
+        is_closing=False,
+        append=Mock(),
+        _disk_meta_key=CHAT.history,
+        _disk_meta_created_at=CHAT.born,
+    )
+    state = SimpleNamespace(get_slot=lambda key: slot if key == CHAT.tab else None, notify=Mock())
+    meta = SimpleNamespace(id="rs1", to=CHAT.inbox)
+    service = SimpleNamespace(
+        subscription=lambda *_: meta,
+        paused=lambda *_: False,
+        charge_wake=AsyncMock(return_value=(0, meta)),
+        note_budget_reported=AsyncMock(return_value=True),
+    )
+    events = LocalEvents(tmp_path / "events.db", sink.ChatInbox(lambda: None))
+    source = sink.build_source(service, lambda: state, lambda: None, events=events, wakes_per_day=2)
+    try:
+        sub = source._subscription(meta.id, "dashboard:tab-1", CHAT.inbox, "files", "file:///a")
+        events.put(subscription=sub)
+        events.set_state(meta.id, {"owed": True, "due": 0})
+        source.set_timing(0, limit)
+        await source._fire(meta.id)
+
+        assert service.charge_wake.await_args.kwargs["limit"] == limit
+        note = state.notify.call_args
+        row = slot.append.call_args
+        assert f"{limit} wakes for" in note.args[2]
+        assert row.args[1] == note.args[2]
+        assert note.kwargs["i18n"]["params"]["limit"] == limit
+        assert row.kwargs["meta"]["notice_args"]["limit"] == limit
+    finally:
+        await source.close()
+
+
+@pytest.mark.asyncio
 async def test_the_own_chat_answers_this_another_or_cannot_tell(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -144,8 +183,8 @@ async def test_the_own_chat_answers_this_another_or_cannot_tell(
     assert await fill(key, "") == CHAT.inbox
     slot.is_closing = True
     assert await fill(key, elsewhere.inbox) is None
-    await source._budget_paused(key, "files", "file:///a", "rs1", "2026-12-26")
-    assert paused == [((key, "files", "file:///a"), "rs1", "2026-12-26")]
+    await source._budget_paused(key, "files", "file:///a", "rs1", "2026-12-26", 3)
+    assert paused == [((key, "files", "file:///a"), "rs1", "2026-12-26", 3)]
     await source.close()
 
 
