@@ -1756,6 +1756,7 @@ class AcpProvider(LLMProvider):
     maybe_refresh_available_models = _acp_model_effort.maybe_refresh_available_models
     _bind_unbound_effort = _acp_model_effort._bind_unbound_effort
     _advertised_effort_levels = _acp_model_effort._advertised_effort_levels
+    effort_option_reported = _acp_model_effort.effort_option_reported
     accepts_effort_level = _acp_model_effort.accepts_effort_level
     effort_left_unapplied = _acp_model_effort.effort_left_unapplied
     harness_default_effort = _acp_model_effort.harness_default_effort
