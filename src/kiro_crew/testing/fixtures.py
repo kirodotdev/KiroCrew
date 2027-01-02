@@ -46,6 +46,7 @@ try:
 except ImportError:  # pragma: no cover — covered indirectly by import tests.
     pytest = None  # type: ignore[assignment]
 
+from kiro_crew.gateway_system_guard import GUARD_FILENAME
 from kiro_crew.seed import seed
 
 __all__ = ["seeded_home"]
@@ -82,6 +83,8 @@ def seeded_home(fixture_name: str) -> Iterator[Path]:
         # cannot fire; seed copies the fixture into it.
         os.environ["KIROCREW_HOME"] = str(tmpdir)
         seed(fixture_name)
+        # Windows and WSL seeds leave it; nobody else can hold one in this private directory.
+        (tmpdir / GUARD_FILENAME).unlink(missing_ok=True)
         yield tmpdir
     finally:
         # Restore the env var first so a cleanup failure still unblocks

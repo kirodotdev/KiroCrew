@@ -65,6 +65,7 @@ const ROUTES = [
   ["GET", "api/notifications/inbox", null, (query) => (query.get("whole") === "1" ? new URLSearchParams({ whole: "1" }) : null)],
   ["POST", "api/notifications/inbox/dismiss", itemIds],
   ["POST", "api/notifications/ack", oneNote],
+  ["POST", "api/notifications/mute", oneNote],
   ["DELETE", "api/notifications", oneNote],
   ["POST", `api/ask-question/${ANY}/answer`, askAnswer],
   ["POST", `api/approvals/${ANY}/approve`, noBody, coordinatorTarget],

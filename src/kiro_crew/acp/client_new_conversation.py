@@ -72,6 +72,9 @@ async def new_conversation(self: ClaudeAcpClient) -> None:
             f"the {backend!r} backend has no fresh-conversation reset on its live "
             "process; it is reset by kill and respawn"
         )
+    from kiro_crew.ssh_auth_sock_consent import refuse_outdated_coder_env
+
+    await refuse_outdated_coder_env(self)
     old_sid = self._session_id
     if not old_sid or not self._is_process_alive():
         raise AcpProcessDied("no live session to start a fresh conversation beside")

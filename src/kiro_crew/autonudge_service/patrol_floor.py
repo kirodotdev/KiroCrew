@@ -1,6 +1,6 @@
 """The work-ledger watch's quiet-floor code check and its hard backstop.
 
-Bound into :func:`kiro_crew.autonudge_service.gate._monitor_tick_is_quiet`: at the
+Bound into :func:`kiro_crew.autonudge_service.gated_observe._monitor_tick_is_quiet`: at the
 quiet floor the gate asks :func:`_floor_check_is_quiet` before it spends the turn,
 and on every quiet tick :func:`_patrol_backstop` says whether the watch has gone too
 long without one. The check's own rules live in

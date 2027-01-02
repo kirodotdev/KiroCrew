@@ -1,4 +1,5 @@
-"""The health and the restart of a Bot, with the owner's ``owner_remote`` credential.
+"""The health and the restart of a Bot, with the owner's ``owner_remote`` credential, and what
+the owner may not give back to it while its end is not stored.
 
 ``test_crew_api_owner_remote.py`` covers the credential itself and its other routes; its
 helpers serve these two routes over the same seeded config.
@@ -17,14 +18,21 @@ from guide_route_helpers import run_guide_app
 from test_crew_api_owner_remote import (
     BOT,
     CREDENTIAL,
+    GRANTS,
     NEW,
+    OWNER,
     TERMS,
     _as,
     _bots,
+    _made,
     _refusal,
+    _renew,
+    _send,
     _take_over,
     _with,
+    gateway,
 )
+from token_auth_helpers import _session_token
 
 from kiro_crew import members as members_mod
 from kiro_crew.dashboard import (
@@ -32,10 +40,12 @@ from kiro_crew.dashboard import (
     crew_api_owner_bot_config,
     crew_api_owner_bot_restart,
     crew_api_owner_remote,
+    remote_woken,
 )
 from kiro_crew.dashboard import routes as routes_pkg
 
-audit = kit.audit
+audit, clock, store = kit.audit, kit.clock, kit.store
+served_gateway = gateway  # the fixture, by the name that the tests here ask for
 bot = bot_tests.bot
 
 #: The two routes of ``bots:restart``, each ``(method, suffix, answer)``: the Bot has no chat.
@@ -107,7 +117,43 @@ def test_a_restart_asks_again_right_before_the_stop(bot, monkeypatch, change) ->
         return await work()
 
     monkeypatch.setattr(crew_api_idempotency, "run_once", _meanwhile)
+    rows = AsyncMock()
+    monkeypatch.setattr(crew_api_owner_bot_config, "_audit_soon", rows)
     status, body = _own(bot, "POST", made["slug"], "/restart")
     wanted = {"ended": (401, "token_revoked"), "taken": (403, "insufficient_scope")}
     assert (status, body["error"]["code"]) == wanted.get(change, (404, "not_found"))
     begun.assert_not_awaited()
+    # A refusal for the credential's sake is in the security log, with its reason.
+    reasons = {"ended": ["token-revoked"], "taken": ["not-made-by-this-credential"]}
+    assert [row.kwargs["error"] for row in rows.await_args_list] == reasons.get(change, [])
+    assert all(row.args[2] == "denied" for row in rows.await_args_list)
+
+
+@pytest.mark.asyncio
+async def test_a_credential_is_not_given_back_while_its_end_cannot_be_stored(
+    served_gateway, monkeypatch
+) -> None:
+    """A Bot it woke still has to stop, and after that nothing else would say so."""
+    at = served_gateway
+    made = (await _made(at))["grant"]
+    path = f"{GRANTS}/{made['id']}"
+    owner = {"token": _session_token(OWNER), "at_entry": False}
+    typed = {"headers": {"Content-Type": "application/json"}}
+    full = [True]
+
+    def keep_end(grant: str, _seen: dict | None = None) -> None:
+        assert grant == made["id"]
+        if full:
+            raise OSError("disk full")
+
+    monkeypatch.setattr(remote_woken, "keep_end", keep_end)
+    await _send(at, "PATCH", path, data='{"status": "paused"}', **owner, **typed)
+    assert (await _renew(at, made["id"])).status == 503
+    resume = await _send(at, "POST", f"{path}/resume", data="{}", **owner, **typed)
+    assert resume.status == 503
+    (row,) = (await (await _send(at, "GET", GRANTS, **owner)).json())["data"]
+    assert (row["status"], row["expires_at"]) == ("paused", made["expires_at"])
+    full.clear()
+    resume = await _send(at, "POST", f"{path}/resume", data="{}", **owner, **typed)
+    assert (resume.status, (await resume.json())["status"]) == (200, "active")
+    assert (await _renew(at, made["id"])).status == 200

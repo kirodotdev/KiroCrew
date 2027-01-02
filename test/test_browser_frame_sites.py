@@ -476,11 +476,13 @@ async def test_a_form_whose_control_is_named_like_its_document_takes_a_key(
 
 
 @real
+@pytest.mark.parametrize("holder", ["object", "embed"])
 @pytest.mark.parametrize("host", ["top", "localhost"])
 @pytest.mark.parametrize("inspected", [True, False])
 async def test_a_page_in_an_object_is_asked_what_it_focuses_with_no_site_limit_too(
-    tmp_path: Path, ports: tuple[int, int], host: str, inspected: bool  # noqa: F811
+    tmp_path: Path, ports: tuple[int, int], host: str, inspected: bool, holder: str  # noqa: F811
 ) -> None:
+    """``secret`` in the answer is what makes the turn replay keep a length, not the text."""
     async with _tab(tmp_path) as tab:
         for kind, code, secret in (
             ('type="password"', "password_field", None),
@@ -488,7 +490,8 @@ async def test_a_page_in_an_object_is_asked_what_it_focuses_with_no_site_limit_t
             ('name="user"', None, None),
         ):
             inner = _url(ports, host, INPUT.replace("<input ", f"<input {kind} "))
-            shown = f'<object width="300" height="120" type="text/html" data="{inner}"></object>'
+            source = {"object": "data", "embed": "src"}[holder]
+            shown = f'<{holder} width="300" height="120" type="text/html" {source}="{inner}">'
             await tab.open(_url(ports, "top", shown), int(host == "localhost"))
             tab.ctx.frames = (lambda: tab.frames) if inspected else (lambda: None)
             await _focus(tab)
@@ -576,6 +579,8 @@ async def test_focus_that_moves_to_another_frame_as_one_answers_is_refused() -> 
                 return {"frameTree": {"frame": {"id": "F2", "url": "https://ok.example/"}}}
             if method == "Page.createIsolatedWorld":
                 return {"executionContextId": 3}
+            if method == "DOM.performSearch":  # no slot on the page
+                return {"searchId": "s", "resultCount": 0}
             if ".call(document)" in str(params.get("expression")):
                 return {"result": {"objectId": "o1"} if sid == "TOP" else {}}
             if method == "DOM.describeNode":
@@ -611,6 +616,8 @@ async def test_a_frame_that_moves_while_it_answers_is_refused() -> None:
                 return {"frameTree": {"frame": {"id": "F2", "url": urls[0]}}}
             if method == "Page.createIsolatedWorld":
                 return {"executionContextId": 3}
+            if method == "DOM.performSearch":  # no slot on the page
+                return {"searchId": "s", "resultCount": 0}
             if method == "Runtime.evaluate" and sid == "TOP":
                 return {"result": {"objectId": "o1"}}
             if method == "DOM.describeNode":

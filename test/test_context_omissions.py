@@ -35,6 +35,9 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import finished
 
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("no_disk_sync")
+
 _RULE_NOTICE = re.compile(r"omitted (\d+) of (\d+) retained rules above the (\d+)-character")
 
 

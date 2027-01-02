@@ -526,6 +526,17 @@ def test_sub_agent_work_the_dashboard_counts_is_not_idle(chat, work) -> None:
     assert _status(chat) == "unknown"
 
 
+@pytest.mark.parametrize("work", SUB_AGENT_WORK, ids=lambda f: f.__name__.strip("_"))
+def test_a_result_that_waits_is_told_apart_from_a_sub_agent_that_goes_on(chat, work) -> None:
+    """``wake_lineage`` takes a worker for running on the second and not on the first."""
+    work(chat)
+    names = ("sub_agents", "sub_agent_results")
+    asked = health._Chat(chat.state, chat.slot, KEY, f"dashboard:{KEY}")
+    reads = asyncio.run(health.read_work(asked, names))
+    waits = work in (_result_queued, _held_by_a_stop, _synthesis_armed)
+    assert [reads[name] is health.Read.EMPTY for name in names] == [waits, not waits]
+
+
 def test_a_workflow_started_from_the_chat(chat) -> None:
     registry = chat.state.workflow_service.registry
     run = SimpleNamespace(session_key="dashboard:another", status="running", task=None)
@@ -839,8 +850,9 @@ CELLS: list[tuple[str, str, tuple[bool, ...], Any]] = [
     ("sub_agents", "none", _BOTH, _set(_SUBS, "running_agents_for", _NONE)),
     ("sub_agents", "ends", _BOTH, _set(_SUBS, "has_current_execution_for", _YES)),
     ("sub_agents", "ends-failed", _BOTH, _set(_SUBS, "has_current_execution_for", _NONE)),
-    ("sub_agents", "delivers", _OPEN, _set("slot", "_subagent_deliveries_inflight", 1)),
     ("sub_agents", "absent", _BOTH, _set("state", "subagents", None)),
+    ("sub_agent_results", "work", _OPEN, _set("slot", "_subagent_deliveries_inflight", 1)),
+    ("sub_agent_results", "failed", _OPEN, _set("slot", "_queue", [None])),
     ("task_store", "work", _BOTH, _set("state", "subagents", _manager([], queued=1))),
     ("task_store", "failed", _BOTH, _set("state", "subagents", _manager([], queued=OSError("x")))),
     (
@@ -923,7 +935,9 @@ def test_the_table_has_every_source_with_work_and_failed_for_both_chats() -> Non
                 if name == source and found.endswith("failed") is failed
                 for opened in asked
             }
-            assert chats == {True, False}, (source, failed)
+            # A chat that is not open holds no result of a sub-agent.
+            asked_of = {True} if source == "sub_agent_results" else {True, False}
+            assert chats == asked_of, (source, failed)
 
 
 class _Ends:

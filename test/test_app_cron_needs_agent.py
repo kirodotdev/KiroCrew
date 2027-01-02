@@ -44,7 +44,7 @@ from kiro_crew.cron_service.identity import (
     app_schedule_lacks_agent,
     app_update_lacks_agent,
 )
-from kiro_crew.dashboard import session_control, token_auth
+from kiro_crew.dashboard import remote_woken, session_control, token_auth
 from kiro_crew.dashboard.handlers import cron as cron_handlers
 from kiro_crew.execution_context import ExecutionContext, MemoryStoreRef, bind_session_execution
 from kiro_crew.slack import gateway as gw
@@ -56,6 +56,12 @@ OWN_AGENT = "shop-helper"
 APP_SESSION = "dashboard:shop-1"
 FLOOR_SESSION = "dashboard:shop-2"
 OPS = planted.NAME
+
+
+@pytest.fixture(autouse=True)
+def _no_woken_bot(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
+    """As on a gateway that started: the record of woken Bots was read, and no Bot is in it."""
+    _floor_monkeypatch.setattr(remote_woken, "_woken", {})
 
 
 def _template(name: str) -> ExecutionContext:

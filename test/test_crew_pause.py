@@ -459,6 +459,34 @@ async def test_resume_after_a_restart_sends_the_queued_message_of_a_stopped_work
     assert not any(crew_pause.holds_turn(k) for k in ("root", "w1", "w2", "w3", "w4"))
 
 
+@pytest.mark.asyncio
+async def test_after_a_credential_ended_an_unmarked_restored_card_does_not_replace_the_owners_turn(
+    routes, monkeypatch
+):
+    """Nobody vouches that the owner typed it: the owner's stopped turn goes on, the card waits."""
+    from kiro_crew.dashboard import remote_ended, remote_woken
+    from kiro_crew.dashboard.slot_queue_repository import (
+        RESTORED_QUEUE_KEY,
+        RESTORED_SEND_CHOSEN_KEY,
+    )
+
+    monkeypatch.setattr(remote_woken, "_woken", {})
+    monkeypatch.setattr(remote_ended, "loaded", lambda _state: True)
+    monkeypatch.setattr(remote_ended, "drop_rest", lambda *_a: [])
+    crew_pause.pause("root", ["w1"], ["w1"], owner_only=True)
+    _restart()
+    slots = {r["key"]: _fake_slot(r["key"]) for r in _TREE}
+    slots["w1"] = _fake_slot("w1", queued=1)
+    slots["w1"]._queue = [{"id": "q-restored", "content": "not his", RESTORED_QUEUE_KEY: True}]
+    state = _state(_TREE, slots)
+    state.flush_slot_now = lambda _slot: True
+    resp = await routes.handler.api_crew_resume(_req(state))
+    assert resp.status == 200, resp.text
+    assert json.loads(resp.text)["resumed"]["w1"] == "continued"
+    assert "w1" in routes.calls["continue"] and "w1" not in routes.calls["drain"]
+    assert RESTORED_SEND_CHOSEN_KEY not in slots["w1"]._queue[0]
+
+
 @pytest.mark.parametrize("dropped", [False, True])
 @pytest.mark.asyncio
 async def test_a_restored_card_that_does_not_start_is_not_lost(routes, monkeypatch, dropped):

@@ -205,6 +205,8 @@ export interface SidePanelSegment {
 }
 
 interface SidePanelProps {
+  /** False on a host whose chat draws no Background tasks bar (a Bot's page). */
+  backgroundTasksBar?: boolean
   tabsCtl: ReturnType<typeof usePanelTabs>
   slot: string
   /** Stable identity of the chat the panel shows, held constant while the host
@@ -394,7 +396,7 @@ export default function SidePanel({
   slotTitle, chatMode,
   expanded, fillWidth, overlay = false, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone, backgroundTasksBar = true,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -1362,7 +1364,7 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
-                <BackgroundTasksPanel slot={slot ?? null} coversChat={coversChat} onClose={onClose} />
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={coversChat} onClose={onClose} hasBar={backgroundTasksBar} />
               </div>
             )
           }

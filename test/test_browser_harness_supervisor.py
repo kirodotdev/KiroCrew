@@ -43,7 +43,7 @@ except ImportError:  # prove.py's run with the fix reverted
 def _held_outside_the_sandbox(monkeypatch: pytest.MonkeyPatch) -> None:
     """Every port a fake ``DevToolsActivePort`` names is held outside the agent's sandbox."""
     if user_browser_proof is not None:
-        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda url, timeout: "")
+        monkeypatch.setattr(user_browser_proof, "listener_refusal", lambda *_: "")
 
 
 #: The cases that start a real interpreter share one worker under ``-n auto --dist
@@ -997,7 +997,7 @@ async def test_a_daemon_started_before_the_worker_failed_is_stopped(
         def session_context_ids(self) -> list[str]:
             return []
 
-        async def start(self, upstream: Any) -> str:
+        async def start(self, upstream: Any, check: Any = None) -> str:
             return "http://127.0.0.1:1/s"
 
         async def close(self) -> None:
@@ -1074,7 +1074,7 @@ async def _start_with_a_chromium_that_exits(
         def session_context_ids(self) -> list[str]:
             return []
 
-        async def start(self, upstream: Any) -> str:
+        async def start(self, upstream: Any, check: Any = None) -> str:
             self.upstream = upstream
             return "http://127.0.0.1:1/s"
 

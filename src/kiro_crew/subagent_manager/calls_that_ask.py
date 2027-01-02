@@ -44,6 +44,8 @@ _ASKS_ANYWHERE = frozenset(
     " -delete --delete --remove-files --remove-source-files"
     # Ends a process or the machine.
     " kill pkill killall taskkill stop-process shutdown reboot halt poweroff"
+    # Deletes a database, or a user of one.
+    " dropdb dropuser"
     # Talks to another machine. A plain curl or wget does too: its address can carry data.
     " curl wget scp sftp rsync ftp lftp tftp nc ncat netcat socat telnet ssh mosh mail mailx mutt"
     " sendmail msmtp swaks rclone s3cmd s5cmd gsutil azcopy http https xh aria2c lynx w3m wscat"
@@ -58,6 +60,13 @@ _VERBS = frozenset(
     "delete destroy terminate remove rmi uninstall purge prune drop wipe publish upload push"
     " send deploy apply stop restart down".split()
 )
+#: More words of one program that ask.
+_ALSO_ASKS = {
+    "fuser": frozenset({"-k", "-km", "-kn", "--kill"}),
+    "kubectl": frozenset({"drain"}),
+    "npm": frozenset({"unpublish"}),
+    "tmux": frozenset({"kill-pane", "kill-server", "kill-session", "kill-window"}),
+}
 #: Programs whose words name files or text, so no word of theirs is a program or a subcommand
 #: (``mkdir -p build/ssh``), but for what :func:`_options_ask` reads.
 _TAKES_NAMES = frozenset(
@@ -569,23 +578,29 @@ def _asks(event: Any, runs_in: str) -> bool:
 
     command = event_command(event)
     if command:
-        return command_asks(command, _folder(event, runs_in))
+        return command_asks(command, folder_of(event, runs_in))
     kind = str(getattr(event, "tool_kind", "") or "")
     if kind == "delete" or tool == "delete_file" or getattr(event, "is_shell", False):
         return True
     return not tool and kind not in _QUIET_KINDS
 
 
-def _folder(event: Any, runs_in: str) -> str:
-    """The folder the command of *event* runs in: the one the call names, or *runs_in*. Empty
-    when the call cannot be read."""
+def arguments_of(event: Any) -> dict[str, Any] | None:
+    """The arguments of the call *event*, or ``None`` when they cannot be read."""
     call = getattr(event, "raw_tool_params", None)
     if not isinstance(call, dict):
         try:
             call = json.loads(getattr(event, "tool_input", ""))
         except (TypeError, ValueError):
-            return ""
-    named = (call.get("cwd") or "") if isinstance(call, dict) else None
+            return None
+    return call if isinstance(call, dict) else None
+
+
+def folder_of(event: Any, runs_in: str) -> str:
+    """The folder the command of *event* runs in: the one the call names, or *runs_in*. Empty
+    when the call cannot be read."""
+    call = arguments_of(event)
+    named = None if call is None else call.get("cwd") or ""
     return os.path.join(runs_in, named) if isinstance(named, str) else ""
 
 
@@ -702,7 +717,7 @@ def _name(word: str) -> str:
 
 
 def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> bool:
-    if words[0] in ("case", "for"):
+    if words[0] == "case" or words[0] == "for" and "do" not in words:
         return False  # what it runs is read on its own (``for t in gh jq``)
     at = _argv_rules._program_index(words)
     # ``env '-Sx y'`` names no program of its own.
@@ -767,6 +782,8 @@ def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> 
         return True
     if at is None or known:
         return False
+    if not _ALSO_ASKS.get(name, frozenset()).isdisjoint(rest):
+        return True
     return any(w.lower().partition("-")[0] in _VERBS or _ADDRESS.match(w) for w in rest)
 
 
@@ -1184,6 +1201,12 @@ def _gh_asks(words: list[str]) -> bool:
         elif not (form and word in _GH_NESTED):
             form.append(word)
     if form[:1] == ["api"]:
+        for before, word in zip(words, words[1:]):
+            # The shell fills in the method or the query.
+            if isinstance(word, _Filled) and (
+                before in ("-X", "--method") or re.match(r"-X|--method=|query=", word)
+            ):
+                return True
         return cli_writes(["gh", *words[1:]])
     if form[:1] and form[0] in _GH_COMMANDS:
         return False

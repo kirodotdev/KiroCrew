@@ -34,6 +34,6 @@ async def closed_secrets(send: Send) -> int | None:
             await send("DOM.disable", {})
     root = reply.get("root") if isinstance(reply, dict) else None
     try:
-        return closed_secret_count(root)
+        return closed_secret_count(root, handed=True)
     except MalformedDocument:
         return None

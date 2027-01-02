@@ -150,7 +150,7 @@ async def test_one_turn_whose_stop_raises_does_not_keep_the_next_from_being_stop
             "resp_owners": _entry("resp-owners", ""),
         }
     )
-    request = SimpleNamespace(app={STORE_KEY: store, "state": object()})
+    request = SimpleNamespace(app={STORE_KEY: store, "state": SimpleNamespace()})
 
     assert await cancel.stop_turns_of_grant(request, GRANT) == 2
     assert stopped == ["resp-first", "resp-second"]

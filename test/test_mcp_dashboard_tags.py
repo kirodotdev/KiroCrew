@@ -134,7 +134,7 @@ class TestTagCreate:
 
     def test_name_is_required(self) -> None:
         out, dash = _call("chat_tag_create", {})
-        assert out == "Error: name: required"
+        assert out.startswith("Error: name: required by tool 'chat_tag_create'; "), out
         assert dash.requests == []
 
     def test_an_existing_name_is_reported_not_duplicated(self) -> None:

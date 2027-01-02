@@ -548,6 +548,7 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.crew_log import emit as crew_log_emit  # noqa: F401
     from kiro_crew.crew_log.session_tree_projection import projection  # noqa: F401
     from kiro_crew.dashboard import deferred_steer  # noqa: F401
+    from kiro_crew.dashboard import remote_woken  # noqa: F401
     from kiro_crew.dashboard import session_managers  # noqa: F401
     from kiro_crew.dashboard import yolo_lineage  # noqa: F401
     from kiro_crew.dashboard.approval_inheritance import inherit_posture  # noqa: F401

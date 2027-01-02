@@ -35,6 +35,9 @@ from kiro_crew.dashboard.state import DashboardState, _ChatSlot
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
 from kiro_crew.testing.wait import finished
 
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("no_disk_sync")
+
 
 def _body(slot: _ChatSlot, task_id: str, completed: bool) -> dict[str, Any]:
     """A tick body as the pill sends it: id, the row's current text, the flag."""

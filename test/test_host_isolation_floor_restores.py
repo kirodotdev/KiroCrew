@@ -236,6 +236,20 @@ class TestInheritedShellEnvironmentIsScrubbed:
             os.environ.pop("BASH_FUNC_kcfloor%%", None)
 
 
+#: Another process reads the first four from a process's exec-time environment to find a
+#: run's processes (``pod down``, the gateway's orphan sweep), and the floor reads
+#: ``KIROCREW_SCRATCH`` when it loads, so none of them may join ``_SHELL_OVERRIDES``. A
+#: test gives each the value this worker inherited, else a stand-in, so a child it starts
+#: still carries the run's own identity.
+_NAMES_THE_RUN_READS = (
+    "KIROCREW_POD_RUN_ID",
+    "KIROCREW_SPAWNED",
+    "KIROCREW_SPAWN_HOME",
+    "KIROCREW_SPAWN_INSTANCE",
+    "KIROCREW_SCRATCH",
+)
+
+
 class TestTheShellsKiroCrewOverridesAreHidden:
     """An override the operator's shell exports is absent in every test, then comes back.
 
@@ -270,15 +284,18 @@ class TestTheShellsKiroCrewOverridesAreHidden:
         """A module- or session-scoped fixture is set up before the per-test clear.
 
         So only the drop at load keeps a gateway such a fixture starts from copying the
-        shell's value. The child exports every name, imports the rootdir conftest, and
-        prints the names still set. ``-B``: it imports this checkout, so it must not
-        write bytecode there.
+        shell's value. The child exports every name beside ``_NAMES_THE_RUN_READS``,
+        imports the rootdir conftest, and prints the names still set, then the names a
+        run reads whose value it lost. It is this module's one child. ``-B``: it imports
+        this checkout, so it must not write bytecode there.
         """
+        kept = {name: os.environ.get(name) or str(tmp_path / name) for name in _NAMES_THE_RUN_READS}
         probe = (
             "import sys; sys.path.insert(0, %r)\n"
             "import conftest, os\n"
             "print(' '.join(name for name in %r if name in os.environ))\n"
-            % (str(_REPO_ROOT), _SHELL_OVERRIDES)
+            "print(' '.join(name for name, value in %r.items() if os.environ.get(name) != value))\n"
+            % (str(_REPO_ROOT), _SHELL_OVERRIDES, kept)
         )
         shell = {name: f"exported-by-the-shell-{name}" for name in _SHELL_OVERRIDES}
         out = subprocess.run(
@@ -286,11 +303,27 @@ class TestTheShellsKiroCrewOverridesAreHidden:
             capture_output=True,
             **UTF8_TEXT,
             cwd=str(tmp_path),
-            env={**os.environ, **shell},
+            env={**os.environ, **shell, **kept},
             timeout=default_timeout(),
         )
         assert out.returncode == 0, out.stderr
-        assert out.stdout.split() == []
+        assert out.stdout.splitlines() == ["", ""]
+
+    def test_the_names_the_run_itself_reads_stay_set_through_one_cycle(
+        self, request: pytest.FixtureRequest, tmp_path: Path
+    ) -> None:
+        """The per-test half of ``_NAMES_THE_RUN_READS``; the child above checks the load."""
+        kept = {name: os.environ.get(name) or str(tmp_path / name) for name in _NAMES_THE_RUN_READS}
+        floor = _autouse_floor_generator("_isolate_kirocrew_home")
+        mp = pytest.MonkeyPatch()
+        with pytest.MonkeyPatch.context() as shell:
+            for name, value in kept.items():
+                shell.setenv(name, value)
+            try:
+                floor(request, lambda folder: tmp_path / folder, mp)
+                assert {name: os.environ.get(name) for name in kept} == kept
+            finally:
+                mp.undo()
 
     def test_the_engine_a_test_runs_is_this_hosts_pin(self) -> None:
         from kiro_crew.acp import kas_pin

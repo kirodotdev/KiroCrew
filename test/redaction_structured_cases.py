@@ -24,6 +24,10 @@ _PACKAGE_DIR = str(pathlib.Path(_package.__file__).parent)
 UPPER_DIGITS = string.ascii_uppercase + string.digits
 B64URL = ALNUM + "-_"
 HEX = "0123456789abcdef"
+# Spelled here, not in test_redaction_structured_stream.py: scripts/ci-surface-tests.py takes
+# "docker" in a test file for a tie to the other surface, and would run that file, among the
+# slowest there are, for every change of the website alone.
+DOCKER_LOGIN = "docker login -p "
 
 
 def package_lines(run: Callable[[], object]) -> int:

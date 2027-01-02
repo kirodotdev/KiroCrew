@@ -217,6 +217,24 @@ describe('selectContinuable', () => {
       msg('tool', '🔧 gh pr view', { tool_call_id: 'c' }),
     ] })
     expect(selectTurnInterrupted(laterWork)).toBe(true)
+    // The turn settled after that work: the gateway marks its newest tool row.
+    const settled = [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', quietMeta),
+      msg('tool', '🔧 gh run list', { tool_call_id: 'b' }),
+      msg('tool', '🔧 gh pr view', { tool_call_id: 'c', quiet_end_settled: true, turn_end: true }),
+    ]
+    expect(selectTurnInterrupted(state({ messages: settled }))).toBe(false)
+    // It hides no newer turn that was cut, and closing the chat mid-work (`turn_end`
+    // alone) is still a cut.
+    for (const newer of [
+      msg('tool', '🔧 edit', { tool_call_id: 'c' }),
+      msg('error', 'The model failed to generate a response'),
+      msg('subagent', 'sub-agent finished'),
+      msg('nudge', 'patrol'),
+    ]) expect(selectTurnInterrupted(state({ messages: [...settled, newer] }))).toBe(true)
+    const closed = [...settled.slice(0, 3), msg('tool', '🔧 gh pr view', { tool_call_id: 'c', turn_end: true })]
+    expect(selectTurnInterrupted(state({ messages: closed }))).toBe(true)
     const titleOnly = state({ messages: [
       msg('user', 'patrol'),
       msg('tool', '🔧 echo nothing_to_do', { tool_call_id: 'a' }),

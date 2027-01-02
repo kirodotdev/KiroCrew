@@ -4393,7 +4393,9 @@ same specs on the same terms (always emitted, no `autoApprove`, its own server s
 the set is withheld as one and the guide set stays the user's help with the
 dashboard; an existing spec gains the ref and `agent._MATE_AUTO_GRANTS` once,
 `mate_platform_granted.json`, and `command_picture` once more beside a kept
-`decision_card` grant, `command_picture_granted.json`). `command_picture` is listed
+`decision_card` grant, `command_picture_granted.json`). That last grant is written whether
+the `decision_cards` Feature Preview is on or off, and each tool list of this server reads
+the policy again; with the preview off the tool is not listed. `command_picture` is listed
 only where its call needs no approval card, so a command's picture never costs the
 owner a card of its own: the policy answer says `command_picture: true` only for a
 Bot's own chat on kiro-cli or KAS whose agent file grants the tool, with the ceiling,
@@ -5811,6 +5813,46 @@ change card, and the server is written to the template's additions record
   when the tool would still run after the rebuild. Switching the server off drops its grants, and only
   the rebuild knows the ones to give back, so switching on a server with that list runs it
   (`mcp_agent_sync._rebuild_for_ask_lists`).
+- **A server can keep to the tools its owner chose.** The switch "Ask first for tools added
+  later" above a server's tool list (`McpLaterTools` in `McpToolAlwaysAllow.tsx`) is off for a
+  server added on the page, and everything above holds as it is. Turning it on
+  (`POST /api/security/tool-grants/later`, `{server, ask}`, `agent_spec_grants.set_later`)
+  saves the tools the server has and that run unasked at that moment in `x-kirocrew-chosen-tools`
+  (`mcp_provenance.CHOSEN_TOOLS_KEY`), beside the mount-only stamp and in the place of the Ask
+  list. Each rebuild then grants only those of them that the server lists
+  (`mcp_provenance.chosen_by_mount`), and drops any other grant of that server from the spec: a
+  tool the server gains later goes through the approval card, also after a restart or after
+  the server was switched off and on, which rebuilds for this list as it does for the Ask list.
+  Choosing Ask takes a tool off the list. Always allow for a tool that is not on it writes the
+  approval card's own grant, as everywhere. Turning the switch off puts every listed tool that
+  asks on the Ask list, so only later tools change; both ways,
+  telling the tools apart needs a check of the server as it is set up now, made since the
+  gateway started (`_checked_tools`), because the list kept across restarts can be cut short
+  and one from before an edit is another server's. GET answers the
+  switch as `askLater`: true for any stamped entry with no Ask list, a card-added one included,
+  unless the spec still grants more than single tools, or one that is not on the saved list (a
+  saved choice no rebuild has applied, or a grant somebody wrote; one written with a space before
+  it stays through a rebuild, so the switch reads off until it is taken out), and null, with no
+  switch shown, where the page does not decide it (the store does not install the server, the
+  default template is one the page does not write, another setting allows every tool, or
+  `agent.acp_backend` is not KAS, where each call asks). A
+  narrower wildcard in `hooks.auto_approve_tools` (`@notes/read_*`) or in the default agent's
+  own `permissions` is the owner's rule and keeps approving what it names; GET lists those as
+  `laterAllowedBy`, with the files as `laterAllowedIn` (`later_exceptions`), and the page names
+  both under the switch while it is on. The
+  route refuses those with 409 `allowed_elsewhere`, a server that is off too, because it holds
+  no grant to tell its tools apart by, and answers 409 `no_tool_list` as Ask does.
+- **A tool list that cannot be read approves nothing.** An Ask or chosen list that is not a
+  list of exact tool names (`*` is none), or that has no stamp beside it, or both lists on one entry
+  (`mcp_provenance.tool_choice_unreadable`), count as mount-only with no tool chosen: the
+  rebuild mounts the server, drops its whole-server and per-tool grants from the spec and logs
+  a warning that names it, and the server's switch gives no grant back. The entry is left as it is.
+  GET answers `choicesUnreadable`, and both pages say so above the tool list, with or without
+  the switch. Turning the
+  switch on there replaces the list with an empty one. Grants on the approval card's own list
+  (`hooks.auto_approve_tool_identities`) are a record of their own and stay in force, and the
+  page shows them. A store file that cannot be parsed at all names no server: the rebuild
+  reads no entry from it, adds no grant for one, and the page names the file.
 - **The default agent and the worker get a mount-only card.** Both normally
   take their servers from the MCP page
   (`template_mcp_additions.DEFAULT_TEMPLATES`), whose add also approves every

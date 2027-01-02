@@ -129,7 +129,9 @@ class Relay:
             return {"result": {"value": 0}}
         if method == "DOM.getDocument":
             return {"root": s["root"]}
-        if method == "DOM.disable":
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
+        if method in ("DOM.enable", "DOM.discardSearchResults", "DOM.disable"):
             return {}
         if method == "DOM.getFrameOwner":
             node = 9 + len(self.owners)

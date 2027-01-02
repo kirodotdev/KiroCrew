@@ -108,6 +108,12 @@ def _note_ts_epoch(note: dict[str, Any]) -> float | None:
         return None
 
 
+def _last_said_epoch(note: dict[str, Any]) -> float | None:
+    """When a note last came: its last repeat, or its ``ts`` for one that came once."""
+    again = _note_ts_epoch({"ts": note.get("repeated_at")}) if note.get("repeats") else None
+    return again if again is not None else _note_ts_epoch(note)
+
+
 def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None = None) -> int:
     """Remove expired PASSIVE notes in place (RFC Phase 5 TTL sweeper).
 
@@ -134,7 +140,7 @@ def sweep_expired_notifications(log: list[dict[str, Any]], *, now: float | None 
                 and isinstance(ttl, int)
                 and not isinstance(ttl, bool)  # bool is an int subclass
                 and ttl > 0
-                and (epoch := _note_ts_epoch(note)) is not None
+                and (epoch := _last_said_epoch(note)) is not None
                 # ttl < now - epoch (not epoch + ttl < now): adding an
                 # arbitrarily large int TTL to a float epoch raises
                 # OverflowError, and the sweep-wide guard would abort the

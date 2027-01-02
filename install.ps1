@@ -63,10 +63,11 @@ function Read-ToolPins {
 # Returns $false (file removed) on a failed download or a mismatch, so the
 # caller installs nothing.
 function Get-VerifiedFile($Uri, $OutFile, $Sha256) {
+    $ProgressPreference = 'SilentlyContinue'
     try {
         Invoke-WebRequest -Uri $Uri -OutFile $OutFile -UseBasicParsing
     } catch {
-        Write-Warn "Download failed: $Uri"
+        Write-Warn "Download failed: $Uri ($($_.Exception.Message))"
         Remove-Item $OutFile -ErrorAction SilentlyContinue
         return $false
     }

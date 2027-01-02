@@ -467,8 +467,9 @@ accessibility (AT-SPI) bus. It treats the session as Wayland when
 server is XWayland. On a Wayland desktop, on any compositor, the built-in driver
 only observes: it never sends keystrokes or clicks at a point and never captures
 a window. The agent sees each app's windows and controls, and clicks a button,
-types into a text field, sets a value, scrolls and performs an action by
-addressing the control. Clicking a text field gives it keyboard focus, which can
+opens a tab, types into a text field, sets a value, scrolls and performs an action by
+addressing the control. It does not press a control that is greyed out. Clicking a
+text field gives it keyboard focus, which can
 bring its window to the front, and the result says so. A click or drag at a
 point, a middle click, a right click on a control that has no menu, a key press
 and typing outside a text field are refused, and a requested screenshot is

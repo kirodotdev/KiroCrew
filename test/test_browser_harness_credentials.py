@@ -52,7 +52,7 @@ class FakeRelay:
             raise supervisor.CdpError(method, {"message": "Invalid cookie fields"})
         return {}
 
-    async def start(self, upstream: Any) -> str:
+    async def start(self, upstream: Any, check: Any = None) -> str:
         return "http://127.0.0.1:1/secret"
 
     async def close(self) -> None:
@@ -322,7 +322,7 @@ def test_a_malformed_or_expired_cookie_is_dropped(raw: Any) -> None:
 
 
 def test_the_snapshot_walker_never_reads_document_cookie() -> None:
-    for name in ("snapshot_walker.js", "snapshot_walker_html.js"):
+    for name in ("snapshot_walker.js", "snapshot_walker_html.js", "snapshot_walker_media.js"):
         walker = (Path(supervisor.__file__).parent / name).read_text(encoding="utf-8")
         assert "document.cookie" not in walker
         assert "cookieStore" not in walker

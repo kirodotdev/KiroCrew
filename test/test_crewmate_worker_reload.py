@@ -589,53 +589,6 @@ def test_a_retry_whose_reload_fails_leaves_it_owed_with_what_it_was_asked(reload
     assert getattr(state, reload_mod.OWED_ATTR) == {"w1": ("n", asked)}
 
 
-@pytest.mark.parametrize("job", [True, False], ids=["job stopped", "no job"])
-@pytest.mark.parametrize("when", ["idle", "turn end"])
-def test_a_chat_whose_job_the_reload_stopped_gets_one_turn_that_names_it(
-    reloads, monkeypatch, when, job
-):
-    """Its agent ended the turn to wait for the job, whose end never comes."""
-    from kiro_crew.agent_sdk import background_tasks as bt
-    from kiro_crew.dashboard import background_tasks as dash_bt
-    from kiro_crew.dashboard import chat_handlers, interrupted_job_turns
-
-    woken: list[tuple[str, list]] = []
-    monkeypatch.setattr(
-        interrupted_job_turns,
-        "wake_after_reload",
-        lambda state, slot, jobs: woken.append((slot.key, list(jobs))),
-    )
-    monkeypatch.setattr(bt, "STORE", bt.BackgroundTaskStore())
-    state = _state("w1")
-    slot = state._slots["w1"]
-    state.sessions.providers["dashboard_w1"].busy = when == "turn end"
-    dash_bt._registry(state)["sid_by_slot"]["w1"] = "sid"
-    if job:
-        bt.STORE.upsert("sid", bt.BACKEND_KAS, "j1", status=bt.STATUS_RUNNING, description="tests")
-    fake = chat_handlers.reload_slot_session
-
-    async def teardown(*args, **kwargs):
-        response = await fake(*args, **kwargs)
-        bt.STORE.forget("sid")  # the jobs go with the session
-        return response
-
-    monkeypatch.setattr(chat_handlers, "reload_slot_session", teardown)
-
-    async def go():
-        first = await reload_mod.reload_if_idle(state, slot)
-        if when == "turn end":
-            assert first == reload_mod.BUSY and woken == []
-            state.sessions.providers["dashboard_w1"].busy = False
-            reload_mod.note_turn_end(state, slot)
-            await asyncio.wait_for(
-                asyncio.gather(*state._crewmate_reload_tasks), FALLBACK_TIMEOUT_SECS
-            )
-
-    asyncio.run(go())
-    assert reloads == [("w1", slot)]
-    assert woken == [("w1", [("j1", "tests")] if job else [])]
-
-
 @pytest.mark.parametrize("ends", ["before", "in the locks", "unread"])
 @pytest.mark.parametrize("wake", [True, False], ids=["its turn comes", "no turn comes"])
 def test_a_reload_waits_for_the_turn_that_reads_an_ended_job(reloads, monkeypatch, wake, ends):
@@ -643,13 +596,14 @@ def test_a_reload_waits_for_the_turn_that_reads_an_ended_job(reloads, monkeypatc
     would lose the result. The job can end while the reset waits for its lock. The reload
     runs once that turn has ended, or once none can come any more."""
     from kiro_crew.agent_sdk import background_tasks as bt
-    from kiro_crew.dashboard import interrupted_job_turns
 
-    monkeypatch.setattr(interrupted_job_turns, "wake_after_reload", lambda *_a: None)
     monkeypatch.setattr(bt, "provider_session", lambda provider: ("sid", bt.BACKEND_KAS))
-    due = {"now": ends != "in the locks"}
+    due = {"now": ends != "in the locks", "reads": 0}
 
     def wake_may_follow(sid):
+        due["reads"] += 1
+        if ends == "in the locks" and due["reads"] == 3:
+            due["now"] = True  # the job ends after the last probe before the reset
         return sid == "sid" and due["now"] and ends != "unread"
 
     monkeypatch.setattr(bt, "STORE", SimpleNamespace(wake_may_follow=wake_may_follow))
@@ -658,13 +612,6 @@ def test_a_reload_waits_for_the_turn_that_reads_an_ended_job(reloads, monkeypatc
     if ends == "unread":
         state.sessions.providers["dashboard_w1"].agent_turn_pending = lambda: due["now"]
     timers: list[tuple] = []
-
-    def running_jobs(_state, _key):
-        due["now"] = True  # the job ends after the last probe before the reset
-        return []
-
-    if ends == "in the locks":
-        monkeypatch.setattr(interrupted_job_turns, "running_jobs", running_jobs)
 
     async def go():
         loop = asyncio.get_running_loop()
@@ -681,7 +628,6 @@ def test_a_reload_waits_for_the_turn_that_reads_an_ended_job(reloads, monkeypatc
         assert await reload_mod.reload_if_idle(state, slot) == reload_mod.BUSY
         assert reloads == [] and reload_mod.is_owed(state, slot)
         assert len(timers) == 1, "one timer per chat, however many callers ask"
-        monkeypatch.setattr(interrupted_job_turns, "running_jobs", lambda *_a: [])
         due["now"] = False
         if wake:
             reload_mod.note_turn_end(state, slot)

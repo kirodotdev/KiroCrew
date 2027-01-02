@@ -6,7 +6,8 @@ the session that subscribed, would pass to the adopting Bot. The owner of a new
 ``to="bot"`` row is the Bot's ``bot_id`` instead (``agents.<name>.bot_id``): ``bot_`` and
 a UUID v4 in its 32-character hex form, which every create (an adopt too) writes into the new
 entry (``persist_member_config``), and
-that a Bot made before ``bot_id`` gets at its first subscribe. It holds no slug, no
+that a Bot made before ``bot_id`` gets at the next gateway start (:func:`give_each_bot_one`)
+or at its first subscribe, whichever comes first. It holds no slug, no
 ``member_id`` and no person, so it stays the same through a rename or a change of owner,
 and nothing reuses one: a deleted Bot's ``bot_id`` goes with its config entry.
 
@@ -173,45 +174,130 @@ def owner_to_subscribe(slug: str, *, owns_rows: Callable[[], bool]) -> Optional[
         _fault(slug, "foreign", "events: Bot %r has a bot_id this build did not write", slug)
         return None
     if owns_rows():
-        _fault(
-            slug,
-            "missing",
-            "events: Bot %r has no bot_id but owns subscriptions; restore agents.%s.%s",
-            slug,
-            name,
-            FIELD,
-        )
+        _lost(slug, name)
         return None
+    try:
+        stored = _write_missing({name: member_id})
+    except Exception:  # noqa: BLE001 - said to the caller as unavailable
+        _unsaved(slug, exc_info=True)
+        return None
+    if name in stored:
+        _cleared(slug)
+    return stored.get(name)
+
+
+def _lost(slug: str, name: str) -> None:
+    _fault(
+        slug,
+        "missing",
+        "events: Bot %r has no bot_id but owns subscriptions; restore agents.%s.%s",
+        slug,
+        name,
+        FIELD,
+    )
+
+
+def _unsaved(slug: str, *, exc_info: bool) -> None:
+    _fault(
+        slug, "unsaved", "events: the bot_id of Bot %r could not be saved", slug, exc_info=exc_info
+    )
+
+
+def _write_missing(missing: dict[str, str]) -> dict[str, str]:
+    """Write a new ``bot_id`` into each entry of *missing* (config name -> the
+    ``member_id`` it was read with, and no ``bot_id``), in one write, and nothing when none
+    is still missing: the ``bot_id`` written, by name. The one writer of a ``bot_id`` after
+    create: the first subscribe and the start (:func:`give_each_bot_one`). What the write
+    raises propagates. Blocking."""
     from kiro_crew.config.loader import _invalidate_config_cache, update_config_locked
 
-    stored: list[str] = []
+    stored: dict[str, str] = {}
 
     def mutate(data: dict) -> Optional[dict]:
         stored.clear()  # update_config_locked may run the mutation again
-        entry = (data.get("agents") or {}).get(name)
-        # Written only where it was read missing: a bot_id there since (another call's, or
-        # a Bot re-made under the name since the read) is never taken as this call's.
-        if (
-            not isinstance(entry, dict)
-            or (entry.get("member_id") or "") != member_id
-            or entry.get(FIELD, "") != ""
-        ):
-            return None
-        entry[FIELD] = new_bot_id()
-        stored.append(entry[FIELD])
-        return data
+        agents = data.get("agents") or {}
+        for name, member_id in missing.items():
+            entry = agents.get(name)
+            # Written only where it was read missing: a bot_id there since (another call's,
+            # or a Bot re-made under the name since the read) is never taken as this one's.
+            if (
+                not isinstance(entry, dict)
+                or (entry.get("member_id") or "") != member_id
+                or entry.get(FIELD, "") != ""
+            ):
+                continue
+            entry[FIELD] = new_bot_id()
+            stored[name] = entry[FIELD]
+        return data if stored else None
 
-    try:
-        update_config_locked(mutate=mutate)
-    except Exception:  # noqa: BLE001 - said to the caller as unavailable
-        _fault(
-            slug, "unsaved", "events: the bot_id of Bot %r could not be saved", slug, exc_info=True
-        )
-        return None
+    update_config_locked(mutate=mutate)
     _invalidate_config_cache()
-    if stored:
-        _cleared(slug)
-    return stored[0] if stored else None
+    return dict(stored)
+
+
+def give_each_bot_one(owned: Callable[[], set[str]]) -> dict[str, str]:
+    """Write a ``bot_id`` for every Bot whose entry has none, in one write, so none waits
+    for its first subscribe; the gateway start runs it (``start_around_tabs``). The
+    ``bot_id`` written, by slug. Nothing is written while the config is not read whole, and
+    no write is made when no Bot is missing one. An entry that holds a ``bot_id`` (one
+    shared with another entry, or one this build did not write) is left as it is. A Bot
+    whose address has a live owned row (*owned*: every such address) gets none, as at its
+    first subscribe: its ``bot_id`` was lost, and a new one would end those rows. A failed
+    write, or subscriptions that cannot be read, is logged once and tried again at the
+    next start or subscribe. Blocking."""
+    from kiro_crew import members
+    from kiro_crew.channel_host.bot_inbox import address_of
+
+    cfg = _whole_config()
+    if cfg is None:
+        return {}
+    missing: dict[str, tuple[str, str]] = {}  # name -> (slug, member_id)
+    for name, agent in cfg.agents.items():
+        stored_id: str = getattr(agent, FIELD, "")
+        if stored_id or not members.is_dispatchable_member_name(name):
+            continue
+        try:
+            missing[name] = (members.member_slug(name, cfg), getattr(agent, "member_id", ""))
+        except members.MemberSlugError:
+            continue
+    if not missing:
+        return {}
+    try:
+        held = owned()
+    except Exception:  # noqa: BLE001 - nothing is written until they can be read
+        logger.warning("events: the subscriptions could not be read; no bot_id written now")
+        return {}
+    for name, (slug, _) in list(missing.items()):
+        if address_of(slug) in held:
+            _lost(slug, name)
+            del missing[name]
+    if not missing:
+        return {}
+    try:
+        stored = _write_missing({name: member_id for name, (_, member_id) in missing.items()})
+    except Exception:  # noqa: BLE001 - the Bots work as before and wait for the next try
+        for index, (slug, _) in enumerate(missing.values()):
+            _unsaved(slug, exc_info=index == 0)
+        return {}
+    for name in stored:
+        _cleared(missing[name][0])
+    return {missing[name][0]: bot_id for name, bot_id in stored.items()}
+
+
+def owned_addresses() -> set[str]:
+    """Every address with a live row that has an owner (``bot_rows``), read from the
+    events store whether or not a source runs. Raises when the store cannot be read."""
+    from kiro_crew.config.paths import data_home
+    from kiro_crew.dashboard.resource_event_sink import store_path
+    from kiro_crew.events import bot_rows
+    from kiro_crew.events.local import rows_in
+    from kiro_crew.events.mcp_source import _terminal
+
+    return {
+        row["to"]
+        for row in rows_in(store_path(data_home()))
+        if bot_rows.owner_of(row) and not _terminal(row)
+    }
 
 
 async def owner_at(address: str) -> Optional[str]:

@@ -9310,8 +9310,9 @@ slot may change projects without changing identity; a project switch therefore c
 serve the prior project's fresh catalog for the cache TTL. Both production composers
 provide that project identity. A caller that cannot provide it gets a zero-staleness
 fallback, so closing and reopening the picker revalidates the ambiguous cache key.
-An `app_state` frame marks every cached list stale, and again when a read then in flight
-lands, because an app's skills come and go with it.
+The page's `mc:apps-changed` (an app was switched, removed here or lost its trust here, or the
+connection came back) and `mc:app-reload` (its files changed) mark every cached list stale,
+and again when a read then in flight lands, because an app's skills come and go with it.
 
 **Search is session-scoped.** Signed sessions resolve their project and active
 agent mapping at the gateway; unsigned MCP fallback remains global-only.

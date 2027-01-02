@@ -284,8 +284,10 @@ def _slot_key_of(state: Any, key: bytes, chat: str) -> str | None:
 
 
 async def _open_chat(request: web.Request, rec: dict[str, Any]) -> web.Response | None:
-    """Open the chat of the open card *rec* as the dashboard's page does before it answers.
+    """Open the chat of the open card *rec* as the dashboard's page does before it answers,
+    but make none: the chat that asked is on disk, or was deleted and its card goes with it.
     ``None`` once it is open, else the refusal."""
+    from kiro_crew.dashboard import decision_cards, goal_reminder
     from kiro_crew.dashboard.handlers.members import open_member_thread
     from kiro_crew.dashboard.state import SlotOrigin
     from kiro_crew.members import member_slug
@@ -297,8 +299,19 @@ async def _open_chat(request: web.Request, rec: dict[str, Any]) -> web.Response 
         slug = await asyncio.to_thread(member_slug, rec["owner_name"])
     except ValueError:
         return _unknown()
+    deleted = await decision_cards.gone_with_its_chat(state, rec)
+    if deleted:
+        return _unknown()
+    if deleted is False:
+        await goal_reminder._load_thread(state, rec["slot"])
     answer = await open_member_thread(
-        state, slug, caller=str(request.get("user") or "owner"), origin=SlotOrigin.USER
+        state,
+        slug,
+        caller=str(request.get("user") or "owner"),
+        origin=SlotOrigin.USER,
+        refuse_new=lambda: _error(
+            503, "instance_unavailable", "the chat of this card cannot be read right now"
+        ),
     )
     if answer.status == 200:
         # Another chat under this Bot's name is not the one that asked.
@@ -339,6 +352,7 @@ async def _through_the_dashboard(
         # As ``crew_api_chat_send`` does: a clone reads the peer address off the socket again.
         remote=template.remote or "",
     )
+    sub[decision_cards_gate.ANSWER_UNCONFIRMED_KEY] = body.get("confirm_final") is not True
     _replay_payload(sub, raw)
     return await api_chat(sub)
 
@@ -349,6 +363,15 @@ def _parsed(response: web.StreamResponse) -> dict[str, Any]:
     except (TypeError, ValueError):
         return {}
     return parsed if isinstance(parsed, dict) else {}
+
+
+def _unconfirmed(rec: dict[str, Any], body: dict[str, Any]) -> bool:
+    """Whether *body* is a final answer to *rec* without ``confirm_final``. Asked here of a
+    card that is open, before its chat is opened; the send asks it again of the open it
+    reserves (``ANSWER_UNCONFIRMED_KEY``), since the card may be taken and come back."""
+    from kiro_crew.dashboard.decision_cards import is_final
+
+    return body.get("confirm_final") is not True and is_final(rec, body.get("answer_id"))
 
 
 async def _answer(request: web.Request, template: web.Request, store: Any) -> web.StreamResponse:
@@ -364,25 +387,23 @@ async def _answer(request: web.Request, template: web.Request, store: Any) -> we
         return _error(400, "decision_answer_invalid", "no such answer on this card")
     state, card_id = request.app["state"], request.match_info["card_id"]
     key = await _id_key()
+    if store.unsaved(card_id):
+        # An answer or a withdrawal is being written. If that fails the card is open again,
+        # and its chat may have to be opened.
+        async with store.open_lock:
+            pass
     rec = store.get_shown(card_id)
     if rec is not None:
         if _shown(store, card_id) is None or body["chat"] != _chat(key, rec):
             return _unknown()
-        # An open never changes its answers, so what is read here holds for the send.
-        chosen: dict[str, Any] = next(
-            (a for a in rec["answers"] if a["id"] == body.get("answer_id")), {}
-        )
-        same_open = rec.get("open_id") == body["open_id"]
-        if same_open and chosen.get("final") and body.get("confirm_final") is not True:
-            return _error(
-                400,
-                "decision_final_unconfirmed",
-                "this answer cannot be taken back: ask the person once more, then send it with "
-                "confirm_final",
-            )
-        if store.get_open(card_id) is not None:
-            if not same_open:
-                return _unknown()
+        # An earlier open of the card opens no chat: the send finds the answer it got, if any.
+        if store.get_open(card_id) is not None and rec.get("open_id") == body["open_id"]:
+            if _unconfirmed(rec, body):
+                return _error(
+                    400,
+                    decision_cards_gate.CODE_FINAL_UNCONFIRMED,
+                    decision_cards_gate.FINAL_UNCONFIRMED,
+                )
             if (not_open := await _open_chat(request, rec)) is not None:
                 return not_open
         slot_key = rec["slot"]

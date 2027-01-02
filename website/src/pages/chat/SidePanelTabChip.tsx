@@ -7,7 +7,7 @@
  * this module never imports it.
  */
 import TabCloseMenu, { openTabCloseMenu } from '../../components/TabCloseMenu'
-import type { ReactNode } from 'react'
+import { useId, type ReactNode } from 'react'
 import { useLongPressReorder } from '../../hooks/useLongPressReorder'
 import { Reorder } from 'framer-motion'
 import { X } from 'lucide-react'
@@ -101,6 +101,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
 }) {
   // App-tab glyphs come from the manifest descriptor (resolved by name); a built-in
   // reads KIND_ICON. Reuses the shared ['apps'] query, so no extra fetch.
+  const badgeId = useId()
   const panelTabDescriptors = usePanelTabDescriptors()
   const glyph = icon ?? (tab.kind ? iconForKind(tab.kind, panelTabDescriptors) : null)
   const paneOnline = usePaneOnline()
@@ -142,6 +143,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
       // Pinned and host chips carry an explicit accessible name, so a badge
       // after the label never becomes part of the tab's name.
       aria-label={pinned || host ? tab.title : undefined}
+      aria-describedby={host && badge != null ? badgeId : undefined}
       // Labeled chips CSS-truncate at max-w-[240px], so the hover tooltip is
       // the only way to read a long title in full (e.g. an MCP app's
       // server/tool identity).
@@ -176,7 +178,7 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
           : tab.title}
       </span>
       {badge != null && (
-        <span className="side-tab-badge shrink-0" data-testid={testId ? `${testId}-badge` : undefined}>{badge}</span>
+        <span id={badgeId} className="side-tab-badge shrink-0" data-testid={testId ? `${testId}-badge` : undefined}>{badge}</span>
       )}
       {closable && (
         <div className="flex items-center gap-0.5 shrink-0">

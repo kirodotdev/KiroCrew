@@ -93,6 +93,24 @@ class TestAnOverlayOwnsAllChats:
         assert press.cancels == [] and press.defaults == []
         mode_scope.apply_all_chats.assert_not_awaited()
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("overlay", [{"default_approval_mode": "trust"}, {}])
+    async def test_the_settings_read_says_whether_the_overlay_sets_the_default(
+        self,
+        config_client_app: web.Application,  # noqa: F811 -- the imported fixture
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        overlay: dict,
+    ) -> None:
+        monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+        (tmp_path / "config.local.json").write_text(
+            json.dumps({"dashboard": overlay}), encoding="utf-8"
+        )
+        async with TestClient(TestServer(config_client_app)) as client:
+            resp = await client.get("/api/dashboard/config")
+            assert resp.status == 200
+            assert (await resp.json())["default_approval_mode_pinned"] is bool(overlay)
+
 
 class TestTheAnswerSaysWhetherTheDefaultIsSaved:
     @pytest.mark.asyncio
