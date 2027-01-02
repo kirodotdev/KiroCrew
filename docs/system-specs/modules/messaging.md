@@ -6226,6 +6226,22 @@ go in there. Trust and YOLO work in the tab as in every other dashboard chat. Cl
 whoever starts it ([claude-code-provider](claude-code-provider.md), "An incognito or temporary
 chat").
 
+**A sub-agent's result that starts the group's session anew.** With no tab open, a sub-agent's
+result runs a turn on its parent's session without the channel's dispatcher
+(`_inject_subagent_into_channel_parent`). When the route's claim of that session starts a session
+that others read (`is_shared_session_key`) anew, fresh or resumed, the turn is the session's
+start, so it passes `minimal_context` as the channel's own turn does. Left out there: the
+`[SESSION CONTEXT]` block (critical rules, workspace identity, docs pointer, skills index), the
+AWS note, and the agent spec's steering that Crew loads itself on a harness of
+`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`. The room's thread history (`[THREAD CONVERSATION
+HISTORY`) is left out of a fresh start too: when the session's backend is gone and the session is
+not resumed, the reply to a sub-agent's result starts without the room's earlier conversation, as
+the room's own first message to a fresh session does. A resumed start sends the agent system
+prompt again, as a minimal resume does. The reply is still posted to the room. A live session's
+turn is built as for every other parent, and so is every turn of a conversation only the owner
+reads. Memory and lessons are left out of such a session by its key on every build
+(`_agent_includes_cross_session_context`).
+
 **Its memory tools.** What the prompt leaves out of a conversation that others read, the tools
 leave out too, whoever asks and on every agent. `dashboard/shared_conversation.py` asks
 `is_shared_session_key` for the session a tool call comes from:

@@ -1204,9 +1204,18 @@ async def _inject_subagent_into_channel_parent(
             # trackers start empty, and a completion can land before any message
             # restores them. Temporary only: Incognito still reads.
             from kiro_crew.messaging import privacy_mode
+            from kiro_crew.messaging.dispatch import is_shared_session_key
 
             await privacy_mode.hydrate_inbound(self.sessions, parent_key)
             _blocks_reads = is_thread_temporary(parent_key)
+            # A group's or a channel guest's session answers people other than the
+            # owner. When this claim starts it anew, it is built with
+            # `minimal_context`, as its own channel builds it: the owner's skills
+            # index, workspace block and steering stay out. A live session's build
+            # is the same for every parent.
+            _started_shared: dict[str, Any] = (
+                {"minimal_context": True} if is_new and is_shared_session_key(parent_key) else {}
+            )
 
             async def _build(text: str) -> str:
                 if not self.ctx_builder:
@@ -1231,6 +1240,7 @@ async def _inject_subagent_into_channel_parent(
                     # the dashboard runner.
                     skill_trigger_text="",
                     blocks_reads=_blocks_reads,
+                    **_started_shared,
                 )
                 return built
 
