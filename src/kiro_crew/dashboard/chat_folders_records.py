@@ -31,7 +31,7 @@ from kiro_crew.dashboard.chat_folders_paths import (
     _validate_steering_dirs,
 )
 from kiro_crew.dashboard.chat_tags import tags_write_lock, validate_folder_tag_ids
-from kiro_crew.dashboard.folder_ownership import _folder_owner_app, _is_descendant
+from kiro_crew.dashboard.folder_ownership import _folder_owner_app
 from kiro_crew.dashboard.handlers import agent_catalog
 from kiro_crew.dashboard.slot_ownership import slot_not_found
 from kiro_crew.dashboard.state import DashboardState
@@ -199,10 +199,10 @@ def archived_folder_counts(state: DashboardState) -> tuple[dict[str, int], bool]
     return dict(Counter(row["folder_id"] for row in rows if row.get("folder_id"))), complete
 
 
-def _folders_with_history_counts(state: DashboardState) -> list[dict]:
-    """Folders enriched with a computed, non-persisted `history_count` field."""
+def _folders_with_history_counts(state: DashboardState, folders: list[dict]) -> list[dict]:
+    """*folders* enriched with a computed, non-persisted `history_count` field."""
     counts = _folder_history_counts(state)
-    return [{**f, "history_count": counts.get(f["id"], 0)} for f in state._folders]
+    return [{**f, "history_count": counts.get(f["id"], 0)} for f in folders]
 
 
 def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[str]:
@@ -212,15 +212,29 @@ def chat_folder_subtree_ids(state: DashboardState, folder_id: str) -> frozenset[
     too. An id that names no folder in the tree yields an empty set, never the
     whole tree.
     """
+    return chat_folder_subtrees_ids(state, (folder_id,))
+
+
+def chat_folder_subtrees_ids(state: DashboardState, folder_ids: Iterable[str]) -> frozenset[str]:
     folders = getattr(state, "_folders", None)
-    if not folder_id or not isinstance(folders, list):
+    if not isinstance(folders, list):
         return frozenset()
-    rows = [f for f in folders if isinstance(f, dict) and isinstance(f.get("id"), str)]
-    if not any(f["id"] == folder_id for f in rows):
-        return frozenset()
-    return frozenset(
-        f["id"] for f in rows if _is_descendant(rows, ancestor_id=folder_id, folder_id=f["id"])
-    )
+    by_id = {
+        f["id"]: f
+        for f in folders
+        if isinstance(f, dict) and f.get("id") and isinstance(f["id"], str)
+    }
+    children: dict[str, list[str]] = {}
+    for fid, f in by_id.items():
+        children.setdefault(str(f.get("parent_id") or ""), []).append(fid)
+    stack = [fid for fid in folder_ids if fid in by_id]
+    seen: set[str] = set()
+    while stack:
+        fid = stack.pop()
+        if fid not in seen:
+            seen.add(fid)
+            stack.extend(children.get(fid, ()))
+    return frozenset(seen)
 
 
 def live_slot_names_in_folders(state: DashboardState, folder_ids: frozenset[str]) -> set[str]:

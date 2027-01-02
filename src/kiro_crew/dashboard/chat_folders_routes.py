@@ -81,6 +81,9 @@ from kiro_crew.dashboard.mate_folders import (
     refuses_write_into,
 )
 from kiro_crew.dashboard.mate_subfolder_delete import delete_empty_bot_subfolder, is_person_browser
+from kiro_crew.dashboard.sessions_badge_skip import FOLDER_KEY as BADGE_FOLDER_KEY
+from kiro_crew.dashboard.sessions_badge_skip import OPERATION as BADGE_OPERATION
+from kiro_crew.dashboard.sessions_badge_skip import refuse_badge_flag
 from kiro_crew.dashboard.slot_ownership import hold_for_every_chat
 from kiro_crew.dashboard.snapshot_commit import (
     VocabularyDeleteCancellations,
@@ -125,13 +128,14 @@ async def api_chat_folders(request: web.Request) -> web.Response:
         async with state._folders_lock:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(state._reload_folders_if_unknown)
+    committed = await state.read_folders(lambda rows: [dict(f) for f in rows])
     # _folders_with_history_counts reads the session listing index, which can stat
     # the store or build the index, so it runs off the loop. On the chat list pool,
     # not discovery_executor: the catalog scans there can hold every worker for
     # seconds to minutes, and this read of tens of milliseconds waited behind them.
     loop = asyncio.get_running_loop()
     folders = await loop.run_in_executor(
-        await chat_list_pool_off_loop(), _folders_with_history_counts, state
+        await chat_list_pool_off_loop(), _folders_with_history_counts, state, committed
     )
     member_principal = str(request.get(MEMBER_CHAT_PRINCIPAL_KEY) or "")
     if member_principal.startswith("member:"):
@@ -475,6 +479,15 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
                 {"error": "pinned must be a boolean", "code": "pinned_invalid"}, status=400
             )
         changes["pinned"] = body["pinned"]
+    if BADGE_FOLDER_KEY in body:
+        refusal = refuse_badge_flag(
+            request_app, _audit_origin(request), fid, body[BADGE_FOLDER_KEY]
+        )
+        if refusal is None:
+            refusal = await require_owner_for_dashboard_caller(request, BADGE_OPERATION)
+        if refusal is not None:
+            return refusal
+        changes[BADGE_FOLDER_KEY] = body[BADGE_FOLDER_KEY]
     if "order" in body:
         # A non-numeric, null, or non-finite order is caller error, not a server
         # fault: int() would raise and surface as a 500 (no middleware maps
@@ -790,6 +803,8 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             # stays the single on-disk representation: every folder written
             # before this field existed already reads that way.
             target.pop("pinned", None)
+        if not target.get(BADGE_FOLDER_KEY):
+            target.pop(BADGE_FOLDER_KEY, None)
         committed_name.append(str(target.get("name") or ""))
         return True, ""
 
