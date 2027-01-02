@@ -2263,7 +2263,38 @@ Known limits: a fire that waits when the gateway stops is filed `cancelled` by t
 though its event still comes once after the start. Only this computer's cron engine is the
 clock.
 
-Tests: `test/test_schedule_wakes.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
+**The Scheduling port (`scheduling/api.py`).** Part of #59689 (step 5, #63837). What a caller
+may ask of Scheduling is written down as `SchedulingPort`: only the calls the gateway makes
+through it, `list_page` and `delete`. Its one form is `scheduling/local_port.py`'s `LocalScheduling`
+over `ChatWakes`, which holds nothing of its own. An address (`to`) is a chat's inbox name.
+`ChatWakes.schedule` raises `api.Refused(code)`, a `ValueError` whose text is the words it
+always had, with a code from `api.CODES`.
+
+- The chat tool's `list` and `cancel` (`dashboard/handlers/automation.py`) and the chat
+  schedules routes' rows and delete (`dashboard/handlers/chat_schedules.py`) go through it.
+  `list_page` answers what `ChatWakes.list` answers, next time first; `api.listed` reads every page
+  and sorts again with the same stable sort, so the order people see is the same. `delete`
+  reaches only a schedule of its own address and passes `actor` and `source` to the store's
+  audit; unnamed, the audit names the agent and the schedule tool, as `cancel` does.
+- A call joins the port with the change that first makes it: `schedule` (its `lends` is a
+  callable asked inside the call, and it reads the chat's session key, policy and whether the
+  chat was deleted, and signs the grant with the gateway's key, inside the call; a form in
+  another process needs the grant from the caller first, PR 12 step 7), a caller-chosen id
+  for retries, `ended`, `forget` and a version.
+- Nothing changes on disk.
+- Known limit: `list_page` after an id pages by today's order, which a changed next time can move;
+  no chat holds more than one page.
+
+**The Event port (`events/api.py`).** The same step writes down the calls of
+`events.local.LocalEvents` that Event's own code already makes: `EventPort` has `put`,
+`delete`, `get`, `page` (`PAGE_ROWS` a page, by id) and `set_health`, each with
+`LocalEvents`' shape. `get`, `page` and `set_health` are called by the MCP source
+(`events/mcp_source.py`) and the MCP event sink (`dashboard/mcp_event_sink.py`), `get` by the
+resource source (`events/resource_source.py`) too. Its `page` keeps `LocalEvents.page`'s name,
+which those callers use; the Scheduling port's is `list_page`, so the crew-log read budget
+(`test/test_crew_log_read_budget_gaps.py`, which counts every `.page(` call) does not count it.
+
+Tests: `test/test_schedule_wakes.py`, `test/test_scheduling_port.py`, `test/test_event_port.py`, `test/test_wake_batch.py`, `test/test_bot_inbox.py`,
 `test/test_service_boundaries.py`, and on a real gateway with a
 restart before the time `test/e2e/test_schedule_wakes_gateway.py`.
 
