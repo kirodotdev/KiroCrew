@@ -41,25 +41,19 @@ if ($StatusFile) {
 }
 if (-not $attemptSpecific) { $StatusFile = $defaultStatus }
 # Artifact writes never follow links: each artifact is removed and re-created
-# with FileMode.CreateNew, which fails on anything left or re-planted at the
-# path instead of writing through it, and content goes through the held
-# stream. A failed exclusive create drops the artifact rather than writing
+# with New-Item, which without -Force opens the path with FileMode.CreateNew,
+# so it fails on anything left or re-planted at the path instead of writing
+# through it. A failed exclusive create drops the artifact rather than writing
 # through a link.
 function Write-ArtifactExclusive([string]$Path, [string]$Content) {
-    Remove-Item -Force -ErrorAction SilentlyContinue $Path
+    Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $Path
     try {
-        $fs = [System.IO.File]::Open($Path, [System.IO.FileMode]::CreateNew)
-        try {
-            $writer = New-Object System.IO.StreamWriter($fs, [System.Text.Encoding]::UTF8)
-            $writer.WriteLine($Content)
-            $writer.Flush()
-            $writer.Dispose()
-        } finally { if (-not $fs.SafeFileHandle.IsClosed) { $fs.Dispose() } }
+        $null = New-Item -ItemType File -Path $Path -Value "$Content`r`n" -ErrorAction Stop
         return $true
     } catch { return $false }
 }
 
-Remove-Item -Force -ErrorAction SilentlyContinue $StatusFile
+Remove-Item -Force -ErrorAction SilentlyContinue -LiteralPath $StatusFile
 # The diagnostic log is correlated with the attempt the same way: derived from
 # the (validated) attempt status file, so a failed attempt's verifier never
 # quotes another attempt's output or remedy out of a shared log. A lone
@@ -69,7 +63,7 @@ $LogFile = if ($attemptSpecific) { "$StatusFile.log" } else { Join-Path $logDir 
 Start-Sleep -Seconds $DelaySec
 
 # Resolve the binary -- if a path was provided, verify it exists; otherwise fall back to PATH.
-if ($KirocrewBin -ne "kirocrew" -and (Test-Path $KirocrewBin)) {
+if ($KirocrewBin -ne "kirocrew" -and (Test-Path -LiteralPath $KirocrewBin)) {
     $bin = $KirocrewBin
 } else {
     $found = Get-Command kirocrew -ErrorAction SilentlyContinue
@@ -93,11 +87,11 @@ try {
     $redacted = "$output" -replace '([?&]token=)\S+', '$1REDACTED'
     $logLine = "$(Get-Date -Format o) exit=${status}: $redacted"
 } catch {
-    $err = $_.Exception.Message
+    $err = "$_"
     $logLine = "$(Get-Date -Format o) FAIL: $err"
     # Last resort: try via python module
     $venvPython = Join-Path (Split-Path (Split-Path $bin)) "python.exe"
-    if (Test-Path $venvPython) {
+    if (Test-Path -LiteralPath $venvPython) {
         & $venvPython -m kiro_crew.cli restart 2>&1 | Out-Null
         $status = if ($null -ne $LASTEXITCODE) { $LASTEXITCODE } else { 1 }
     }

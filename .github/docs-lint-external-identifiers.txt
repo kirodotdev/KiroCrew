@@ -373,10 +373,6 @@ PrefetchVirtualMemory
 # binding names it here
 n_head_kv
 
-# PowerShell execution-policy scopes (guides/windows-install.md)
-MachinePolicy
-UserPolicy
-
 # PowerShell NetSecurity and service cmdlets and their parameters (security-model.md)
 NetFirewallRule
 RemotePort
