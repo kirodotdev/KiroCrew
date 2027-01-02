@@ -4038,7 +4038,14 @@ at the same time (`test/kas_real/scenario_question.py`). Not scoped: an http ele
 the session array, which is always the gateway's own endpoint with the session's token
 in a header. Within one chat the rule is main's: a chat and its sub-agents share the
 connection, so the chat's question is cancelled while a sub-agent of it has a call open
-on that server. A stateless 2026-07-28 server that keys its state on the caller mixes
+on that server. Within one Task Runner run it is main's too: the planner, the steps, the
+reviewer and the lesson sit on the run's own engine and take the run's scope for their
+remote servers (`share_parent_scope(remote_only=True)`, from `follow_run`). With a
+connection for each step, a few servers that never answer would hold all 16 places, and a
+step behind them would fail at the 180 s start limit. A step shows nobody a server's
+question, so none is lost. Its stdio servers stay its own, and so does an entry that names
+a `command` beside its `url`, which KAS starts as a process.
+A stateless 2026-07-28 server that keys its state on the caller mixes
 one person's chats on main too. A server the engine reads from `mcp.json` itself
 (`includeMcpJson: true`) is not Crew's declaration and carries no entry; the chat whose
 agent reaches it has an engine, and so a connection, of its own

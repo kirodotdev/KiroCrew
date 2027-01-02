@@ -28,7 +28,9 @@ def test_the_registry_lock_is_mains_off_and_the_claim_lock_on(monkeypatch, fabri
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("fabric", "shared"), [("0", []), ("1", [("wf:r:0", "dashboard:chat-a")])])
+@pytest.mark.parametrize(
+    ("fabric", "shared"), [("0", []), ("1", [("wf:r:0", "dashboard:chat-a", False)])]
+)
 async def test_a_host_chosen_step_shares_its_parents_scope_only_on(
     monkeypatch, fabric, shared
 ) -> None:
@@ -37,10 +39,12 @@ async def test_a_host_chosen_step_shares_its_parents_scope_only_on(
     from kiro_crew.session import SessionManager
 
     monkeypatch.setenv("KIROCREW_RUNTIME_FABRIC", fabric)
-    calls: list[tuple[str, str]] = []
-    monkeypatch.setattr(
-        kas_mcp_sessions, "share_parent_scope", lambda key, parent: calls.append((key, parent))
-    )
+    calls: list[tuple[str, str, bool]] = []
+
+    def share(key: str, parent: str, *, remote_only: bool) -> None:
+        calls.append((key, parent, remote_only))
+
+    monkeypatch.setattr(kas_mcp_sessions, "share_parent_scope", share)
     cfg = KiroCrewConfig()
     mgr = SessionManager(cfg, provider_factory=MagicMock())
     handle = MagicMock(session_id="step-0", is_turn_active=False, memory_mode="persistent")

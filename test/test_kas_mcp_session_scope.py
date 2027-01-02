@@ -280,6 +280,7 @@ def _parent_scopes(monkeypatch):
     from kiro_crew.acp import kas_mcp_session_scope as scope_mod
 
     monkeypatch.setattr(scope_mod, "_PARENT_SCOPES", OrderedDict())
+    monkeypatch.setattr(scope_mod, "_RUN_SCOPES", OrderedDict())
     return scope_mod
 
 
@@ -444,6 +445,57 @@ def test_a_child_joins_its_chats_remote_session(_parent_scopes):
     _parent_scopes.share_parent_scope("subagent:a1", "dashboard:chat-a")
     assert _remote_entry("subagent:a1") == _remote_entry("dashboard:chat-a")
     assert _remote_entry("subagent:a1") != _remote_entry("dashboard:chat-b")
+
+
+@pytest.mark.asyncio
+async def test_a_runs_sessions_share_its_remote_connections_and_no_process(
+    monkeypatch, _parent_scopes
+):
+    """Every session of a Task Runner run sits on the run's one engine, and KAS connects to 16
+    remote servers at a time: with a connection for each step, three servers that never answer
+    hold all of those places. A process stays the step's own, also one whose entry names a
+    ``url`` beside its ``command``."""
+    from unittest.mock import MagicMock
+
+    from kiro_crew.agent_sdk import chat_runtime_sharing
+    from kiro_crew.config import KiroCrewConfig
+    from kiro_crew.session import SessionManager
+
+    class Opened(Exception):
+        """Ends an open once the engine is asked for the session."""
+
+    def declared(key: str) -> dict:
+        servers = {
+            "shop": dict(_REMOTE),
+            "both": {**_REMOTE, "command": "npx"},
+            "kg": dict(ISOLATED),
+        }
+        agents = [{"id": "w", "mcpServers": servers}]
+        return scope_stdio_servers(agents, [], key)[0][0]["mcpServers"]
+
+    # The version floor of a run's shared process, not what is tested here.
+    monkeypatch.setattr(chat_runtime_sharing, "engine_shares_chats", lambda version: True)
+    runtime = MagicMock(acp_backend=ACP_BACKEND_KAS)
+    runtime.create_session = AsyncMock(side_effect=Opened)
+    mgr = SessionManager(KiroCrewConfig(), provider_factory=MagicMock())
+    monkeypatch.setattr(mgr, "_get_or_bootstrap_run_runtime", AsyncMock(return_value=runtime))
+    first, second, other = "taskrunner:t1:0", "taskrunner:t1:1", "taskrunner:t2:0"
+    try:
+        for key in (first, second, other):
+            with pytest.raises(Opened):
+                await mgr.open_task_session(f"{key[:-2]}:runtime", key, agent="w")
+    finally:
+        await mgr.close_all()
+    _parent_scopes.share_parent_scope("subagent:a1", first)
+    step = declared(first)
+    assert step["shop"] == declared(second)["shop"] == declared("taskrunner:t1:runtime")["shop"]
+    for name in ("both", "kg"):
+        assert step[name]["env"][SESSION_SCOPE_ENV] == session_scope(first)
+        assert step[name] != declared(second)[name]
+    # Another run's engine is another process; a sub-agent on this one takes all of its step's.
+    assert step["shop"] != declared(other)["shop"]
+    assert declared("subagent:a1") == step
+    assert _remote_entry("dashboard:chat-a") != _remote_entry("dashboard:chat-b")
 
 
 def test_an_entry_with_a_command_and_a_url_is_scoped_as_the_process_kas_starts():

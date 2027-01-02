@@ -39,6 +39,14 @@ step on its chat's process) is scoped by its root chat's key instead
 where the engine dedupes them across a chat and its children; KAS still keeps
 different folders apart. Two chats keep two scopes.
 
+The sessions of one Task Runner run sit on the run's own process and take the run's scope
+for their remote servers alone, so the run has one connection to each, as on main. KAS
+connects to 16 remote servers at a time, and one that never answers holds its place for
+300 s: with a connection for each step, a few such servers would hold every place, and the
+steps behind them would fail. A step shows nobody a server's question, so none is lost. A
+server that runs as a process stays the step's own, also one whose entry names a ``url``
+beside its ``command``.
+
 Every scoped stdio server is then handed to KAS through the lazy launcher
 (:mod:`kiro_crew.acp.kas_mcp_lazy_launch`) in its session mode, unless its env opts
 out (``KIROCREW_MCP_LAZY=off``). The server still starts with the session, for its
@@ -70,18 +78,23 @@ SESSION_SCOPE_ENV = "KIROCREW_MCP_SESSION_SCOPE"
 #: an evicted entry costs a resume of a very old child its join, never another chat's
 #: servers.
 _PARENT_SCOPES: "OrderedDict[str, str]" = OrderedDict()
+#: Session key of a Task Runner run -> the run's key, whose scope its remote servers take.
+#: Bounded as above.
+_RUN_SCOPES: "OrderedDict[str, str]" = OrderedDict()
 
 
-def share_parent_scope(child_key: str, parent_key: str) -> None:
+def share_parent_scope(child_key: str, parent_key: str, *, remote_only: bool = False) -> None:
     """Scope *child_key*'s user servers as *parent_key*'s: it runs on that process.
 
     Called by the two places that open a child's session on its parent's own
     process (``subagent_manager.run_start._create_shared_session_impl``,
     ``SessionAllocationService.open_task_session`` with a chosen runtime). A child
-    that does not join keeps its own scope.
+    that does not join keeps its own scope. *remote_only*: a session of a Task Runner
+    run, which ``open_task_session`` opens on the run's process.
     """
     if child_key and parent_key and child_key != parent_key:
-        session_scratch_fabric.keep(_PARENT_SCOPES, child_key, parent_key)
+        scopes = _RUN_SCOPES if remote_only else _PARENT_SCOPES
+        session_scratch_fabric.keep(scopes, child_key, parent_key)
 
 
 #: Scope owner key -> {lazy cache key: the ``--gen`` it last declared}. A child on
@@ -142,11 +155,10 @@ def _scoped_element(element: dict[str, Any], scope: str) -> dict[str, Any]:
     return _lazy(out, env_map, kas_mcp_lazy_launch.MODE_SESSION)
 
 
-def _scoped_block_entry(name: str, entry: Any, scope: str) -> Any:
+def _scoped_block_entry(name: str, entry: Any, scope: str, remote_scope: str) -> Any:
     """A ``customAgents`` ``mcpServers`` entry (``env`` is a mapping)."""
     if not isinstance(entry, dict) or name in MANAGED_MCP_SERVER_NAMES:
         return entry
-    # KAS starts an entry that names a ``command`` too as a process: scoped all the same.
     remote = bool(entry.get("url"))
     if not remote and (not _is_stdio(entry) or kas_mcp_lazy_launch.is_wrapped(entry)):
         return entry
@@ -154,7 +166,8 @@ def _scoped_block_entry(name: str, entry: Any, scope: str) -> Any:
     env = dict(env) if isinstance(env, dict) else {}
     if STUB_SESSION_TOKEN_ENV in env:
         return entry
-    env[SESSION_SCOPE_ENV] = scope
+    # KAS starts an entry that names a ``command`` too as a process.
+    env[SESSION_SCOPE_ENV] = remote_scope if remote and not entry.get("command") else scope
     out = dict(entry)
     out["env"] = env
     if remote:
@@ -182,7 +195,9 @@ def scope_stdio_servers(
     """
     if not session_key:
         return custom_agents, mcp_servers
-    scope = session_scope(scope_owner(session_key))
+    owner = scope_owner(session_key)
+    scope = session_scope(owner)
+    remote_scope = session_scope(session_scratch_fabric.top_of(_RUN_SCOPES, owner))
     servers = [_scoped_element(e, scope) if isinstance(e, dict) else e for e in mcp_servers]
     if not custom_agents:
         return custom_agents, servers
@@ -194,7 +209,8 @@ def scope_stdio_servers(
             continue
         copied = dict(descriptor)
         copied["mcpServers"] = {
-            name: _scoped_block_entry(name, entry, scope) for name, entry in declared.items()
+            name: _scoped_block_entry(name, entry, scope, remote_scope)
+            for name, entry in declared.items()
         }
         agents.append(copied)
     return agents, servers
