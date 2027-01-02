@@ -550,3 +550,4 @@ src/kiro_crew/acp/front_upgrade_fabric.py	L6a
 src/kiro_crew/fabric_session_verdict.py	L2
 src/kiro_crew/mcp_gateway/daemon/launch.py	L5a
 src/kiro_crew/acp/kas_start_agent_fabric.py	L3
+src/kiro_crew/mcp_gateway/first_list_fabric.py	L5a
