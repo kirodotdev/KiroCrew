@@ -41,9 +41,10 @@ argued for below. The Bot's project folder (for example `~/Documents/Source/mypr
 one folder it can write, and its home, temp folder and package caches live inside it. It can
 run the system's and installed development tools, read-only. It cannot read
 `~/Documents/Source/otherproj`, `~/.ssh` or `~/Library`. It can read Kiro's own folder
-`~/.kiro`, but writes there only the engine's records of its own sessions and Kiro Crew's
-audit log: skills, steering, settings and installed code stay read-only, so nothing it writes
-reaches another session.
+`~/.kiro`, but writes there only the engine's session records and Kiro Crew's audit log:
+skills, steering, settings and installed code stay read-only. The session records are one
+open path to other sessions in the first phase (see
+[Security considerations](#security-considerations)).
 `readonly_dirs` names folders the owner chooses to let it read. `tier` raises this Bot's
 sandbox tier above the host's, never below it. With no `sandbox` object, nothing changes.
 
@@ -88,9 +89,10 @@ per-Bot project fence.
   the agent and every process it starts.
 - Containment denies by default. Every access outside the project is listed with the case
   for it: what breaks without it, and why nothing narrower works.
-- Outside its project, a Bot writes nothing that another session, the engine or the gateway
-  loads as instructions or code. The few records it must write in `~/.kiro` are listed, each
-  with its case.
+- Outside its project, a Bot writes no skills, steering, settings or code that another
+  session, the engine or the gateway loads. The few records it must write in `~/.kiro` are
+  listed, each with its case; one of them, the engine's session records, stays an open path
+  to other sessions until a follow-up design closes it.
 - The standard OS and development tools stay usable without installing anything, read-only:
   a contained Bot can use them but not change or upgrade them.
 - A Bot can run at a stricter tier than the host.
@@ -235,9 +237,9 @@ What stays open, on purpose:
 - **Reading.** A contained Bot can read `~/.kiro` as any agent can today, other Bots' engine
   sessions and memory included (see [Non-goals](#non-goals)).
 - **Other sessions' records.** `~/.kiro/sessions` holds every session's record, so a
-  contained Bot could still write another session's. Narrowing the engine to its own
-  session's records is part of moving a Bot's Kiro state into its project (see
-  [Non-goals](#non-goals)).
+  contained Bot could still write another session's, which that chat can load when it
+  resumes. This is an open path, named in
+  [Security considerations](#security-considerations) with the follow-up that closes it.
 - **The audit log** stays writable as it is for every sandboxed agent today, with the
   residual the security model already names for its signing key.
 
@@ -512,11 +514,18 @@ which is the existing behaviour for an unknown key.
   tier's masks (Linux), and the Bot floor only raises the tier, so no combination re-opens a
   crew mask or seal.
 - **Fails closed.** Every case where the settings cannot be applied refuses the session.
-- **Nothing another session loads is writable.** Outside the project a contained Bot writes
-  only the engine's session records, its own scratch folder and the audit log, so it cannot
-  plant a file that runs or is read as instructions later outside its sandbox: not in a
-  shared cache, a tool folder, the owner's home, skills, steering, settings or
-  `crew-venv`.
+- **Shared instructions and code are not writable.** Outside the project a contained Bot
+  writes only the engine's session records, its own scratch folder and the audit log, so it
+  cannot plant a file that runs later outside its sandbox or that other sessions load as
+  instructions: not in a shared cache, a tool folder, the owner's home, skills, steering,
+  settings or `crew-venv`.
+- **Open path: other sessions' records.** `~/.kiro/sessions` holds every session's record,
+  and a contained Bot can write another session's. When that chat resumes, the engine can
+  load its record (see "Resume guard" in [providers](../system-specs/modules/providers.md)),
+  so text a contained Bot planted there can reach a session outside its project. The first
+  phase accepts this. A follow-up design, tracked in #63882, closes it by giving each
+  contained Bot's engine records of its own sessions only (moving a Bot's Kiro state into its
+  project, see [Non-goals](#non-goals)).
 - **What the owner lists is readable.** A folder in `readonly_dirs` is readable to the Bot
   unless the effective tier hides it; `tier: "strict"` makes the credential fence hold
   whatever is listed.
