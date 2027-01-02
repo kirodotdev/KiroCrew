@@ -361,9 +361,8 @@ and the no-progress check from
   work: keep patrolling, dispatch it when an item lands, never ask to raise the
   cap.
 - **Item total.** The goal's total, every round's items and re-plans
-  included, has no cap. It is `goal_items_used` on `work_ledger_read`'s
-  `conductor` block, so a round report can state it. Before you record a changed
-  goal, read `references/round-close.md` for what starts a new count.
+  included, has no cap, and a round report can state it. Before you record a
+  changed goal, read `references/round-close.md` for what starts a new count.
 - **No progress.** When **two rounds in a row** land with no item accepted,
   tell the user what failed and why, as a statement, not a question. Then
   narrow the next round to the failing items and re-plan them once. If a third
@@ -403,9 +402,10 @@ These cases look like stops but are handled while the loop keeps going:
 
 - **The same item has failed acceptance three times.** Close that item
   `rejected` and report it. The `fails` counter you record with
-  `action=verdict` is what survives compaction and feeds this. A `done` that
-  only finished a current step is not a failed attempt: read
-  `references/rare-cases.md` before you count it.
+  `action=verdict` is what survives compaction and feeds this. A `done` whose
+  report (`reported.summary` beside its verdict) says it only finished a current
+  step is not a failed attempt: read `references/rare-cases.md` before you count
+  it.
 - **A decision seems to need a person.** Run the needs-human checklist below.
 - **The no-progress check fires, or a `create` is refused
   `goal_concurrency_cap_reached`.** Both are handled in Close the round.
