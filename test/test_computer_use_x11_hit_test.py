@@ -18,7 +18,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from computer_use_x11_fake import DEFAULT_ROOT, FakeDisplay, FakeXServer
+from computer_use_x11_fake import DEFAULT_ROOT, FakeDisplay, FakeRequest, FakeXServer
 from computer_use_x11_fake import connect_fake as _connect
 
 from kiro_crew.computer_use import x11_input as xi
@@ -206,6 +206,138 @@ def test_a_grab_status_the_protocol_does_not_expect_refuses_too() -> None:
             xi.require_keyboard_free(conn, app_label="gnome-calculator")
     assert str(refused.value) == xi.ERR_GRAB_UNKNOWN.format(
         device="keyboard", app="gnome-calculator"
+    )
+
+
+#: A second window inside the calculator's.
+INSIDE = 0x00600006
+ON_SCREEN, OFF_SCREEN = xw.MAP_VIEWABLE, 0
+
+
+def _asked(server: FakeXServer, opcode: int) -> list[int]:
+    """The windows on which a grab was asked for."""
+    return [req.unpack("I")[0] for req in server.requests if req.opcode == opcode]
+
+
+@pytest.mark.parametrize(
+    ("focus", "inside", "asked"),
+    [
+        pytest.param(CALC, [ON_SCREEN, ON_SCREEN], CALC_CHILD, id="two inside"),
+        pytest.param(CALC, [OFF_SCREEN, ON_SCREEN], INSIDE, id="one on the screen"),
+        pytest.param(CALC, [OFF_SCREEN], CALC, id="none on the screen"),
+        pytest.param(CALC, [], CALC, id="none inside"),
+        pytest.param(CALC_CHILD, [ON_SCREEN], CALC_CHILD, id="the inner one has it"),
+        pytest.param(DEFAULT_ROOT, [ON_SCREEN], DEFAULT_ROOT, id="the root has it"),
+        pytest.param(xw.REVERT_TO_POINTER_ROOT, [ON_SCREEN], DEFAULT_ROOT, id="the pointer's"),
+        pytest.param(0, [ON_SCREEN], DEFAULT_ROOT, id="none has it"),
+    ],
+)
+def test_the_keyboard_is_asked_for_inside_the_window_that_has_it(
+    focus: int, inside: list[int], asked: int
+) -> None:
+    """A window hears nothing of a grab on one inside it."""
+    d = FakeDisplay()
+    _calc(d)
+    for xid, map_state in zip((CALC_CHILD, INSIDE), inside):
+        d.add_window(xid, parent=CALC, x=-1, y=-1, width=1, height=1, map_state=map_state)
+    d.focus = focus
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        xi.require_keyboard_free(conn, app_label="gnome-calculator")
+        assert _asked(server, xw.OP_GRAB_KEYBOARD) == [asked]
+    assert d.grabs == ["grab_keyboard", "ungrab_keyboard"]
+
+
+@pytest.mark.parametrize(
+    ("pointer", "asked"),
+    [((60, 70), CALC_CHILD), ((15, 25), CALC), ((900, 700), DEFAULT_ROOT)],
+    ids=["a window in a window", "a window", "the desktop"],
+)
+def test_the_pointer_is_asked_for_on_the_window_it_is_in(
+    pointer: tuple[int, int], asked: int
+) -> None:
+    """It goes nowhere then, so no window hears that it left."""
+    d = FakeDisplay()
+    _calc(d)
+    d.add_window(CALC_CHILD, parent=CALC, x=40, y=40, width=100, height=100)
+    d.pointer = pointer
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        xi.require_pointer_free(conn, app_label="gnome-calculator")
+        assert _asked(server, xw.OP_GRAB_POINTER) == [asked]
+    assert d.grabs == ["grab_pointer", "ungrab_pointer"]
+
+
+class Goes:
+    """An app whose inner window goes just before it is asked about, *times* in a row."""
+
+    def __init__(self, d: FakeDisplay, how: str, *, keyboard: bool, times: int) -> None:
+        self.d, self.how, self.left = d, how, times
+        grab = xw.OP_GRAB_KEYBOARD if keyboard else xw.OP_GRAB_POINTER
+        look = xw.OP_GET_WINDOW_ATTRIBUTES if keyboard else xw.OP_QUERY_POINTER
+        self.before = look if "looked for" in how else grab
+        self.inner = CALC_CHILD
+        self._opens()
+        d.other_client = self
+
+    def _opens(self) -> None:
+        self.d.add_window(self.inner, parent=CALC, x=40, y=40, width=100, height=100)
+
+    def __call__(self, req: FakeRequest) -> None:
+        if not self.left or req.opcode != self.before or req.unpack("I")[0] != self.inner:
+            return
+        self.left -= 1
+        if self.how == "hidden":
+            self.d.windows[self.inner].map_state = OFF_SCREEN
+        else:
+            self.d.remove_window(self.inner)
+        self.inner += 1
+        self._opens()
+
+
+@pytest.mark.parametrize("keyboard", [True, False], ids=["keyboard", "pointer"])
+@pytest.mark.parametrize("goes", ["closed", "hidden", "closed while it is looked for"])
+@pytest.mark.parametrize("held", [False, True], ids=["free", "held"])
+def test_a_window_that_is_gone_by_then_is_looked_for_anew(
+    goes: str, held: bool, keyboard: bool
+) -> None:
+    """Never the root in its place: the app hears a grab on that one."""
+    d = FakeDisplay()
+    _calc(d)
+    d.focus, d.pointer = CALC, (60, 70)
+    d.keyboard_grab_status = d.pointer_grab_status = xw.GRAB_FROZEN if held else xw.GRAB_SUCCESS
+    app = Goes(d, goes, keyboard=keyboard, times=2)
+    ask, refusal = (
+        (xi.require_keyboard_free, xi.ERR_KEYBOARD_GRABBED)
+        if keyboard
+        else (xi.require_pointer_free, xi.ERR_POINTER_GRABBED)
+    )
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        if held:
+            with pytest.raises(xi.InputRefused) as refused:
+                ask(conn, app_label="gnome-calculator")
+            assert str(refused.value) == refusal.format(app="gnome-calculator")
+        else:
+            ask(conn, app_label="gnome-calculator")
+        asked = _asked(server, xw.OP_GRAB_KEYBOARD if keyboard else xw.OP_GRAB_POINTER)
+    assert (app.left, asked[-1]) == (0, CALC_CHILD + 2)
+    assert DEFAULT_ROOT not in asked
+
+
+@pytest.mark.parametrize("keyboard", [True, False], ids=["keyboard", "pointer"])
+@pytest.mark.parametrize("goes", ["closed", "hidden", "closed while it is looked for"])
+def test_windows_that_keep_going_refuse_the_input(goes: str, keyboard: bool) -> None:
+    d = FakeDisplay()
+    _calc(d)
+    d.focus, d.pointer = CALC, (60, 70)
+    Goes(d, goes, keyboard=keyboard, times=99)
+    ask = xi.require_keyboard_free if keyboard else xi.require_pointer_free
+    with FakeXServer(display=d) as server, _connect(server) as conn:
+        with pytest.raises(xi.InputRefused) as refused:
+            ask(conn, app_label="gnome-calculator")
+        asked = _asked(server, xw.OP_GRAB_KEYBOARD if keyboard else xw.OP_GRAB_POINTER)
+    assert DEFAULT_ROOT not in asked
+    assert str(refused.value) == (
+        f"the X server could not say whether another program holds the "
+        f"{'keyboard' if keyboard else 'pointer'}, so no input was sent to gnome-calculator"
     )
 
 

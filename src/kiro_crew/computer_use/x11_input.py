@@ -48,6 +48,7 @@ from kiro_crew.computer_use.types import (
     ComputerUseError,
 )
 from kiro_crew.computer_use.x11_windows import (
+    MAX_POST_HOPS,
     X11Window,
     client_base,
     has_foreign_child,
@@ -189,6 +190,8 @@ _INT16 = (-(1 << 15), (1 << 15) - 1)
 #: only then; on Openbox that takes one round of the window manager's loop.
 RELEASE_SETTLE_SECS = 0.25
 _RELEASE_POLL_SECS = 0.01
+#: How often a grab is asked for when the window that it was meant for is gone each time.
+PROBE_TRIES = 3
 
 ERR_UNMAPPED_KEY = "the key '{key}' is not on this X server's keyboard map"
 ERR_UNMAPPED_GLYPH = (
@@ -602,6 +605,34 @@ def _within(conn: X11Connection, window: int, ancestor: int, *, max_hops: int = 
     return False
 
 
+def _quiet_window(conn: X11Connection, *, keyboard: bool) -> int:
+    """The window to take a grab on so that the app does not hear it.
+
+    A grab takes the focus or the pointer to its window until it is let go. A page in
+    Firefox acts on both: it selects the text of a field that it selects on focus, which
+    the next key then replaces, and it closes a menu that is open under the pointer.
+
+    The pointer goes nowhere when the grab is on the window it is in. A window keeps the
+    focus while it is in a window inside it, and GTK, which Firefox uses, has one in each
+    of its windows. A window with none hears the focus go and come back.
+    """
+    if not keyboard:
+        window = conn.root
+        for _ in range(MAX_POST_HOPS):
+            child = conn.query_pointer(window).child
+            if not child:
+                break
+            window = child
+        return window
+    focus = conn.get_input_focus().focus
+    if focus in (0, 1, conn.root):
+        return conn.root
+    for child in conn.query_tree(focus).children:
+        if conn.get_window_attributes(child).map_state == xw.MAP_VIEWABLE:
+            return child
+    return focus
+
+
 def _probe_grab(conn: X11Connection, *, keyboard: bool, app_label: str) -> None:
     """Refuse when another client holds an active grab of the keyboard or the pointer.
 
@@ -609,9 +640,20 @@ def _probe_grab(conn: X11Connection, *, keyboard: bool, app_label: str) -> None:
     whatever the focus or the pointer position says. The protocol has no query
     for it, so this asks for the grab itself: AlreadyGrabbed or Frozen means
     someone else has it, and a grab that succeeds is let go at once.
+
+    A window that closes or is hidden just before is looked for anew. The root does not
+    stand in for it: the app would hear that grab, and its page could select the text of a
+    field whose caret was read and put back just before.
     """
     grab = conn.grab_keyboard if keyboard else conn.grab_pointer
-    status = grab(conn.root)
+    status = xw.GRAB_NOT_VIEWABLE
+    for _ in range(PROBE_TRIES):
+        try:
+            status = grab(_quiet_window(conn, keyboard=keyboard))
+        except xw.X11RequestError:  # that window is gone
+            continue
+        if status != xw.GRAB_NOT_VIEWABLE:
+            break
     if status == xw.GRAB_SUCCESS:
         (conn.ungrab_keyboard if keyboard else conn.ungrab_pointer)()
         conn.sync()
@@ -639,8 +681,11 @@ def focus_window(
     *,
     app_label: str,
     asking: Callable[[], None] | None = None,
-) -> None:
+) -> bool:
     """Give *win* keyboard focus and read it back, or raise :class:`InputRefused`.
+
+    True when another window had it, so that the app hears of it. An app whose own window had
+    it does not hear it move inside.
 
     XTest key events go to the focus window, so a focus that went elsewhere would
     deliver the keys to a window no check has seen. A window manager may move the
@@ -661,10 +706,15 @@ def focus_window(
         raise InputRefused(ERR_WINDOW_NOT_SHOWN.format(app=app_label))
     if has_foreign_child(conn, win):
         raise InputRefused(ERR_EMBEDDED_WINDOW.format(app=app_label))
+    try:
+        came = not _has_focus(conn, win)
+    except xw.X11RequestError:  # the window that had it is gone
+        came = True
     if asking is not None:
         asking()
     conn.set_input_focus(win.xid, revert_to=xw.REVERT_TO_PARENT, time=0)
     require_focus(conn, win, app_label=app_label)
+    return came
 
 
 def require_focus(conn: X11Connection, win: X11Window, *, app_label: str) -> None:
@@ -673,10 +723,14 @@ def require_focus(conn: X11Connection, win: X11Window, *, app_label: str) -> Non
     A child another client embedded in the window is another process, which no
     check of this app has seen, so focus there refuses too.
     """
+    if not _has_focus(conn, win):
+        raise InputRefused(ERR_WINDOW_FOCUS.format(app=app_label))
+
+
+def _has_focus(conn: X11Connection, win: X11Window) -> bool:
     focus = conn.get_input_focus().focus
     same_client = focus not in (0, 1) and client_base(conn, focus) == client_base(conn, win.xid)
-    if not same_client or not _within(conn, focus, win.xid):
-        raise InputRefused(ERR_WINDOW_FOCUS.format(app=app_label))
+    return same_client and _within(conn, focus, win.xid)
 
 
 def _join(labels: Sequence[str]) -> str:

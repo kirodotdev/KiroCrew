@@ -577,6 +577,43 @@ def test_focus_on_an_own_child_counts(
     assert server.opcodes().count(xw.OP_SET_INPUT_FOCUS) == 1
 
 
+@pytest.mark.parametrize(
+    ("before", "came"),
+    [
+        (TOP, False),
+        (CHILD, False),
+        (OTHER, True),
+        (FOREIGN, True),
+        (xw.REVERT_TO_POINTER_ROOT, True),
+        (0, True),
+    ],
+)
+def test_focus_window_says_whether_the_focus_came_from_another_window(
+    display: FakeDisplay, conn: xw.X11Connection, before: int, came: bool
+) -> None:
+    win = add_focus_app(display)
+    display.add_window(OTHER, x=0, y=0, width=50, height=50)
+    display.focus = before
+    assert xi.focus_window(conn, win, app_label="Fixture") is came
+
+
+def test_focus_comes_from_a_window_that_is_gone_by_the_time_it_is_looked_up(
+    display: FakeDisplay, conn: xw.X11Connection
+) -> None:
+    """A dialog of the same app that closes has no window above it to read any more."""
+    win = add_focus_app(display)
+    dialog = display.add_window(TOP + 0x10, x=0, y=0, width=50, height=50).xid
+    display.focus = dialog
+
+    def app(req: FakeRequest) -> None:
+        if req.opcode == xw.OP_QUERY_TREE and req.unpack("I")[0] == dialog in display.windows:
+            display.remove_window(dialog)
+
+    display.other_client = app
+    assert xi.focus_window(conn, win, app_label="Fixture") is True
+    assert (display.focus, dialog in display.windows) == (TOP, False)
+
+
 @pytest.mark.parametrize("kept", [OTHER, FOREIGN, xw.REVERT_TO_POINTER_ROOT, 0])
 def test_focus_elsewhere_refuses(
     display: FakeDisplay, server: FakeXServer, conn: xw.X11Connection, kept: int
