@@ -599,8 +599,8 @@ Request flow:
    `token-issued basis=<leg>` for a host process and
    `token-issued app=<name> basis=spawned-app` for an app backend; the response
    body is unchanged. `<leg>` names the host-process leg that admitted the caller:
-   `linux-namespace-match`, `darwin-unsandboxed` or `win32-unverified` (Windows
-   has no positive host-process check). The Linux leg compares the caller's user
+   `linux-namespace-match`, `darwin-unsandboxed` or `win32-outside-agents` (Windows
+   checks that the caller is in neither the gateway's agent Job object, which every agent runtime, script cron child, Task Runner test command and script hook joins at spawn and which keeps a process whose parent exited (`windows_agent_job`), nor a live agent runtime's process tree, `member_memory_auth._windows_host_process`; membership is read from the job's own process list, so the caller is never opened and an elevated caller is answered like any other; the caller's user is not checked, since the local secret file keeps other users out; an unreadable answer refuses). The Linux leg compares the caller's user
    and mount namespaces with the gateway's; on a kernel with no user namespaces
    (no `/proc/self/ns/user`) it compares the mount namespace alone, under the
    same basis name. The basis is recorded, never minted into
@@ -3008,8 +3008,9 @@ kernel names the caller. They use TCP when that path holds no socket
 (`loopback_http.is_socket_file`) or nothing listens on it; the check is the same on both
 transports, so the change of transport admits no app backend. A call
 the check does not place on the host and that is not an app backend is decided by
-the mode below. Windows has no OS sandbox: an identified process there is an app
-backend or on the host. The blocking peer read runs on
+the mode below. Windows has no OS sandbox, but its host check places a process in the
+gateway's agent Job or an agent's tree off the host, so that caller is decided by the
+mode below too; only a process the check cannot identify is refused outright. The blocking peer read runs on
 `internal_caller_pool.internal_caller_executor` (`mc-callercheck`), as does the same check in
 `sandboxed_internal_caller`, never on the owner-token mint's
 `local_auth_executor` (a unix socket's session-less or named-session lookup is cheap and

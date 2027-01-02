@@ -65,6 +65,7 @@ from kiro_crew.cron_script_procs import (
     _CONFIG_SAVE_REFUSED,
     _abandon_spawn,
     _begin_spawn,
+    _contain_suspended_child,
     _drain_after_kill,
     _finish_spawn,
     _kill_proc_group,
@@ -73,6 +74,7 @@ from kiro_crew.cron_script_procs import (
     _output_of_an_exited_child,
     _run_sandboxed_once_more_after_a_config_save,
     _spawn_cancelled,
+    _suspended_creation_flag,
     _unregister_proc,
 )
 from kiro_crew.cron_script_redaction import (
@@ -779,9 +781,12 @@ def run_script_sandboxed(
         finally:
             for fd in refused_fds:
                 os.close(fd)
-        platform_compat.start_in_tree_job(proc)
+        # Into the agent job while still suspended; the tree Job then resumes it. A child
+        # that did not join is never resumed, even when its kill failed.
+        if not platform_compat.IS_WINDOWS or _contain_suspended_child(proc, resume=False):
+            platform_compat.start_in_tree_job(proc)
         cron_scratch_used = True
-        if _finish_spawn(job_id, proc):
+        if _finish_spawn(job_id, proc, contain=False):
             # The cancel raced the successful spawn, so the child is live and was
             # never registered: this is the only place that can still stop it.
             # Reporting "cancelled" without this kill would claim the work was
@@ -1451,6 +1456,8 @@ def run_command_sandboxed(
                 env=clean_env,
                 pass_fds=refused_fds,
                 start_new_session=True,
+                # Windows: suspended until _finish_spawn puts it in the agent job.
+                creationflags=_suspended_creation_flag(),
                 abort_retry=lambda: _spawn_cancelled(job_id),
                 unsealed=at_launch,
                 # Locale decoding, on purpose: an arbitrary command writes in

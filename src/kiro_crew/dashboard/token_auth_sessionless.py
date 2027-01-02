@@ -322,9 +322,10 @@ async def sessionless_internal_call_verdict(
         return False, placement
     if placement is True:
         return False, ""
-    if placement is None or not _platform_has_sandbox():
-        # Not shown to be anything but an app backend, so never the person. Without a
-        # sandbox to be inside, a caller not on the host is an unidentified one too.
+    if placement is None:
+        # Not shown to be anything but an app backend, so never the person. A caller the
+        # host check places off the host (inside a sandbox, or on Windows inside the agent
+        # job or an agent's tree) is identified, and goes to the mode below.
         _audit(request, caller, path, "denied", "names no session; caller process not identified")
         return True, ""
     enforce = sessionless_internal_call_mode() == "enforce"

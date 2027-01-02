@@ -102,7 +102,40 @@ def _begin_spawn(job_id: str | None) -> bool:
         return True
 
 
-def _finish_spawn(job_id: str | None, proc: subprocess.Popen) -> bool:
+def _suspended_creation_flag() -> int:
+    """``CREATE_SUSPENDED`` exactly when ``_finish_spawn`` will contain and resume the child.
+
+    Both read ``platform_compat.IS_WINDOWS``, so a child is never left suspended
+    with no step to resume it. 0 off Windows.
+    """
+    return platform_compat.CREATE_SUSPENDED if platform_compat.IS_WINDOWS else 0
+
+
+def _contain_suspended_child(proc: subprocess.Popen, *, resume: bool = True) -> bool:
+    """Put a suspended Windows cron child in the agent job, then resume it, or kill it.
+
+    With *resume* false it stays suspended for ``platform_compat.start_in_tree_job``.
+    ``False`` when it did not join: the caller must not resume it, even when the kill
+    failed, so it stays suspended until the run's timeout ends it."""
+    from kiro_crew import windows_agent_job
+
+    if not windows_agent_job.may_be_running(proc.pid):
+        # Already gone: nothing can run outside the job, and the run reports
+        # the child's exit as it would without this step.
+        return True
+    if windows_agent_job.join(proc.pid) and (
+        not resume or platform_compat.resume_process_main_thread(proc.pid)
+    ):
+        return True
+    logger.warning("cron child pid %d could not join the agent job or resume; killing it", proc.pid)
+    try:
+        proc.kill()
+    except OSError:
+        logger.debug("kill of cron child pid %d failed", proc.pid, exc_info=True)
+    return False
+
+
+def _finish_spawn(job_id: str | None, proc: subprocess.Popen, *, contain: bool = True) -> bool:
     """Atomically move *job_id* from spawning to registered.
 
     Both mutations happen under a single hold of ``_PROCS_LOCK``, so
@@ -115,7 +148,16 @@ def _finish_spawn(job_id: str | None, proc: subprocess.Popen) -> bool:
     nothing else will ever signal it and the caller MUST kill it. The flag is
     CONSUMED here: leaving it set would make ``_unregister_proc`` attribute this
     cancellation to a later run of the same job.
+
+    On Windows the child was created suspended. It joins the agent job
+    (``windows_agent_job``) before it runs a single instruction, because a cron
+    body is agent-writable and the owner-token check treats it as an agent. A
+    child that cannot join is killed without ever running; the run then ends
+    as a failure. *contain* false: the caller already did that (the script path,
+    before its tree Job resumes the child).
     """
+    if platform_compat.IS_WINDOWS and contain:
+        _contain_suspended_child(proc)
     if job_id is None:
         return False
     with _PROCS_LOCK:

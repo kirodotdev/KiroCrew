@@ -584,13 +584,18 @@ async def test_an_unidentified_caller_is_refused(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["log", "enforce"])
-async def test_without_a_sandbox_a_caller_not_on_the_host_is_unidentified(
+async def test_without_a_sandbox_a_caller_placed_in_an_agent_follows_the_mode(
     monkeypatch: pytest.MonkeyPatch, sel_rows: list, host: dict, mode: str
 ) -> None:
+    # On Windows the host check places an agent job member off the host, as a sandbox
+    # does elsewhere: an agent's own session-less call (``cron trigger``) is logged in
+    # ``"log"`` mode and refused only in ``"enforce"``.
     _mode(monkeypatch, mode)
     monkeypatch.setattr(token_auth, "_platform_has_sandbox", lambda: False)
     host["on_host"] = False
-    assert (await _call({})).status == 403
+    assert (await _call({})).status == (403 if mode == "enforce" else 200)
+    outcome = "denied" if mode == "enforce" else "would_deny"
+    assert [row[0] for row in _sessionless_rows(sel_rows)] == [outcome]
 
 
 @pytest.mark.asyncio

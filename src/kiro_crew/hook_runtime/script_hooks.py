@@ -613,6 +613,9 @@ async def run_script_hook(
         # children share, under any launch and on either path. stdin stays the
         # pipe the event JSON is written to.
         no_console_window = platform_compat._SUBPROCESS_NO_WINDOW
+        # Read from its module: the facade rebinds this function onto its globals.
+        from kiro_crew import windows_agent_job
+
         if platform_compat.IS_WINDOWS and wrapped_argv == argv:
             # cmd.exe must receive the operator's command line VERBATIM. Spawning
             # ``["cmd", "/c", command]`` as an argv routes it through
@@ -668,6 +671,13 @@ async def run_script_hook(
                 if anchor_fd is not None:
                     os.close(anchor_fd)
         timing.end(spawn_phase)
+        # Windows: both spawns start suspended and join the agent job first, because a
+        # hook can run an agent-writable script and the owner-token check refuses
+        # agent job members. A hook that cannot join is killed unrun and reported as
+        # an error. No-op where the spawn was not suspended.
+        await windows_agent_job.contain_async_child(
+            proc, hop=functools.partial(timing.hop, "agent_job"), resume=False
+        )
         if platform_compat.IS_WINDOWS:
             # Both Windows spawns start suspended, so the shell is in its tree Job
             # before it can start a child. A child whose parent exits first is out

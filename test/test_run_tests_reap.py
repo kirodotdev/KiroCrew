@@ -189,3 +189,41 @@ async def test_reap_process_group_kills_member_that_ignores_sigterm(monkeypatch)
                     proc.wait(), timeout=10
                 )
         task_executor._close_proc_pipes(proc)
+
+
+@pytest.mark.asyncio
+async def test_a_test_command_outside_the_agent_job_never_runs(monkeypatch, tmp_path) -> None:
+    """Windows: a test command that cannot join the agent job is reported unverified, unrun."""
+    from kiro_crew import windows_agent_job
+
+    calls: list[str] = []
+
+    class _Proc:
+        pid, returncode = 12345, None
+
+        async def communicate(self):
+            calls.append("communicate")
+            return b"", b""
+
+    async def prepare(argv, **_kw):
+        return list(argv), {}, None
+
+    async def spawn(*_argv, **_kw):
+        return _Proc()
+
+    async def refuse(proc):
+        raise OSError("could not add pid 12345 to the Windows agent job")
+
+    async def reap(proc):
+        calls.append("reap")
+
+    monkeypatch.setattr(task_executor, "sandboxed_spawn_argv_async", prepare)
+    monkeypatch.setattr(task_executor, "_test_command_start_problem", lambda *a: None)
+    monkeypatch.setattr(task_executor, "create_subprocess_limited", spawn)
+    monkeypatch.setattr(windows_agent_job, "contain_async_child", refuse)
+    monkeypatch.setattr(task_executor, "_reap_process_group", reap)
+    monkeypatch.setattr(task_executor, "_close_proc_pipes", lambda proc: None)
+    success, output = await task_executor.run_tests(["pytest"], tmp_path)
+    assert success is None
+    assert "agent job" in output
+    assert calls == ["reap"]
