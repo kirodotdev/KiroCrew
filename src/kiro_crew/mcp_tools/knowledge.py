@@ -33,6 +33,19 @@ from kiro_crew.validation import (
     validate_tool_args,
 )
 
+#: The rename route's cap on a source name.
+_NAME_MAX = 200
+
+
+def _one_line(value: object) -> str:
+    """A stored name or label as one bounded listing line.
+
+    An imported bundle sets these names with no line or length rule, and a line
+    break in one would start a line that reads as another row of this answer.
+    """
+    text = " ".join(str(value).split())
+    return text if len(text) <= _NAME_MAX else text[: _NAME_MAX - 1] + "…"
+
 
 def _caller_scope(db: Any) -> knowledge_audience.Scope:
     """What this caller may not read: every leg of its search, and its counts.
@@ -197,10 +210,10 @@ def _render(resp: Any, query: str, source_id: str | None) -> str:
             cite = "**Source:**"
             if source_type:
                 cite += f" [{source_type}]"
-            cite += f" {source}"
+            cite += f" {_one_line(source)}"
             section = r.get("section_title")
             if section:
-                cite += f" \u2014 {section}"
+                cite += f" \u2014 {_one_line(section)}"
             chunk_range = r.get("chunk_range")
             if chunk_range:
                 cite += f" (lines {chunk_range})"
@@ -365,8 +378,8 @@ def knowledge_dedup(name: str, args: dict[str, Any]) -> str:
     lines = [f"{mode} — {len(results)} duplicate document(s):"]
     for r in results:
         lines.append(
-            f"- {r['loser']} ({r['items_deleted']} chunks) -> kept "
-            f"{r['winner']} [{r['reason']}]"
+            f"- {_one_line(r['loser'])} ({r['items_deleted']} chunks) -> kept "
+            f"{_one_line(r['winner'])} [{r['reason']}]"
         )
     output = "\n".join(lines)
     from kiro_crew.security import redact
@@ -481,7 +494,8 @@ def knowledge_list_sources(name: str, args: dict[str, Any]) -> str:
     for row in rows:
         # A source for one bot says so; only that bot (and the owner) sees it.
         own = " [this bot only]" if audiences.get(row["id"]) else ""
-        lines.append(f"- {row['name']} — id: {row['id']} ({row['item_count']} item(s)){own}")
+        name = _one_line(row["name"])
+        lines.append(f"- {name} — id: {row['id']} ({row['item_count']} item(s)){own}")
     # The lines and the total answer different questions, so each gap between
     # them is named WITH its count rather than left for the reader to guess at.
     # A per-source count is scope membership -- what a search scoped to that
