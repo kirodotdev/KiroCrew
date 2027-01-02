@@ -238,6 +238,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     make_escaping_link,
     named_cron_caller,
     no_ambient_kiro_api_key,
+    no_disk_sync,
     nonbundled_python_with_user_site,
     nonbundled_python_without_user_site,
     opened,
