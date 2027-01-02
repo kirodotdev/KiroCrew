@@ -370,16 +370,22 @@ class ChatSharePlacement:
         read = self.reading
         return read if read and time.monotonic() - read.at < _READING_HOLDS_SECS else None
 
-    def _read_again(self) -> tuple[str, tuple[tuple[str, ...], tuple[bool, bool]], SessionFacts]:
-        """Re-read what :meth:`_read_confirmation` leaves out: :meth:`_deferral_key`,
-        :func:`_folder_inputs` and the facts. Blocking."""
+    def _read_again(
+        self, generation: str
+    ) -> tuple[str, tuple[tuple[str, ...], tuple[bool, bool]], SessionFacts]:
+        """Re-read what :meth:`_read_confirmation` leaves out: :meth:`_deferral_key`, with the
+        spec's *generation* where it has no answer, :func:`_folder_inputs` and the facts.
+        Blocking."""
         backend = self._provider._client.backend
-        surface = ""
         if self._tool_surface_pinned:
             # Where no list fits its spec now, the chat keys the spec instead.
-            surface = self._deferral_key() or agent_spec_generation(self._work_dir, self._agent)
+            generation = (
+                self._deferral_key()
+                or generation
+                or agent_spec_generation(self._work_dir, self._agent)
+            )
         return (
-            surface,
+            generation,
             _folder_inputs(self._work_dir, backend, self._sandbox_mode),
             fabric_session_verdict.facts_at_placement(
                 self.session_key,
@@ -502,8 +508,9 @@ class ChatSharePlacement:
                     # release guard.
                     native = not self._keys_spec and await self._spec_needs_own_process_now()
                     turn_timing.lap("place", "_spec_needs_own_process_now")
-                    surface, (seal, chat_flags), facts = await asyncio.to_thread(self._read_again)
-                    generation = surface or generation
+                    generation, (seal, chat_flags), facts = await asyncio.to_thread(
+                        self._read_again, generation
+                    )
                     turn_timing.lap("place", "_read_again")
             except BaseException:
                 await _kill_stranded(
@@ -1251,8 +1258,9 @@ async def resolve_chat_share(
     per_session = per_session_fields(backend)
     live_surfaces = _live_surfaces()
 
-    def _read_admission() -> tuple[str, bool, tuple[str, str], SessionFacts | None]:
-        """The code of the first rule that refuses, with what the rules read."""
+    def _read_admission() -> tuple[str, bool, tuple[str, str]]:
+        """The code of the first rule that refuses, with what the rules read. The facts of
+        the session have rules of their own (``join_refusal``)."""
         kas_ready = asks_engine and kas_chat_sharing_ready(pin)
         # The member record: a Bot session whose record is unreadable is refused, and
         # off KAS the Bot and store split the key (``trust_scope_for``).
@@ -1272,16 +1280,7 @@ async def resolve_chat_share(
             refusal = "auto_permission_mode"
         if not refusal and _refuses_native_subagents(provider, work_dir, agent, backend):
             refusal = "native_subagents"
-        if refusal:
-            return refusal, kas_ready, member_scope, None
-        facts = fabric_session_verdict.facts_at_placement(
-            session_key,
-            remote_workspace=remote_workspace,
-            backend=backend,
-            agent=agent,
-            work_dir=work_dir,
-        )
-        return fabric_session_verdict.join_refusal(facts), kas_ready, member_scope, facts
+        return refusal, kas_ready, member_scope
 
     def _read_placement_inputs() -> tuple[
         str,
@@ -1329,13 +1328,32 @@ async def resolve_chat_share(
             _skill_folders_seen(work_dir, backend),
         )
 
-    def _read_once() -> tuple[Any, Any, float]:
-        admission = _read_admission()
-        goes_on = not admission[0] or (resident and admission[0] == SESSION_ENGINE_NATIVE)
-        return admission, _read_placement_inputs() if goes_on else None, time.monotonic()
+    def _read_once() -> tuple[str, bool, tuple[str, str], SessionFacts | None, Any, float]:
+        refusal, kas_ready, member_scope = _read_admission()
+        if refusal:
+            return refusal, kas_ready, member_scope, None, None, time.monotonic()
+        inputs = _read_placement_inputs()
+        # Last, so that what keeps a chat off a shared engine is as young as the reading's
+        # age says: a change made while the rest was read is in it.
+        facts = fabric_session_verdict.facts_at_placement(
+            session_key,
+            remote_workspace=remote_workspace,
+            backend=backend,
+            agent=agent,
+            work_dir=work_dir,
+        )
+        refusal = fabric_session_verdict.join_refusal(facts)
+        goes_on = not refusal or (resident and refusal == SESSION_ENGINE_NATIVE)
+        return (
+            refusal,
+            kas_ready,
+            member_scope,
+            facts,
+            inputs if goes_on else None,
+            time.monotonic(),
+        )
 
-    admission, inputs, read_at = await asyncio.to_thread(_read_once)
-    refusal, kas_ready, member_scope, facts = admission
+    refusal, kas_ready, member_scope, facts, inputs, read_at = await asyncio.to_thread(_read_once)
     if asks_engine:
         # The agent budget's lean price reads this answer (``last_kas_ready``).
         note_kas_ready(pin, kas_ready)

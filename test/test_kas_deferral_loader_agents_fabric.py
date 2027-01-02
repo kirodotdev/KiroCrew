@@ -106,11 +106,7 @@ class _Shipped(_Gate):
         mp.setattr(kas_harness, "mate_worker_projection", lambda spec, *_, **__: spec)
         mp.setattr(placing, "kas_chat_sharing_ready", lambda *a, **k: True)
         mp.setattr("kiro_crew.agent.require_fork_governance", lambda *a, **k: None)
-
-        async def no(*_: Any) -> bool:
-            return False
-
-        mp.setattr(placing, "_refuses_native_subagents", no)
+        mp.setattr(placing, "_refuses_native_subagents", lambda *_: False)
         #: The Kiro account the gateway is signed in to.
         self.account = "acct-A"
         self.new_gateway()
@@ -526,13 +522,10 @@ class TestOtherAgents(_Shipped):
     def test_an_agent_that_gains_native_sub_agents_during_the_placement_starts_alone(self):
         """On an engine whose sub-agent frames do not say whose they are, no chat is beside it."""
 
-        async def refused(*_: Any) -> bool:
-            return True
-
         async def go() -> None:
             share, spawn = await self.resolve(_CHAT)
             admitted = placing._refuses_native_subagents
-            self.mp.setattr(placing, "_refuses_native_subagents", refused)
+            self.mp.setattr(placing, "_refuses_native_subagents", lambda *_: True)
             alone = await self.place(share, spawn)
             self.mp.setattr(placing, "_refuses_native_subagents", admitted)
             assert share.joinable is False and await self.open(_CHAT) is not alone

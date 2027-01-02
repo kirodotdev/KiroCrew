@@ -68,6 +68,7 @@ class _Host:
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, work_dir: Any) -> None:
         self.tier, self.account, self.facts_read = "auto", "acct-A", 0
+        self.hard_limits = False
         self.now = 0.0
         self.during: dict[str, Callable[[], None]] = {}
         self.trips: list[str] = []
@@ -88,6 +89,7 @@ class _Host:
         facts, to_thread = chat_share_fabric.fabric_session_verdict, asyncio.to_thread
         facts_at_placement = facts.facts_at_placement
         read_histories = engine_heap_fabric._read_histories
+        count_servers = chat_share_fabric.count_declared_servers
 
         def counted_facts(*args: Any, **kwargs: Any) -> Any:
             self.facts_read += 1
@@ -101,12 +103,20 @@ class _Host:
                 self._at("the loop")
             return got
 
+        def servers(*args: Any) -> Any:
+            self._at("its servers")
+            return count_servers(*args)
+
         def histories(*args: Any) -> Any:
             self._at("its history")
             return read_histories(*args)
 
         monkeypatch.setattr(chat_share_fabric, "time", SimpleNamespace(monotonic=lambda: self.now))
         monkeypatch.setattr(engine_heap_fabric, "_read_histories", histories)
+        monkeypatch.setattr(chat_share_fabric, "count_declared_servers", servers)
+        monkeypatch.setattr(
+            "kiro_crew.shared_crew.containment.hard_limits_on", lambda: self.hard_limits
+        )
         monkeypatch.setattr(facts, "facts_at_placement", counted_facts)
         monkeypatch.setattr(
             facts, "read_masks", lambda key: Tri.YES if key in self.masked else Tri.NO
@@ -129,6 +139,12 @@ class _Host:
     def opt_in(self) -> None:
         """The agent has the engine start the ``mcp.json`` servers: a process of its own."""
         self._write(includeMcpJson=True)
+
+    def turn_on_hard_limits(self) -> None:
+        self.hard_limits = True
+
+    def hide_folders_from_the_second(self) -> None:
+        self.masked.add(_key(2))
 
     def raise_the_tier(self) -> None:
         self.tier = "strict"
@@ -415,6 +431,24 @@ def test_an_account_that_could_not_be_read_shares_no_engine(host, by):
     _run(scenario())
 
 
+@pytest.mark.parametrize(
+    "change",
+    [_Host.opt_in, _Host.turn_on_hard_limits, _Host.hide_folders_from_the_second],
+    ids=["its agent opts in", "hard limits", "hidden folders"],
+)
+def test_what_keeps_a_chat_apart_counts_while_its_start_still_reads(host, change):
+    """However long the reading takes: no second one follows when the chat joins at once."""
+
+    async def scenario():
+        _first, engine = await host.start(1)
+        host.during["its servers"] = lambda: change(host)
+        share = await host.read(host.provider(2))
+        # Refused a shared engine, or keyed for one of its own kind.
+        assert share is None or await share.place(host.spawn) is not engine
+
+    _run(scenario())
+
+
 #: Each rule that needs a read, in the order they refuse.
 _RULES = [
     "kas_engine_not_shareable",
@@ -427,8 +461,9 @@ _RULES = [
 
 @pytest.mark.parametrize("first", range(len(_RULES)), ids=_RULES)
 def test_the_rules_refuse_in_their_order(host, monkeypatch, first):
-    """Every rule from *first* on refuses: the code is that one's, nothing is read past it,
-    and the agent budget is told whether the engine shares either way."""
+    """Every rule from *first* on refuses: the code is that one's, nothing is read past a
+    rule the session's facts do not decide, and the agent budget is told whether the engine
+    shares either way."""
     provider = host.provider(1)
     provider.member_context = first < 2
     host.opt_in()
@@ -440,13 +475,9 @@ def test_the_rules_refuse_in_their_order(host, monkeypatch, first):
     monkeypatch.setattr(
         chat_share_fabric, "_refuses_native_subagents", lambda *_a: "native_subagents" in refuses
     )
-    monkeypatch.setattr(
-        "kiro_crew.shared_crew.containment.hard_limits_on",
-        lambda: "shared_crew_hard_limits" in refuses,
-    )
-    monkeypatch.setattr(
-        "kiro_crew.acp.agent_env.agent_env_overlay", lambda: pytest.fail("read past the refusal")
-    )
+    host.hard_limits = "shared_crew_hard_limits" in refuses
+    if first < 3:
+        host.during["its servers"] = lambda: pytest.fail("read past the refusal")
 
     assert _run(host.read(provider)) is None
     assert provider._join_refusal == _RULES[first]

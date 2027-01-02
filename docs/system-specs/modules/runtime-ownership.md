@@ -749,7 +749,8 @@ masks) are keyed before the acquisition and re-read
 after it; a mismatch releases and retries on the fresh key, and a joiner also
 passes the fork-governance admission the founder passed inside `spawn()`.
 With the runtime fabric on, one trip to a worker thread reads the rules that refuse a start
-and every keyed input but the account era (`resolve_chat_share`). A start that joins a running
+and every keyed input but the account era (`resolve_chat_share`), the facts that keep a chat
+off a shared engine last. A start that joins a running
 engine within 50 ms of that reading goes by it (`_READING_HOLDS_SECS`, about as long as a
 second reading takes) and asks for the account alone; what else changes within them counts
 from the next start on. Every other start reads everything again after the acquisition: one
