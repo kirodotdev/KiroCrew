@@ -22,7 +22,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from test_update_provider import _UNALLOCATABLE_PID
 
-from kiro_crew.acp import kas_profile
+from kiro_crew.acp import kas_approve_for_me, kas_profile, session_handle_turn
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.session_handle import AcpSessionHandle
 from kiro_crew.acp.types import (
@@ -31,6 +31,7 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     JsonRpcMessage,
 )
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
 from kiro_crew.testing.wait import finished
 
 FRAMES = Path(__file__).parent / "fixtures" / "acp_frames" / "kas" / "profile"
@@ -290,9 +291,16 @@ def _runtime(backend: str) -> tuple[AcpSessionHandle, AcpRuntime]:
     return AcpSessionHandle("sA", queue, rt), rt
 
 
-async def _run_one_turn(backend: str) -> tuple[dict[str, Any], AcpSessionHandle, list]:
+async def _run_one_turn(
+    backend: str,
+    message: str = "hello",
+    options: "list[dict[str, Any]] | None" = None,
+    session_key: str = "",
+) -> tuple[dict[str, Any], AcpSessionHandle, list]:
     """Send one prompt; the engine answers with a chunk, its footer, and the response."""
     handle, rt = _runtime(backend)
+    handle.bind_session_key(session_key)
+    handle._config_options = options or []
     sent: dict[str, Any] = {}
 
     async def _send(method: str, params: dict[str, Any], **_kwargs: Any) -> int:
@@ -305,7 +313,7 @@ async def _run_one_turn(backend: str) -> tuple[dict[str, Any], AcpSessionHandle,
 
     rt.send_request = AsyncMock(side_effect=_send)  # type: ignore[method-assign]
     events: list = []
-    gen = handle.prompt("hello", timeout=5.0)
+    gen = handle.prompt(message, timeout=5.0)
     try:
         while True:
             event = await finished(gen.__anext__(), "the next turn event")
@@ -327,6 +335,42 @@ async def test_a_kas_prompt_asks_for_the_breakdown_and_ttft_and_keeps_them():
     profile = handle.last_prompt_stats.kas_profile
     assert profile["breakdown"]["total_chars"] == 59_333
     assert profile["ttft"]["total_ms"] == 2_870
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("backend, shown", [(ACP_BACKEND_KAS, True), (ACP_BACKEND_KIRO, False)])
+async def test_a_long_kas_prompt_shows_the_persons_own_words_and_the_model_gets_it_whole(
+    monkeypatch, backend, shown
+):
+    monkeypatch.setattr(kas_approve_for_me, "may_stay_on", lambda _key: True)
+    message = SegmentedPrompt([(SOURCE_INJECTED, "c" * 30_000), (SOURCE_USER, "rm -rf old")])
+    message.own_words = "rm -rf old"
+    on = [{"id": "approveForMe", "currentValue": "on"}]
+    sent, _handle, _events = await _run_one_turn(backend, message, on)
+    assert sent["params"]["prompt"] == [{"type": "text", "text": str(message)}]
+    kiro = sent["params"].get("_meta", {}).get("kiro", {})
+    assert kiro.get("displayText") == ("rm -rf old" if shown else None)
+
+
+@pytest.mark.asyncio
+async def test_the_size_of_the_prompt_is_read_after_the_sign_in_note_is_added(monkeypatch):
+    monkeypatch.setattr(kas_approve_for_me, "may_stay_on", lambda _key: True)
+    message = SegmentedPrompt([(SOURCE_INJECTED, "c" * 19_000), (SOURCE_USER, "rm -rf old")])
+    message.own_words = "rm -rf old"
+    on = [{"id": "approveForMe", "currentValue": "on"}]
+    kiro = (await _run_one_turn(ACP_BACKEND_KAS, message, on))[0]["params"]["_meta"]["kiro"]
+    assert "displayText" not in kiro
+    note = "s" * 2_000
+    monkeypatch.setattr(session_handle_turn, "sign_in_started_block", lambda _started: note)
+    add = session_handle_turn._tell_sign_in_started
+    monkeypatch.setattr(
+        session_handle_turn,
+        "_tell_sign_in_started",
+        lambda method, params, _started: add(method, params, ("srv",)),
+    )
+    sent, _handle, _events = await _run_one_turn(ACP_BACKEND_KAS, message, on)
+    assert [block["text"] for block in sent["params"]["prompt"]] == [note, str(message)]
+    assert sent["params"]["_meta"]["kiro"]["displayText"] == "rm -rf old"
 
 
 @pytest.mark.asyncio

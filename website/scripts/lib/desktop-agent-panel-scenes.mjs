@@ -3,9 +3,9 @@
  * alone, the one line of a live run, and what the pill beside it holds once the
  * pointer, a press or the shortcut asks for it.
  *
- * `assertPanel` holds for every one of them: the icon is 112 pt at the window's top
- * left whatever stands beside it, the window is told the icon and the pill and never
- * more than 480 by 360, and a click lands on the panel exactly where something is
+ * `assertPanel` holds for every one of them: the icon is 112 pt, or as large as the scene
+ * has it, at the window's top left whatever stands beside it, the window is told the icon
+ * and the pill and never more than 584 by 360, and a click lands on the panel exactly where something is
  * drawn: the round icon and the round pill. Everywhere else in the
  * window it goes to what is behind. `check-nothing-moves` reads each frame a pill comes,
  * changes and goes in, with full and with reduced motion. `check-early-enter` presses Enter
@@ -17,12 +17,12 @@ import { LANGS, speakIn } from './desktop-agent-languages.mjs'
 const ICON = 112
 const WAY = 8
 const ROW = 44
-const MAX = { width: 480, height: 360 }
+const MAX = { width: 584, height: 360 }
 
 /** The icon, the pill, the size the window was told last, and the places where a click
  *  lands on the wrong side: on the panel where nothing is drawn, or behind it where
  *  something is. Two points from an edge are left out. */
-const readPanel = page => page.evaluate(([icon, row]) => {
+const readPanel = (page, size) => page.evaluate(([icon, row]) => {
   const rect = el => { const r = el.getBoundingClientRect(); return { x: r.x, y: r.y, width: r.width, height: r.height } }
   const frame = document.querySelector('[data-testid="desktop-agent-frame"]')
   const at = rect(frame)
@@ -35,8 +35,10 @@ const readPanel = page => page.evaluate(([icon, row]) => {
     const dy = Math.max(b.y + radius - y, y - (b.y + b.height - radius), 0)
     return dx && dy ? radius - Math.hypot(dx, dy) : Math.min(x - b.x, b.x + b.width - x, y - b.y, b.y + b.height - y)
   }
-  const boxes = [[{ x: at.x, y: at.y, width: icon, height: icon }, icon / 2]]
+  const boxes = [[{ x: at.x, y: at.y + Math.max(0, (row - icon) / 2), width: icon, height: icon }, icon / 2]]
   if (view !== 'orb') boxes.push([pill, row / 2])
+  const grip = document.querySelector('[data-desktop-agent-grip]')
+  if (grip && getComputedStyle(grip).opacity === '1') boxes.push([rect(grip), grip.getBoundingClientRect().width / 2])
   const wrong = []
   let clear = 0
   for (let y = at.y + 1; y < at.y + size.height; y += 3) {
@@ -50,18 +52,19 @@ const readPanel = page => page.evaluate(([icon, row]) => {
   }
   const top = Number.parseFloat(document.querySelector('[data-desktop-agent-beside]').style.paddingTop)
   return { top: Number.isNaN(top) ? null : top, icon: rect(document.querySelector('[data-desktop-agent-icon]')), at, pill, view, size, wrong: wrong.slice(0, 6), count: wrong.length, clear }
-}, [ICON, ROW])
+}, [size, ROW])
 
-/** What holds of every frame. */
-export async function assertPanel(page, assert, name) {
-  const { top, icon, at, pill, view, size, wrong, count, clear } = await readPanel(page)
+/** What holds of every frame, with an icon of *large* points: one lower than the pill's row stands
+ *  in the middle of that row. */
+export async function assertPanel(page, assert, name, large = ICON) {
+  const { top, icon, at, pill, view, size, wrong, count, clear } = await readPanel(page, large)
   const near = (a, b) => Math.abs(a - b) < 0.6
-  assert(`${name}: the icon is 112 pt at the window's top left`, near(icon.x, at.x) && near(icon.y, at.y) && near(icon.width, ICON) && near(icon.height, ICON), JSON.stringify({ icon, at }))
+  assert(`${name}: the icon is ${large} pt at the window's top left`, near(icon.x, at.x) && near(icon.y, at.y + Math.max(0, (ROW - large) / 2)) && near(icon.width, large) && near(icon.height, large), JSON.stringify({ icon, at }))
   const beside = view !== 'orb'
   if (beside) {
-    assert(`${name}: the pill is beside the icon, centered on it or as high as the window`, near(pill.x, at.x + ICON + WAY) && near(pill.y, at.y + (top ?? Math.max(0, (ICON - pill.height) / 2))), JSON.stringify(pill))
+    assert(`${name}: the pill is beside the icon, centered on it or as high as the window`, near(pill.x, at.x + large + WAY) && near(pill.y, at.y + (top ?? Math.max(0, (large - pill.height) / 2))), JSON.stringify(pill))
   }
-  const want = { width: beside ? ICON + WAY + Math.ceil(pill.width) : ICON, height: Math.max(ICON, Math.ceil((top ?? 0) + pill.height)) }
+  const want = { width: beside ? large + WAY + Math.ceil(pill.width) : large, height: Math.max(large, Math.ceil((top ?? 0) + pill.height)) }
   assert(`${name}: the window is told the icon and the pill`, size.width === want.width && size.height === want.height, JSON.stringify({ size, want }))
   assert(`${name}: inside the window's largest size`, size.width <= MAX.width && size.height <= MAX.height, JSON.stringify(size))
   assert(`${name}: a click lands on what is drawn and nowhere else`, count === 0 && clear > 0, JSON.stringify({ count, clear, wrong }))
@@ -76,6 +79,12 @@ export function panelScenes(kit) {
   const el = (page, id) => page.getByTestId(`desktop-agent-${id}`)
   const shows = async (page, ...ids) => { for (const id of ids) assert(`${id} shows`, await el(page, id).isVisible()) }
   const lacks = async (page, ...ids) => { for (const id of ids) assert(`no ${id}`, (await el(page, id).count()) === 0) }
+  /** The icon's mark and the grip, which the pointer on the icon brings, are never there together. */
+  const markOrGrip = async (page, mark) => {
+    const grip = await page.locator('[data-desktop-agent-grip]').evaluate(node => getComputedStyle(node).opacity === '1')
+    const seen = await el(page, 'icon-mark').isVisible()
+    assert(`only the ${mark ? 'mark' : 'grip'} is at the lower right`, seen === mark && grip !== mark, JSON.stringify({ seen, grip }))
+  }
   const text = async (page, id, want) => { const got = (await el(page, id).innerText()).trim(); assert(`${id} says "${want}"`, got === want, got) }
   /** Whether a person sees the button that hides the panel. */
   const cross = async (page, seen) => {
@@ -183,7 +192,12 @@ export function panelScenes(kit) {
     {
       name: 'panel-rest-pointer', state: agentState(), input: 'voice', streaming: true, ...quiet, view0: 'orb', keepPointer: true,
       act: async page => { await over(page); await viewIs(page, 'pill') },
-      check: async page => { await shows(page, 'field', 'mode'); await cross(page, true) },
+      check: async page => {
+        await shows(page, 'field', 'mode')
+        await cross(page, true)
+        const tall = await page.evaluate(() => [...document.querySelectorAll('[data-desktop-agent-surface], [data-testid="desktop-agent-island"]')].map(box => box.getBoundingClientRect().height))
+        assert('the pill is its one row, with no room under it', tall.every(height => Math.abs(height - 44) <= 2), JSON.stringify(tall))
+      },
     },
     {
       name: 'panel-shortcut-field', state: agentState(), input: 'typing', ...quiet, view0: 'orb',
@@ -222,7 +236,17 @@ export function panelScenes(kit) {
       check: page => text(page, 'run-label', 'Queued requests: 1'),
     },
     { name: 'panel-waiting-next', ...oneWaits, keepPointer: true, check: async page => { await shows(page, 'reply', 'stop'); await text(page, 'waiting', 'Queued requests: 1'); await text(page, 'stop-word', 'Stop queued') } },
-    { name: 'panel-paused', ...running, state: agentState({ state: 'paused', reason: 'takeover', target_app: 'Notes' }), view0: 'mark', keepPointer: true, act: over, check: page => shows(page, 'stop', 'resume') },
+    { name: 'panel-paused', ...running, state: agentState({ state: 'paused', reason: 'person', target_app: 'Notes' }), view0: 'mark', keepPointer: true, act: over, check: page => shows(page, 'stop', 'resume') },
+    { name: 'panel-paused-icon', ...running, state: agentState({ state: 'paused', reason: 'person', target_app: 'Notes' }), view0: 'mark', check: page => text(page, 'run-label', 'Paused') },
+    {
+      name: 'panel-waits-for-person', ...running, state: agentState({ state: 'running', target_app: 'TextEdit', waits_in: 'TextEdit' }), view0: 'mark',
+      check: page => text(page, 'run-label', 'Waiting while you use TextEdit'),
+    },
+    {
+      name: 'panel-waits-for-person-pointer', ...running, state: agentState({ state: 'running', target_app: 'TextEdit', waits_in: 'TextEdit' }), view0: 'mark', keepPointer: true,
+      act: async page => { await over(page); await markOrGrip(page, false); await el(page, 'now').hover(); await page.waitForTimeout(200) },
+      check: async page => { await text(page, 'now', 'Waiting while you use TextEdit'); await shows(page, 'stop', 'pause'); await lacks(page, 'resume'); await markOrGrip(page, true) },
+    },
     {
       name: 'panel-card-waits', ...running, view0: 'mark',
       act: async (page, ctl) => { await page.waitForTimeout(800); ctl.push('chat_message', onSlot(TYPE_CARD)); await page.locator('[data-testid="desktop-agent-icon-mark"][data-mark="needs"]').waitFor({ timeout: 10_000 }) },
@@ -258,7 +282,7 @@ export function panelScenes(kit) {
     },
     {
       name: 'panel-listening', state: agentState(), streaming: true, view0: 'pill', ...WAYS, act: listen,
-      check: async page => { await shows(page, 'stop-listening', 'bars', 'mode'); assert('the listening ring', ['listening', 'hearing'].includes(await el(page, 'ring').getAttribute('data-ring'))) },
+      check: async page => { await shows(page, 'stop-listening', 'mode'); await lacks(page, 'bars'); assert('the listening ring', ['listening', 'hearing'].includes(await el(page, 'ring').getAttribute('data-ring'))) },
     },
     {
       name: 'panel-voice-failed', state: agentState(), streaming: true, view0: 'pill', ...WAYS, routes: speechPosts,

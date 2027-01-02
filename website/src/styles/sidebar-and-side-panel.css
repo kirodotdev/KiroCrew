@@ -112,6 +112,9 @@
    surface (kiro-light's --panel, the /embed/sessions host's --bg). */
 :where(.sidebar) .list-dock-shelf{background:linear-gradient(to bottom,transparent,var(--folder-row-sticky-bg,var(--bg-elevated)) 8px)}
 :where([data-theme="kiro-light"] .sidebar-inner) .list-dock-shelf{background:linear-gradient(to bottom,transparent,var(--folder-row-sticky-bg,var(--panel)) 8px)}
+/* The Bot list's search row (pages/members/MembersPageRoster.tsx): the same surface, solid. */
+:where(.sidebar) .roster-search-row{background:var(--bg-elevated)}
+:where([data-theme="kiro-light"] .sidebar-inner) .roster-search-row{background:var(--panel)}
 /* Stalled goal loop (chat-sidebar/SessionRow.tsx `goalLoopStalled`): the loop is armed but its
    last turn died and nothing is executing — the whole card flashes danger-red
    until the user resumes. Two-class specificity outranks the Tailwind

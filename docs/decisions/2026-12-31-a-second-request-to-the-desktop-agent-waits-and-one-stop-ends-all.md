@@ -1,5 +1,6 @@
 # A second request to the desktop agent waits, and one Stop ends all
 
+Summary: For everyone and without a setting, a second request to Ask Kiro Crew's desktop agent, sent while one is running or right after a Stop, waits and starts by itself when the one before has ended, instead of being answered with 409, and one Stop ends the running request and all that wait.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-31
 

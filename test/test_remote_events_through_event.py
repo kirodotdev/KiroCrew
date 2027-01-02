@@ -369,3 +369,155 @@ async def test_a_restart_resumes_from_the_stored_cursor_with_no_loss_and_no_repe
         assert len(again.rows()) == 1
     finally:
         await again.stop()
+
+
+@pytest.mark.asyncio
+async def test_a_held_text_reaches_its_turn_and_a_gone_one_starts_none(
+    home: Path, chat: Chat
+) -> None:
+    """The real chat reader hands a held reference over as its text, removes it once the
+    turn took it, and takes a reference whose text is gone with no turn, told once."""
+    from kiro_crew.channel_host import held_text
+    from kiro_crew.dashboard.mcp_event_sink import signed_event
+    from kiro_crew.mcp_gateway import remote_held_texts as rht
+
+    lost: list[str] = []
+    texts = rht.EventHeldTexts(home / "events" / rht.FILENAME, on_lost=lost.append)
+    held_text.register(rht.KIND, texts)
+    wakes = build(_orch(), ENTRY)
+    await wakes.start()
+    try:
+        row = {
+            "id": "evs_000000000001",
+            "to": CHAT.inbox,
+            "grant": "",
+            "source": {"kind": "mcp", "server": SERVER, "event": COMMENTS},
+        }
+        texts.mark(row["id"], "https://x", "s", 1.0)
+        built: list[dict[str, Any]] = []
+
+        async def keep(_address: str, event: dict[str, Any]) -> None:
+            built.append(event)
+
+        rows = SimpleNamespace(get=lambda _row_id: row)
+        hold = rht.holding_sender(keep, signed_event, texts, rows)
+        payload = {"server": SERVER, "event": COMMENTS}
+        for occurrence, text, due in (
+            ("a" * 32, "SECRET-ONE", 1.8e9),
+            ("b" * 32, "SECRET-TWO", 1.8e9 + 1),
+        ):
+            said = signed_event(row, occurrence, text, {**payload, "eventId": text}, due)
+            await hold(CHAT.inbox, said)
+        kept, gone = built
+        texts.let_go(gone["id"], CHAT.inbox)  # its text went before the chat took it
+        send = sink.ChatInbox(lambda: wakes)
+        assert "SECRET" not in str(kept) and "SECRET" not in str(gone)
+        await send(CHAT.inbox, kept)
+        await _taken(chat, 1)
+        assert "SECRET-ONE" in chat.taken[0]["own_text"]
+        await async_wait_until(lambda: texts.count(row["id"]) == 0, off_loop=True)
+        await send(CHAT.inbox, gone)
+        await async_wait_until(lambda: lost == [gone["id"]])
+        assert chat.ids() == [kept["id"]]  # no turn for the gone one
+    finally:
+        await wakes.stop()
+        held_text.unregister(rht.KIND, texts)
+
+
+class _Store:
+    """A held-text store of a test kind: *fails* reads raise first."""
+
+    def __init__(self, texts: dict[str, str], fails: int = 0) -> None:
+        self.texts = dict(texts)
+        self.fails = fails
+        self.let_go_refs: list[str] = []
+
+    def text(self, ref: str, address: str) -> Any:
+        if self.fails:
+            self.fails -= 1
+            raise OSError("database is locked")
+        return self.texts.get(ref)
+
+    def let_go(self, ref: str, address: str) -> None:
+        self.let_go_refs.append(ref)
+
+    def lost(self, ref: str, address: str) -> None:
+        raise AssertionError("a text that could not be read is never lost")
+
+
+def _held_event(kind: str, occurrence: str, due: float) -> dict[str, Any]:
+    from kiro_crew.channel_host import held_text
+    from kiro_crew.dashboard.mcp_event_sink import signed_event
+
+    row = {
+        "id": f"evs_{kind[:4]}00000001",
+        "to": CHAT.inbox,
+        "grant": "",
+        "source": {"kind": "mcp", "server": SERVER, "event": COMMENTS},
+    }
+    sent = signed_event(row, occurrence, "a fixed line", {"eventId": occurrence}, due)
+    sent["data"][held_text.HELD_KEY] = held_text.reference(kind, sent["id"])
+    return sent
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["registers_later", "read_fails_once"])
+async def test_a_text_that_cannot_be_read_yet_waits_and_runs_once(
+    home: Path, chat: Chat, case: str
+) -> None:
+    """Never lost, never let go while it cannot be read; it holds back no other row."""
+    from kiro_crew.channel_host import held_text
+
+    first = _held_event("test-wait", "a" * 32, 1_800_000_000.0)
+    other = _held_event("test-other", "b" * 32, 1_800_000_001.0)
+    waiting = _Store({first["id"]: "THE-TEXT"}, fails=1_000_000 if case == "read_fails_once" else 0)
+    ready = _Store({other["id"]: "OTHER-TEXT"})
+    held_text.register("test-other", ready)
+    if case == "read_fails_once":
+        held_text.register("test-wait", waiting)
+    wakes = build(_orch(), ENTRY)
+    await wakes.start()
+    try:
+        send = sink.ChatInbox(lambda: wakes)
+        await send(CHAT.inbox, first)
+        await send(CHAT.inbox, other)
+        # The row behind it starts; the one that cannot be read waits, untold.
+        await _taken(chat, 1)
+        assert chat.ids() == [other["id"]] and "OTHER-TEXT" in chat.taken[0]["own_text"]
+        assert waiting.let_go_refs == []
+        waiting.fails = 0
+        held_text.register("test-wait", waiting)
+        # Any later look reads it again: a third event is the news that starts one.
+        third = _held_event("test-other", "c" * 32, 1_800_000_002.0)
+        ready.texts[third["id"]] = "THIRD"
+        await send(CHAT.inbox, third)
+        await async_wait_until(lambda: first["id"] in chat.ids())
+        assert chat.ids().count(first["id"]) == 1
+        assert any("THE-TEXT" in t.get("own_text", "") for t in chat.taken)
+    finally:
+        await wakes.stop()
+        held_text.unregister("test-wait", waiting)
+        held_text.unregister("test-other", ready)
+
+
+@pytest.mark.asyncio
+async def test_a_kind_that_hands_its_rows_over_itself_is_left_alone(home: Path, chat: Chat) -> None:
+    from kiro_crew.channel_host import held_text
+    from kiro_crew.channel_host.wake_batch import Row
+
+    event = _held_event("test-self", "d" * 32, 1_800_000_000.0)
+    store = _Store({})
+    held_text.register("test-self", store, hands_over=True)
+    assert Row("d", "s", event, signed=False).alone is True
+    wakes = build(_orch(), ENTRY)
+    await wakes.start()
+    try:
+        await sink.ChatInbox(lambda: wakes)(CHAT.inbox, event)
+        await _taken(chat, 1)
+        # Shown as its own sender wrote it (the generic read does nothing for it) ...
+        assert "a fixed line" in chat.taken[0]["own_text"]
+        # ... and only the inbox's let-go reaches its store.
+        await async_wait_until(lambda: store.let_go_refs == [event["id"]])
+    finally:
+        await wakes.stop()
+        held_text.unregister("test-self", store)

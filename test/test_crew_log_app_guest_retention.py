@@ -3,7 +3,7 @@
 An installed app appends its own ``app:<name>/<action>`` entries into the session crew log
 of a chat slot it owns and reads them back over every unit of that slot
 (``apps/chat_slot_crew_log.py``). No carry holds them, so once the slot moves to a new
-session a unit holding one is not closed ``superseded`` (``emit_session._uncarried_holders``)
+session a unit holding one is not closed ``superseded`` (``emit_carry._uncarried_holders``)
 and the sweep does not collect a ``superseded`` unit holding one
 (``store_retention._still_expired``), exactly as for a retired ``radar/recorded`` entry. A unit
 that cannot be read for that is kept the same way, and a unit holding no such entry still
@@ -79,7 +79,10 @@ def _entries(unit_id: str) -> list[dict]:
 
 def _newest_lifecycle(unit_id: str) -> dict:
     lifecycle = [e for e in _entries(unit_id) if e["type"] in ("session/opened", "session/closed")]
-    return lifecycle[-1]
+    newest = lifecycle[-1]
+    # ``carried_at`` is the seq of the successor's carry, which these cases do not compare.
+    data = {k: v for k, v in newest.get("data", {}).items() if k != "carried_at"}
+    return {**newest, "data": data}
 
 
 def _opened() -> dict:
@@ -205,7 +208,8 @@ def test_a_unit_that_cannot_be_read_for_it_is_kept_by_the_close_and_the_sweep(he
     _plant_unreadable_record()
 
     assert store.holds_uncarried_entry(_unit_dir())
-    assert emit._uncarried_holders((UNIT,)) == frozenset({UNIT})
+    # Kept, and named as unread so the next carry asks again.
+    assert emit._uncarried_holders((UNIT,)) == (frozenset({UNIT}), (UNIT,))
     assert store.sweep_expired(30) == (0, 0)
     assert CrewLog.exists(lg.KIND_SESSION, UNIT)
 

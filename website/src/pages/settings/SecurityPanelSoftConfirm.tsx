@@ -212,7 +212,7 @@ function SoftConfirmCard() {
 /** Settings -> Security -> Irreversible cloud commands. */
 export function SoftConfirmSection() {
   return (
-    <SettingsSection title={i18nT('pages.settings.securityPanel.softConfirm.section_title')} hint={i18nT('pages.settings.securityPanel.softConfirm.desc')}>
+    <SettingsSection title={i18nT('pages.settings.securityPanel.softConfirm.section_title')} description={i18nT('pages.settings.securityPanel.softConfirm.desc')}>
       <SoftConfirmCard />
     </SettingsSection>
   )

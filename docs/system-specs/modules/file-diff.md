@@ -38,7 +38,9 @@ drive's spelling (`_drive_spelling`, read off the loop), as the viewer's file ro
 do, and judge and open `Y:\proj\x`; a share no drive is mapped to stays refused. The session snapshot lookup matches a
 changed file by Windows identity (`_same_file`: a drive letter replaced by its mapped
 share, case folded, `\\?\UNC\` folded), so the newest recorded change wins whichever
-spelling recorded it. A stalled resolver answers 503 `path_probe_busy`, a real
+spelling recorded it. For a WSL distro, `\\wsl$` and `\\wsl.localhost` count as one host
+and every name below the distro must match in case (`chat_folders_paths._comparable`).
+A stalled resolver answers 503 `path_probe_busy`, a real
 sensitive match 403.
 
 Every route is the dashboard owner's only (`require_owner_dashboard_request`), is

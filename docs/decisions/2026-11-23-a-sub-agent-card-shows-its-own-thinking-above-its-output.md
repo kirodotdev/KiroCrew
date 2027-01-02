@@ -1,5 +1,6 @@
 # A managed sub-agent's card shows its own thinking above its Output
 
+Summary: A `spawn_run` sub-agent's thinking streams to its card as `subagent_thinking`, drawn above Output (collapsed by default), and `GET /api/spawn/{id}` returns it as an optional `thinking` field while the run is live; it never joins the result or the parent's report.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-23
 

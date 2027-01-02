@@ -24,8 +24,12 @@
  *   hand-off as menu items, because a menu's roving focus reaches items, never
  *   a button nested in one. Try Again keeps the menu open and loads the part in
  *   place.
+ * - `overlay` floats the notice in the page's bottom corner, over everything,
+ *   for a part drawn over the page (first run's chapters) that has no place in
+ *   the layout for a banner. It can be dismissed: it sits over the composer's
+ *   corner, and an outage that outlasts Try Again must not keep send out of reach.
  *
- * `page`, `block` and `menu` offer the agent hand-off unless `askAgent` is
+ * `page`, `block`, `menu` and `overlay` offer the agent hand-off unless `askAgent` is
  * `false`. A host drawn over the chat that hand-off opens (the crew window's
  * cover) passes `onHandoff` to close once the hand-off has gone ahead, so the
  * chat is not left under it.
@@ -37,16 +41,17 @@ import { Btn } from './ui'
 import { useNoticeHidden } from '../hooks/useOutageStand'
 import { getTransportOutage, subscribeTransportOutage } from '../api/transportHealth'
 import { DropdownMenuItem } from './ui/dropdown-menu'
+import { OverlayPortal } from './overlayRoot'
 import { i18nT } from '../i18n/t'
 
 export interface LazyRetryOptions {
-  layout: 'page' | 'block' | 'inline' | 'menu'
+  layout: 'page' | 'block' | 'inline' | 'menu' | 'overlay'
   /** The failure notice's title, read at render so a language switch re-resolves it. */
   title: () => string
   /** Attributes a caught throw to its region in the error journal. */
   scope: string
   /**
-   * `false` withholds the `page`, `block` and `menu` hand-off, for a part
+   * `false` withholds the `page`, `block`, `menu` and `overlay` hand-off, for a part
    * beside a draft the hand-off would discard; the call site names that draft
    * in a `No hand-off:` comment. On by default.
    */
@@ -90,7 +95,7 @@ export interface LazyRetryHostProps {
   onHandoff?: () => void
 }
 
-const FRAME_CLASS: Record<Exclude<LazyRetryOptions['layout'], 'menu'>, string> = {
+const FRAME_CLASS: Record<Exclude<LazyRetryOptions['layout'], 'menu' | 'overlay'>, string> = {
   page: 'flex h-full items-center justify-center p-8',
   block: 'mx-4 mt-2 mb-0',
   // Its own bordered group, so its two buttons never join a row's others, and
@@ -121,6 +126,8 @@ export function lazyRetry<P extends object>(
   let shared = lazyComponent(load)
   function LazyRetry({ loading = null, keepOnFailure = null, languageGeneration, onHandoff, ...props }: P & LazyRetryHostProps) {
     const [{ Loaded, attempt }, setLoadState] = useState(() => ({ Loaded: shared, attempt: 0 }))
+    // The `overlay` notice's dismissal, for this failure only: a retry clears it.
+    const [dismissed, setDismissed] = useState(false)
     const noticeId = useId()
     // The `menu` layout's Try Again item unmounts with the failure it belongs to.
     // Focus moves to the menu once it has gone: moved any earlier, the menu's
@@ -134,6 +141,7 @@ export function lazyRetry<P extends object>(
     const retry = () => {
       shared = lazyComponent(load)
       setLoadState(current => ({ Loaded: shared, attempt: current.attempt + 1 }))
+      setDismissed(false)
     }
     const buttonClass = layout === 'inline' ? 'shrink-0 px-1.5 py-0 text-[11px]' : undefined
     const retryButtons = (
@@ -194,6 +202,25 @@ export function lazyRetry<P extends object>(
                   />
                   {retryButtons}
                 </span>
+              ) : layout === 'overlay' ? (
+                dismissed ? null : (
+                  <OverlayPortal>
+                    {/* Where first run's own owner-check notice sits (shell/boot/FirstRunChapters). */}
+                    <div
+                      className="fixed bottom-safe-offset-4 right-safe-offset-4 z-[9999] w-[min(360px,calc(100vw-2rem-var(--safe-area-x)-var(--safe-area-x)))] rounded-lg shadow-lg"
+                      style={{ background: 'var(--bg)' }}
+                    >
+                      <ErrorNotice
+                        title={title()}
+                        message={error.message}
+                        askAgent={askAgent}
+                        onHandoff={onHandoff}
+                        onDismiss={() => setDismissed(true)}
+                        footer={<div className="flex items-center gap-2">{retryButtons}</div>}
+                      />
+                    </div>
+                  </OverlayPortal>
+                )
               ) : (
                 <div className={FRAME_CLASS[layout]}>
                   <ErrorNotice

@@ -9,7 +9,7 @@ as switched, unchanged, skipped or failed.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import ANY, AsyncMock, MagicMock
 
 import pytest
 from aiohttp import web
@@ -525,6 +525,7 @@ class TestBulkModelSwitchAtomicity:
             assert slot.model == _MODEL_A
             assert state.sessions.reset.await_args.kwargs == {
                 "skip_if_busy": True,
+                "refuse_if": ANY,
                 "forget_unused_start": True,
             }
 

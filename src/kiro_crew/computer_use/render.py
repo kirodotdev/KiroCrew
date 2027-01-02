@@ -41,6 +41,7 @@ from kiro_crew.computer_use.types import (
     OFF_HIDDEN,
     OFF_MINIMIZED,
     OFF_NO_WINDOW,
+    OMITTED_MINIMIZED,
     OMITTED_NO_CAPTURE_ROUTE,
     PAGE_UNSEEN_NOTES,
     SCREENSHOT_NOTE,
@@ -277,7 +278,7 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     image_note = _render_image_note(snap)
     room = TREE_RESPONSE_BUDGET - (reply_length(image_note) + 2 if image_note else 0)
     body, shown = _redacted_tree(snap, room, text_limit=text_limit)
-    if len(shown) < len(snap.elements):
+    if len(shown) < len(snap.elements) or snap.truncated or snap.depth_truncated:
         image_note = image_note.replace(TREE_COMPLETE_CLAIM, "")
     # The image note is appended AFTER the redaction pass, deliberately. This order
     # is load-bearing: ``TestScreenshotNoteStaysOutsideRedaction`` in
@@ -710,8 +711,9 @@ def describe_record(rec: ElementRec) -> str:
         label += f"/{clip_alone(rec.subrole, ROLE_LIMIT)}"
     if rec.secure:
         return f"{label} {SECURE_PLACEHOLDER}"
-    if rec.title:
-        return f'{label} "{clip_alone(rec.title, DESCRIBE_TITLE_LIMIT)}"'
+    title = rec.title.strip() or (rec.value if rec.described else "")
+    if title := rec.value if rec.iconic else title:
+        return f'{label} "{clip_alone(title, DESCRIBE_TITLE_LIMIT)}"'
     return label
 
 
@@ -913,7 +915,8 @@ def _render_image_note(snap: Snapshot) -> str:
     window, a failed capture, encode or spool) and this function picks the note,
     under the same two conditions: after the two refusals above, so a window that is
     also secure or truncated keeps the more specific reason, and only when an image
-    was requested. The code is mapped here rather than carried as text because this
+    was requested. A minimized window keeps its own reason over a cut: no larger budget
+    gives it pixels. The code is mapped here rather than carried as text because this
     note is appended after redaction (see ``render_tree``), so every line it can
     produce must be one this module owns; an unrecognised code gets the generic
     failure note, because a stamp with no note is the silent omission again.
@@ -934,6 +937,8 @@ def _render_image_note(snap: Snapshot) -> str:
         return NO_CAPTURE_ROUTE_CUT_NOTE if cut else NO_CAPTURE_ROUTE_NOTE
     if snap.has_secure:
         return SECURE_WINDOW_NOTE
+    if snap.walk_stop == walk_stop.UNSEEN or snap.image_omitted == OMITTED_MINIMIZED:
+        cut = False  # it is not what keeps the picture back
     if not snap.image_path and cut and requested:
         return walk_stop.window_note(snap)
     if snap.page_unseen and requested:

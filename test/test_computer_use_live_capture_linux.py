@@ -299,6 +299,31 @@ class TestHolds:
         assert desk.requests(xw.OP_GET_IMAGE) == 0
         assert _held(result) == ls.REASON_MINIMIZED
 
+    @pytest.mark.parametrize("walking", [False, True], ids=["before the walk", "while it runs"])
+    def test_a_window_minimized_after_the_capture_holds_the_frame(
+        self, desk: Desk, seen: Recorder, walking: bool
+    ) -> None:
+        # Its app shows no part of it by then, so a password field that came before the
+        # capture would not be found.
+        hidden = desk.display.atom("_NET_WM_STATE_HIDDEN")
+        state = ("_NET_WM_STATE", "ATOM", 32, [hidden])
+
+        def minimize(*_asked: Any) -> None:
+            desk.display.set_property(CALC, *state)
+
+        def captured() -> None:
+            if walking:
+                desk.bus.on_call = minimize  # as the app answers the first question
+            else:
+                minimize()
+
+        seen.after_capture.append(captured)
+        result = _frame(desk)
+        assert seen.events == ["walk", "capture", "walk"]
+        assert _snap(result).image_jpeg == b""
+        assert _held(result) == ls.REASON_MINIMIZED
+        assert _tick(desk).reason == ls.REASON_MINIMIZED
+
     def test_a_blank_frame_holds_as_blank(self, desk: Desk) -> None:
         desk.display.windows[CALC].pixels = None
         result = _frame(desk)
@@ -463,8 +488,14 @@ def _savers(desk: Desk, savers: dict[str, Any]) -> None:
 
 
 class TestTheScreenLock:
-    def _nothing_read(self, desk: Desk, seen: Recorder, result: DriverResult) -> None:
-        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
+    def _nothing_read(
+        self,
+        desk: Desk,
+        seen: Recorder,
+        result: DriverResult,
+        reason: str = ls.REASON_SCREEN_LOCKED,
+    ) -> None:
+        assert (result.ok, result.text, result.snapshot) == (False, reason, None)
         assert seen.events == []
         assert desk.requests(xw.OP_GET_IMAGE) == 0
         assert desk.bus.calls == []
@@ -482,8 +513,8 @@ class TestTheScreenLock:
         _savers(desk, {FREEDESKTOP: UNKNOWN_METHOD, GNOME: False})
         assert _snap(_frame(desk)).image_jpeg.startswith(b"\xff\xd8")
         assert seen.events == ["walk", "capture", "walk"]
-        (bus,) = desk.session_buses.opened
-        assert bus.asked("GetActive") == [FREEDESKTOP, GNOME]
+        before, again = desk.session_buses.opened
+        assert before.asked("GetActive") == again.asked("GetActive") == [FREEDESKTOP, GNOME]
 
     def test_a_bus_with_no_screen_saver_streams(self, desk: Desk, seen: Recorder) -> None:
         # The private desktop's session bus has no screen saver on it.
@@ -494,7 +525,7 @@ class TestTheScreenLock:
         self, desk: Desk, seen: Recorder
     ) -> None:
         _savers(desk, {FREEDESKTOP: HANG})
-        self._nothing_read(desk, seen, _frame(desk))
+        self._nothing_read(desk, seen, _frame(desk), ls.REASON_LOCK_UNREADABLE)
         assert desk.clock.monotonic() - START == pytest.approx(
             linux_screen_lock.LIVE_LOCK_PROBE_SECS
         )
@@ -505,13 +536,13 @@ class TestTheScreenLock:
 
     def test_a_screen_saver_that_errs_holds_the_frame(self, desk: Desk, seen: Recorder) -> None:
         _savers(desk, {FREEDESKTOP: ACCESS_DENIED})
-        self._nothing_read(desk, seen, _frame(desk))
+        self._nothing_read(desk, seen, _frame(desk), ls.REASON_LOCK_UNREADABLE)
 
     def test_a_desktop_with_no_session_bus_holds_the_frame(
         self, desk: Desk, seen: Recorder
     ) -> None:
         del desk.env["DBUS_SESSION_BUS_ADDRESS"]
-        self._nothing_read(desk, seen, _frame(desk))
+        self._nothing_read(desk, seen, _frame(desk), ls.REASON_LOCK_UNREADABLE)
 
     def test_xfce4_screensaver_holds_the_frame_while_it_is_active(
         self, desk: Desk, seen: Recorder
@@ -537,7 +568,7 @@ class TestTheScreenLock:
         per_user = PER_USER_BUS
         desk.session_buses.buses[SESSION_BUS] = DBusTimeout("gone")
         desk.session_buses.buses[per_user] = {GNOME: False}
-        self._nothing_read(desk, seen, _frame(desk))
+        self._nothing_read(desk, seen, _frame(desk), ls.REASON_LOCK_UNREADABLE)
         assert [a for a, _d in desk.session_buses.connects] == [SESSION_BUS]
 
     def test_a_desktop_session_still_finds_its_bus_at_the_per_user_path(
@@ -563,16 +594,36 @@ class TestTheScreenLock:
         desk.clock.advance(linux_screen_lock.LIVE_LOCK_REUSE_SECS)
         assert _snap(_frame(desk)).image_jpeg.startswith(b"\xff\xd8")
 
-    def test_the_bus_is_asked_at_most_once_a_tick(self, desk: Desk, seen: Recorder) -> None:
+    @pytest.mark.parametrize(
+        "answer, reason",
+        [(True, ls.REASON_SCREEN_LOCKED), (HANG, ls.REASON_LOCK_UNREADABLE)],
+        ids=["locked", "unreadable"],
+    )
+    def test_a_screen_that_locks_during_the_tick_drops_its_frame(
+        self, desk: Desk, seen: Recorder, answer: Any, reason: str
+    ) -> None:
+        _savers(desk, {GNOME: False})
+        seen.after_capture.append(lambda: _savers(desk, {GNOME: answer}))
+        result = _frame(desk)
+        assert seen.events == ["walk", "capture", "walk"]
+        assert (result.ok, result.text, result.snapshot) == (False, reason, None)
+        assert desk.session_buses.all_closed()
+
+    def test_the_read_after_a_capture_serves_the_next_tick(
+        self, desk: Desk, seen: Recorder
+    ) -> None:
+        def probes() -> int:
+            return [a for a, _d in desk.session_buses.connects].count(SESSION_BUS)
+
         _snap(_frame(desk))
-        asked = len(desk.session_buses.connects)
-        _savers(desk, {FREEDESKTOP: True})
+        assert probes() == 2
         desk.clock.advance(linux_screen_lock.LIVE_LOCK_REUSE_SECS / 2)
         _snap(_frame(desk))
-        assert len(desk.session_buses.connects) == asked
+        assert probes() == 3, "one read, for the frame that leaves"
+        _savers(desk, {FREEDESKTOP: True})
         desk.clock.advance(linux_screen_lock.LIVE_LOCK_REUSE_SECS)
         assert _frame(desk).text == ls.REASON_SCREEN_LOCKED
-        assert len(desk.session_buses.connects) == asked + 1
+        assert probes() == 4
 
 
 # ---------------------------------------------------------------------------

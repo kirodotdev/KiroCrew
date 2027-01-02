@@ -1,5 +1,6 @@
 # On claude, the `/` menu lists the commands each chat's own session advertises
 
+Summary: On a claude chat, the `/` menu adds the commands that chat's own live session last advertised (its project and user commands and skills) to the list every chat gets; what a typed command runs does not change.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-10
 

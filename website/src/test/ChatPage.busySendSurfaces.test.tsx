@@ -29,6 +29,7 @@ import notificationsReducer from '../store/notificationsSlice'
 import * as transport from '../chat-core/transport/sendTurn'
 import * as revisionSeed from '../hooks/sharedCrew/sendRevisionSeed'
 import { __resetComposerSendHoldsForTests, holdComposerSend } from '../utils/composerSendHolds'
+import { noteSendRevision, resetSendRaceForTests } from '../api/sendRace'
 
 vi.mock('react-virtuoso', () => ({
   Virtuoso: ({ data, itemContent }: { data?: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }) => (
@@ -121,6 +122,8 @@ Object.defineProperty(window, 'matchMedia', {
 })
 
 import ChatPage from '../pages/ChatPage'
+// ChatPage loads this panel lazily: loaded here, no wait below pays for the import.
+import '../pages/chat/SidePanel'
 import { api } from '../api/client'
 
 type Busy = { subagentsRunning: boolean; turnRunning: boolean }
@@ -171,7 +174,8 @@ async function renderChat(opts: Busy) {
     )
   })
   const input = await screen.findByLabelText('Message input') as HTMLTextAreaElement
-  await waitFor(() => expect(panel.submit).toBeTruthy())
+  // Waits for the lazy SidePanel boundary.
+  await waitFor(() => expect(panel.submit).toBeTruthy(), { timeout: 5000 })
   return { store, input, qc }
 }
 
@@ -204,7 +208,7 @@ beforeEach(() => {
   voice.recording = false
 })
 
-afterEach(() => { vi.restoreAllMocks(); __resetComposerSendHoldsForTests() })
+afterEach(() => { vi.restoreAllMocks(); __resetComposerSendHoldsForTests(); resetSendRaceForTests() })
 
 describe('comment Submit follows the busy-send mode', { timeout: 20_000 }, () => {
   it('sends plainly while the session is idle', async () => {
@@ -273,6 +277,22 @@ describe('comment Submit follows the busy-send mode', { timeout: 20_000 }, () =>
     await renderChat({ subagentsRunning: false, turnRunning: false })
     expect(await submitComments()).toBe(true)
     expect(hold.mock.invocationCallOrder[0]).toBeLessThan(revision.mock.invocationCallOrder[0])
+  })
+
+  it('posts in the same run as the press once this tab knows the session revision', async () => {
+    // 0 is known too: nobody has sent into this session yet.
+    noteSendRevision('slot-a', 0)
+    const sendTurn = vi.spyOn(transport, 'sendTurn')
+    await renderChat({ subagentsRunning: false, turnRunning: false })
+    await act(async () => {
+      const pending = panel.submit?.('Review notes')
+      // A frame for a collaborator's send, straight after the press.
+      noteSendRevision('slot-a', 1)
+      // Read before any await: a wait here would let React draw the page first.
+      expect(sendChat).toHaveBeenCalledTimes(1)
+      await pending
+    })
+    expect(sendTurn.mock.calls[0][0].race).toMatchObject({ baseRevision: 0 })
   })
 
   it('keeps the comments pending when Stop cancelled the send before its POST left', async () => {

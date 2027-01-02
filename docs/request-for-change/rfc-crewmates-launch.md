@@ -1,5 +1,6 @@
 ---
 title: CrewMates launch — one vocabulary and nine screens for AI teammates
+summary: "The vocabulary and screens 01–09 are the product owner's decision of 2026-09-22; this document lands first because every screen replaces or removes something a person sees today and the First Principles lane reads the decision off the base branch. Verified at `ea7e91c8e6`: the four first PRs have merged -- [#12797](https://github.com/kirodotdev/KiroCrew/pull/12797) threads API (`b4238b2484`), [#12798](https://github.com/kirodotdev/KiroCrew/pull/12798) (`9abfda6fe2`), [#12805](https://github.com/kirodotdev/KiroCrew/pull/12805) panel tabs (`35cf01d60d`) and [#12806](https://github.com/kirodotdev/KiroCrew/pull/12806) Customize (`90fa1e9216`): `pages.kiroCrewAgentsPage.agent_capabilities` reads \"Customize\" and `CREW_SUMMARY_TAB_ID` is gone from `website/src`. The front matter lists every implementing PR; § 8 names the branches still to open"
 status: partial
 author: CrysisDeu
 created: 2026-09-22
@@ -720,6 +721,8 @@ the earlier decisions.
 - The **Work log** UI is removed.
 - While a crewmate conversation is open on desktop, the standing roster is
   hidden and a switcher in the thread header replaces it.
+  (Now one roster: hovering that header chip floats the roster itself over the
+  chat; see [crew-mode.md](../system-specs/modules/crew-mode.md).)
 
 The owning spec for this layout is
 [crew-mode.md](../system-specs/modules/crew-mode.md). § 7's panel criterion is

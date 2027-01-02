@@ -1,4 +1,5 @@
 import { caretToEnd } from '../../components/composerCaretEnd'
+import { OTHER_CONVERSATION_BOX } from '../../components/otherConversationBox'
 import { isChatPageSurface } from '../../utils/channelOrigin'
 import { activeElementIsEditable } from '../../utils/editableTarget'
 import { isTouchDevice } from '../../utils/isTouchDevice'
@@ -57,7 +58,8 @@ export function queryComposer(): HTMLElement | null {
   const scoped = pane ? chromeQueryAll(pane, '[data-composer-input]')[0] : undefined
   if (scoped) return scoped
   /**
-   * Document-wide fallback, EXCLUDING the side chat's own composer.
+   * Document-wide fallback, EXCLUDING the boxes of other conversations
+   * (`OTHER_CONVERSATION_BOX`): the side chat's own composer and a step's.
    *
    * The side chat is a separate conversation that mounts this same component, so
    * its textarea carries the same `data-composer-input` hook -- and it is never a
@@ -77,9 +79,13 @@ export function queryComposer(): HTMLElement | null {
    *
    * `[data-side-chat-input]` is the marker ChatPage already uses to find that
    * composer (`handleAsk`'s mount probe), not one invented here.
+   *
+   * A workflow step's reply box is skipped for the same reason, and it needs no
+   * collapse to be found first: the side panel that holds it stands before the
+   * chat in the document.
    */
   for (const ta of chromeQueryAll(document, '[data-composer-input]')) {
-    if (!ta.closest('[data-side-chat-input]')) return ta
+    if (!ta.closest(OTHER_CONVERSATION_BOX)) return ta
   }
   return null
 }
@@ -262,11 +268,12 @@ export const REJECT_APPROVAL_EVENT = 'kc-reject-approval'
  * card too cramped to show its request holds Allow once but keeps Reject, and
  * a refusal must still reach it. A row whose every control is disabled has a
  * decision in flight and gets nothing. The pane's own `useToolApproval` makes
- * the decision. Typing in the side chat sends nothing: its own conversation has
- * no approval row, so the lookup would fall back to the main conversation's prompt.
+ * the decision. Typing in the side chat or in a workflow step's reply box sends
+ * nothing: neither has an approval row of its own, so the lookup would fall back
+ * to the main conversation's prompt.
  */
 export function rejectPendingApproval(): void {
-  if (document.activeElement?.closest('[data-side-chat-input]')) return
+  if (document.activeElement?.closest(OTHER_CONVERSATION_BOX)) return
   approvalRows(focusedPane() ?? document)
     .find(row => enabledControls(row).length > 0)
     ?.dispatchEvent(new Event(REJECT_APPROVAL_EVENT))
@@ -528,6 +535,17 @@ function queryComposerForSlot(key: string | undefined): HTMLElement | null {
     return pane.querySelector<HTMLElement>('[data-composer-input]')
   }
   return null
+}
+
+/**
+ * Whether the chat page shows `key`, its active session, so that text staged
+ * for it is taken: by the pane that holds it, or by the one message box when no
+ * pane is mounted. A pane counts without its box, which an approval card puts
+ * away for a while: the pane takes the text all the same.
+ */
+export function activeSlotOnScreen(key: string): boolean {
+  const panes = chromeQueryAll(document, '[data-chat-pane]')
+  return panes.length === 0 ? queryComposer() !== null : panes.some(pane => pane.getAttribute('data-pane-slot') === key)
 }
 
 /**

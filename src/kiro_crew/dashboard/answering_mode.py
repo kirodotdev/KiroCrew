@@ -228,6 +228,24 @@ def of_session(
     return Answer(TRUST if auto else "", passes_rules=crews)
 
 
+async def refresh_job(session_key: str, state: Any = None) -> None:
+    """Before a call is judged: read the scheduled job whose mode :func:`of_session` answers
+    with for *session_key* from the store (``run_mode.refresh``). A workflow's step is
+    answered by what started its run, which can be another run's step, and a sub-agent by
+    what its spawn tree started from."""
+    from kiro_crew.cron_service import run_mode
+    from kiro_crew.dashboard.deny_override import live_dashboard_state, live_run_on
+    from kiro_crew.dashboard.workflow_step_mode import step_launch
+
+    if session_key.startswith("subagent:"):
+        session_key = (
+            followed_session(live_run_on(live_dashboard_state(state), session_key), state) or ""
+        )
+    while (launch := step_launch(session_key, state)) is not None:
+        session_key, state = launch.lender or "", launch.state
+    await run_mode.refresh(session_key)
+
+
 def followed_session(info: Any, state: Any = None) -> str | None:
     """The session the sub-agent run *info* follows: the one its spawn tree started from,
     and for a tree a workflow's step started, the one whose mode answers that step
@@ -288,6 +306,7 @@ def of_run(state: Any, info: Any, root: str | None, *, auto: bool = False) -> An
 
 
 __all__ = [
+    "refresh_job",
     "NOTHING",
     "SESSION",
     "TRUST",

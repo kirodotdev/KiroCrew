@@ -14,7 +14,7 @@ consumer sends through it leaves a SEL record (:func:`_audit_elicitation_decisio
 as every permission decision does: an accept lets a server's gated operation go
 ahead, and a refusal is what an operator looks for when a tool "just failed".
 
-Instance fields written: ``_audit_tasks``, ``_pending_elicitations``.
+Instance fields written: ``_audit_tasks``, ``_cancel_doubt``, ``_pending_elicitations``.
 
 Instance fields read: ``_runtime``, ``_session_id``, ``accepts_elicitation``.
 """
@@ -126,6 +126,7 @@ async def _handle_elicitation_request(
             msg.method,
             self._session_id,
         )
+        self._cancel_doubt = True
         if msg.id is not None:
             self._audit_elicitation_decision(msg.id, ELICITATION_DECLINE, "unrenderable_request")
             await self._runtime.send_response(
@@ -133,6 +134,7 @@ async def _handle_elicitation_request(
             )
         return None
     if not self.accepts_elicitation:
+        self._cancel_doubt = True
         logger.info(
             "elicitation: declining -- this session's consumer cannot put the ask to a "
             "person [mode=%s tool_call=%s session=%s]",
@@ -202,6 +204,8 @@ async def answer_elicitation(
     # Popped only once the payload is built: a content error above leaves the
     # request pending for a corrected answer.
     self._pending_elicitations.pop(request_id, None)
+    if action != ELICITATION_ACCEPT:
+        self._cancel_doubt = True
     # Answered: the call's silence timer runs again from here.
     self.note_ask_answered(request.tool_call_id)
     self._audit_elicitation_decision(

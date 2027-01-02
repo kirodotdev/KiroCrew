@@ -406,6 +406,37 @@ describe('quick ask: inside an iframe', () => {
     await waitFor(() => expect(writes.answer).toHaveBeenLastCalledWith({ session_key: S, ask_id: 'a7', action: 'take_over' }))
   })
 
+  it.each([false, true])('a sent sign-in steps aside for one line, and a refusal brings the sheet back (phone: %s)', async (onPhone) => {
+    phone(onPhone)
+    let refuse: (v: unknown) => void = () => {}
+    writes.answer.mockReturnValue(new Promise(r => { refuse = r }))
+    show({ ...asks.credentials, id: 'walk', fields: [{ role: 'region', rect }], steps: { username: 'none' } })
+    type(screen.getByTestId('quick-ask-password'), 'pw')
+    fireEvent.click(screen.getByTestId('quick-ask-primary'))
+    expect(screen.getByTestId('quick-ask-signing-in').textContent).toBe(t('signing_in'))
+    const box = screen.getByTestId(onPhone ? 'quick-ask-bottom' : 'quick-ask-overlay')
+    expect(onPhone ? box.classList.contains('hidden') : box.hidden).toBe(true)
+    await act(async () => { refuse({ ok: false, error: 'no_field' }) })
+    expect(screen.queryByTestId('quick-ask-signing-in')).toBeNull()
+    expect(onPhone ? box.classList.contains('hidden') : box.hidden).toBe(false)
+    expect(screen.getByTestId('quick-ask-error').textContent).toContain(t('error_no_field'))
+  })
+
+  it('a view that takes over a sent sign-in shows the same line, then the refusal', async () => {
+    let refuse: (v: unknown) => void = () => {}
+    writes.answer.mockReturnValue(new Promise(r => { refuse = r }))
+    const signIn = { ...asks.credentials, id: 'moved', fields: [{ role: 'region', rect }], steps: { username: 'none' } }
+    show(signIn)
+    type(screen.getByTestId('quick-ask-password'), 'pw')
+    fireEvent.click(screen.getByTestId('quick-ask-primary'))
+    cleanup()
+    show(signIn)
+    expect(screen.getByTestId('quick-ask-signing-in')).toBeInTheDocument()
+    await act(async () => { refuse({ ok: false, error: 'no_field' }) })
+    expect(screen.queryByTestId('quick-ask-signing-in')).toBeNull()
+    expect(screen.getByTestId('quick-ask-error').textContent).toContain(t('error_no_field'))
+  })
+
   it('a password-only sign-in screen asks no username; the folded card reads like a sign-in', () => {
     const signIn = { ...asks.credentials, id: 'a8', fields: [{ role: 'region', rect }], steps: { username: 'none' } }
     show(signIn)

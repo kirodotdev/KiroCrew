@@ -1,5 +1,6 @@
 # A URL elicitation with no message is still shown to the person
 
+Summary: An MCP URL elicitation whose `message` is absent, `null` or blank is drawn as the usual link card with no message text instead of being declined without a card; a form still needs a message, a non-string `message` is still refused, and every check on the link is unchanged.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-11
 

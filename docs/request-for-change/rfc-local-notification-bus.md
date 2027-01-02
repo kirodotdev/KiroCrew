@@ -1,5 +1,6 @@
 ---
 title: Local Notification Bus
+summary: "Phases 1/3/4 complete. Phase 2 wired but has no producer; Phase 5 shipped 2 of 3 Re-audited 2026-11-14 against `1d08e941b3`: the document's own status line is the accurate one: Phases 1 and 4 are complete, Phase 3 is partial (no per-channel sound), Phase 2 has an in-process producer (ops-mission-control), and Phase 5 shipped 2 of 3."
 status: partial
 author: KiroCrew contributors
 created: 2026-07-10

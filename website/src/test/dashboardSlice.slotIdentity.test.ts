@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import reducer, { sseSlots, touchSlotActivity, fetchSlots } from '../store/dashboardSlice'
+import reducer, { sseSlots, setPinRanks, touchSlotActivity, fetchSlots } from '../store/dashboardSlice'
 import type { ChatSlot } from '../types'
 
 vi.mock('../api/client', () => ({
@@ -111,6 +111,16 @@ describe('dashboard.slots referential stability', () => {
     expect(same.slots).toBe(loaded.slots)
   })
 
+  it('changes only a row somebody is drafting in when an HTTP list adds who is drafting', () => {
+    // `GET /api/chat/slots` alone carries `owner_drafting`, false in nearly every row.
+    const read = (drafting?: string) => reducer(loaded, {
+      type: fetchSlots.fulfilled.type,
+      payload: frame(mk('a'), mk('b'), mk('c')).map(s => ({ ...s, owner_drafting: s.key === drafting })),
+    })
+    expect(read().slots).toBe(loaded.slots)
+    expect(read('b').slots.map((s, i) => s === loaded.slots[i])).toEqual([true, false, true])
+  })
+
   it('still ignores an empty frame that arrives before the first snapshot', () => {
     const early = reducer(initial, sseSlots([]))
     expect(early.slotsLoaded).toBe(false)
@@ -121,5 +131,64 @@ describe('dashboard.slots referential stability', () => {
     const emptied = reducer(loaded, sseSlots([]))
     expect(emptied.slots).toEqual([])
     expect(emptied.slotsLoaded).toBe(true)
+  })
+})
+
+describe('a list row handed on from list to list', () => {
+  // A `slots_diff` hands on the rows it did not change as the very same objects,
+  // so what one list cost for them must not be paid again by the next.
+  const initial = reducer(undefined, { type: '@@INIT' })
+  const sent = (key: string, over: Partial<ChatSlot> = {}): ChatSlot =>
+    mk(key, { pinned: true, pin_rank: null, pin_rev: 1, manual_rank: null, manual_rev: 1, ...over })
+  /** *row* with one more field, which counts how often it is read. */
+  const counted = (row: ChatSlot): { row: ChatSlot; reads: () => number } => {
+    let reads = 0
+    Object.defineProperty(row, 'probe', { enumerable: true, get: () => { reads += 1; return 1 } })
+    return { row, reads: () => reads }
+  }
+
+  it('is copied for the first list only', () => {
+    const a = counted(sent('a'))
+    const first = reducer(initial, sseSlots([a.row, sent('b')]))
+    expect(first.slots[0]).not.toHaveProperty('pin_rev')
+    expect(first.slots[0]).not.toHaveProperty('manual_rev')
+    const copied = a.reads()
+    const second = reducer(first, sseSlots([a.row, sent('b', { title: 'changed' })]))
+    expect(a.reads()).toBe(copied)
+    expect(second.slots[0]).toBe(first.slots[0])
+    expect(second.slots[1].title).toBe('changed')
+  })
+
+  it('is compared once with the equal row that was on screen before it', () => {
+    const onScreen = counted(mk('a', { pinned: true, pin_rank: null, manual_rank: null }))
+    const row = { ...sent('a'), probe: 1 } as ChatSlot
+    const first = reducer({ ...initial, slots: [onScreen.row] }, sseSlots([row, sent('b')]))
+    expect(first.slots[0]).toBe(onScreen.row)
+    const compared = onScreen.reads()
+    const second = reducer(first, sseSlots([row, sent('b', { title: 'changed' })]))
+    expect(onScreen.reads()).toBe(compared)
+    expect(second.slots[0]).toBe(onScreen.row)
+  })
+
+  it('takes back a row this tab wrote since, as a fresh object', () => {
+    // `switchSlot` reads a changed identity as "a list altered this row", so the
+    // object from before the write must not come back.
+    const a = sent('a')
+    const first = reducer(initial, sseSlots([a]))
+    const written = reducer(first, touchSlotActivity({ key: 'a', ts: '2026-01-01T00:00:00Z', settled: true }))
+    const second = reducer(written, sseSlots([a]))
+    expect(second.slots[0]).toEqual(first.slots[0])
+    expect(second.slots[0]).not.toBe(first.slots[0])
+  })
+
+  it('keeps the places of a newer order while its list is behind that order', () => {
+    const [a, b] = [sent('a', { pin_rank: 0 }), sent('b', { pin_rank: 1 })]
+    const first = reducer(initial, sseSlots([a, b]))
+    const ordered = reducer(first, setPinRanks({ order: ['b', 'a'], rev: 2 }))
+    const behind = reducer(ordered, sseSlots([a, sent('b', { pin_rank: 1, title: 'changed' })]))
+    expect(behind.slots.map(s => s.pin_rank)).toEqual([1, 0])
+    expect(behind.slots[1].title).toBe('changed')
+    const level = reducer(behind, sseSlots([sent('a', { pin_rank: 0, pin_rev: 2 }), sent('b', { pin_rank: 1, pin_rev: 2 })]))
+    expect(level.slots.map(s => s.pin_rank)).toEqual([0, 1])
   })
 })

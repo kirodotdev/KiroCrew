@@ -118,7 +118,9 @@ class _Moment:
         async def _stored(target: Any, message_id: str) -> bool:
             self.ids.append(message_id)
             n = len(self.ids)
-            if end == TAKEN_OUT and n == _SAVE_OF.get(time, 1):
+            # After the look both saves must hold the message: only an earlier take-out's
+            # save, which never holds it, gets the short deadline.
+            if end == TAKEN_OUT and time != AFTER_LOOK and n == _SAVE_OF.get(time, 1):
                 monkeypatch.setattr(send, "STORE_WAIT_SECS", 0.3)  # flake-ok: no save holds it
             if time == BEFORE_FIRST and n == 1:
                 await self._happen()

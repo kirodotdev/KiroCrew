@@ -566,6 +566,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         app.router.add_route(_method, _path, _deferred("member_goals", _name))
     # The Bot's Usage card, under the goals GET's own gate.
     app.router.add_get("/api/members/{slug}/usage", _deferred("member_usage", "api_member_usage"))
+    # select_crew's routing decision: the tool runs in the sandbox, which cannot
+    # reach a member's crew log, so the gateway writes it (``member_routing``).
+    app.router.add_post(
+        "/api/member-routing/decision",
+        _deferred("member_routing", "api_member_routing_decision"),
+    )
     # Spelled with ``add_put``: the ``crewmate.goal``, ``crewmate.key_results``
     # and ``crewmate.check_ins`` cards apply and undo through these routes, and
     # the card hook's route list is pinned against them.
@@ -1014,6 +1020,9 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/decision-cards", _deferred("decision_cards", "api_decision_cards_list")
     )
     app.router.add_get(
+        "/api/decision-cards/recent", _deferred("decision_cards", "api_decision_cards_recent")
+    )
+    app.router.add_get(
         "/api/decision-cards/{card_id}/frame",
         _deferred("decision_cards", "api_decision_card_frame"),
     )
@@ -1030,6 +1039,13 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/agent-decision/list", _deferred("decision_cards", "api_agent_decision_list")
+    )
+    app.router.add_post(
+        "/api/agent-decision/command-picture",
+        _deferred("command_pictures", "api_agent_command_picture"),
+    )
+    app.router.add_get(
+        "/api/command-cards/{slot}/face", _deferred("command_pictures", "api_command_card_face")
     )
 
     # Artifacts — persistent, versioned LLM-generated UI

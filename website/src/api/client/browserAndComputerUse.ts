@@ -26,6 +26,9 @@ export interface ComputerUseResponsibleApp {
 export interface ComputerUsePermissions {
   accessibility: string
   screen_recording: string
+  /** Whether the gateway itself may record the screen, which its pictures go by: a grant
+   *  turned on while it runs is not its own yet. Only on a Mac with Computer Use on. */
+  may_record?: boolean
   responsible: ComputerUseResponsibleApp
 }
 
@@ -100,21 +103,22 @@ export interface ComputerUseConfigSave {
   /** Merged key by key into `computer_use.live`, so either field may be sent alone. */
   live: Partial<Pick<ComputerUseLiveSetting, 'enabled' | 'max_fps'>>
   keep_screen_awake: boolean
-  /** Keystone leaf: the desktop agent may send screenshots. Only `true` turns it on. */
+  /** Keystone leaf: the desktop agent may send screenshots. On unless the owner turned it off. */
   desktop_agent_screenshots: boolean
   allowed_apps: string[]
   extra_denied_apps: string[]
 }
 
 /** What the desktop agent's run is doing (`State.run`). `reason` says why it
- *  last stopped or paused: the person, their own input to the target app, Computer
- *  Use turning off, its work ending, or nobody being able to tell whether its
- *  sub-agents still work. `target_app` names the app of the last mutating step, or
- *  the one a takeover took back. */
+ *  last stopped or paused: the person, Computer Use turning off, its work ending, or nobody
+ *  being able to tell whether its sub-agents still work. `target_app` names the app of the
+ *  last mutating step. */
 export interface DesktopAgentRun {
   state: 'idle' | 'running' | 'paused' | 'stopped'
-  reason: '' | 'person' | 'takeover' | 'computer_use_off' | 'done' | 'activity_unreadable'
+  reason: '' | 'person' | 'computer_use_off' | 'done' | 'activity_unreadable'
   target_app: string
+  /** The app a step waits in while the person types or clicks there. It goes on by itself. */
+  waits_in?: string
   /** The chat's turn is over and sub-agents of the run, or their report, still work, or an
    *  approval card of it is still open. */
   helpers?: boolean
@@ -138,7 +142,7 @@ export interface DesktopAgentState {
   /** Another number once the gateway forgot what was said to it: the panel then does too. */
   voice_forgotten?: number
   /** Another number once its AWS account was confirmed anew or withdrawn. A start sends the one seen
-   *  at the press, and the gateway starts nothing under another. */
+   *  at the press, and the gateway starts nothing under another. 0 with a voice that needs none. */
   voice_consent?: number
   /** False while transcription is switched off, or who may listen could not be read. An older gateway does not say. */
   voice_input?: boolean
@@ -314,6 +318,10 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     // and answers its slot; the panel then sends the words through the chat
     // send every composer uses. Its 409 is an answer, not a failure.
     getDesktopAgentState: () => get('/api/computer-use/desktop-agent').then(j) as Promise<DesktopAgentState>,
+    /** How often a key or a mouse button went down on this computer until now, or a key such
+     *  as Shift either way: two answers differ by what was pressed in between, wherever that
+     *  was. Null when nobody can tell. */
+    desktopAgentPresses: () => get('/api/computer-use/desktop-agent?presses=1').then(j).then((s: { presses?: unknown }) => (typeof s?.presses === 'number' ? s.presses : null)) as Promise<number | null>,
     summonDesktopAgent: (fresh = false) =>
       post('/api/computer-use/desktop-agent/summon', { new: fresh }).then(j) as Promise<{ front_app: { name: string; bundle_id: string; context?: DesktopAgentContext } | null }>,
     /** Drop what a summon found selected or open: the panel closed with no words. */
@@ -336,7 +344,7 @@ export function createBrowserAndComputerUseEndpoints({ get, put, post, j }: Clie
     pauseDesktopAgent: () => post('/api/computer-use/desktop-agent/pause', {}).then(j) as Promise<DesktopAgentState>,
     resumeDesktopAgent: () => post('/api/computer-use/desktop-agent/resume', {}).then(j) as Promise<DesktopAgentState>,
     /** Tell the gateway the person just pressed a key or the pointer in the panel, so
-     *  the run does not read that input as a takeover of the app it drives. */
+     *  the run does not wait for that input as for input to the app it drives. */
     noteDesktopAgentPanelInput: () => post('/api/computer-use/desktop-agent/panel-input', {}).then(j) as Promise<{ ok: true }>,
     /** The panel's answer to a `desktop_agent_open` frame: whether the app showed it. */
     desktopAgentOpened: (id: string, opened: boolean) =>

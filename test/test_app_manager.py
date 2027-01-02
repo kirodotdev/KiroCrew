@@ -391,9 +391,8 @@ class TestInstall:
     def test_a_link_planted_at_the_temp_name_refuses_the_install_before_anything_moves(
         self, tmp_path, app_home
     ):
-        """`.<name>-data-tmp` is where the install parks a leftover `data/` while it
-        copies. A LINK planted there is not the gateway's set-aside copy, and the
-        set-aside rename would fail on it with an opaque OS error. Refused before any
+        """`.<name>-data-tmp` is where an older version parked a leftover `data/` while it
+        copied. A LINK planted there is not that set-aside copy. Refused before any
         move: the leftover directory stays where it is, the link's target receives
         nothing, the link itself is untouched, no record is written."""
         assert install_app(_make_app_source(tmp_path / "first")).ok
@@ -410,8 +409,8 @@ class TestInstall:
 
         assert not result.ok
         assert result.error == (
-            f"{planted} is a link; Kiro Crew keeps the app's data directory at that name "
-            "while it replaces the app files and cannot use it -- remove it first"
+            f"{planted} is a link; Kiro Crew looks there for app data an interrupted "
+            "install left and cannot use it -- remove it first"
         ), result.error
         assert _read_installed("test-app") is None
         assert (installed / "data" / "state.json").read_text(encoding="utf-8") == '{"kept": true}'
@@ -705,11 +704,15 @@ class TestUninstall:
     def test_uninstall_retries_a_file_held_open_until_it_is_released(
         self, tmp_path, app_home, monkeypatch, keep_data
     ):
-        """A sharing violation on the app dir delete clears once the holder lets go."""
+        """A sharing violation on a delete clears once the holder lets go."""
         install_app(_make_app_source(tmp_path))
         app_root = app_home / "apps" / "test-app"
+        (app_root / "logs").mkdir()
         attempts = self._hold_app_dir(
-            monkeypatch, app_root, releases_after=2, exc_factory=self._sharing_violation
+            monkeypatch,
+            app_root / "logs" if keep_data else app_root,  # kept data keeps the root
+            releases_after=2,
+            exc_factory=self._sharing_violation,
         )
 
         result = uninstall_app("test-app", keep_data=keep_data)
@@ -1121,9 +1124,9 @@ class TestUninstall:
     def test_failed_purge_restores_preserved_data_to_its_home(
         self, tmp_path, app_home, monkeypatch
     ):
-        """A raise after data/ was moved to its temp name must move it BACK:
-        the app is still installed, and its user data must not be orphaned
-        under a hidden dot-name."""
+        """A failed removal leaves data/ where it was: the app is still
+        installed, and its user data must not be orphaned under a hidden
+        dot-name."""
         from kiro_crew.apps import manager_uninstall as uninstall_mod
 
         src = _make_app_source(tmp_path)
@@ -1133,7 +1136,7 @@ class TestUninstall:
         marker.parent.mkdir(parents=True, exist_ok=True)
         marker.write_text("keep me")
 
-        def failing_rmtree_app_dir(dest):
+        def failing_rmtree_app_dir(dest, **_kw):
             raise OSError("simulated: app dir resists deletion")
 
         monkeypatch.setattr(uninstall_mod, "_rmtree_app_dir", failing_rmtree_app_dir)

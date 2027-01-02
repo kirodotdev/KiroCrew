@@ -65,9 +65,10 @@ import os
 import tempfile
 import time
 from dataclasses import replace
+from typing import Callable
 
 from kiro_crew import platform_compat
-from kiro_crew.computer_use import capture_identity, floors, macos_ffi, other_space_macos
+from kiro_crew.computer_use import capture_identity, floors, macos_ffi, other_space_macos, spool
 from kiro_crew.computer_use.blank_frame import BlankFrame
 from kiro_crew.computer_use.capture_identity import WindowIdentity
 from kiro_crew.computer_use.types import (
@@ -77,11 +78,13 @@ from kiro_crew.computer_use.types import (
     MIN_SCREENSHOT_MAX_PX,
     OMITTED_BLANK_FRAME,
     OMITTED_CAPTURE_FAILED,
+    OMITTED_NO_GRANT,
     OMITTED_WINDOW_CHANGED,
     SCREENSHOT_FILE_PREFIX,
     SCREENSHOT_FILE_SUFFIX,
     SCREENSHOT_KEEP,
     AppRef,
+    ComputerUseError,
     Snapshot,
 )
 
@@ -136,25 +139,56 @@ def shots_dir() -> str:
 
 
 def ensure_shots_dir() -> str:
-    """Create the screenshot directory ``0o700`` and return its path.
+    """Return a screenshot folder this user owns, created ``0o700``.
 
-    ``mode=`` on ``makedirs`` is applied by the OS through the umask, so the mode
-    is re-asserted with :func:`platform_compat.chmod_safe` afterwards. Without
-    that a permissive umask would leave the directory group- or world-readable and
-    the whole point of the mode would be lost.
+    The default name is fixed under the temp folder, which is shared when the gateway
+    runs with ``TMPDIR`` unset or ``/tmp``, so another account can hold it first, as a
+    folder or a link. A folder this account does not own is never used, as on Linux
+    (``service._shot_dir``): the spool moves to the per-user Darwin temp folder, and
+    when that fails too the raise degrades the capture to a tree-only result.
     """
     path = shots_dir()
-    os.makedirs(path, mode=_SHOT_DIR_MODE, exist_ok=True)
+    # A parent other accounts can write into, with no sticky bit, lets one of them swap
+    # the folder between this check and the write, so the default is not used there.
+    if spool.entries_held(os.path.dirname(path)) and _owned_spool(path):
+        return path
+    logger.warning(
+        "computer-use screenshot folder %s is not a folder this account alone controls;"
+        " not using it",
+        path,
+    )
+    user_temp = spool.darwin_user_temp()
+    if user_temp and spool.private_dir(user_temp):
+        fallback = os.path.join(user_temp, os.path.basename(path))
+        if _owned_spool(fallback):
+            return fallback
+    raise OSError(f"computer-use screenshot folder {path} is not a folder this account owns")
+
+
+def _owned_spool(path: str) -> bool:
+    """Whether *path* is a real folder this user owns (created first, ``0o700``), by the
+    rule the Linux spool uses (:func:`spool.owned_real_dir`).
+
+    ``mode=`` on ``makedirs`` is applied by the OS through the umask, and skipped for a
+    folder that exists, so the mode is re-asserted with
+    :func:`platform_compat.chmod_safe`. A mode that cannot be applied only warns: a
+    filesystem with no modes must not disable the feature.
+    """
+    try:
+        os.makedirs(path, mode=_SHOT_DIR_MODE, exist_ok=True)
+        st = os.lstat(path)
+    except OSError:
+        # A file or a dangling link holds the name, or the folder cannot be made or read.
+        return False
+    if not spool.owned_real_dir(st):
+        return False
     try:
         platform_compat.chmod_safe(path, _SHOT_DIR_MODE)
     except OSError:
-        # Warn and continue: a directory whose mode cannot be tightened is a real
-        # concern the operator should see, but refusing to capture would disable a
-        # feature over a filesystem that may not support modes at all.
         logger.warning(
             "SECURITY: could not restrict computer-use screenshot dir %s to owner-only", path
         )
-    return path
+    return True
 
 
 def capture_snapshot_image(
@@ -162,8 +196,13 @@ def capture_snapshot_image(
     *,
     max_px: int = DEFAULT_SCREENSHOT_MAX_PX,
     quality: int = DEFAULT_SCREENSHOT_JPEG_QUALITY,
+    walk_again: "Callable[[], Snapshot] | None" = None,
 ) -> Snapshot:
     """Capture *snap*'s window, persist the JPEG, and return an updated snapshot.
+
+    *walk_again* reads the window once more after the capture and before anything is
+    kept: a password field that appeared since *snap* was read withholds the picture, as
+    in the live view (``floors.capture_between_walks``), and that read is returned.
 
     Returns the snapshot UNCHANGED (no image) when:
 
@@ -193,6 +232,13 @@ def capture_snapshot_image(
     captured = capture_window_frame(snap, max_px=max_px, quality=quality)
     if not captured.image_jpeg:
         return captured
+    if walk_again is not None:
+        try:
+            after = walk_again()
+        except ComputerUseError:
+            return replace(snap, image_omitted=OMITTED_WINDOW_CHANGED)
+        if not floors.screenshot_permitted(after):
+            return after
     path = persist_jpeg(captured.image_jpeg)
     if not path:
         return replace(snap, image_omitted=OMITTED_CAPTURE_FAILED)
@@ -201,14 +247,21 @@ def capture_snapshot_image(
     return replace(captured, image_path=path)
 
 
-def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapshot:
+def capture_window_frame(
+    snap: Snapshot, *, max_px: int, quality: int, may_ask: bool = False
+) -> Snapshot:
     """Capture *snap*'s window into memory: the floor, the window re-check, the encode.
 
     The half of :func:`capture_snapshot_image` before the spool, and the whole capture
     of the owner's live stream (:mod:`live_capture_macos`), which never writes a file.
     The snapshot comes back unchanged when the floor withholds the window, with
-    ``image_omitted`` set when an attempted capture attached nothing, and otherwise
+    ``image_omitted`` set when there is no picture for another reason, and otherwise
     with the JPEG and its encoded size. Never raises.
+
+    A capture without the Screen Recording grant makes macOS ask the person for it, and
+    only their own click on a setup step may do that. So unless *may_ask*, which is that
+    click, nothing is captured while the grant does not read as given
+    (``OMITTED_NO_GRANT``).
     """
     # The always-on floor (secure element, truncated walk, unknown window), read
     # from the one predicate every backend shares. ``service.snapshot`` applies it
@@ -216,6 +269,8 @@ def capture_window_frame(snap: Snapshot, *, max_px: int, quality: int) -> Snapsh
     # withheld window is never even encoded.
     if not floors.screenshot_permitted(snap):
         return snap
+    if not may_ask and not screen_recording_granted():
+        return replace(snap, image_omitted=OMITTED_NO_GRANT)
     # The window can show another document or be on another desktop by now, and again once
     # it was captured. Neither changes its id, its owner or its place.
     snap = other_space_macos.picture_checked(snap)
@@ -257,9 +312,21 @@ def measure_snapshot_image(snap: Snapshot, *, max_px: int = MIN_SCREENSHOT_MAX_P
     caller can measure it, and nothing is spooled: no file is written and no
     ``image_path`` is set, so nothing can relay it. The capture is a direct one, so on
     macOS 15 and later it is what makes macOS ask whether the responsible app may
-    capture the screen. Never raises.
+    capture the screen. It is the owner's click on Run check, so it is the one capture
+    that may make macOS ask. Never raises.
     """
-    return capture_window_frame(snap, max_px=max_px, quality=DEFAULT_SCREENSHOT_JPEG_QUALITY)
+    return capture_window_frame(
+        snap, max_px=max_px, quality=DEFAULT_SCREENSHOT_JPEG_QUALITY, may_ask=True
+    )
+
+
+def screen_recording_granted() -> bool:
+    """Whether macOS says now that this process may capture; a failed read is a no."""
+    try:
+        return macos_ffi.preflight_screen_capture()
+    except Exception:
+        logger.debug("could not read the Screen Recording grant", exc_info=True)
+        return False
 
 
 def _window_identity(window_id: int) -> "WindowIdentity | None":
@@ -381,11 +448,11 @@ def persist_jpeg(raw: bytes) -> str:
         logger.warning(
             "SECURITY: could not restrict computer-use screenshot %s to owner-only", path
         )
-    trim_shots_dir()
+    trim_shots_dir(directory=directory)
     return path
 
 
-def trim_shots_dir(keep: int = SCREENSHOT_KEEP) -> int:
+def trim_shots_dir(keep: int = SCREENSHOT_KEEP, *, directory: str | None = None) -> int:
     """Delete all but the newest *keep* screenshots. Returns the number removed.
 
     The directory is a cache, not an archive: a long session must not be able to
@@ -394,11 +461,12 @@ def trim_shots_dir(keep: int = SCREENSHOT_KEEP) -> int:
     ``stat`` per file.
 
     Never raises: a file another process removed concurrently, or one we cannot
-    delete, is skipped.
+    delete, is skipped. *directory* is the folder :func:`ensure_shots_dir` chose,
+    default :func:`shots_dir`.
     """
     if keep <= 0:
         return 0
-    directory = shots_dir()
+    directory = directory or shots_dir()
     try:
         names = sorted(
             name

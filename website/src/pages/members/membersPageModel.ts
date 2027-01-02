@@ -103,7 +103,7 @@ export function memberMemoryDisplay(row: MemberRosterRow): MemberMemoryDisplay {
 /** Roster width bounds, persisted like the chat sidebar's (mc-sidebar-width). */
 export const ROSTER_MIN = 200
 export const ROSTER_MAX = 420
-const ROSTER_DEFAULT = 264
+const ROSTER_DEFAULT = 320
 export const ROSTER_WIDTH_KEY = 'mc-members-roster-width'
 export const CREW_DASHBOARD_TAB_ID = 'crew-dashboard'
 export const CREW_SESSIONS_TAB_ID = 'crew-sessions'

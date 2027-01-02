@@ -20,8 +20,14 @@ driver live here, each imported lazily so loading this module starts nothing:
   builds none;
 - the ``session/update`` names a step's transcript and a turn's end are read
   with, re-exported from the ACP layer (:data:`_OWNED`): ``kas_wire``'s
-  ``turn_boundary``, ``KIND_TURN_END`` and ``kiro_meta``, and the seven
-  ``UPDATE_*`` kinds of ``acp.types``.
+  ``turn_boundary``, ``KIND_TURN_END``, ``KIND_USER_MESSAGE_ID_ASSIGNED`` and
+  ``kiro_meta``, and the seven
+  ``UPDATE_*`` kinds of ``acp.types``;
+- what the ``agent.kas_workflows`` switch reads of a chat's engine and process:
+  ``kas_engine_features``' ``KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION``,
+  ``engine_switches_workflows`` and ``engine_version_text``,
+  ``workflow_sink.routes_runs``, and ``transport_errors.AcpTimeoutError``, the
+  error of a set whose answer never came.
 
 The re-exported names are read through :func:`__getattr__` (:pep:`562`) from
 the module that owns them, on every read, as :mod:`kiro_crew.agent_sdk.kas_bundle`
@@ -36,11 +42,18 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     # The lazy names, typed for the checker only; nothing here runs. Keep this
     # list equal to ``_OWNED``.
+    from kiro_crew.acp.kas_engine_features import (  # noqa: F401 - typed re-exports
+        KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION,
+        engine_switches_workflows,
+        engine_version_text,
+    )
     from kiro_crew.acp.kas_wire import (  # noqa: F401 - typed re-exports
         KIND_TURN_END,
+        KIND_USER_MESSAGE_ID_ASSIGNED,
         kiro_meta,
         turn_boundary,
     )
+    from kiro_crew.acp.transport_errors import AcpTimeoutError  # noqa: F401 - typed re-export
     from kiro_crew.acp.types import (  # noqa: F401 - typed re-exports
         UPDATE_AGENT_MESSAGE_CHUNK,
         UPDATE_AGENT_THOUGHT_CHUNK,
@@ -50,10 +63,14 @@ if TYPE_CHECKING:
         UPDATE_TOOL_CALL_UPDATE,
         UPDATE_USER_MESSAGE_CHUNK,
     )
+    from kiro_crew.acp.workflow_sink import routes_runs  # noqa: F401 - typed re-export
 
 #: Re-exported name -> the dotted name of the ACP module that owns it.
 _OWNED: dict[str, str] = {
-    **{name: "kiro_crew.acp.kas_wire" for name in ("KIND_TURN_END", "kiro_meta", "turn_boundary")},
+    **{
+        name: "kiro_crew.acp.kas_wire"
+        for name in ("KIND_TURN_END", "KIND_USER_MESSAGE_ID_ASSIGNED", "kiro_meta", "turn_boundary")
+    },
     **{
         name: "kiro_crew.acp.types"
         for name in (
@@ -66,6 +83,16 @@ _OWNED: dict[str, str] = {
             "UPDATE_USER_MESSAGE_CHUNK",
         )
     },
+    **{
+        name: "kiro_crew.acp.kas_engine_features"
+        for name in (
+            "KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION",
+            "engine_switches_workflows",
+            "engine_version_text",
+        )
+    },
+    "AcpTimeoutError": "kiro_crew.acp.transport_errors",
+    "routes_runs": "kiro_crew.acp.workflow_sink",
 }
 
 
@@ -104,6 +131,22 @@ def reject_option_id(params: dict) -> str | None:
     from kiro_crew.acp._dispatch import reject_option_id as _reject_option_id
 
     return _reject_option_id(params)
+
+
+def host_reject_meta(
+    params: dict, option_id: str, reason: str, cause: str
+) -> dict[str, Any] | None:
+    """The response ``_meta`` telling KAS's model why Crew itself refused a step's call.
+
+    None unless *option_id* is the request's one-time Deny.
+    """
+    from kiro_crew.acp._dispatch import rejects_once
+    from kiro_crew.acp.types import rejection_reason_meta
+    from kiro_crew.deny_notice import host_reject_reason
+
+    if not rejects_once(params, option_id):
+        return None
+    return rejection_reason_meta(host_reject_reason(reason, cause=cause))
 
 
 def step_permission_event(params: dict) -> Any | None:

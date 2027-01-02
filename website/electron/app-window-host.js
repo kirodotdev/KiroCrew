@@ -47,10 +47,11 @@
  * reserves is handed over to the host serving that app.
  *
  * Fail closed on the page: a window is revealed only when its page says `ready`,
- * and a main-frame load that ends on an error document or a transport failure is
- * latched hidden (app-window-error-latch.js) until a later tick whose probe the
- * gateway answered reloads it. A probe that cannot be answered leaves every
- * window and shortcut exactly as it is, so a gateway restart does not flicker.
+ * and a main-frame load that ends on an error document, a transport failure or a
+ * redirect held back here is latched hidden (app-window-error-latch.js) until a later
+ * tick whose probe the gateway answered reloads it. A probe that cannot be answered
+ * leaves every window and shortcut exactly as it is, so a gateway restart does not
+ * flicker.
  * A host that serves nothing leaves ticks out (idle-ticks.js).
  */
 
@@ -208,6 +209,7 @@ function pointInRegions(regions, x, y) {
  *   openDashboardRoute?: (route: string) => boolean,
  *   timers?: {setInterval?: Function, clearInterval?: Function, setTimeout?: Function, clearTimeout?: Function},
  *   registerCaptureSurface?: (wc: object, url: string) => boolean,
+ *   registerTunnelDocument?: (wc: object, url: string) => boolean,
  *   localFiles?: {fs: object, path: object, shell: object, openPathHardened: Function},
  *   gatewayStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
  *   prefsStore?: {get: (key: string) => unknown, set: (key: string, value: unknown) => void},
@@ -230,6 +232,8 @@ function createAppWindowHost(deps) {
   const timers = deps.timers || {};
   const registerCaptureSurface = deps.registerCaptureSurface
     || ((wc, url) => require("./capture-trust").registerCaptureSurface(wc, url));
+  const registerTunnelDocument = deps.registerTunnelDocument
+    || ((wc, url) => require("./permission-handler").registerTunnelDocument(wc, url));
   const gatewayChoices = createGatewayChoices(deps.gatewayStore || memoryStore());
   const machinePrefs = createMachinePrefs(deps.prefsStore || memoryStore());
   const gateways = createGatewayResolver({ fetchHost: (p, init) => fetchHost(p, init), fetchImpl, now });
@@ -710,6 +714,8 @@ function createAppWindowHost(deps) {
     };
     // Only a window of an app holding the capability may be granted a screen.
     if (caps.includes("screenCapture")) registerCaptureSurface(wc, baseOf(target));
+    // A remote crew's window keeps its page permissions on its tunnel origin only.
+    if (target.baseUrl) registerTunnelDocument(wc, target.baseUrl);
     records.set(key, rec);
     bySender.set(wc.id, rec);
     if (decl.kind === "overlay") {
@@ -737,7 +743,12 @@ function createAppWindowHost(deps) {
       if (!isOwnDocument(rec, url)) event.preventDefault();
     };
     wc.on("will-navigate", holdDocument);
-    wc.on("will-redirect", holdDocument);
+    wc.on("will-redirect", (event, url, _isInPlace, isMainFrame) => {
+      if (isOwnDocument(rec, url)) return;
+      event.preventDefault();
+      // A signed-out page on a crew's address is sent to `localhost`. The next tick signs in again.
+      if (!rec.ready) latch.handleHeldRedirect(win, isMainFrame);
+    });
     wc.on("will-attach-webview", (event) => event.preventDefault());
     wc.on("did-fail-load", (_e, code, _desc, _url, isMainFrame) => {
       latch.handleLoadFailure(win, code, isMainFrame);

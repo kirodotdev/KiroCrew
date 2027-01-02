@@ -1,5 +1,6 @@
 """Which closed dashboard chat a Crew API chat id names, for the close and reopen routes
-(``crew_api_chat_close``), the machine owner only. No route lists the closed chats.
+(``crew_api_chat_close``), the machine owner only, and whether one is an app's own
+(:func:`closed_own`). No route lists the closed chats.
 
 A closed chat is a saved transcript no open chat holds; a workflow's result tab that shows
 the transcript is not that chat. A close marks its line ``closed``;
@@ -269,3 +270,35 @@ async def find_closed(state: Any, chat: str, ctx: _Context) -> tuple[ClosedChat 
         if hmac.compare_digest(closed.id.encode(), chat.encode()):
             return closed, complete
     return None, complete
+
+
+async def closed_own(state: Any, chat: str, grant: str) -> bool:
+    """Whether *chat* names a closed chat of an app's own that *grant* made
+    (``crew_api_app_chats``). Reads only the saved chats whose name has its
+    ``KEY_PREFIX``."""
+    from kiro_crew.dashboard.crew_api_app_chats import KEY_PREFIX
+    from kiro_crew.dashboard.crew_api_app_turn import LOCAL_GRANT_APP_PREFIX
+    from kiro_crew.dashboard.token_secret import _get_secret
+
+    log = getattr(state, "conversation_log", None)
+    if log is None:
+        return False
+    claim = LOCAL_GRANT_APP_PREFIX + grant
+
+    def scan() -> bool:
+        key = crew_api_chat_rows.id_key(_get_secret())
+        sources, _complete = log.list_sessions_status()
+        found = False
+        for source in sources:
+            stem = source.get("key")
+            if not isinstance(stem, str) or KEY_PREFIX not in stem:
+                continue
+            meta = log.get_metadata(stem)
+            identity = _identity(stem, meta) if meta.get("closed") else None
+            if identity is None or meta.get("app") != claim:
+                continue
+            made = crew_api_chat_rows.chat_id(key, identity.history_key)
+            found = hmac.compare_digest(made.encode(), chat.encode()) or found
+        return found
+
+    return await asyncio.to_thread(scan)

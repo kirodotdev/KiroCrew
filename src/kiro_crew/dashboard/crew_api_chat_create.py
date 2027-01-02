@@ -1,8 +1,9 @@
 """``POST /v1/crew/chats``: create an empty chat in the owner's own dashboard, so another
 client of the owner's can open one and use its id at once.
 
-The machine owner only, with the checks of the chat's stream route: it is not in
-``APP_SERVED_ROUTES``, so the owner gate refuses an app credential. An owner's request whose
+For the machine owner, with the checks of the chat's stream route. An app whose grant holds
+``chats:write`` is handed to ``crew_api_app_chats.create``, which takes a body of its own, and
+nothing below is about it. An owner's request whose
 chat the list would not give back to the owner (:func:`_would_be_listed`) is ``403
 owner_only``. While Shared Crew is on the route makes nothing: ``422 capability_unavailable``.
 
@@ -10,18 +11,27 @@ The chat is made by the dashboard's own create, ``POST /api/chat/slots``
 (``chat_api.slot_create``), called in this process on a clone of the request that keeps
 the caller's identity, its peer address included. It is a plain new chat, on Normal and
 persistent: the settings for new chats that the dashboard's page adds itself are not
-applied (``learn-cron-dashboard.md`` lists them). The body is empty or ``{}``: a field is
-refused, so no request picks a chat's key or its working directory. A body must say it is
-JSON, as the dashboard's create asks.
+applied (``learn-cron-dashboard.md`` lists them). A body must say it is JSON, as the
+dashboard's create asks. It is empty, or holds any of these (:data:`FIELDS`); another field is
+refused, so no request picks a chat's key or its working directory:
+
+* ``model``: the agent or Bot that runs the chat, by an id ``GET /v1/models`` lists the owner.
+  It is handed on with its kind, so the dashboard's create refuses it too when it is gone by
+  then and never lets the default agent take its place.
+* ``llm``: the language model, judged on the engine the chat starts on before a chat is made,
+  as a change of a chat's language model is (``crew_api_chat_edit.judged_on``).
+* ``reasoning_effort``: one of ``effort.EFFORT_LEVELS``.
+
+An empty ``llm`` or ``reasoning_effort`` follows the default.
 
 ``Idempotency-Key`` is ``crew_api_idempotency.run_once``'s, as on the other create routes:
 a retry gets the first answer within 24 hours of the first request's arrival, while the
-gateway has not stopped. One write makes the chat (the
-create's agent record), then the open chats are saved and read back from disk, and the
-answer is kept last. So a 201 names a chat that a restart opens again: when the save or the
-read-back fails, the answer is ``503``, it is not kept, and a retry makes another chat. A
-gateway that stops in between leaves an empty chat, and a retry after the restart makes
-another. No ``503`` is remembered here, each request looks again
+gateway has not stopped. One write makes the chat (the create's agent record). Then all it
+was made with is saved (``_persist_birth_line``), the open chats are saved and read back from
+disk, and the answer is kept last. So a 201 names a chat that a restart opens again as it was
+made: when a save or the read-back fails, the answer is ``503``, it is not kept, and a retry
+makes another chat. A gateway that stops in between leaves an empty chat, and a retry after
+the restart makes another. No ``503`` is remembered here, each request looks again
 (``learn-cron-dashboard.md`` says when each one ends).
 """
 
@@ -32,11 +42,12 @@ import json
 import logging
 from collections.abc import Callable
 from types import SimpleNamespace
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from aiohttp import web
 
-from kiro_crew.dashboard import crew_api_chat_rows, crew_api_idempotency
+from kiro_crew.dashboard import crew_api_app_chats, crew_api_chat_rows, crew_api_idempotency
+from kiro_crew.dashboard.crew_api_chat_names import PATH
 from kiro_crew.dashboard.crew_api_errors import contract_error, request_id_for
 from kiro_crew.dashboard.crew_api_owner import owner_route
 
@@ -49,18 +60,101 @@ logger = logging.getLogger(__name__)
 OPERATION: Final = "crew_api.chats.create"
 #: The largest body read before it is judged. A number we chose; ``{}`` is two bytes.
 BODY_MAX: Final = 64 * 1024
+#: What the machine owner's body may hold.
+FIELDS: Final = ("model", "llm", "reasoning_effort")
 
 
 def _unavailable(request: web.Request, message: str) -> web.Response:
     return contract_error(503, "instance_unavailable", message, request_id_for(request))
 
 
-async def _through_the_dashboard(template: web.Request) -> web.StreamResponse:
+class _Refusal(NamedTuple):
+    """A refusal of the body: the contract's status, its code and the reason."""
+
+    status: int
+    code: str
+    message: str
+
+
+def _misread(body: dict[str, Any]) -> str:
+    """Why *body* is not one this route takes, or ``""``. Looks nothing up."""
+    from kiro_crew.dashboard.crew_api_chat_edit import is_language_model_id
+    from kiro_crew.effort import EFFORT_LEVELS, EFFORT_VALUES
+
+    if not set(body) <= set(FIELDS):
+        return f"the body may hold {', '.join(FIELDS)}, and nothing else"
+    for field, value in body.items():
+        if not isinstance(value, str):
+            return f"{field} must be a string"
+    if (llm := body.get("llm")) and not is_language_model_id(llm):
+        return "llm is not a language model id"
+    if body.get("reasoning_effort", "") not in EFFORT_VALUES:
+        return f"reasoning_effort must be one of: {', '.join(EFFORT_LEVELS)}"
+    return ""
+
+
+async def _asked_of_the_dashboard(
+    body: dict[str, Any], roster: list[dict[str, Any]]
+) -> dict[str, Any] | _Refusal:
+    """*body* in the words of ``POST /api/chat/slots``, where ``model`` is the language model.
+    *roster* is the one the answer is made from too."""
+    asked: dict[str, Any] = {}
+    if "model" in body:
+        row = next((row for row in roster if row["id"] == body["model"]), None)
+        if row is None:
+            return _no_such_model()
+        # With its kind the create never falls back to the agent that answers by default.
+        asked["agent"] = body["model"]
+        asked["agent_kind"] = "member" if row["crew"]["kind"] == "bot" else "template"
+    if body.get("llm"):
+        asked["model"], reason = await asyncio.to_thread(_judged_llm, body["llm"])
+        if reason:
+            return _Refusal(400, "model_unavailable", reason)
+    if body.get("reasoning_effort"):
+        asked["reasoning_effort"] = body["reasoning_effort"]
+    return asked
+
+
+def _judged_llm(llm: str) -> tuple[str, str]:
+    """*llm* as the engine a new chat starts on names it, and why it cannot run there or
+    ``""``: what a change of a chat's language model is told. Reads disk."""
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.dashboard.chat_handlers import (
+        _model_rejected_reason,
+        configured_backend_for_session,
+    )
+    from kiro_crew.dashboard.crew_api_chat_edit import judged_on
+
+    backend = configured_backend_for_session(None, KiroCrewConfig.load())
+    llm, reason = judged_on(llm, backend)
+    # The switch of an open chat asks this one itself; the dashboard's create does not.
+    return llm, reason or _model_rejected_reason(llm, backend) or ""
+
+
+def _no_such_model() -> _Refusal:
+    return _Refusal(404, "model_not_found", "no agent or Bot has that name")
+
+
+def _refused_by_the_dashboard(
+    request: web.Request, response: web.StreamResponse, body: dict[str, Any]
+) -> web.StreamResponse:
+    """The dashboard's refusal, under this contract's code for the one that *body* caused;
+    ``owner_route`` writes the others in the contract shape."""
+    fields = json.loads(getattr(response, "body", b"") or b"{}")
+    code = fields.get("code")
+    if code == "agent_choice_unavailable" and "model" in body:  # gone since it was listed
+        return contract_error(*_no_such_model(), request_id_for(request))
+    return response
+
+
+async def _through_the_dashboard(
+    template: web.Request, asked: dict[str, Any]
+) -> web.StreamResponse:
     """Create the chat as ``POST /api/chat/slots`` does, on a clone of the request."""
     from kiro_crew.dashboard.chat_handlers import api_chat_slot_create
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
 
-    raw = b"{}"
+    raw = json.dumps(asked).encode()
     dropped = {"content-length", "content-type", crew_api_idempotency.HEADER.lower()}
     sub = template.clone(
         rel_url="/api/chat/slots",
@@ -149,8 +243,9 @@ def _closed(request: web.Request) -> web.Response:
 
 
 async def _created(
-    request: web.Request, template: web.Request, ctx: _Context
+    request: web.Request, template: web.Request, ctx: _Context, body: dict[str, Any]
 ) -> web.StreamResponse:
+    from kiro_crew.dashboard.chat_handlers import _persist_birth_line
     from kiro_crew.dashboard.crew_api_conversations import audit
 
     state = request.app["state"]
@@ -159,7 +254,11 @@ async def _created(
     # adds to the list on disk, and one that still cannot read it writes nothing: the
     # read-back tells.
     try:
-        response = await _through_the_dashboard(template)
+        asked = await _asked_of_the_dashboard(body, ctx.roster)
+        if isinstance(asked, _Refusal):
+            await audit(request, OPERATION, "create=refused", asked.code)
+            return contract_error(*asked, request_id_for(request))
+        response = await _through_the_dashboard(template, asked)
     except web.HTTPException:
         raise
     except Exception:
@@ -169,7 +268,7 @@ async def _created(
         # The dashboard's text names a store of its own; the contract has one code for it.
         return _unavailable(request, "the chat could not be created")
     if response.status >= 300:
-        return response
+        return _refused_by_the_dashboard(request, response, body)
     made = json.loads(getattr(response, "body", b"") or b"{}")
     slot_key = str(made.get("key") or "")
     try:
@@ -181,10 +280,15 @@ async def _created(
         # Still open: the owner changed it since the create, such as to Incognito.
         changed = _unavailable(request, "the chat was made but is not in the list")
         return changed if slot_key in state._slots else _closed(request)
-    # Now, not at the next periodic save, so a restart opens the chat of a 201 again. The
-    # periodic save still tries again after one that failed here.
+    slot = state._slots.get(slot_key)
+    if slot is None:
+        return _closed(request)
+    # Now, not at the next periodic save, so a restart opens the chat of a 201 again, with all
+    # it was made with: the create itself saves only its agent. The periodic save still tries
+    # again after one that failed here.
     try:
-        saved = await asyncio.to_thread(_save_open_chats, state, slot_key)
+        saved = await _persist_birth_line(state, slot)
+        saved = await asyncio.to_thread(_save_open_chats, state, slot_key) and saved
     except Exception as exc:
         logger.warning("Crew API chat made but not saved: %s", type(exc).__name__)
         saved = False
@@ -204,6 +308,8 @@ async def _create(request: web.Request) -> web.StreamResponse:
     from kiro_crew.dashboard.handlers.change_cards import _replay_payload
     from kiro_crew.shared_crew.preview import preview_enabled
 
+    if grant := crew_api_app_chats.caller_grant(request):
+        return await crew_api_app_chats.create(request, grant)
     if (denied := await _host_owner_refusal(request, OPERATION)) is not None:
         return denied
     if preview_enabled():  # the same answer for as long as this gateway runs
@@ -236,14 +342,13 @@ async def _create(request: web.Request) -> web.StreamResponse:
     body, refused = await read_bounded_json(judged, max_bytes=BODY_MAX, allow_absent=True)
     if refused is not None and refused.status != 400:
         return refused  # 413 or 415, with its code
-    if body != {}:
-        return contract_error(
-            400, "invalid_request", "the body must be empty or {}", request_id_for(request)
-        )
+    if body is None or (wrong := _misread(body)):
+        message = "the body must be empty or a JSON object" if body is None else wrong
+        return contract_error(400, "invalid_request", message, request_id_for(request))
     return await crew_api_idempotency.run_once(
-        request, {}, lambda: _created(request, template, ctx)
+        request, body, lambda: _created(request, template, ctx, body)
     )
 
 
-#: The machine owner only: no app credential reaches it.
-api_chat_create = owner_route(_create, OPERATION)
+#: The machine owner, and an app by its scope row (``crew_api_app_chats.create``).
+api_chat_create = owner_route(_create, OPERATION, app_route=("POST", PATH))

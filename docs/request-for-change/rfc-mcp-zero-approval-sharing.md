@@ -1,5 +1,6 @@
 ---
 title: Zero-approval MCP sharing -- every local MCP server is shared by default, with no approval step, inside the global sandbox where it fits
+summary: "PR 1 of §9 and follow-up 4 of §13 are on main ([#43846](https://github.com/kirodotdev/KiroCrew/pull/43846), [#44003](https://github.com/kirodotdev/KiroCrew/pull/44003)): `mcp_gateway.enabled` defaults to true (`config/integration_sections.py`) and a shared backend starts with no approval card. PR 3 (folder and roots scoping, stateful servers) is on main as [#43776](https://github.com/kirodotdev/KiroCrew/pull/43776) (`mcp_gateway/backend_caller_scope.py`); PRs 2 and 4 are not on main. Acceptance requested from a maintainer. Before PR 1, verified at `dcd82d6bbf`: a stub launch the store does not approve is refused with `expected_launch_required` and an unanswered folder question with `cwd_unconfirmed` (`dashboard/handlers/mcp_gateway_stubs.py`), `REFUSED_CHANGED` pauses a changed launch (`mcp_gateway/launch_approval.py`), and `spawn_backend` in `mcp_gateway/backend.py` execs a shared backend with no sandbox wrap. Part of [#42105](https://github.com/kirodotdev/KiroCrew/issues/42105) and [#40319](https://github.com/kirodotdev/KiroCrew/issues/40319)."
 status: draft
 author: bolichen97, with kirocrew-worker
 created: 2026-11-27

@@ -144,6 +144,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         owner_surface_route,
         private_chat_route_refusal,
         private_owner_surface_refusal,
+        script_run_creator,
     )
     from kiro_crew.dashboard.handlers._shared_scrub import (  # noqa: F401
         _MAX_JSON_SCRUB_DEPTH,

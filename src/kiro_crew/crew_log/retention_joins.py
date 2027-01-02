@@ -7,7 +7,7 @@ session key whose ledger spelling is S reads under S, and that read folds the un
 S first, then T's own (``session_ledger.crew_log_units``), applying T's carries and,
 inside the leading run of S's units, S's own (``projection_slot_memo._leading_run``). A T
 whose S is another conversation (a workflow's fallback tab and its chat) holds no carry
-(``emit_session._joins_another_conversation``); a T named from S, a raw caller key, carries
+(``emit_carry._joins_another_conversation``); a T named from S, a raw caller key, carries
 over S's units. Until T holds a ledger carry of its own, its read takes S's records from
 S's units themselves, so the sweep keeps one that holds a record while T reads it. From T's
 first ledger carry on, the read replaces at that carry everything S's units folded before

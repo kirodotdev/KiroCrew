@@ -35,6 +35,9 @@ AS_OWNER = {"X-Test-User": OWNER}
 AS_APP = {"X-Test-User": "notely", "X-Test-App": "notely"}
 LIST = "/v1/crew/owner/approvals"
 SLOT = "selected"
+# What a flag reason quotes of the call. It holds spaces, so no ``apr_`` hex id or other
+# random id in a row can hold it by chance (D6).
+QUOTED = "rm the quoted call"
 
 
 def _valid(name: str, body: Any) -> None:
@@ -1748,7 +1751,10 @@ async def test_an_approval_names_its_call_its_options_and_its_chat(client, tmp_p
 @pytest.mark.parametrize(
     ("card", "says"),
     [
-        ({"safety_flagged": "1", "safety_flag_reason": "It sends 1234."}, {"safety_flagged": True}),
+        (
+            {"safety_flagged": "1", "safety_flag_reason": f"It sends {QUOTED}."},
+            {"safety_flagged": True},
+        ),
         ({"aws_first_use": "1"}, {"aws_first_use": True}),
         (
             {"soft_confirm": "row-7", "soft_confirm_why": "It deletes data."},
@@ -1768,7 +1774,7 @@ async def test_an_approval_says_what_its_card_warns_of(client, card, says):
     nothing = {"safety_flagged": False, "aws_first_use": False, "cannot_be_undone": None}
     assert row["crew"]["marks"] == (None if says is None else {**nothing, **says})
     # Why the check flagged the call quotes the call: that is on the chat's own card alone.
-    assert "1234" not in json.dumps(row)
+    assert QUOTED not in json.dumps(row)
 
 
 @pytest.mark.asyncio
@@ -1796,7 +1802,7 @@ async def test_a_background_call_the_engine_flagged_says_so(client, source):
     gateway = _make_gateway()
     gateway.dashboard_state = client.state
     event = _event()
-    event.kas_flagged = "Kiro flagged this: it sends 1234."
+    event.kas_flagged = f"Kiro flagged this: it sends {QUOTED}."
     task = asyncio.ensure_future(gateway._interactive_approval(source)(event, ""))
     try:
         await async_wait_until(
@@ -1814,7 +1820,7 @@ async def test_a_background_call_the_engine_flagged_says_so(client, source):
                 "cannot_be_undone": None,
             }
             # Why it was flagged quotes the call.
-            assert "1234" not in json.dumps(read)
+            assert QUOTED not in json.dumps(read)
     finally:
         await _cancel(task)
 

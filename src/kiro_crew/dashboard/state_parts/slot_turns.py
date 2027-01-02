@@ -24,7 +24,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_on_question_retired``, ``_on_row``, ``_pending``, ``_preparing_count``, ``_preparing_texts``, ``_pending_consumers``,
 ``_pending_context``, ``_pending_release_deferred``, ``_pending_variants``,
 ``_question_pending``, ``_queue``, ``_queue_persist_inflight``, ``_queue_persist_owed``,
-``_queue_persisted_sig``, ``_queue_repository``, ``_regenerate_target``,
+``_queue_commits``, ``_queue_persisted_raw``, ``_queue_repository``, ``_regenerate_target``,
 ``_rejection_reasons``, ``_replaced_turn_started_wall``, ``_responsive``, ``_side``,
 ``_restored_turn_marker``, ``_run_started_at``, ``_run_started_turns``, ``_run_started_wall``,
 ``_stop_check``, ``_stop_declined_at``, ``_stop_escalated_card_id``, ``_stop_event_id``,
@@ -304,6 +304,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The ``_turn_generation`` of the turn a person's Stop ended (-1: none), so Resume
     # all does not continue it (``crew_pause.note_stop``).
     self._stopped_generation = -1
+    # A pause cut this slot's work and no turn has carried it on yet (``pause_cut_note``).
+    self._pause_cut_owed = False
     # False while the turn that Stop named still runs on the linked session, whose next
     # turn does not move ``_turn_generation`` (``crew_pause.stopping``).
     self._stopped_turn_ended = True
@@ -369,7 +371,8 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # at the EMPTY signature: a slot with nothing queued owes no write, and
     # an unnecessary save would rewrite the transcript and invalidate every
     # cache keyed on its mtime.
-    self._queue_persisted_sig = EMPTY_QUEUE_SIGNATURE
+    self._queue_persisted_raw = EMPTY_QUEUE_SIGNATURE
+    self._queue_commits = 0  # Only moves forward: see ``_queue_persisted_sig``
     # Single-flight for the immediate queue write (``start_queue_persist``).
     # Loop-affine: set on the event loop, cleared in the future's done
     # callback, which the loop also runs. The executor thread doing the save
@@ -417,6 +420,10 @@ def init_turns_fields(self: _ChatSlot) -> None:
     # The mode the owner picked in this chat (``mode_scope.keep_own_mode``), "" once anything
     # else wrote its mode. A Bot's chat is kept over a restart only while it holds this one.
     self._own_mode = ""
+    # In an Ask Kiro Crew chat, what it goes on with after the app's Quit (``chat_trust_restart``):
+    # Approve for me given as it was made (``seed_panel_chat``) or picked in it, for as long as
+    # the chat is in it; "" for nothing. None in any other chat.
+    self._panel_mode = None
     # SafetyOverride scope key holding an EXPIRING, SEL-audited auto-approve
     # grant, for an unattended app worker with no human present to click
     # "trust this session". Empty on an ordinary session, and empty is what
@@ -959,18 +966,19 @@ def enqueue_or_run_prompt(
     ADMISSION for the drain to read later -- ``session_control.send_to_target``
     stamps the sending session there (``send_origin_meta``) so a drop can be
     reported back to it. Ignored on the run arm: a prompt that starts its turn
-    immediately has no queue entry and no later drain to tell anything to. The five
+    immediately has no queue entry and no later drain to tell anything to. The seven
     exceptions are the Dashboard card mark (``card_send.CARD_ORIGIN_META_KEY``): the
     row carries it on either arm, so a regenerate or continue of that row stays
     an untrusted turn; the delivery id
     (``session_deliver.DELIVERY_ID_META_KEY``), which a second delivery looks for;
     the mark of a wake-up (``session_deliver.WAKE_META_KEY``), which draws its row as a note;
     the out-of-memory mark of a *gateway_prompt_kind* prompt, which its row carries on
-    either arm; the change cards a *gateway_prompt_kind* prompt continues
+    either arm; the mark of a workflow marker (``KAS_MARKER_META_KEY``), which draws its
+    row as a workflow notice; the change cards a *gateway_prompt_kind* prompt continues
     (``chat_utils_injected_rows.CARD_IDS_META_KEY``), which admission reads off the
-    turn's row (``handlers.guide_turn_origin``); and a channel server's Slack sender (``slack_sender`` and
-    ``sender_label.SENDER_META_KEY``), which the turn reads off its row. The
-    containment keys win a collision, since the drain's own authorization
+    turn's row (``handlers.guide_turn_origin``); and a channel server's Slack sender
+    (``slack_sender`` and ``sender_label.SENDER_META_KEY``), which the turn reads off its
+    row. The containment keys win a collision, since the drain's own authorization
     decision must not be overwritable by a caller's extra fields.
 
     *author* is the server-derived author of a relay row, or who started the turn a
@@ -1010,6 +1018,7 @@ def enqueue_or_run_prompt(
     from kiro_crew.dashboard.chat_utils_injected_rows import (
         CARD_IDS_META_KEY,
         GATEWAY_PROMPT_INJECT_KINDS,
+        KAS_MARKER_META_KEY,
         TEXT_INJECTED_META_KEY,
         card_ids_of,
     )
@@ -1104,6 +1113,8 @@ def enqueue_or_run_prompt(
             row_meta[DELIVERY_ID_META_KEY] = delivery_id
         if wake := (extra_meta or {}).get(WAKE_META_KEY):
             row_meta[WAKE_META_KEY] = wake
+        if (extra_meta or {}).get(KAS_MARKER_META_KEY) is True:
+            row_meta[KAS_MARKER_META_KEY] = True
         # So does a channel server's Slack sender (``channel_host.deliver.sender_meta``):
         # the turn reads it off the row, as a queued entry's drain puts it there.
         from kiro_crew.slack.sender_label import SENDER_META_KEY

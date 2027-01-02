@@ -432,7 +432,7 @@ async def test_the_comments_of_an_artifact_made_again_under_the_id_are_not_liste
 
 @pytest.mark.asyncio
 async def test_the_owner_adds_a_comment_under_their_login_unstamped(library, monkeypatch) -> None:
-    monkeypatch.setattr(comments, "_owner_login", lambda: "owner-login")
+    monkeypatch.setattr("getpass.getuser", lambda: "owner-login")
     owners = library.store.create(name="Mine", content="<p>x</p>", kind="html")
     status, body = await _post(_request("POST", _path(owners.slug), {"text": "mine"}))
     assert (status, body["author"]) == (201, {"kind": "user", "name": "owner-login"})

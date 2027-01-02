@@ -264,7 +264,10 @@ custom-rules:
       A test must have no side effects outside its own tmp dir. Never register a
       real cron job, write into the operator's real ~/.kiro/crew or HOME, start
       or reconfigure a gateway/service, or create files or directories in the
-      repo or anywhere else that outlive the run. These shapes have already
+      repo or anywhere else that outlive the run. Never run a real `pip`, `uv` or
+      `npm` install: FLAG a test that deletes an install skip switch (such as
+      `KIROCREW_SKIP_MEMORY_INDEX_INSTALL`) without standing in for the install
+      (testing-conventions.md § No test installs a package). These shapes have already
       bitten us: a unit test registered a live cron job, test runs accumulated
       stray directories under the developer's home, and an empty file a test
       left at the repository root was committed and shipped to main.
@@ -768,7 +771,27 @@ custom-rules:
           exception of a task that already failed: FLAG it unless the test
           observes task failures another way. Do not flag a body that already yields (`asyncio.wait`, `await_until`, a
           sleep) or a set whose task removes itself before it ends
-          (testing-conventions § A hang is a lost run).
+          (testing-conventions § A hang is a lost run). A `drain()` in `src/`
+          that a changed test awaits counts too: read its loop, since an outer
+          `asyncio.wait_for` cannot end it (`change_card_channel_posts.drain`,
+          #63912, fixed in #64038).
+      34. (D7) An exact backend call list, or a call or walk count, recorded
+          across a product path that polls on the real clock, with the wait
+          not pinned. After a click, `computer_perform_action` or key,
+          `ComputerUseService.snapshot` walks again until the outcome shows or
+          `what_changed.WAIT_SECS` ends, so a fake that changes nothing is
+          walked a different number of times on each runner
+          (`assert asked.calls == expected_calls`, one extra `snapshot`,
+          #63414). Pin the wait (`monkeypatch.setattr(what_changed,
+          "WAIT_SECS", 0.0)`) or control the clock. Do not flag a filtered
+          assertion that holds for any number of walks (`all(...)`, non-empty)
+          (testing-conventions § Wall-clock races).
+      35. (D1) A NEWLY ADDED `real_disk_sync` marker on a test whose subject is
+          not the real `os.fsync`, or one that waits with a deadline across the
+          sync. The marker gives back the disk wait the rootdir floor removes,
+          and a stalled runner disk then fails the wait. A spy or a refusing
+          `os.fsync` needs no marker (testing-conventions § A wait that spans a
+          real chat turn).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1266,7 +1289,7 @@ custom-rules:
       - "src/kiro_crew/**"
     rule: |
       docs/decisions/ is the team's record of product and design decisions a
-      person made: one immutable file per decision, indexed by its README. The
+      person made: one immutable file per decision, each with its own summary. The
       rules are in docs/decisions/README.md. This rule exists because a
       recorded decision was reversed by a pull request that read as an ordinary
       fix: a single nightly friction row asked for a longer button label, the
@@ -1277,7 +1300,9 @@ custom-rules:
       - FLAG any diff that EDITS, RENAMES or DELETES an existing file under
         docs/decisions/ other than README.md. An entry is written once. A
         change of mind is a NEW entry carrying a `Supersedes:` line that names
-        the old one, and the old file stays byte-identical.
+        the old one, and the old file stays byte-identical. The one exception:
+        an entry dated before 2027-01-08 without a `Summary:` line may get one,
+        with no other change.
         `scripts/check_decisions_history.py` refuses this mechanically in Fast
         Gate, so spend your attention on the next three points; report it only
         if the gate somehow did not.
@@ -1310,14 +1335,14 @@ custom-rules:
 
       Allowed (do NOT flag):
       - Adding a new entry that names the person who decided and links the
-        evidence, with the matching index row in docs/decisions/README.md.
+        evidence, with a one-line `Summary:` in its header.
       - Adding a founding entry (one with no `Supersedes:` line) that records
         the outcome a person already decided AND links that person's on-record
         statement of it, in the SAME PR as a change that RESTORES that outcome
         after an unrecorded reversal. Nothing is being changed; the ledger is
         catching up with what was decided, and the link is what keeps this
         path from being a way to write a decision nobody made.
-      - Editing docs/decisions/README.md itself (index rows, rule wording).
+      - Editing docs/decisions/README.md itself (rule wording, how to search).
       - A change to a label, placement or behaviour that no entry records.
 
   - id: yolo-and-trust-stay-unbound
@@ -1446,7 +1471,13 @@ custom-rules:
         the same holds on a Bot connected to WeCom through a channel server,
         for a one-to-one message its server received from WeCom in its
         current run, from a sender whose id is written in `allow_senders`
-        ("*" admits nobody there). Still findings
+        ("*" admits nobody there). By
+        docs/decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md,
+        it holds too for a live message in a WeCom group the Bot lists in
+        `allow_conversations`, from a sender whose id is written in
+        `allow_senders` or, under "*", from anyone in that group; never for
+        a group the Bot does not list, nor for a message that carries
+        `compat_info` (WeCom's AI assistant, a WeCom channel). Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the
@@ -2757,6 +2788,13 @@ custom-rules:
         does not give its fake every field the condition reads.
       - FLAG a new or edited test of such a path that reads the platform value
         from the host, so that each host checks only one branch.
+      - FLAG a new or edited test that sets one platform flag (`IS_WINDOWS` to
+        True) and leaves another that the path reads (`IS_MACOS`) to the host,
+        above all when it also replaces `subprocess.Popen` or `subprocess.run`
+        for the whole process. On a Mac the real macOS branch runs and its
+        spawn lands in the fake (`launchctl getenv` after #63587, four
+        `test_pod_self_contained.py` tests). Set every flag, and replace the
+        name in the module under test only.
 
       Allowed (do NOT flag): a test parametrized or looped over the platform
       values; a test that needs the real host and is skipped elsewhere with a

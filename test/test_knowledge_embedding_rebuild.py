@@ -654,8 +654,9 @@ class TestRebuildLostUpdateRace:
     async def test_concurrent_write_skips_stale_vector_update(self, store):
         # A re-ingest bumping updated_at past the rebuild's snapshot mid-embed must
         # make the guarded UPDATE drop, or new content gets an old-content vector.
-        import sqlite3
-
+        # The store's own driver: a second SQLite library in this process drops the store's
+        # file locks, and its close then deletes the log.
+        from kiro_crew._sqlite_compat import sqlite3
         from kiro_crew.knowledge.ingestion import rebuild_embeddings
 
         item = store.add_item("racey", "old body", "document")

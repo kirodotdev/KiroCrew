@@ -175,16 +175,31 @@ def _serve_events_frame(msg: dict, path: str) -> bool:
     invalid params, topic ``busy`` is rate limited; topic ``noreplay`` answers with no cursor field, so each of
     its polls starts from now. ``FAKE_POOL_POLL_LOG`` records each poll's topic and
     cursor (``"absent"`` when the field was left out). The file outlives
-    every backend process, so a respawned server serves the same cursor.
+    every backend process, so a respawned server serves the same cursor. It also
+    lists one action tool, ``emit_update``, and answers a call of it.
     """
     method = msg.get("method")
     params = msg.get("params") or {}
+    if method == "tools/list":
+        # Its one action tool, so a test can tell listening apart from acting.
+        _reply(msg, {"tools": [{"name": "emit_update", "inputSchema": {"type": "object"}}]})
+        return True
+    if method == "tools/call" and params.get("name") == "emit_update":
+        _reply(msg, {"content": [{"type": "text", "text": "emitted"}]})
+        return True
     if method == "events/list":
+        try:
+            # ``<events file>.schema.json``, when present, is the schema it lists now: a
+            # schema change with the same command and env.
+            with open(path + ".schema.json", encoding="utf-8") as fh:
+                schema = json.load(fh)
+        except FileNotFoundError:
+            schema = EVENT_SCHEMA
         entry = {
             "name": EVENT_NAME,
             "description": "Something happened to a topic.",
             "delivery": ["poll"],
-            "inputSchema": EVENT_SCHEMA,
+            "inputSchema": schema,
         }
         _reply(msg, {"events": [entry]})
         return True

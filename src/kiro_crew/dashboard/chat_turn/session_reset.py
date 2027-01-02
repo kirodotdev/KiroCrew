@@ -7,7 +7,7 @@ session permit's release, the turn identity's clear and the unclaimed-directive 
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kiro_crew.dashboard.chat_utils import _broadcast_expired_oauth_banners
 from kiro_crew.dashboard.conversation_reset_mark import ConversationResetMark
@@ -228,7 +228,7 @@ def _arm_pending_reset_retry(state: "DashboardState", slot: "_ChatSlot") -> None
                     # would then lose its context. Its own end is the boundary.
                     ticks += 1
                     continue
-                await _consume_pending_reset(state, slot, allow_discard=True)
+                await _consume_pending_reset(state, slot, allow_discard=True, holds_for_jobs=True)
                 if held is not None and slot._pending_discard_conversation_key is None:
                     # The hold is over even if the reset is still owed. Respawn the
                     # dropped session as the turn-path consume does for its own.
@@ -364,13 +364,21 @@ async def _strip_session_images(sid: str) -> None:
 
 
 async def _consume_pending_reset(
-    state: DashboardState, slot: _ChatSlot, *, allow_discard: bool = False, own_turn: bool = False
+    state: DashboardState,
+    slot: _ChatSlot,
+    *,
+    allow_discard: bool = False,
+    own_turn: bool = False,
+    holds_for_jobs: bool = False,
 ) -> bool:
     """Apply a deferred session reset queued on *slot*, if any.
 
     Returns whether a teardown actually ran, so a caller can decide whether a
     respawn is owed. A deferral that tore nothing down returns False; a teardown
     that leaves the project reset owed (below) returns True.
+
+    With ``holds_for_jobs``, a project or model reset waits while the session runs a
+    job or awaits or holds its unread result turn.
 
     Two independent deferrals share this consumer, and both are queued rather
     than applied inline because their producer runs INSIDE the turn they would
@@ -516,9 +524,16 @@ async def _consume_pending_reset(
                     # next slot signal, and a cancel after the pop would leak the
                     # process holding the session lock. Cancelled, the flag stays armed.
                     # ``forget_unused_start``: a start no turn prompted is not resumed.
+                    refusal: dict[str, Any] = {}
+                    if holds_for_jobs:
+                        from kiro_crew.dashboard.background_tasks import jobs_keep_session
+
+                        refusal["refuse_if"] = lambda: jobs_keep_session(
+                            state.sessions.get_provider(pending_key)
+                        )
                     reset_ok = await asyncio.shield(
                         state.sessions.reset(
-                            pending_key, skip_if_busy=True, forget_unused_start=True
+                            pending_key, skip_if_busy=True, forget_unused_start=True, **refusal
                         )
                     )
                 except Exception:
@@ -659,11 +674,17 @@ async def _consume_pending_reset(
             slot._pending_subagent_failures.clear()
             if notices:
                 settle_drained_subagent_notices(state, slot, notices)
-            from kiro_crew.dashboard import stop_report_hold, terminal_run_output
+            from kiro_crew.dashboard import (
+                failed_job_turns,
+                stop_report_hold,
+                terminal_run_output,
+            )
 
-            # So are the sub-agent reports a Stop held for it.
+            # So are the sub-agent reports a Stop held for it, and the turn a job's lost
+            # result waits for.
             stop_report_hold.drop(state, slot)
             terminal_run_output.drop(state, slot)
+            failed_job_turns.drop(state, slot.key)
             # And what a fast desktop run did for the old conversation.
             slot._desktop_run = ()
             if slot._pending_discard_drops_plan:

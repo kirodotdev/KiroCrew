@@ -1,5 +1,6 @@
 # In the desktop app, Connect with WakaTime finishes in the system browser
 
+Summary: In the desktop app, Connect with WakaTime opens the dashboard's own WakaTime panel in the system browser to finish there, and the desktop panel reads the connection again when the person comes back; remote-crew windows keep the note, and no link or token rides in a URL.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-14
 

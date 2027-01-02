@@ -49,7 +49,7 @@ _SESSION = "dashboard:main"
 _PLACEHOLDER = "<one line: why this size changed>"
 _FITTED = "a tree is cut to what KAS passes on whole, so the model reads rows, not a stub"
 _NOTE = "the Effect line says whether the window changed, and what"
-_DRAWN = "a frame-only tree ends with the coordinate route; flat depths hide the frame, so indent counts it"
+_YET = "the Effect line says that nothing happened yet: an app can take a press after the walk"
 
 
 class Pin(NamedTuple):
@@ -73,11 +73,11 @@ PINS: dict[str, Pin] = {
     ),
     "mac-calculator": Pin(1828, 1581, 496, 250, 50, _NOTE),
     "mac-settings": Pin(8970, 9502, 3454, 380, 1308, _NOTE),
-    "mac-canvas": Pin(1003, 819, 102, 40, 244, _DRAWN),
+    "mac-canvas": Pin(1003, 823, 102, 40, 244, _YET),
     "win-notepad": Pin(2179, 2197, 578, 173, 184, _NOTE),
     "win-calculator": Pin(3097, 2883, 906, 304, 246, _NOTE),
     "win-settings": Pin(3664, 3418, 1038, 322, 370, _NOTE),
-    "win-canvas": Pin(1037, 862, 104, 43, 256, _DRAWN),
+    "win-canvas": Pin(1037, 866, 104, 43, 256, _YET),
     "web-508-r42": Pin(23302, 23078, 10499, 30, 4378, _NOTE),
     "web-508-r86": Pin(24981, 25094, 8963, 900, 4290, _FITTED),
     "web-1200-r42": Pin(24967, 25077, 11182, 30, 4658, _FITTED),
@@ -250,7 +250,7 @@ class TestTheFrameKeepsToThePixelBudget:
             monkeypatch.setattr(
                 module,
                 "capture_snapshot_image",
-                lambda snap, *, max_px, quality, platform=platform: asked.append((platform, max_px))
+                lambda snap, *, max_px, platform=platform, **_kw: asked.append((platform, max_px))
                 or snap,
             )
         req = SnapshotRequest(

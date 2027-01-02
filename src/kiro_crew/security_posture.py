@@ -77,6 +77,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # A routine's name, which a model wrote, is redacted before it becomes its chat's
         # title and notice. It sends nothing; each surface that shows a chat redacts too.
         "dashboard/desktop_routine.py",
+        # The title an app names for a chat it opens is redacted before it becomes the
+        # chat's title. It sends nothing; each surface that shows a chat redacts too.
+        "dashboard/crew_api_app_chats.py",
         # The output seams' table and scope: it applies no redactor and
         # emits nothing; the call-site scan matches the seam names its prose
         # lists (`redact(x)`, `redact_log_via_context`).
@@ -115,9 +118,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # leaves through its callers. decisions/points/message_steer.py,
         # compaction_keep.py, memory_recall.py and browser_harness/judge.py are
         # registered sinks, whose rows say which scanners run. The others (chat history,
-        # skills_select.py, nudge_wake.py, irq.py, probes/gh_pr.py and the browser's
-        # decide.py, reflex.py and frames.py) run no redactor of their own for a request:
-        # decisions/gate.py (below) refuses one with a key it reads.
+        # skills_select.py, work_size.py, nudge_wake.py, irq.py, probes/gh_pr.py and the
+        # browser's decide.py, reflex.py and frames.py) run no redactor of their own for a
+        # request: decisions/gate.py (below) refuses one with a key it reads.
         "credential_cut.py",
         # Gate-side: the .crewmate reader runs `needs_redaction` on bundle text
         # only to REFUSE a file whose rules, crons or carried files hold a
@@ -311,6 +314,11 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The reason is shown only as a row label of the card preview, built by
         # `change_card_catalog_plans.py`, the registered sink.
         "dashboard/memory_send_caller.py",
+        # Capture-side the same way: a skill.install card's reader redacts the file
+        # names a registry's bundle lists as it reads them into the card's snapshot. It
+        # serves nothing; the names leave as preview rows built through
+        # `change_card_catalog_plans.py`, the registered sink.
+        "dashboard/skill_card_readers.py",
         # Inbound / gate-side: redacts what comes IN or what a gate logs, not what
         # goes out to a human.
         "context.py",
@@ -1054,6 +1062,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The slot projection's per-slot memos: it calls the redactor the
         # projection hands it and caches the result, inside the same boundary.
         "dashboard/slot_row_memo.py",
+        # The commands a reply hands to the owner, read for the owner's view of that
+        # row: it calls the display redactor, inside the same boundary.
+        "dashboard/run_yourself_fence.py",
         "dashboard/state_parts/dashboard_services.py",
         "dashboard/state_parts/notification_log.py",
         "dashboard/state_parts/slot_directory.py",
@@ -1073,6 +1084,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/source_providers/chip_refresh.py",
         "dashboard/source_providers/review.py",
         "dashboard/source_providers/sanitize.py",
+        "dashboard/source_providers/titles.py",
         # Pre-redacts a persisted subagent record's retained text at the point it
         # is READ, because that is also the point it is clamped to its field caps
         # and the two have a required order: a value cut at the cap first loses
@@ -1576,12 +1588,15 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # registered sink.
         "crash_guard.py",
         # Defensive scrub: hooks.py redacts a persisted last_error as it loads a
-        # hook (ScriptHook.from_dict), and hook_runtime/script_hooks.py redacts a
-        # hook's output before storing it in last_error (an internal model field).
+        # hook (ScriptHook.from_dict), hook_runtime/script_hooks.py redacts a
+        # hook's output before storing it in last_error (an internal model field),
+        # and hook_runtime/fire_gates.py redacts the deny list's refusal, which
+        # run_script_hook stores there too.
         # The egress boundary is the dashboard API handler that serializes hooks
         # via to_dict() — already a registered sink.
         "hooks.py",
         "hook_runtime/script_hooks.py",
+        "hook_runtime/fire_gates.py",
         # Helper, not a boundary: ``hook_tool_input`` redacts each string value of a
         # tool call's structured params to build the ``tool_input`` of the PreToolUse
         # stdin payload. The callers that hand that payload to a hook process

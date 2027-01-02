@@ -9,8 +9,9 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_bound_workspace_fd``, ``_child_pids``, ``_descendant_rescan_task``,
-``_private_state_dir``, ``_process``, ``_process_instance``, ``_process_tree_confirmed_dead``,
-``_scope_unit``, ``_start_tree_scans``, ``_spawn_work_dir``, ``_unreaped_pids``, ``_windows_cleanup_receipt``.
+``_killed``, ``_private_state_dir``, ``_process``, ``_process_instance``,
+``_process_tree_confirmed_dead``, ``_scope_unit``, ``_spawn_work_dir``, ``_start_tree_scans``,
+``_unreaped_pids``, ``_windows_cleanup_receipt``.
 
 Instance fields read: ``_KILL_TREE_WAIT_SECS``, ``_close_remote_workspace``, ``_descendant_scan_lock``,
 ``_exit_watch_task``, ``_held_logs``, ``_native_skill_projection``, ``_pid``, ``_reader_task``,
@@ -30,6 +31,7 @@ from kiro_crew.acp import runtime_process_tree, tool_commands
 from kiro_crew.acp.client_timeouts import _EOF_EXIT_GRACE_SECS
 from kiro_crew.acp.runtime_process_tree import ChildRecord, _capture_child_records, _get_child_pids
 from kiro_crew.acp.types import ACP_BACKEND_KAS
+from kiro_crew.background_pools import run_in_reclaim_pool
 from kiro_crew.close_slot import wait_outside_slot
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.runtime_ownership import authorize_runtime_kill
@@ -49,6 +51,7 @@ from kiro_crew.session_pid import (
     end_session_leftovers,
     find_session_leftovers,
     group_vouching_available,
+    running_leftovers,
     signal_orphaned_spawn_group,
     unregister_protected_pid,
 )
@@ -95,8 +98,12 @@ async def _read_root_leftovers(pid: int, start_id: str) -> SessionLeftovers | No
     return leftovers
 
 
-async def _end_root_leftovers(pid: int, leftovers: SessionLeftovers) -> None:
-    """End the *leftovers* still in root *pid*'s session, once the root is gone."""
+async def _end_root_leftovers(pid: int, leftovers: SessionLeftovers) -> tuple[int, ...]:
+    """End the *leftovers* still in root *pid*'s session, once the root is gone.
+
+    Answers the pids of those that still run afterwards, whatever kept them.
+    """
+    ended = 0
     try:
         ended = await asyncio.get_running_loop().run_in_executor(
             subprocess_executor(),
@@ -104,7 +111,6 @@ async def _end_root_leftovers(pid: int, leftovers: SessionLeftovers) -> None:
         )
     except Exception:
         logger.warning("Could not end the leftover processes of root PID %d", pid, exc_info=True)
-        return
     if ended:
         logger.warning(
             "Runtime teardown: ended %d leftover process(es) of root PID %d's session "
@@ -113,10 +119,33 @@ async def _end_root_leftovers(pid: int, leftovers: SessionLeftovers) -> None:
             pid,
             ", ".join(f"pid {item.pid} {item.name}" for item in leftovers.items),
         )
+    try:
+        running = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(),
+            functools.partial(running_leftovers, leftovers, signalled=ended > 0),
+        )
+    except Exception:
+        logger.debug("leftovers of root PID %d could not be checked", pid, exc_info=True)
+        running = leftovers.pids()
+    if running:
+        logger.warning(
+            "Runtime teardown: leftover process(es) %s of root PID %d's session still run; "
+            "the stop is not confirmed while they do",
+            list(running),
+            pid,
+        )
+    return running
+
+
+#: How long a cancelled stop still waits for its leftover read before it kills the root.
+_CANCELLED_READ_WAIT_SECS = 5.0
 
 
 async def kill_ending_session_leftovers(
-    pid: int | None, start_id: str | None, kill: Callable[[], Awaitable[None]]
+    pid: int | None,
+    start_id: str | None,
+    kill: Callable[[], Awaitable[None]],
+    note_running: Callable[[tuple[int, ...]], None],
 ) -> None:
     """Run *kill*, then end what root *pid* left in its session outside its tree.
 
@@ -127,21 +156,39 @@ async def kill_ending_session_leftovers(
     alive and still *start_id*'s process, and what was read is ended through
     ``end_session_leftovers`` once *kill* has returned or raised, which signals
     nothing while the root is still that process. A cancel that lands in the read
-    still lets *kill* run, and then propagates unless *kill* raises. Linux only,
-    as the pinned terminator is; a *pid* of None (no live root) reads nothing.
+    still gives the read ``_CANCELLED_READ_WAIT_SECS`` to finish, while the root is there
+    to be read, and lets *kill* run. What was read is then only named, not ended, one that
+    did not finish counts as a session that could not be read, and the cancel propagates
+    unless *kill* raises. Linux only, as the pinned terminator is; a *pid* of None (no
+    live root) reads nothing.
+
+    *note_running* is how the caller's verdict on the stop learns of them. It gets every
+    pid that was read before the attempt to end them, so that a reader or a cancel during
+    the attempt finds them named, and then the pids that still run after it.
     """
     leftovers: SessionLeftovers | None = None
     cancel: asyncio.CancelledError | None = None
     if platform_compat.IS_LINUX and pid is not None and start_id is not None:
+        reading = asyncio.ensure_future(_read_root_leftovers(pid, start_id))
         try:
-            leftovers = await _read_root_leftovers(pid, start_id)
+            await asyncio.shield(reading)
         except asyncio.CancelledError as exc:
             cancel = exc
+            try:
+                await asyncio.wait({reading}, timeout=_CANCELLED_READ_WAIT_SECS)
+            except asyncio.CancelledError:
+                pass  # a second cancel: kill the root now
+        if reading.done() and not reading.cancelled():
+            leftovers = reading.result()
+        else:
+            reading.cancel()
     try:
         await kill()
     finally:
         if pid is not None and leftovers is not None:
-            await _end_root_leftovers(pid, leftovers)
+            note_running(leftovers.pids())
+            if cancel is None:
+                note_running(await _end_root_leftovers(pid, leftovers))
     if cancel is not None:
         raise cancel
 
@@ -760,15 +807,28 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
 
     An admitted kill also ends what the root left in its session outside its tree
     (:func:`kill_ending_session_leftovers`): a job the agent's shell left outside
-    the process group would otherwise outlive the chat that started it.
+    the process group would otherwise outlive the chat that started it. One that could
+    not be ended is in ``_unreaped_pids``, and the tree is not confirmed dead.
     """
     if not authorize_runtime_kill(self, reason=reason or "runtime kill", caller="AcpRuntime.kill"):
         return
+    self._killed = True
     # A kill with no process left keeps the verdict the kill that reaped it wrote:
     # resetting it here would read a tree confirmed dead earlier as unconfirmed.
     if self._process is not None:
         self._process_tree_confirmed_dead = False
         self._unreaped_pids = ()
+    tree: tuple[bool, tuple[int, ...]] | None = None
+
+    def note_running_leftovers(pids: tuple[int, ...]) -> None:
+        nonlocal tree
+        if tree is None:  # what `_kill_inner` wrote about the tree itself
+            tree = self._process_tree_confirmed_dead, self._unreaped_pids
+        if tree == (False, ()):
+            return  # cut short before its verdict: naming only these could confirm it later
+        self._process_tree_confirmed_dead = tree[0] and not pids
+        self._unreaped_pids = tree[1] + tuple(p for p in pids if p not in tree[1])
+
     try:
         # Marked dead before the leftover read's await, as `_kill_inner` would at
         # once: a turn that claims this runtime while its session is read is refused
@@ -779,6 +839,7 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
             process.pid if process is not None and process.returncode is None else None,
             getattr(self, "_start_time", None),
             functools.partial(self._kill_inner, expected=expected, reason=reason),
+            note_running_leftovers,
         )
         # The skill views the process ran on are its resources too: released
         # once it is gone, like the direct client's, so this home's unused
@@ -801,7 +862,8 @@ async def kill(self: AcpRuntime, *, expected: bool = False, reason: str = "") ->
         private_state = getattr(self, "_private_state_dir", None)
         if private_state is not None and self._process_tree_confirmed_dead:
             try:
-                await asyncio.to_thread(agent_scratch.sweep_dead_scratch, only=private_state.name)
+                # Its own pool: one tree, so it never waits behind the hourly sweep.
+                await run_in_reclaim_pool(agent_scratch.sweep_dead_scratch, only=private_state.name)
             except Exception:
                 logger.debug("private-state reclaim at kill failed", exc_info=True)
             self._private_state_dir = None

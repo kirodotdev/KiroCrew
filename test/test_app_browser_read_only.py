@@ -356,6 +356,10 @@ def live_routes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         reached.append(f"claim:{key}")
         return True
 
+    async def selected_text(key: str, *, cutting: bool) -> tuple[str, str]:
+        reached.append(f"selection:{key}")
+        return "", ""
+
     async def open_in_browser(key: str) -> bool:
         reached.append(f"open:{key}")
         return True
@@ -370,6 +374,7 @@ def live_routes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 
     monkeypatch.setattr(hub, "claim", claim)
     monkeypatch.setattr(hub, "open_in_browser", open_in_browser)
+    monkeypatch.setattr(hub, "selected_text", selected_text)
     monkeypatch.setattr(hub, "input_event", input_event)
     monkeypatch.setattr(hub, "reopen", reopen)
     monkeypatch.setattr(browser_live, "_current_relay", lambda: None)
@@ -383,6 +388,7 @@ _TAKEOVER = [
         "/api/browser/input/event",
         {"event": {"type": "key", "action": "down", "key": "Enter"}},
     ),
+    (browser_live.api_browser_input_selection, "/api/browser/input/selection", {}),
     (browser_live.api_browser_live_open_in_browser, "/api/browser/live/open-in-browser", {}),
 ]
 

@@ -100,6 +100,8 @@ class _Work:
         #: The ones that a stop does not reach.
         self.stuck: list[str] = []
         self.unread: list[str] = []
+        self.cards: list[tuple[str, bool]] = []
+        self.card_open = True
         self.left: list[str] = []
         self.old: set[str] = set()
         self.audits: list[tuple[str, str]] = []
@@ -134,6 +136,16 @@ class _Work:
 
     def audit(self, tool: str, outcome: str) -> None:
         self.audits.append((tool, outcome))
+
+    def still_asks(self, news: News) -> bool:
+        return self.card_open
+
+    async def answer_card(self, news: News, yes: bool) -> bool:
+        self.cards.append((news.task, yes))
+        return self.card_open
+
+    def only_click(self, news: News) -> None:
+        self.news.append(News(news.task, news.text, True, "for a click"))
 
     async def halt_word(self, halted: str) -> dict[str, Any]:
         ids, many = self.at_work, {}

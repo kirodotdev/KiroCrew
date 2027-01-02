@@ -22,9 +22,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from kiro_crew import lts_sign_in
-from kiro_crew.acp import kas_bundle, kas_engine_install, kas_route
+from kiro_crew.acp import kas_bundle, kas_engine_install, kas_engine_output, kas_route
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.harness.kas import KAS_BUNDLE_SPAWN_LABEL, KasHarness
+from kiro_crew.acp.kas_key_preload import with_preload
 from kiro_crew.acp.kas_transport import build_kas_bundle_argv
 from kiro_crew.acp.session_handle import AcpRuntimeError
 
@@ -50,6 +51,12 @@ def _installed(tmp_path: Path) -> kas_bundle.InstalledKasBundle:
         node_bin=tmp_path / "node" / "bin" / "node",
         acp_server=tmp_path / "bundle" / "acp-server.js",
     )
+
+
+def _engine_argv(installed: kas_bundle.InstalledKasBundle) -> list[str]:
+    """The whole argv of a start of *installed*, its output preload included."""
+    argv = build_kas_bundle_argv(str(installed.node_bin), str(installed.acp_server), environ={})
+    return with_preload(argv, str(kas_engine_output.preload_path()))
 
 
 async def _no_kiro_cli_lookup(*_args, **_kwargs):
@@ -301,9 +308,7 @@ class TestHarnessRoute:
         monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", _no_kiro_cli_lookup)
         with patch.object(kas_bundle, "installed_bundle", return_value=installed):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
-        assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server), environ={}
-        )
+        assert plan.argv == _engine_argv(installed)
         assert plan.host_auth is True
         assert plan.engine_is_child is False
         assert plan.spawn_label == KAS_BUNDLE_SPAWN_LABEL

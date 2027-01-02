@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -42,6 +43,31 @@ def _mapped_trigger_keys(
         for row in skills.scoped_skills(project_dir=project, only=mapped)
         if not row.get("mapping_root")
     }
+
+
+def prior_turns_reader(
+    self: Any, session_key: str | None, exclude_last_n: int
+) -> Callable[[], list[dict]]:
+    """A reader of the session's last messages, for a decision point that may send them.
+
+    A bounded tail read of the transcript, role and content only. A callable, so a point
+    pays for it only after its gate check. *exclude_last_n* drops the current message if it
+    is already flushed. Roles are restricted at the read, so tool output is never projected.
+    """
+
+    def read() -> list[dict]:
+        from kiro_crew.decisions.points import HISTORY_ROLES, MAX_HISTORY_MESSAGES
+
+        if not session_key or self.conversation_log is None:
+            return []
+        return self.conversation_log.recent(
+            session_key,
+            max_messages=MAX_HISTORY_MESSAGES,
+            roles=HISTORY_ROLES,
+            exclude_last_n=exclude_last_n,
+        )
+
+    return read
 
 
 def append_triggered_skills(
@@ -103,23 +129,7 @@ def append_triggered_skills(
         # `build_message` runs only under `run_in_embed_pool`, so the captured
         # loop runs only the `decide` await.
         def select() -> list[str] | None:
-            from kiro_crew.decisions.points import HISTORY_ROLES, MAX_HISTORY_MESSAGES
             from kiro_crew.decisions.points.skills_select import selected_skills
-
-            def prior_turns() -> list[dict]:
-                # A bounded tail read of the session transcript, role and
-                # content only. A callable, so `selected_skills` pays for it
-                # only after its gate check. `exclude_last_n` drops the
-                # current message if already flushed. Roles are restricted at
-                # the read, so tool output is never projected.
-                if not session_key or self.conversation_log is None:
-                    return []
-                return self.conversation_log.recent(
-                    session_key,
-                    max_messages=MAX_HISTORY_MESSAGES,
-                    roles=HISTORY_ROLES,
-                    exclude_last_n=exclude_last_n,
-                )
 
             return selected_skills(
                 self.skills,
@@ -127,7 +137,7 @@ def append_triggered_skills(
                 project,
                 session_key=session_key,
                 loop=self._decisions_loop,
-                history_source=prior_turns,
+                history_source=prior_turns_reader(self, session_key, exclude_last_n),
                 unusable=unusable,
                 only=listed,
             )

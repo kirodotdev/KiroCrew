@@ -17,7 +17,7 @@
  */
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode, type Ref } from 'react'
 import { AnimatePresence, motion, useAnimationControls, useIsPresent } from 'framer-motion'
-import { Bell, Check, Circle, Mic, Pause, Square, TriangleAlert, Volume2, type LucideIcon } from 'lucide-react'
+import { Bell, Check, Circle, Hourglass, Mic, Pause, Square, TriangleAlert, Volume2, type LucideIcon } from 'lucide-react'
 import { GHOST_POSE_URLS } from '../../components/GhostPoses'
 import { IconButton } from '../../components/ui'
 import { GHOST_POSE, type GhostMood } from './desktopAgentIsland'
@@ -111,6 +111,7 @@ function EdgeLight({ glint }: { glint: boolean }) {
 const MARKS: Readonly<Record<Exclude<IconMark, 'none' | 'draft'>, { icon: LucideIcon; tone: string; fill?: boolean }>> = {
   needs: { icon: Bell, tone: 'accent', fill: true },
   paused: { icon: Pause, tone: 'warn', fill: true },
+  waiting: { icon: Hourglass, tone: 'accent' },
   done: { icon: Check, tone: 'ok' },
   stopped: { icon: Square, tone: 'muted', fill: true },
   notdone: { icon: TriangleAlert, tone: 'danger' },
@@ -230,7 +231,7 @@ export function hearingWidth(level: number): number {
 const RING_LENGTH = 60.74
 /** One turn, in seconds, of each ring that turns. */
 const RING_TURN_S: Partial<Record<OrbRingKind, number>> = { sending: 0.7, working: 1.1, stopping: 3 }
-/** The listening ring breathes from .55 to full over 1.8 s, and back. */
+/** The listening and the waiting ring breathe from .55 to full over 1.8 s, and back. */
 const BREATHE_S = 1.8
 /** The done ring draws closed in 0.5 s. */
 const DRAW_S = 0.5
@@ -239,8 +240,8 @@ const DRAW_S = 0.5
 type RingMotion = OrbRingKind | 'still'
 
 /** The ring's plays for *kind*, one per value, each value set back where
- *  the state does not move it: the arc turns, the listening ring breathes, the
- *  done ring draws closed. The attention ring is steady, since a card can wait
+ *  the state does not move it: the arc turns, the listening and the waiting ring
+ *  breathe, the done ring draws closed. The attention ring is steady, since a card can wait
  *  for hours. */
 function ringPlays(kind: RingMotion): MotionPlay[] {
   const turn = kind === 'still' ? undefined : RING_TURN_S[kind]
@@ -248,7 +249,7 @@ function ringPlays(kind: RingMotion): MotionPlay[] {
     turn
       ? { frames: { transform: ['rotate(0deg)', 'rotate(360deg)'] }, options: { duration: turn, ease: 'linear', repeat: Infinity } }
       : { frames: { transform: 'none' }, options: SET_AT_ONCE },
-    kind === 'listening'
+    kind === 'listening' || kind === 'waiting'
       ? { frames: { opacity: [0.55, 1] }, options: { duration: BREATHE_S, ease: 'easeInOut', repeat: Infinity, repeatType: 'reverse' } }
       : { frames: { opacity: 1 }, options: SET_AT_ONCE },
     kind === 'done'

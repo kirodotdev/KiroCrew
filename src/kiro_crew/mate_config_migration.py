@@ -27,11 +27,15 @@ isolated instance can resolve to different roots.
 
 from __future__ import annotations
 
+import copy
 import dataclasses
+import hashlib
 import json
 import logging
+import os
 from typing import Any, Callable
 
+from kiro_crew import platform_compat
 from kiro_crew.agent_files import AGENT_FILENAME, is_mate_service_agent
 from kiro_crew.agent_sdk import agent_specs
 from kiro_crew.build_reuse import one_build
@@ -46,7 +50,7 @@ from kiro_crew.mate_config import (
     source_agents_dir,
     write_mate_spec,
 )
-from kiro_crew.mate_ledger_lock import ledger_transaction
+from kiro_crew.mate_ledger_lock import ledger_lock, ledger_transaction
 from kiro_crew.mate_restriction_carry import (  # noqa: F401 - carried_policy: import path
     _GRANT_ONLY_SETTINGS,
     _drop_hold,
@@ -71,6 +75,10 @@ logger = logging.getLogger(__name__)
 
 #: How many differences a skip reason names before it says "and N more".
 _REASON_ITEMS = 5
+
+#: The ``migrated.json`` key: a crewmate whose move began and is not wholly finished -> what
+#: :func:`finish_moves` needs to finish it. An entry means the limits its move recorded stand.
+_UNFINISHED_KEY = "unfinished"
 
 #: The default template a binding with an empty ``kiro_agent`` chats on.
 _DEFAULT_TEMPLATE = AGENT_FILENAME.removesuffix(".json")
@@ -170,17 +178,28 @@ def _already_moved(data: dict[str, Any], name: str, member_id: str) -> bool:
 
 
 @ledger_transaction
-def _record_migrated(name: str, source: str = "", *, moved: bool = True, reason: str = "") -> None:
+def _record_migrated(
+    name: str,
+    source: str = "",
+    *,
+    moved: bool = True,
+    reason: str = "",
+    unfinished: dict[str, Any] | None = None,
+    member_id: str | None = None,
+) -> None:
     """Record *name* as moved (*moved*); with *source*, owe a repoint of its old threads.
 
     *source* is the agent the crewmate ran on before the move. Its entry under
     ``threads`` names it, so :func:`repoint_moved_threads` knows which records are
     the crewmate's pre-upgrade chats. Written with ``moved=False`` before the
     repoint (the intent), so a crash after the repoint still owes the threads.
-    *reason* is how it moved, kept under ``reasons``.
+    *reason* is how it moved, kept under ``reasons``. *unfinished* is what is left to do, kept
+    for :func:`finish_moves`; ``None`` is nothing. *member_id* is the one its caller moved; the
+    name may be another crewmate's by now.
     """
     data = _read_ledger()
-    member_id = _member_id(name)
+    if member_id is None:
+        member_id = _member_id(name)
     if moved:
         data["migrated"] = sorted(_names(data) | {name})
         ids = _moved_ids(data)
@@ -194,6 +213,7 @@ def _record_migrated(name: str, source: str = "", *, moved: bool = True, reason:
             reasons = reasons if isinstance(reasons, dict) else {}
             reasons[name] = reason
             data["reasons"] = dict(sorted(reasons.items()))
+    _set_unfinished(data, name, unfinished)
     if source:
         threads = data.get("threads")
         threads = threads if isinstance(threads, dict) else {}
@@ -209,14 +229,127 @@ def _record_migrated(name: str, source: str = "", *, moved: bool = True, reason:
     _write_ledger(data)
 
 
+def _set_unfinished(data: dict[str, Any], name: str, entry: dict[str, Any] | None) -> bool:
+    """Make *entry* crewmate *name*'s unfinished move in *data*; whether *data* changed."""
+    entries = data.get(_UNFINISHED_KEY)
+    entries = dict(entries) if isinstance(entries, dict) else {}
+    if entries.get(name) == entry:
+        return False
+    if entry is None:
+        del entries[name]
+    else:
+        entries[name] = entry
+    if entries:
+        data[_UNFINISHED_KEY] = dict(sorted(entries.items()))
+    else:
+        data.pop(_UNFINISHED_KEY, None)
+    return True
+
+
+def _abandon_move(name: str) -> bool:
+    """Drop the unfinished entry of a crewmate that stays where it was; whether none is left.
+
+    Called before its held limits are dropped, which stay when this cannot be written: an
+    entry with no limits behind it would be finished as a move that kept them.
+    """
+    try:
+        with ledger_lock():
+            data = _read_ledger()
+            if _set_unfinished(data, name, None):
+                _write_ledger(data)
+        return True
+    except Exception:  # noqa: BLE001 - logged; a limit left held only asks more, never less
+        logger.warning("crewmate migration: %s's move not cleared", name, exc_info=True)
+        return False
+
+
+def _drop_moved_lineage(name: str) -> bool:
+    """Drop the lineage of crewmate *name*'s private copy, which is gone; whether that is done.
+
+    While a file of that name is there, the lineage stays: it may be the copy itself.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state
+
+    try:
+        with agent_mod.agents_spec_lock(paths_mod.kiro_agents_dir()):
+            if _shadowed_by_user_agent(name):
+                return False
+            info = agent_state.get_fork_info(name, strict=True)
+            if info and info.get("private_to") == name:
+                agent_state.clear_fork_info(name)
+        return True
+    except Exception:  # noqa: BLE001 - logged; the next start tries again
+        logger.warning("crewmate migration: %s's lineage was not dropped", name, exc_info=True)
+        return False
+
+
+def finish_moves(cfg: KiroCrewConfig | None = None) -> list[str]:
+    """Finish each move an earlier start made but could not record; the crewmates finished.
+
+    A crewmate that runs on its own file has moved, even when the last writes of its move
+    failed or the gateway stopped before them. Its completion is recorded from what the move
+    wrote down before it began, and its private copy's lineage goes. One that does not is left
+    for :func:`_candidates`. Never raises.
+    """
+    finished: list[str] = []
+    try:
+        entries = _read_ledger().get(_UNFINISHED_KEY)
+        if not isinstance(entries, dict) or not entries:
+            return finished
+        cfg = cfg or KiroCrewConfig.load()
+    except Exception:  # noqa: BLE001 - best effort; the next start tries again
+        logger.warning("crewmate migration: unfinished moves were not read", exc_info=True)
+        return finished
+    for name, entry in sorted(entries.items()):
+        try:
+            binding = cfg.agents.get(name)
+            if (
+                binding is None
+                or not isinstance(entry, dict)
+                or binding.kiro_agent != name
+                or entry.get("member_id") != binding.member_id
+                or not has_mate_config(name)
+                or _shadowed_by_user_agent(name)
+            ):
+                continue
+            left = None if _drop_moved_lineage(name) else entry
+            with ledger_lock():
+                if _read_ledger().get(_UNFINISHED_KEY, {}).get(name) != entry:
+                    continue  # another crewmate of this name began or ended its own move
+                _record_done(name, entry, left)
+        except Exception:  # noqa: BLE001 - one crewmate never stops the others
+            logger.warning("crewmate migration: %s not recorded as moved", name, exc_info=True)
+            continue
+        logger.info(
+            "crewmate migration: finished %s's move; old agent kept at %s",
+            name,
+            entry.get("archive", entry["from"]),
+        )
+        finished.append(name)
+    return finished
+
+
+def _record_done(name: str, entry: dict[str, Any], left: dict[str, Any] | None) -> None:
+    """Record crewmate *name* as moved as its *entry* says, with *left* still to do."""
+    source = entry["from"]
+    if source:
+        from kiro_crew.mate_policy_repair import mark_checked
+
+        # Moved with every limit carried or held: the startup repair, meant for a Bot an
+        # earlier release moved, is not owed. First, so the entry outlives a failure here.
+        mark_checked(name)
+    _record_migrated(
+        name, source, reason=entry["reason"], unfinished=left, member_id=entry["member_id"]
+    )
+
+
 def _dm_thread_keys(slugs: set[str]) -> list[str]:
     """The session keys of every DM thread transcript whose slot names one of *slugs*.
 
     Read from file names only; returned as ``dashboard:<slot key>``. No sessions
     folder means no threads; any other error listing it raises ``OSError``.
     """
-    import os
-
     from kiro_crew.history_files import _sessions_dir
     from kiro_crew.members import slug_from_dm_slot_key
 
@@ -387,11 +520,26 @@ def _crew_owned_shadow(cfg: KiroCrewConfig, name: str) -> Any:
     return path
 
 
+def _spec_digest(path: Any) -> str:
+    """The SHA-256 of the spec at *path*; raises ``OSError`` when it cannot be read."""
+    with open(path, "rb") as source:
+        return hashlib.file_digest(source, "sha256").hexdigest()
+
+
+def _retired_path(path: Any) -> Any:
+    """Where the private copy *path* goes: the first of its names free in ``mates/retired/``."""
+    retired = paths_mod.mate_agents_dir().parent / "retired"
+    target = retired / path.name
+    n = 1
+    while target.exists():
+        target = retired / f"{path.stem}.{n}{path.suffix}"
+        n += 1
+    return target
+
+
 def _put_back(target: Any, path: Any) -> None:
     """Move a retired private copy *target* back to *path*, recorded as Crew's copy first, so
     the move's new change time cannot make its hooks read as the owner's."""
-    import os
-
     from kiro_crew.host_import_ledger import crew_written
 
     payload = target.read_bytes()
@@ -404,56 +552,61 @@ def _put_back(target: Any, path: Any) -> None:
         os.replace(target, path)
 
 
-def _retire_shadow(cfg: KiroCrewConfig, name: str, path: Any) -> Callable[[], None]:
-    """Move crewmate *name*'s private copy *path* out of the agents folder and drop its lineage.
+def _retire_shadow(
+    cfg: KiroCrewConfig, name: str, path: Any, planned: str, entry: dict[str, str]
+) -> bool:
+    """Move crewmate *name*'s private copy *path* out of the agents folder and drop its lineage;
+    whether the lineage went. Where it goes (:func:`_retired_path`) is picked under the lock and
+    written into its unfinished *entry* first.
 
-    Kept under ``~/.kiro/mates/retired/`` so pointing the binding back and moving
-    the file back is a rollback; the fork lineage goes, so the fork refresh and the
-    spawn gate stop treating the crewmate's name as a fork. Done under the shared spec
-    lock, which the fork refresh holds across its own read and rewrite of the copy, and
-    the copy is proved Crew's again inside it (:func:`_crew_owned_shadow`), so a
-    refresh cannot write the copy back after it moved. The agent snapshot is then
-    rescanned, so new chats see the name as the crewmate's own file at once. A failure
-    to drop the lineage moves the copy back before it raises. Returns the undo for a
-    later step of the same move that fails: it puts the copy and its lineage back, so
-    the crewmate keeps running where it was and its notice stays owed.
+    The last step of its move, after the repoint, so a move that fails before it has nothing to
+    put back. Kept under ``~/.kiro/mates/retired/``, so pointing the binding back and moving
+    the file back is a rollback; the fork lineage goes, so the fork refresh and the spawn gate
+    stop treating the crewmate's name as a fork. Done under the shared spec lock, which the
+    fork refresh holds across its own read and rewrite of the copy. The copy is proved Crew's
+    again inside it (:func:`_crew_owned_shadow`) and must still hold what the crewmate's file
+    was made from (*planned*, its digest), so an edit made since is not left behind. A copy
+    that does not, or that cannot be moved, stays as it is with its lineage and this raises: the
+    crewmate keeps running on it and the next start resumes the move (:func:`_candidates`). The
+    copy moves once the lineage's drop is written out and only its rename is left, so a full
+    disk stops both or neither. Should that rename fail, the copy is put back and this raises.
+    Should that fail too, on a full disk, the crewmate has moved all the same and runs on its own
+    file, so this returns False, its held limits stay, and the lineage is left for the next start
+    (:func:`finish_moves`).
+    The agent snapshot is then rescanned, so new chats see the name as the crewmate's own file
+    at once.
     """
-    import os
-
     from kiro_crew import agent as agent_mod
     from kiro_crew import agent_state
     from kiro_crew.config.loader_snapshots import refresh_materialized_agents
 
-    agents_dir = paths_mod.kiro_agents_dir()
-    with agent_mod.agents_spec_lock(agents_dir):
-        if _crew_owned_shadow(cfg, name) != path:
+    with agent_mod.agents_spec_lock(paths_mod.kiro_agents_dir()):
+        if _crew_owned_shadow(cfg, name) != path or _spec_digest(path) != planned:
             raise MateConfigError(f"{name!r}'s private copy changed before it was retired")
-        retired = paths_mod.mate_agents_dir().parent / "retired"
-        retired.mkdir(parents=True, exist_ok=True)
-        target = retired / path.name
-        n = 1
-        while target.exists():
-            target = retired / f"{path.stem}.{n}{path.suffix}"
-            n += 1
-        info = agent_state.get_fork_info(name, strict=True) or {}
-        os.replace(path, target)
+        target = _retired_path(path)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        entry["archive"] = str(target)
+        with ledger_lock():
+            data = _read_ledger()
+            _set_unfinished(data, name, entry)
+            _write_ledger(data)
+        dropped = True
         try:
-            agent_state.clear_fork_info(name)
-        except BaseException:
-            _put_back(target, path)
-            raise
+            agent_state.clear_fork_info(name, before_landing=lambda: os.replace(path, target))
+        except Exception:
+            if target.exists():
+                try:
+                    _put_back(target, path)
+                except Exception:  # noqa: BLE001 - logged below; the copy stays where it went
+                    dropped = False
+            if dropped:
+                raise
+            logger.warning("crewmate migration: %s's lineage was not dropped", name, exc_info=True)
+        if not target.exists():  # its lineage went meanwhile, so nothing was dropped or moved
+            raise MateConfigError(f"{name!r}'s private copy changed before it was retired")
     refresh_materialized_agents(heal_default=False)
     logger.info("crewmate migration: retired %s's private copy to %s", name, target)
-
-    def undo() -> None:
-        with agent_mod.agents_spec_lock(agents_dir):
-            if not path.exists():
-                _put_back(target, path)
-            agent_state.set_fork_info(name, info["forked_from"], info["private_to"])
-        refresh_materialized_agents(heal_default=False)
-        logger.info("crewmate migration: put %s's private copy back at %s", name, path)
-
-    return undo
+    return dropped
 
 
 #: The ``source`` of a row a person or a package sync wrote. An app writes its own
@@ -569,7 +722,7 @@ def _move_with_identity(
     The store is allocated as the upgrade allocates it
     (``provision_member_memory(upgrade=True)``), so the row keeps the name-derived slug
     its DM binding and member directory already use. *before* (the ledger intent, a
-    private copy's retirement) runs after the allocation and before the publish. The
+    held limits) runs after the allocation and before the publish. The
     identity, the store and ``kiro_agent`` are then written together by one
     compare-and-set on ``kiro_agent`` == *source*, so a row is never left on its old
     agent with a new, empty store. Anything that fails before the publish lands retires
@@ -660,6 +813,11 @@ def _candidates(
             # stopped before retiring its private copy is resumed.
         out[name] = source
     return out
+
+
+def _row(binding: Any) -> tuple[Any, Any]:
+    """What a move of *binding* is planned from: the agent it runs on and whose it is."""
+    return getattr(binding, "kiro_agent", None), getattr(binding, "member_id", None)
 
 
 def _strings(value: Any) -> list[str]:
@@ -1307,19 +1465,59 @@ def migrate_existing_crewmates(
 
     *work_dir* is accepted for the startup caller's signature and unused: the
     source agent is read from the user-level agents folder, as the create path
-    reads it.
+    reads it. One gateway of this Kiro home runs it at a time, so one that fails to move a
+    crewmate never undoes what another just recorded for it.
     """
     del work_dir
-    report = MigrationReport()
     repair_partial_platform_servers()
+    path = paths_mod.mate_agents_dir().parent / "moves.lock"
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with platform_compat.open_lock_file(path) as fd, platform_compat.flock_exclusive(fd):
+            return _migrate(cfg)
+    except OSError:
+        logger.warning("crewmate migration: no Bot moved; the next start tries", exc_info=True)
+        # A Bot an earlier release moved still gets its limits back before its chat opens.
+        _repair_moved(cfg)
+        return MigrationReport()
+
+
+def _repair_moved(cfg: KiroCrewConfig | None) -> None:
+    """The repairs of the Bots an earlier start moved.
+
+    *cfg* may be from before a wait for the lock of the moves, and a Bot made again since has
+    another row: repaired by the old one, it would get the old Bot's limits or lose its own.
+    So the config is read again, and a Bot whose row changed, or every Bot when it cannot be
+    read, is left as it is for the next start.
+    """
+    from kiro_crew.config.unparsed import read_as_defaults
     from kiro_crew.mate_held_rescope import rescope_held_limits
     from kiro_crew.mate_mount_repair import restore_withheld_mounts
     from kiro_crew.mate_policy_repair import restore_dropped_policy
 
+    try:
+        now = copy.copy(KiroCrewConfig.load())
+    except Exception:  # noqa: BLE001 - best effort; the next start tries again
+        logger.warning("crewmate migration: no Bot repaired; the next start tries", exc_info=True)
+        return
+    if read_as_defaults(now):
+        logger.warning("crewmate migration: no Bot repaired; a config file could not be read")
+        return
+    was = now.agents if cfg is None else cfg.agents
+    changed = {n for n in {*was, *now.agents} if _row(was.get(n)) != _row(now.agents.get(n))}
+    now.agents = {n: b for n, b in now.agents.items() if n not in changed}
+    restore_withheld_mounts(now)
+    restore_dropped_policy(now)
+    rescope_held_limits(skip=changed)
+
+
+def _migrate(cfg: KiroCrewConfig | None) -> MigrationReport:
+    """:func:`migrate_existing_crewmates` under its lock."""
+    report = MigrationReport()
+    # First, so the repairs below read a Bot whose move an earlier start could not record.
+    finish_moves(cfg)
     # Before the moves, so only a Bot an earlier start moved is read.
-    restore_withheld_mounts(cfg)
-    restore_dropped_policy(cfg)
-    rescope_held_limits()
+    _repair_moved(cfg)
     try:
         cfg = cfg or KiroCrewConfig.load()
         paths_mod.mate_agents_dir().mkdir(parents=True, exist_ok=True)
@@ -1328,6 +1526,10 @@ def migrate_existing_crewmates(
         with one_build():
             to_mint = _mint_candidates(cfg)
             candidates = _candidates(cfg, to_mint)
+        # *cfg* may be from before another gateway's pass, which this one waited for.
+        now = KiroCrewConfig.load().agents
+        for name in [n for n in candidates if _row(now.get(n)) != _row(cfg.agents.get(n))]:
+            del candidates[name]
         if not candidates:
             report.threads_repointed = repoint_moved_threads()
             return report
@@ -1346,9 +1548,9 @@ def migrate_existing_crewmates(
 
     verified: list[str] = []
     unchanged: set[str] = set()
-    #: Crewmate -> the private copy of its own that shadows its file, retired before
-    #: its repoint (owner decision, docs/decisions).
-    retire: dict[str, Any] = {}
+    #: Crewmate -> the private copy of its own that shadows its file and the digest of
+    #: what its move is planned from; retired with it (owner decision, docs/decisions).
+    retire: dict[str, tuple[Any, str]] = {}
     #: Per crewmate moved with a difference, the sentence its notice names.
     changes: dict[str, str] = {}
     #: Per crewmate, the restrictions its worker could not carry exactly.
@@ -1383,8 +1585,13 @@ def migrate_existing_crewmates(
         shadow = _crew_owned_shadow(cfg, name) if shadowed else None
         if shadow is not None:
             # The shadowing spec is this crewmate's own private copy, which Kiro
-            # Crew wrote: it moves, and the copy is retired before its repoint.
-            retire[name] = shadow
+            # Crew wrote: it moves, and the copy is retired right after its repoint.
+            try:
+                retire[name] = (shadow, _spec_digest(shadow))
+            except OSError as exc:
+                report.copy_failed[name] = str(exc)
+                logger.warning("crewmate migration: %s's private copy was not read: %s", label, exc)
+                continue
         elif shadowed or _shadowed_by_user_agent(name):
             # A user-level agent Kiro Crew does not own carries the crewmate's id,
             # so a file under that id would never be read: resolution prefers the
@@ -1499,22 +1706,30 @@ def migrate_existing_crewmates(
         # The agent its earlier threads ran on: an empty ``kiro_agent`` ran on the
         # default template. ``candidates[name]`` stays the compare-and-set value.
         source = "" if name in unchanged else (candidates[name] or _DEFAULT_TEMPLATE)
+        if name in unchanged:
+            how = "already on the conductor"
+        elif name in changes:
+            how = "moved; " + changes[name]
+        else:
+            how = "moved; its worker grants what its old agent did"
+        entry = {"from": source, "reason": how}
+        left: dict[str, str] | None = None
         try:
 
-            undos: list[Callable[[], None]] = []
-
             def _before_repoint(
-                name: str = name, source: str = source, undos: list = undos
+                name: str = name, source: str = source, entry: dict[str, str] = entry
             ) -> None:
-                # Intent first: the thread pass is owed before the binding moves.
-                _record_migrated(name, source, moved=False)
+                entry["member_id"] = member_id = (
+                    getattr(cfg.agents.get(name), "member_id", "") or ""
+                )
                 if name in rows:
                     # Under the identity this move just gave the row, before it is
                     # published, so its sessions find its held limits and hook names.
-                    held_as[name] = member_id = getattr(cfg.agents.get(name), "member_id", "") or ""
+                    held_as[name] = member_id
                     record_carry(name, member_id, held.get(name) or None, rows[name])
-                if name in retire:
-                    undos.append(_retire_shadow(cfg, name, retire[name]))
+                # The intent, before the binding moves: the thread pass and the record are
+                # owed. After the limits, since an unfinished entry means they are recorded.
+                _record_migrated(name, source, moved=False, unfinished=entry)
 
             if name in to_mint:
                 # Only now that its file is written and proven, and in the same
@@ -1527,17 +1742,15 @@ def migrate_existing_crewmates(
                     source=candidates[name],
                     store=binding.memory_store if binding is not None else None,
                 )
+            if name in retire:
+                # Until here the crewmate runs on its private copy, as it did before.
+                left = None if _retire_shadow(cfg, name, *retire[name], entry) else entry
         except Exception as exc:
-            for undo in undos:
-                try:
-                    undo()
-                except Exception:  # noqa: BLE001 - logged; the next boot retries the move
-                    logger.warning(
-                        "crewmate migration: %s's private copy was not put back",
-                        name,
-                        exc_info=True,
-                    )
-            _drop_hold(name, held_as.get(name))
+            # With its private copy gone (another gateway's move of it landed first) it runs on
+            # its own file all the same, so its limits and what is left to do stay.
+            stays = name not in retire or os.path.exists(retire[name][0])
+            if stays and _abandon_move(name):
+                _drop_hold(name, held_as.get(name))
             report.repoint_failed[name] = str(exc)
             logger.warning("crewmate migration: repoint failed for %s: %s", _label(cfg, name), exc)
             continue
@@ -1557,23 +1770,11 @@ def migrate_existing_crewmates(
             from kiro_crew.mate_restriction_carry import worker_on_kiro_cli
 
             owe_held_notice(name, held[name], kiro_cli=worker_on_kiro_cli(cfg, name))
-        if name in unchanged:
-            how = "already on the conductor"
-        elif name in changes:
-            how = "moved; " + changes[name]
-        else:
-            how = "moved; its worker grants what its old agent did"
         try:
-            _record_migrated(name, source, reason=how)
-            if name not in unchanged:
-                from kiro_crew.mate_policy_repair import mark_checked
-
-                # Moved with every limit carried or held: the startup repair,
-                # meant for a Bot an earlier release moved, is not owed.
-                mark_checked(name)
-        except OSError:
-            # The binding already points at the file, so it is not a candidate
-            # again either way; only a later hand-made rollback is affected.
+            _record_done(name, entry, left)
+        except (OSError, LedgerUnreadable):
+            # It runs on its own file, so it is not a candidate again; the next start
+            # records it (``finish_moves``).
             logger.warning("crewmate migration: %s not recorded as moved", name, exc_info=True)
 
     if report.migrated:

@@ -20,10 +20,10 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Any
 
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+from kiro_crew.agent_sdk.engine_sign_in import launch_sign_in_off_loop, launch_signs_in_otherwise
 from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
 from kiro_crew.knowledge import llm_pool as _pool
 from kiro_crew.knowledge.llm_pool_session import SessionWorker, _sessions_closing
@@ -74,33 +74,6 @@ def _spawn_tier() -> str:
     )
 
 
-def _launch_signs_in_otherwise(runtime: Any) -> bool:
-    """Whether a launch now would sign the engine in otherwise than *runtime*'s did. Blocking.
-
-    The spawn's own rule, asked again outside KAS machine mode: Crew's engine signs in
-    with ``KIRO_API_KEY`` when ``api_key_sign_in_applies``, else with the stored sign-in,
-    and its launch recorded which as ``_kas_host_auth``. A process handed the key also
-    signs in otherwise when a launch now hands another key, read as the launch reads
-    it, than the one its harness recorded (``spawn_api_key_identity``).
-    """
-    from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
-    from kiro_crew.auth.bridge import api_key_sign_in_applies
-    from kiro_crew.config.loader import CRED_KIRO_API_KEY, inject_kiro_cli_api_key
-
-    if getattr(runtime, "_kas_machine_auth", None) is not None:
-        return False
-    if getattr(runtime, "_kas_engine_bundle", None) is not True:
-        return False
-    if runtime._kas_host_auth is api_key_sign_in_applies(dict(os.environ), warn=False):
-        return True
-    # Empty unless its launch recorded the key it handed; empty proves nothing.
-    handed = getattr(getattr(runtime, "_harness_resolved", None), "spawn_api_key_identity", "")
-    if not handed:
-        return False
-    key = inject_kiro_cli_api_key(dict(os.environ)).get(CRED_KIRO_API_KEY) or ""
-    return handed != api_key_identity(key)
-
-
 class PoolKasRuntime:
     """One tool-less KAS process the extraction pool owns, shared by its workers.
 
@@ -108,7 +81,8 @@ class PoolKasRuntime:
     a session manager: :meth:`get_bg_session` and ``admission_closed``. Each session
     is fresh and destroyed after its call. Before one is created, a process that
     exited, whose ``agent.sandbox`` tier was tightened since it spawned
-    (``sandbox_tier_tightened``), whose spawn stamp names another Kiro account
+    (``sandbox_tier_tightened``), whose Coder variables differ from the owner's grant
+    (``coder_env_outdated``), whose spawn stamp names another Kiro account
     than the live one (``identity_stamp_mismatch``), that a launch now would sign in
     otherwise (a sign-in priority switch, the stored sign-in removed or added beside
     the key, or, on a process handed the key, another key than its harness recorded),
@@ -180,20 +154,19 @@ class PoolKasRuntime:
     async def _stale_reason(self, runtime: Any) -> str:
         from kiro_crew.kiro_prerequisite import identity_stamp_mismatch
         from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
+        from kiro_crew.ssh_auth_sock_consent import coder_env_outdated
 
         if not runtime.is_alive():
             return "its process exited"
         if sandbox_tier_tightened(runtime.sandbox_mode, await asyncio.to_thread(_spawn_tier)):
             return "agent.sandbox is stricter than its spawn tier"
+        if await asyncio.to_thread(coder_env_outdated, runtime):
+            return "the owner changed the Coder variables grant"
         stamp = getattr(runtime, "spawn_identity", "")
         if identity_stamp_mismatch(stamp, await self._live_identity()):
             return "it was started under another Kiro account"
-        try:
-            moved = await asyncio.to_thread(_launch_signs_in_otherwise, runtime)
-        except Exception:
-            logger.debug("PoolKasRuntime: sign-in plan unreadable", exc_info=True)
-            moved = False
-        if moved:
+        now = await launch_sign_in_off_loop()
+        if now is not None and launch_signs_in_otherwise(runtime, now):
             return "a launch now would sign it in otherwise"
         # The background runtime's age, handle and RSS bound: a pool kept busy by a
         # long sync, or never scaled to zero, has no idle window to end it.

@@ -2,7 +2,7 @@
 name: kirocrew-commands
 description: Complete CLI reference for Kiro Crew commands. Use for help, commands, setup, how to, what can you do, getting started, onboarding.
 always: false
-triggers: help, commands, setup, gateway, how to, what can you do, getting started, onboard, browse, auth, doctor, cron, artifact, memory, snapshot, eval, security, kirocrew pod, pod up, pod down, pod ls, pod status, pod logs, pod provision, pod install, pod token
+triggers: kirocrew commands, kirocrew help, kirocrew setup, kirocrew gateway, kirocrew auth, kirocrew doctor, kirocrew cron, kirocrew artifact, kirocrew memory, kirocrew snapshot, kirocrew eval, kirocrew security, crew commands, crew help, crew setup, crew gateway, crew auth, crew doctor, crew cron, crew artifact, crew memory, crew snapshot, crew eval, crew security, how to crew, how to kirocrew, what can you do, getting started, onboard, kirocrew pod, pod up, pod down, pod ls, pod status, pod logs, pod provision, pod install, pod token
 inject_on_trigger: false
 ---
 # Kiro Crew CLI Reference
@@ -45,7 +45,7 @@ which would over-grant.
 | `kirocrew kas install` | Download this release's pinned KAS engine and Node runtime (`--force` replaces an installed copy; `--from DIR` installs offline; `--version`/`--url` need `--unpinned` to leave the pin) |
 | `kirocrew kas status` | Show the pinned engine, what is installed, and the route |
 | `kirocrew kas remove` | Delete installed engine versions (`--version V` for one, `--yes` skips the confirmation) |
-| `kirocrew kas login` | Sign the vault in with a device code, no browser needed on this host (`--provider builder_id\|idc\|google\|github`, default `builder_id`; `idc` needs `--start-url`, and takes `--region`) |
+| `kirocrew kas login` | Sign the vault in with a device code, no browser needed on this host (`--provider builder_id\|idc\|google\|github\|external_idp`, default `builder_id`; `idc` needs `--start-url`, and takes `--region`; `external_idp`, a Work account, needs `--email` or a Kiro `--start-url`, and takes `--region`) |
 | `kirocrew kas whoami` | Show the vault's Kiro identity (machine mode: token file check) (`--format text\|json`) |
 | `kirocrew kas logout` | Remove every Kiro identity from the vault |
 | `kirocrew kas route` | Print which program owns the Kiro sign-in here (`kas-bundle`: Kiro Crew's own engine) |

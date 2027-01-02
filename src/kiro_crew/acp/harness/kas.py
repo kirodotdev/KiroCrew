@@ -37,6 +37,7 @@ from kiro_crew.acp import kas_agents as kas_agents_mod
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_client_secret,
+    kas_engine_output,
     kas_engine_proxy,
     kas_grant_batch,
 )
@@ -379,6 +380,7 @@ class KasHarness(MembershipHarness):
             str(bundle.node_bin), str(bundle.acp_server), environ=ctx.environ
         )
         await asyncio.to_thread(ensure_engine_bundle_cache, argv, node_version=bundle.node_version)
+        argv = await asyncio.to_thread(kas_engine_output.apply, argv)
         machine = getattr(self, "spawn_machine_auth", None)
         if machine is not None:
             argv = kas_machine.with_engine_args(argv, machine)
@@ -479,8 +481,8 @@ class KasHarness(MembershipHarness):
             env.setdefault("NODE_USE_SYSTEM_CA", "1")
         else:
             pin_mandatory_mcps_env(env, spawned_binary=spawned_binary)
-        # Off by default; the runtime spawn turns it on only for a session the
-        # person opted in (``kas_approve_for_me.apply_runtime_env``).
+        # Off by default; the runtime spawn turns it on only for a session the person opted in
+        # or a sub-agent that follows it (``kas_approve_for_me.apply_runtime_env``).
         kas_approve_for_me.force_off(env)
         apply_child_env_defaults(env)
         if engine_bundle:

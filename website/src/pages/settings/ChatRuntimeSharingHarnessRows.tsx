@@ -88,7 +88,6 @@ export function ChatRuntimeSharingHarnessRows() {
           <SettingsToggle
             key={h.name}
             label={h.label()}
-            hint={i18nT('pages.developer.featurePreviewsTab.chat_runtime_sharing_harness_desc')}
             checked={checked}
             onChange={on => mut.mutate({ name: h.name, on })}
             disabled={!cfgQ.isSuccess || mut.isPending}

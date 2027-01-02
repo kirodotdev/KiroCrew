@@ -694,6 +694,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel approval card. Redacted where the question is parsed.",
     ),
     (
+        "Kiro Workflows step transcript frame",
+        "dashboard/kas_workflow_triggers.py",
+        "The run id and step id the kas_step_transcript_changed frame sends to owner "
+        "sockets over /api/ws when a step's transcript changes. Kiro Agent "
+        "and the recipe author name them, so they pass through _redact_obj, the chain "
+        "the Kiro Workflows routes' bodies pass through.",
+    ),
+    (
         "Kiro Workflows step chat",
         "kas_workflows/step_transcripts.py",
         "Text of a workflow step's own session, kept from the session/update frames "
@@ -1510,6 +1518,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "The card an answer's row keeps, in the frame that draws the row and in the reply that "
         "reads a long page back. It runs only the credential scan a chat read uses, inside a "
         "link and out of one: the card's own words passed both scanners as it opened.",
+    ),
+    (
+        "The decision cards answered last",
+        "dashboard/decision_cards_recent.py",
+        "The question, the answer's label, the Bot's name and the message id of the last "
+        "answered cards, on their way from the Bots' chats to the owner's tray. It runs only "
+        "the credential scan a chat read uses for the same row: the card's own words passed "
+        "both scanners as it opened.",
     ),
     (
         "A decision card's words and its answer's tag",

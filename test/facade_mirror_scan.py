@@ -292,19 +292,26 @@ def _enclosing_function(line: int, spans: list[tuple[int, int, str]]) -> str:
     return "<module>"
 
 
+#: Each node type's fields :func:`_nodes` reads: all but the ``ctx`` marker.
+_CHILD_FIELDS: dict[type, tuple[str, ...]] = {}
+
+
 def _nodes(tree: ast.AST) -> list[ast.AST]:
     """Every node of *tree*, as :func:`ast.walk` yields them, less the shared
     ``Load`` / ``Store`` / ``Del`` context markers, which name nothing."""
     nodes = [tree]
+    append, extend, node_type = nodes.append, nodes.extend, ast.AST
     for node in nodes:  # the list grows while it is read: a breadth-first walk
-        for field in node._fields:
-            if field == "ctx":
-                continue
+        kind = type(node)
+        fields = _CHILD_FIELDS.get(kind)
+        if fields is None:
+            fields = _CHILD_FIELDS[kind] = tuple(f for f in kind._fields if f != "ctx")
+        for field in fields:
             value = getattr(node, field, None)
-            if isinstance(value, ast.AST):
-                nodes.append(value)
+            if isinstance(value, node_type):
+                append(value)
             elif isinstance(value, list):
-                nodes.extend(item for item in value if isinstance(item, ast.AST))
+                extend([item for item in value if isinstance(item, node_type)])
     return nodes
 
 
@@ -458,12 +465,21 @@ def patch_events(source: str | ast.Module, facades: Mapping[str, str]) -> list[P
     name it means.
     """
     tree = _tree(source)
-    nodes = _nodes(tree)  # one walk of the tree, read four times below
-    bindings = _Bindings(tree, facades, nodes)
-    spans = _function_spans(nodes)
-    partial_callees = {id(node.func) for node in nodes if type(node) is ast.Call}  # type: ignore[attr-defined]
+    # One walk of the tree, sorted once into the nodes that bind a name and the nodes that
+    # may patch one, each list in walk order; every read below takes only its own list.
+    binders: list[ast.AST] = []
+    writers: list[ast.AST] = []
+    for node in _nodes(tree):
+        kind = type(node)
+        if kind in _BINDING_TYPES:
+            binders.append(node)
+        if kind is ast.Call or kind in _WRITE_STATEMENTS:
+            writers.append(node)
+    bindings = _Bindings(tree, facades, binders)
+    spans = _function_spans(binders)
+    partial_callees = {id(node.func) for node in writers if type(node) is ast.Call}  # type: ignore[attr-defined]
     events: list[PatchSite] = []
-    for node in nodes:
+    for node in writers:
         kind = type(node)
         if kind is ast.Call:
             assert isinstance(node, ast.Call)
@@ -594,31 +610,34 @@ def _mentions(text: str, dotted_names: Iterable[str]) -> bool:
     per text and once per text and leaf (:func:`_mentions_plain`) instead: a facade imported
     by hundreds of modules has hundreds of spellings sharing its leaf, and running the
     patterns of each over the whole text is what a scan of the test tree would otherwise
-    cost. A table of many leaves first asks the text's word index (:class:`_TextWords`) whether
-    any word begins with the leaf, and skips the name when none does.
+    cost. A table of many leaves is answered whole, from the text's word index
+    (:meth:`_TextWords.mentioned`), which skips every name of a leaf no word of the text
+    begins with.
     """
     names = tuple(dotted_names)
     leaves, indexed = _plain_leaves(names)
-    words = _text_words(text) if indexed else None
+    if indexed:
+        return bool(_mentioned_in(text, names))
     for name, leaf in zip(names, leaves):
-        if leaf is not None:
-            if (words is None or words.starts(leaf)) and _mentions_plain(text, name, words):
-                return True
-            continue
-        if name in text:
-            return True
-        head, _, leaf = name.rpartition(".")
-        if leaf not in text:
-            continue
-        from_import, attribute, relative = _spelling_patterns(name)[1:]
-        if head in text and from_import.search(text):
-            return True
-        if f".{leaf}" in text and head.rpartition(".")[2] in text:
-            if attribute.search(text) or _alias_chain(text, name):
-                return True
-        if (f"'.{leaf}'" in text or f'".{leaf}"' in text) and relative.search(text):
+        if _mentions_other(text, name) if leaf is None else _mentions_plain(text, name):
             return True
     return False
+
+
+def _mentions_other(text: str, name: str) -> bool:
+    """:func:`_mentions` for one name :func:`_is_plain` does not admit, from its patterns."""
+    if name in text:
+        return True
+    head, _, leaf = name.rpartition(".")
+    if leaf not in text:
+        return False
+    from_import, attribute, relative = _spelling_patterns(name)[1:]
+    if head in text and from_import.search(text):
+        return True
+    if f".{leaf}" in text and head.rpartition(".")[2] in text:
+        if attribute.search(text) or _alias_chain(text, name):
+            return True
+    return (f"'.{leaf}'" in text or f'".{leaf}"' in text) and relative.search(text) is not None
 
 
 def _alias_chain(text: str, dotted: str, words: _TextWords | None = None) -> bool:
@@ -672,8 +691,27 @@ def _chain_words(text: str, leaf: str, drop: str = "") -> frozenset[str]:
             candidates.add(text[start:stop])
     candidates.discard(drop)
     if "import_module" not in text:
-        candidates = {word for word in candidates if re.search(rf"\bas\s+{word}\b", text)}
+        candidates = {word for word in candidates if _bound_as(text, word)}
     return frozenset(candidates)
+
+
+def _bound_as(text: str, word: str) -> bool:
+    """Whether *text* writes ``as <word>`` (``\\bas\\s+<word>\\b``), read backwards from each
+    occurrence of *word*: a search for a pattern opening with ``\\b`` tests every position
+    of the text."""
+    size = len(text)
+    for at in _occurrences(text, word):
+        end = at + len(word)
+        if end < size and (text[end].isalnum() or text[end] == "_"):
+            continue
+        start = at
+        while start > 0 and text[start - 1].isspace():
+            start -= 1
+        if start == at or start < 2 or text[start - 2 : start] != "as":
+            continue
+        if start == 2 or not (text[start - 3].isalnum() or text[start - 3] == "_"):
+            return True
+    return False
 
 
 #: The module names :func:`_mentions_plain` answers: dotted ASCII identifiers, no segment
@@ -689,16 +727,25 @@ _PLAIN_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)+")
 _WORD_INDEX_MIN_LEAVES = 64
 
 # The per-text readings below (:func:`_from_imports`, :func:`_dotted_parents`,
-# :func:`_text_words`, :func:`_mentioned_in`) keep every text they read until
-# :func:`clear_text_caches`. The corpus guards read every test-tree file twice (once to
-# select the files naming a family member, then to scan them), and a cache smaller than the
-# tree drops each reading before the second pass. ``test/conftest.py`` clears them after
-# every test module, so the memory is held only while one module's guards run.
+# :func:`_text_words`, :func:`_mentioned_in`, :func:`_text_aliases`,
+# :func:`_needs_syntax_tree_in`) keep every text they read until :func:`clear_text_caches`.
+# The corpus guards read every test-tree file twice (once to select the files naming a
+# family member, then to scan them), and a cache smaller than the tree drops each reading
+# before the second pass. ``test/conftest.py`` clears them after every test module, so the
+# memory is held only while one module's guards run.
 
 
 def clear_text_caches() -> None:
     """Drop every per-text reading this module keeps."""
-    for cached in (_from_imports, _leaf_parts, _dotted_parents, _text_words, _mentioned_in):
+    for cached in (
+        _from_imports,
+        _leaf_parts,
+        _dotted_parents,
+        _text_words,
+        _mentioned_in,
+        _text_aliases,
+        _needs_syntax_tree_in,
+    ):
         cached.cache_clear()
 
 
@@ -711,6 +758,24 @@ def _plain_leaves(names: tuple[str, ...]) -> tuple[tuple[str | None, ...], bool]
     return leaves, len(distinct) >= _WORD_INDEX_MIN_LEAVES
 
 
+@functools.lru_cache(maxsize=64)
+def _names_by_leaf(
+    names: tuple[str, ...],
+) -> tuple[dict[str, tuple[int, ...]], frozenset[str], tuple[int, ...]]:
+    """*names* grouped by plain leaf: each distinct leaf -> the positions of the names ending
+    in it (leaves in sorted order), those leaves, and the positions of the names
+    :func:`_is_plain` does not admit."""
+    by_leaf: dict[str, list[int]] = {}
+    others = []
+    for at, leaf in enumerate(_plain_leaves(names)[0]):
+        if leaf is None:
+            others.append(at)
+        else:
+            by_leaf.setdefault(leaf, []).append(at)
+    grouped = {leaf: tuple(by_leaf[leaf]) for leaf in sorted(by_leaf)}
+    return grouped, frozenset(grouped), tuple(others)
+
+
 @functools.lru_cache(maxsize=None)
 def _is_plain(dotted: str) -> bool:
     """Whether :func:`_mentions` may answer *dotted* from :func:`_mentions_plain`."""
@@ -719,27 +784,63 @@ def _is_plain(dotted: str) -> bool:
     )
 
 
+@functools.lru_cache(maxsize=None)
+def _name_parts(dotted: str) -> tuple[str, str, tuple[str, ...]]:
+    """``(head, the head's leaf, the segments between the first and the last)`` of a plain
+    name: what :func:`_plain_mentions` reads of it, split once per name."""
+    head = dotted.rpartition(".")[0]
+    return head, head.rpartition(".")[2], tuple(dotted.split(".")[1:-1])
+
+
 def _mentions_plain(text: str, dotted: str, words: _TextWords | None = None) -> bool:
-    """:func:`_mentions` for one plain name, from :func:`_from_imports` and
-    :func:`_leaf_parts` instead of :func:`_spelling_patterns`; *words*, when given, is the
-    text's word index, whose memo :func:`_alias_chain` reads."""
-    head, _, leaf = dotted.rpartition(".")
+    """:func:`_mentions` for one plain name (:func:`_plain_mentions`)."""
+    return _plain_mentions(text, dotted.rpartition(".")[2], (dotted,), words)[0]
+
+
+def _plain_mentions(
+    text: str, leaf: str, names: Iterable[str], words: _TextWords | None = None
+) -> list[bool]:
+    """:func:`_mentions` for each of the plain *names*, which all end in *leaf*.
+
+    Read from :func:`_from_imports` and :func:`_leaf_parts` instead of
+    :func:`_spelling_patterns`, and what depends on the leaf alone is read once for all of
+    them: the hundreds of spellings sharing a facade's leaf differ only in the parent they
+    name. *words*, when given, is the text's word index: its word set stands in for a scan
+    of the text where a name cannot occur in it, and its memo of :func:`_chain_words` says
+    when no alias chain can reach the leaf, so :func:`_alias_chain` is not asked.
+    """
+    names = tuple(names)
     present, parents, relative = _leaf_parts(text, leaf)
-    if not present:
-        return False
-    if leaf in _from_imports(text).get(head, ()) or head.rpartition(".")[2] in parents:
-        return True
-    if relative or (words is None or words.may_hold(dotted)) and dotted in text:
-        return True
-    return _alias_chain(text, dotted, words)
+    if not present or relative:
+        return [present] * len(names)
+    imports = _from_imports(text)
+    chained = words is None or bool(words.chain_words(leaf))
+    answers = []
+    for dotted in names:
+        head, head_leaf, between = _name_parts(dotted)
+        answers.append(
+            leaf in imports.get(head, ())
+            or head_leaf in parents
+            or ((words is None or words.holds_all(between)) and dotted in text)
+            or (chained and _alias_chain(text, dotted, words))
+        )
+    return answers
 
 
 @functools.lru_cache(maxsize=None)
 def _from_imports(text: str) -> dict[str, frozenset[str]]:
     """Each ``from <head> import`` head in *text* -> the words its import list holds: the
-    rest of that line, and the parenthesised list when one opens there."""
+    rest of that line, and the parenthesised list when one opens there.
+
+    The pattern is tried only where ``from`` occurs: a search of the whole text for a
+    pattern opening with ``\\b`` tests every position of it."""
     imports: dict[str, set[str]] = {}
-    for match in _FROM_IMPORT.finditer(text):
+    found = text.find("from")
+    while found != -1:
+        match = _FROM_IMPORT.match(text, found)
+        if match is None:
+            found = text.find("from", found + 1)
+            continue
         at = match.end()
         line_end = text.find("\n", at)
         words = set(_WORD.findall(text, at, len(text) if line_end == -1 else line_end))
@@ -747,6 +848,7 @@ def _from_imports(text: str) -> dict[str, frozenset[str]]:
             close = text.find(")", at)
             words.update(_WORD.findall(text, at, len(text) if close == -1 else close))
         imports.setdefault(match.group(1), set()).update(words)
+        found = text.find("from", at)
     return {head: frozenset(words) for head, words in imports.items()}
 
 
@@ -758,12 +860,22 @@ def _leaf_parts(text: str, leaf: str) -> tuple[bool, frozenset[str], bool]:
     ``".<leaf>"`` (a relative ``import_module``)."""
     if leaf not in text:
         return False, frozenset(), False
-    parents = _dotted_parents(text).get(leaf, frozenset()) if f".{leaf}" in text else frozenset()
+    if f".{leaf}" not in text:  # then neither quoted form occurs either
+        return True, frozenset(), False
     relative = f"'.{leaf}'" in text or f'".{leaf}"' in text
-    return True, parents, relative
+    return True, _dotted_parents(text).get(leaf, frozenset()), relative
 
 
-_DOTTED_PAIR = re.compile(r"\b(\w+)(?=\s*\.\s*(\w+))")
+#: A byte table keeping the ASCII letters, digits and ``_`` and turning every other byte
+#: into a space, so ``bytes.split`` cuts a text into :class:`_TextWords`' words.
+_ASCII_WORD_BYTES = bytes(
+    byte if chr(byte).isascii() and (chr(byte).isalnum() or byte == ord("_")) else ord(" ")
+    for byte in range(256)
+)
+
+#: ``<parent> . <word>``, each a whole word. Possessive: a word that no dot follows is given
+#: up at once instead of being retried one character shorter at a time.
+_DOTTED_PAIR = re.compile(r"\b(\w++)(?=\s*+\.\s*+(\w++))")
 
 
 @functools.lru_cache(maxsize=None)
@@ -773,46 +885,86 @@ def _dotted_parents(text: str) -> dict[str, frozenset[str]]:
     :func:`_leaf_parts` is asked about every leaf of a large spelling table, so one scan of
     the text per leaf is what a scan of the test tree would otherwise cost."""
     found: dict[str, set[str]] = {}
-    for match in _DOTTED_PAIR.finditer(text):
-        found.setdefault(sys.intern(match.group(2)), set()).add(sys.intern(match.group(1)))
+    for parent, word in _DOTTED_PAIR.findall(text):
+        found.setdefault(sys.intern(word), set()).add(sys.intern(parent))
     return {word: frozenset(parents) for word, parents in found.items()}
 
 
 class _TextWords:
-    """One text's distinct ``\\w`` words, sorted, with the answers already given about it.
+    """One text's distinct ASCII words, sorted, with the answers already given about it.
 
     :func:`_mentions_plain` answers yes only where some word of the text begins with the
     name's leaf: ``<head>.<leaf>`` written in the text has a dot before the leaf, so a word
     starts there; a ``from <head> import`` list, a ``\\b<leaf>\\b`` match, a quoted
     ``'.<leaf>'`` and :func:`_alias_chain`'s ``.<leaf>`` followed by a non-word character
-    each hold the leaf as a whole word. :meth:`starts` asks exactly that, with a binary
-    search; :meth:`chain_words` keeps :func:`_chain_words` per leaf, since
+    each hold the leaf as a whole word. :meth:`started` asks exactly that, for a table's
+    leaves at once; :meth:`chain_words` keeps :func:`_chain_words` per leaf, since
     the hundreds of spellings sharing a facade's leaf differ only in the parent they name.
+
+    A word here is a run of ASCII letters, digits and ``_`` (:data:`_ASCII_WORD_BYTES`), cut
+    from the text's bytes without a regular expression. Every ASCII ``\\w`` word of the text
+    is one of them, and the leaves and segments asked about are ASCII (:func:`_is_plain`),
+    so an answer here is yes wherever the ``\\w`` words would say yes; a yes that only these
+    words give costs one exact check, never a changed answer.
+
+    Each answer is kept for the text's life, per leaf and per name, so the several tables a
+    corpus file is asked about (every family member, the spellings, the owners) cost one
+    answer per leaf and per name between them (:meth:`mentioned`).
     """
 
-    __slots__ = ("_text", "_words", "_chains")
+    __slots__ = ("_text", "_words", "_word_set", "_checked", "_started", "_chains", "_mentioned")
 
     def __init__(self, text: str) -> None:
         self._text: str = text
-        self._words: list[str] = sorted(set(map(sys.intern, _WORD.findall(text))))
+        runs = set(text.encode("utf-8", "surrogatepass").translate(_ASCII_WORD_BYTES).split())
+        self._words: list[str] = b" ".join(sorted(runs)).decode("ascii").split()
+        self._word_set: frozenset[str] = frozenset(self._words)
+        self._checked: set[str] = set()
+        self._started: set[str] = set()
         self._chains: dict[str, frozenset[str]] = {}
+        self._mentioned: dict[str, bool] = {}
 
-    def holds(self, word: str) -> bool:
-        """Whether *word* is a word of the text."""
-        at = bisect.bisect_left(self._words, word)
-        return at < len(self._words) and self._words[at] == word
+    def holds_all(self, words: Iterable[str]) -> bool:
+        """Whether each of *words* is a word of the text. A dotted name whose segments
+        between its first and its last are not all words of the text cannot occur in it:
+        each such segment of a substring is bounded by dots. A lookup per segment spares a
+        scan of the whole text for each of the hundreds of spellings that share a leaf."""
+        return all(word in self._word_set for word in words)
 
-    def may_hold(self, dotted: str) -> bool:
-        """False only when *dotted* cannot occur in the text: each segment between two
-        dots of a substring is bounded by non-word characters, so it is a word of the text.
-        A lookup per segment spares a scan of the whole text for each of the hundreds of
-        spellings that share a leaf."""
-        return all(self.holds(part) for part in dotted.split(".")[1:-1])
+    def started(self, leaves: frozenset[str], in_order: Iterable[str]) -> set[str]:
+        """The *leaves* some word of the text begins with; *in_order* holds them sorted.
 
-    def starts(self, leaf: str) -> bool:
-        """Whether some word of the text begins with *leaf*."""
-        at = bisect.bisect_left(self._words, leaf)
-        return at < len(self._words) and self._words[at].startswith(leaf)
+        The leaves not asked about before are read in one merge with the sorted words: the
+        first word at or after a leaf begins with it exactly when any word does."""
+        unchecked = in_order if not self._checked else sorted(leaves - self._checked)
+        words, size, at = self._words, len(self._words), 0
+        for leaf in unchecked:
+            while at < size and words[at] < leaf:
+                at += 1
+            if at < size and words[at].startswith(leaf):
+                self._started.add(leaf)
+        self._checked.update(unchecked)
+        return leaves & self._started
+
+    def mentioned(self, names: tuple[str, ...]) -> tuple[str, ...]:
+        """The *names* :func:`_mentions` answers yes for in the text, in their order: a name
+        that is not plain is asked alone, and the plain names of each leaf some word of the
+        text begins with are asked together (:func:`_plain_mentions`). A name of another
+        leaf cannot be mentioned, and no name is asked twice."""
+        by_leaf, leaves, others = _names_by_leaf(names)
+        known = self._mentioned
+        for at in others:
+            if names[at] not in known:
+                known[names[at]] = _mentions_other(self._text, names[at])
+        hits = [at for at in others if known[names[at]]]
+        for leaf in self.started(leaves, by_leaf):
+            positions = by_leaf[leaf]
+            asked = [names[at] for at in positions if names[at] not in known]
+            if asked:
+                known.update(zip(asked, _plain_mentions(self._text, leaf, asked, self)))
+            hits.extend(at for at in positions if known[names[at]])
+        hits.sort()
+        return tuple(names[at] for at in hits)
 
     def chain_words(self, leaf: str) -> frozenset[str]:
         """:func:`_chain_words` of the text for *leaf*, read once."""
@@ -842,19 +994,9 @@ def _mentioned(text: str, spellings: Iterable[str]) -> list[str]:
 
 @functools.lru_cache(maxsize=None)
 def _mentioned_in(text: str, names: tuple[str, ...]) -> tuple[str, ...]:
-    leaves, indexed = _plain_leaves(names)
-    if not indexed:
+    if not _plain_leaves(names)[1]:
         return tuple(name for name in names if _mentions(text, [name]))
-    words = _text_words(text)
-    return tuple(
-        name
-        for name, leaf in zip(names, leaves)
-        if (
-            _mentions(text, [name])
-            if leaf is None
-            else words.starts(leaf) and _mentions_plain(text, name, words)
-        )
-    )
+    return _text_words(text).mentioned(names)
 
 
 def _admitted(text: str, spellings: Mapping[str, str]) -> bool:
@@ -864,31 +1006,42 @@ def _admitted(text: str, spellings: Mapping[str, str]) -> bool:
 
 #: A ``mock.patch`` call opening, for the positional-``create`` candidate check.
 _PATCH_OPEN = re.compile(r"\bpatch(?:\.object|\.multiple)?\s*\(")
+_CREATE_KEYWORD = re.compile(r"\bcreate\s*=")
+#: The characters :func:`may_create` counts in a patch call's arguments.
+_ARGUMENT_MARKS = re.compile(r"[()\[\]{},]")
 
 
 def may_create(text: str) -> bool:
     """Whether *text* could pass ``create`` to a patch: by keyword, through ``**``, or
     by position (a patch call with as many top-level commas as the slot needs).
 
-    The create=True scan parses only such files; the rest cannot hold an offender.
+    The create=True scan parses only such files; the rest cannot hold an offender. Each
+    pattern is tried only where its opening word occurs, and a call's arguments are read
+    one bracket or comma at a time, never one character at a time.
     """
-    if re.search(r"\bcreate\s*=", text):
+    if any(_CREATE_KEYWORD.match(text, at) for at in _occurrences(text, "create")):
         return True
-    for match in _PATCH_OPEN.finditer(text):
+    for at in _occurrences(text, "patch"):
+        match = _PATCH_OPEN.match(text, at)
+        if match is None:
+            continue
         depth, commas, start = 1, 0, match.end()
         form = match.group(0)
         needed = 4 if ".object" in form else 2 if ".multiple" in form else 3
-        end = start
-        for end in range(start, min(len(text), start + 4000)):
-            char = text[end]
-            if char in "([{":
+        limit = min(len(text), start + 4000)
+        end = start if limit <= start else limit - 1
+        for mark in _ARGUMENT_MARKS.finditer(text, start, limit):
+            char = mark.group()
+            if char == ",":
+                if depth == 1:
+                    commas += 1
+            elif char in "([{":
                 depth += 1
-            elif char in ")]}":
+            else:
                 depth -= 1
                 if depth == 0:
+                    end = mark.start()
                     break
-            elif char == "," and depth == 1:
-                commas += 1
         if commas >= needed or "**" in text[start:end]:
             return True
     return False
@@ -984,9 +1137,13 @@ def _bound_on_the_line(text: str, needle: str, value: str) -> set[str]:
     return names
 
 
-def _text_aliases(text: str, spelling: str) -> set[str]:
+@functools.lru_cache(maxsize=None)
+def _text_aliases(text: str, spelling: str) -> frozenset[str]:
     """The names *text* binds the module *spelling* to by an import statement or by
-    ``alias = import_module("<dotted>")``."""
+    ``alias = import_module("<dotted>")``.
+
+    Kept per text and spelling: the regular expression reader, the router and
+    :func:`_alias_chain` each ask it about the same spellings of every corpus file."""
     head, _, leaf = spelling.rpartition(".")
     dotted = re.escape(spelling)
     aliases: set[str] = set()
@@ -1000,7 +1157,7 @@ def _text_aliases(text: str, spelling: str) -> set[str]:
         for block in _at(text, "from", from_import, also=""):
             for alias in re.findall(rf"\b{re.escape(leaf)}\b(?:\s+as\s+(\w+))?", block):
                 aliases.add(alias or leaf)
-    return aliases
+    return frozenset(aliases)
 
 
 def _text_patches_of(text: str, module: str, needle: str) -> set[str]:
@@ -1089,11 +1246,20 @@ def needs_syntax_tree(text: str, spellings: Mapping[str, str]) -> bool:
     ``importorskip``, a ``.__dict__`` target); a bare ``import <dotted>``, a
     ``package.leaf`` attribute chain or one through an alias of the parent module
     (:func:`_alias_chain`); or an alias assigned on to another name.
+
+    The answer is kept per text and table: the corpus pass routes a file with it and then
+    reads the file's patches with it.
     """
+    return _needs_syntax_tree_in(text, tuple(spellings))
+
+
+@functools.lru_cache(maxsize=None)
+def _needs_syntax_tree_in(text: str, spellings: tuple[str, ...]) -> bool:
+    """:func:`needs_syntax_tree`, for the spellings of a table."""
     mentioned = _mentioned(text, spellings)
     if not mentioned:
         return False
-    words = _text_words(text) if _plain_leaves(tuple(spellings))[1] else None
+    words = _text_words(text) if _plain_leaves(spellings)[1] else None
     if _syntax_only(text):
         return True
     for spelling in mentioned:

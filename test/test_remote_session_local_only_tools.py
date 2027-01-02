@@ -281,6 +281,7 @@ def test_computer_use_dispatch_refuses_a_remote_session(home, monkeypatch):
         app="",
         approval_recorded=False,
         attested=True,
+        allowed=None,
     )
     payload = json.loads(out) if out.lstrip().startswith("{") else {"text": out}
     assert "remote workspace" in json.dumps(payload)

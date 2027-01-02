@@ -27,7 +27,7 @@ alone. Its own order is still safe (``PROCESS_HOLDS`` fences the unit id), only 
 publish order against a sibling of its slot is not. Upgrade by reading the header off
 the lock if such a unit ever records work beside a sibling. A job that needs the slot's
 lane asks :func:`held_on_slot_lane` from inside itself, and moves onto that lane when its
-unit was claimed alone (``emit_session._write_carries``).
+unit was claimed alone (``emit_carry._write_carries``).
 """
 
 from __future__ import annotations

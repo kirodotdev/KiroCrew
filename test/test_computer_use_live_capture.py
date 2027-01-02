@@ -119,6 +119,7 @@ class Desk:
         monkeypatch.setattr(session_macos, "dispatch_cause", lambda: None)
         monkeypatch.setattr(snapshot_macos, "build_snapshot", self._walk)
         monkeypatch.setattr(macos_ffi, "window_identity", self._read)
+        monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
         monkeypatch.setattr(macos_ffi, "capture_window_jpeg", self._encode)
         monkeypatch.setattr(macos_ffi, "shots_dir_default", lambda: str(spool))
         monkeypatch.setattr(capture_macos, "persist_jpeg", self._persist)
@@ -183,7 +184,7 @@ def _tick(svc: ComputerUseService) -> ls.LiveFrame:
 class TestOneTick:
     def test_the_walk_comes_before_the_capture_and_the_capture_between_two_reads(self, live, desk):
         result = MacOSBackend().live_frame(_APP, _REQ)
-        assert desk.events == ["lock", "walk", "read", "encode", "read", "walk"]
+        assert desk.events == ["lock", "walk", "read", "encode", "read", "walk", "lock"]
         assert result.ok and result.snapshot is not None
         assert result.snapshot.image_jpeg == _JPEG
         assert (result.snapshot.image_width, result.snapshot.image_height) == (960, 640)
@@ -348,7 +349,7 @@ class TestTheWalkBetweenFrames:
         backend.live_frame(_APP, _REQ)
         desk.events.clear()
         result = backend.live_frame(_APP, _REQ)
-        assert desk.events == ["lock", "read", "encode", "read", "walk"]
+        assert desk.events == ["lock", "read", "encode", "read", "walk", "lock"]
         assert result.snapshot is not None and result.snapshot.image_jpeg == _JPEG
 
     def test_a_new_walk_budget_walks_afresh_and_a_new_rung_does_not(self, live, desk):
@@ -532,6 +533,13 @@ class TestTheSession:
         assert desk.events == ["lock"]
         assert _tick(_service()).reason == ls.REASON_SCREEN_LOCKED
 
+    def test_a_screen_that_locks_during_the_tick_drops_its_frame(self, live, desk, monkeypatch):
+        answers = iter([False, True])
+        monkeypatch.setattr(session_macos, "screen_locked", lambda: next(answers))
+        result = MacOSBackend().live_frame(_APP, _REQ)
+        assert len(desk.encoded) == 1
+        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
+
     def test_no_desktop_session_holds_the_frame_before_any_read(self, live, desk, monkeypatch):
         monkeypatch.setattr(
             session_macos, "dispatch_cause", lambda: session_macos.CAUSE_OUTSIDE_WINDOW_SERVER
@@ -712,6 +720,7 @@ class TestOneWindowsTick:
             "encode",
             "read",
             "walk",
+            "desktop",
         ]
         assert result.ok and result.snapshot is not None
         assert result.snapshot.image_jpeg == _JPEG
@@ -1025,6 +1034,13 @@ class TestTheWindowsSession:
         assert win.events == ["desktop"]
         assert _win_tick().reason == ls.REASON_SCREEN_LOCKED
 
+    def test_a_session_that_locks_during_the_tick_drops_its_frame(self, live_win, win, monkeypatch):
+        answers = iter([True, False])
+        monkeypatch.setattr(windows_desktop, "input_desktop_reachable", lambda: next(answers))
+        result = WindowsBackend().live_frame(_WIN_APP, _REQ)
+        assert len(win.encoded) == 1
+        assert (result.ok, result.text, result.snapshot) == (False, ls.REASON_SCREEN_LOCKED, None)
+
     def test_an_unreadable_input_desktop_refuses_nothing(self, live_win, win):
         win.reachable = None
         assert _win_tick().jpeg == _JPEG
@@ -1243,11 +1259,16 @@ class TestTheServiceFloors:
     def test_what_keeps_every_frame_back_is_read_without_the_backend(self) -> None:
         svc, backend = _streaming_service(DriverResult(ok=True, snapshot=_streamed()))
         assert svc.live_block(session_key="chat-1") == ""
+        with patch.object(StreamingFake, "may_capture", return_value=False):
+            assert svc.live_block(session_key="chat-1") == ls.REASON_NO_SCREEN_RECORDING
         with patch(
             "kiro_crew.computer_use.gate.permitted_observation_channels",
             return_value=frozenset(),
         ):
             assert svc.live_block(session_key="chat-1") == ls.REASON_OBSERVATION_WITHHELD
+            # No screenshot of the agent ends that wait, so the card must not say so.
+            with patch("kiro_crew.computer_use.gate.screenshots_wait_for_check", return_value=True):
+                assert svc.live_block(session_key="chat-1") == ls.REASON_CHECK_PENDING
         svc, backend = _streaming_service(
             DriverResult(ok=True, snapshot=_streamed()), refusal="no session"
         )

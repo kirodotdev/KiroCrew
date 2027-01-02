@@ -35,6 +35,8 @@ vi.mock('../../api/client', async () => ({
     sshAgentConsent: vi.fn(),
     grantSshAgentConsent: vi.fn(),
     revokeSshAgentConsent: vi.fn(),
+    grantCoderAgentEnv: vi.fn(),
+    revokeCoderAgentEnv: vi.fn(),
   },
 }))
 
@@ -44,8 +46,7 @@ import { SecurityPanel } from './SecurityPanel'
 
 const GRANTED_AT = '2026-10-09T07:00:06+00:00'
 const RISK = 'A session could push code or sign commits as you on GitHub and on any server your SSH keys open.'
-const WHAT = 'Sessions (the chats and tasks Kiro Crew runs for you) can use the SSH keys loaded on this computer to reach GitHub and your own servers.'
-const PURPOSE = 'Turn this on if git push, git fetch over SSH or commit signing fails in a session.'
+const PURPOSE = 'Turn this on if git push or commit signing fails.'
 const LOAD_FAILED = 'Could not read whether sessions can use your SSH agent.'
 const SAVE_FAILED = 'Could not save the SSH agent setting.'
 const OWNER_ONLY = 'Only the dashboard owner can see or change whether sessions can use the SSH agent.'
@@ -109,6 +110,8 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     })
     mocked(api.grantSshAgentConsent).mockResolvedValue({ granted: true, granted_at: GRANTED_AT })
     mocked(api.revokeSshAgentConsent).mockResolvedValue({ granted: false })
+    mocked(api.grantCoderAgentEnv).mockResolvedValue({ granted: true })
+    mocked(api.revokeCoderAgentEnv).mockResolvedValue({ granted: false })
   })
 
   it('not allowed: shows the always-visible risk line, "Not allowed" and an Allow control', async () => {
@@ -144,16 +147,11 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     }
   })
 
-  it('leads with when to turn it on, then what is shared, then the risk', async () => {
+  it('leads with when to turn it on, then the risk', async () => {
     await renderSshAgent(consent())
 
-    // What is shared sits in the title's info button; when to turn it on and
-    // the risk stay in the open, in that order.
-    const what = screen.getByTitle(WHAT)
     const purpose = screen.getByText(PURPOSE)
     const risk = screen.getByText(RISK)
-    expect(screen.queryByText(WHAT)).not.toBeInTheDocument()
-    expect(what.compareDocumentPosition(purpose) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(purpose.compareDocumentPosition(risk) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     expect(screen.queryByTestId('ssh-agent-allow-benefit')).not.toBeInTheDocument()
   })
@@ -189,7 +187,7 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     // "Until you withdraw this" would be false: withdrawing changes nothing here.
     expect(screen.queryByText(/until you withdraw this/)).not.toBeInTheDocument()
     expect(within(row).getByTestId('ssh-agent-tier-forwards')).toHaveTextContent(
-      /already gives new sessions your SSH agent\. This setting matters only at the strict level/,
+      'Your sandbox level already gives new sessions your SSH agent.',
     )
   })
 
@@ -215,7 +213,7 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
     expect(within(row).queryByText('Kiro CLI', { exact: false })).not.toBeInTheDocument()
     expect(within(row).queryByText('Your SSH keys on this computer')).not.toBeInTheDocument()
     expect(within(row).getByTestId('ssh-agent-tier-forwards-some')).toHaveTextContent(
-      "Some sessions already get your SSH agent from their sandbox level, and this setting does not change that. To block it, set Process Sandbox to Strict and leave this at Not allowed. Both apply to new sessions only.",
+      'To block it, set Process Sandbox to Strict and leave this at Not allowed. Running sessions may keep it.',
     )
     expect(within(row).queryByText('whatever this setting says', { exact: false })).not.toBeInTheDocument()
     // "agent" on this card means the SSH agent only.
@@ -483,6 +481,42 @@ describe('SecurityPanel - SSH agent forwarding consent', () => {
 
     expect(await screen.findByText(SAVE_FAILED)).toBeInTheDocument()
     expect(within(screen.getByTestId('ssh-agent-row')).getByText('Allowed')).toBeInTheDocument()
+  })
+
+  describe('the Coder workspace token', () => {
+    it('is not shown outside a Coder workspace or by an older gateway', async () => {
+      const { unmount } = await renderSshAgent(consent({ coder_agent_env: { present: false, granted: false } }))
+      expect(screen.queryByTestId('coder-token')).not.toBeInTheDocument()
+      unmount()
+      await renderSshAgent(consent())
+      expect(screen.queryByTestId('coder-token')).not.toBeInTheDocument()
+    })
+
+    it('says when to turn it on and what it costs, and Allow grants only this', async () => {
+      await renderSshAgent(consent({ coder_agent_env: { present: true, granted: false } }))
+      mocked(api.sshAgentConsent).mockResolvedValue(consent({ coder_agent_env: { present: true, granted: true } }))
+      const row = screen.getByTestId('coder-token')
+      expect(row).toHaveTextContent('fails with “CODER_AGENT_URL must be set”')
+      expect(screen.getByTestId('coder-token-risk')).toHaveTextContent('could copy the token')
+      expect(screen.getByTestId('coder-token-state')).toHaveTextContent('Not allowed')
+
+      fireEvent.click(screen.getByTestId('coder-token-allow'))
+
+      await waitFor(() => expect(screen.getByTestId('coder-token-state')).toHaveTextContent(/^Allowed$/))
+      expect(api.grantCoderAgentEnv).toHaveBeenCalledTimes(1)
+      expect(api.grantSshAgentConsent).not.toHaveBeenCalled()
+    })
+
+    it('stays removable outside Coder, and a failed removal still reads Allowed', async () => {
+      await renderSshAgent(consent({ coder_agent_env: { present: false, granted: true } }))
+      mocked(api.revokeCoderAgentEnv).mockRejectedValue(new Error('500'))
+
+      fireEvent.click(screen.getByTestId('coder-token-revoke'))
+
+      expect(await screen.findByText('Could not save the Coder token setting.')).toBeInTheDocument()
+      expect(screen.getByTestId('coder-token-state')).toHaveTextContent(/^Allowed$/)
+      expect(api.revokeSshAgentConsent).not.toHaveBeenCalled()
+    })
   })
 
   /* The RAIL row deliberately carries NO summary: `SettingsSubNav` renders a

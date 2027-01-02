@@ -1,5 +1,6 @@
 # A `KIRO_API_KEY` sign-in on the built-in engine has no Sign out and shows no balance
 
+Summary: While the built-in engine signs in with `KIRO_API_KEY`, Sign out does not apply to the key (Settings and `kirocrew kas logout` say to turn `agent.kas_api_key_sign_in` off and restart), and the credit counter, the Kiro account window and `/usage` show no balance instead of asking for a sign-in.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-29
 

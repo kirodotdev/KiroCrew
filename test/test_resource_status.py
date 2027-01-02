@@ -8,6 +8,7 @@ disable switch, fail-open) and the ``resource_status`` pull tool wired into
 from __future__ import annotations
 
 import importlib
+import os
 import re
 import shutil
 from types import SimpleNamespace
@@ -239,6 +240,19 @@ def test_summary_lines_report(monkeypatch: pytest.MonkeyPatch) -> None:
     joined = "\n".join(lines)
     assert "Available memory: 3.0 GB" in joined
     assert "Posture: TIGHT" in joined
+
+
+@pytest.mark.parametrize("wsl", [True, False])
+def test_summary_says_whose_memory_a_wsl_gateway_reads(
+    monkeypatch: pytest.MonkeyPatch, wsl: bool
+) -> None:
+    monkeypatch.setattr("kiro_crew.sandbox_probe.is_wsl", lambda: wsl)
+    monkeypatch.setattr(rs, "_read_available_gb", lambda: 23.3)
+    status = rs.probe(_cfg(4.0, 2.0))
+    text = "\n".join(status.summary_lines())
+    assert ("do not show what Windows has free" in text) is wsl
+    assert ("memory=" in text and "autoMemoryReclaim" in text) is wsl
+    assert status.posture == rs.POSTURE_AMPLE  # a note only: nothing else changes
 
 
 def test_summary_lines_unknown(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -551,6 +565,81 @@ def test_temp_roots_survives_no_usable_tempdir(monkeypatch: pytest.MonkeyPatch) 
     monkeypatch.setattr(rs.tempfile, "gettempdir", _none)
     _fake_devices(monkeypatch, {"/tmp": 1})
     assert rs.temp_roots() == ["/tmp"]
+
+
+def _as_mcp_server(monkeypatch: pytest.MonkeyPatch, tmp_path) -> tuple[str, str]:
+    """This process as a gateway-spawned MCP server: its temp is its own folder under run/t."""
+    from kiro_crew import agent_scratch
+
+    server_tmp = tmp_path / "run" / "t" / "b17eea40"
+    server_tmp.mkdir(parents=True)
+    scratch_root = tmp_path / "scratch"
+    scratch_root.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
+    monkeypatch.setattr(agent_scratch, "scratch_root", lambda: scratch_root)
+    monkeypatch.setattr(rs.sys, "platform", "linux")
+    monkeypatch.setenv("TMPDIR", str(server_tmp))
+    monkeypatch.delenv("TEMP", raising=False)
+    monkeypatch.delenv("TMP", raising=False)
+    monkeypatch.delenv("KIROCREW_SCRATCH", raising=False)
+    monkeypatch.setattr(rs.tempfile, "gettempdir", lambda: str(server_tmp))
+    _fake_devices_beside_real(monkeypatch, {"/tmp": 1, str(server_tmp): 2, str(scratch_root): 2})
+    return str(server_tmp), str(scratch_root)
+
+
+def _fake_devices_beside_real(monkeypatch: pytest.MonkeyPatch, devices: dict[str, int]) -> None:
+    """:func:`_fake_devices`, but other paths get the real stat so a failure still reports."""
+    real_stat = rs.os.stat
+
+    def _stat(path, *args, **kwargs):
+        key = os.fspath(path) if not isinstance(path, int) else path
+        if key in devices:
+            return SimpleNamespace(st_dev=devices[key], st_mode=0o040000)
+        return real_stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(rs.os, "stat", _stat)
+
+
+def test_temp_roots_never_names_the_mcp_servers_own_temp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """An agent took the pooled server's run/t folder from this list as a place to work."""
+    server_tmp, scratch_root = _as_mcp_server(monkeypatch, tmp_path)
+
+    roots = rs.temp_roots()
+
+    assert server_tmp not in roots
+    assert roots == ["/tmp", scratch_root]
+
+
+def test_temp_headroom_lines_name_scratch_not_the_servers_temp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    server_tmp, scratch_root = _as_mcp_server(monkeypatch, tmp_path)
+    low = _headroom(86.0, 2.0, 20_000, root=scratch_root)
+    monkeypatch.setattr(
+        rs,
+        "temp_headroom",
+        lambda root: low if root == scratch_root else _headroom(80.0, 90.0, 10**6),
+    )
+
+    joined = "\n".join(rs.temp_headroom_lines())
+
+    assert server_tmp not in joined and scratch_root not in joined
+    assert "  $KIROCREW_SCRATCH: LOW on inodes," in joined
+    assert "temp space is low on $KIROCREW_SCRATCH." in joined
+
+
+def test_temp_roots_keeps_an_agents_own_scratch_temp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    _, scratch_root = _as_mcp_server(monkeypatch, tmp_path)
+    own = f"{scratch_root}/d722ec26"
+    monkeypatch.setenv("TMPDIR", own)
+    monkeypatch.setattr(rs.tempfile, "gettempdir", lambda: own)
+    _fake_devices_beside_real(monkeypatch, {"/tmp": 1, own: 2, scratch_root: 2})
+
+    assert rs.temp_roots() == ["/tmp", own]
 
 
 def test_temp_headroom_lines_guide_away_from_a_low_root(

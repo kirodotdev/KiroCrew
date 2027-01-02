@@ -1,5 +1,6 @@
 # A fork of the default agent gains no edition server ref; `kirocrew doctor` names the missing ref and the fix
 
+Summary: Kiro Crew does not write an edition server's `@<server>` ref into a crew's fork of the default agent; `kirocrew doctor` names each fork that lists such a server without the ref the default agent carries, and says how to add it.
 Decided by: Bolin Chen (@bolichen97), maintainer
 Date: 2026-11-23
 

@@ -41,7 +41,7 @@ HELPERS: Mapping[str, tuple[str, ...]] = {
     "cdp": ("method", "params"),
     "http_get": ("url", "headers", "timeout", "addresses"),
     "js_isolated": ("expression",),
-    "frame_owner_count": (),
+    "frame_owner_count": ("coverable",),
     "closed_secret_count": (),
     "page_clock": ("state",),
     "set_files": ("expression", "files"),

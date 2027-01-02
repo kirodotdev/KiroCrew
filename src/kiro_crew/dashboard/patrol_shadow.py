@@ -2,12 +2,13 @@
 
 Off unless ``KIROCREW_PATROL_SHADOW=1`` is set for the gateway. Off, :func:`start`
 returns before it creates a file, a task, a thread or an observer, and nothing in the
-old patrol changes. On, the shadow (:mod:`kiro_crew.events.ledger_source`) ticks every
-patrol interval on one thread of its own; a ``ledger_wake`` charge observer hands it
-each charge the old patrol's probe lands, and an AutoNudge observer each turn the old
-patrol delivered. It reads the loop table and never writes it: no loop, timer, counter
-or rate file of the old patrol is touched, and every fault in it is caught and logged,
-so it cannot change when or why the old patrol wakes.
+old patrol changes. On, the shadow (:mod:`kiro_crew.events.ledger_source`) looks every
+push window on one thread of its own and ticks each board whose own tick is due; a
+``ledger_wake`` charge observer hands it each charge the old patrol's probe lands, and an
+AutoNudge observer each turn the old patrol delivered, the end of that turn, and each
+old tick that gave no turn. It reads the loop table and never writes it: no loop, timer,
+counter or rate file of the old patrol is touched, and every fault in it is caught and
+logged, so it cannot change when or why the old patrol wakes.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Any, Callable
 
@@ -76,6 +78,15 @@ class PatrolShadow:
         self._seen: dict[str, tuple[int, int, int, float]] = {
             loop.id: _counters(loop) for loop in svc.list_all() if _is_ledger_loop(loop)
         }
+        #: Per loop: its quiet streak and undelivered-fire count as last seen, and
+        #: whether its delivered turn's end is still to come.
+        self._streaks: dict[str, int] = {
+            loop.id: int(loop.monitor.quiet_streak)
+            for loop in svc.list_all()
+            if _is_ledger_loop(loop)
+        }
+        self._refusals: dict[str, int] = dict(getattr(svc, "_rearm_fail_count", None) or {})
+        self._turns: set[str] = set()
         self.task: "asyncio.Task[None] | None" = None
         from kiro_crew import ledger_wake
 
@@ -107,16 +118,57 @@ class PatrolShadow:
         return found
 
     def on_event(self, event: str, loop: Any) -> None:
-        """AutoNudge observer, ON THE LOOP: hand a delivered patrol turn to the shadow.
+        """AutoNudge observer, ON THE LOOP: hand the shadow a delivered patrol turn, that
+        turn's end, and an old quiet tick.
+
+        A delivered fire clears the loop's deadline, and the turn's end sets it again and
+        announces it (``_arm_and_announce_deadline``): the first ``updated`` with a
+        deadline after a ``fired`` is that turn's end. An ``updated`` whose quiet streak
+        moved with no fire between is a quiet tick.
 
         shortcut: a default patrol displaced mid-fire still delivers but emits no
         ``fired``; its charges then ride the board's next delivered turn, so its row
         lands late. Observe the fire settlement in the service if the report shows it.
+        shortcut: a quiet tick a worker's push brought forward that keeps an earlier
+        deadline announces nothing, so it is recorded with the next one that does.
         """
+        if loop is None or not _is_ledger_loop(loop) or not loop.slot_key:
+            return
+        streak = int(loop.monitor.quiet_streak)
+        if event == "fired":
+            self._streaks[loop.id] = streak
+            self._turns.add(loop.id)
+            self._fired(loop)
+            return
+        if event != "updated":
+            return
+        if loop.id in self._turns and float(loop.next_due_ts or 0.0) > 0:
+            self._turns.discard(loop.id)
+            self._pool.submit(_guarded, self._source.note_turn_end, loop.slot_key, time.time())
+        if self._streaks.get(loop.id, streak) != streak:
+            self._pool.submit(_guarded, self._source.note_old_tick, loop.slot_key, "quiet")
+        self._streaks[loop.id] = streak
+
+    def note_refusals(self) -> None:
+        """ON THE LOOP: record each old fire that did not deliver since the last look, by
+        the service's per-loop count of them (a slot found mid-turn, or a callback that
+        failed; a delivered turn clears it).
+
+        shortcut: read every push window, so a refusal whose retry delivers within one
+        window is not seen; its late turn still shows in the pairing.
+        """
+        counts = dict(getattr(self._svc, "_rearm_fail_count", None) or {})
+        for loop in self._svc.list_all():
+            if not _is_ledger_loop(loop) or not loop.slot_key:
+                continue
+            count = int(counts.get(loop.id, 0))
+            if count > self._refusals.get(loop.id, 0):
+                self._pool.submit(_guarded, self._source.note_old_tick, loop.slot_key, "refused")
+        self._refusals = counts
+
+    def _fired(self, loop: Any) -> None:
         from kiro_crew.events.ledger_source import OldFire
 
-        if event != "fired" or loop is None or not _is_ledger_loop(loop):
-            return
         now = _counters(loop)
         wakes, floors, fallbacks, previous = self._seen.get(
             loop.id, (0, 0, 0, float(loop.created_ts or 0.0))
@@ -135,24 +187,17 @@ class PatrolShadow:
         self._pool.submit(_guarded, self._source.note_old_fire, fire)
 
     async def run(self) -> None:
-        """Tick every interval, and look for a pushed tick every push window between."""
-        from kiro_crew.events.ledger_source import PUSH_POLL_SECS, TICK_SECS
+        """Look every push window: each board ticks when its own tick is due or its news
+        is new (``LedgerShadow.poll``)."""
+        from kiro_crew.events.ledger_source import PUSH_POLL_SECS
 
         running = asyncio.get_running_loop()
-        try:
-            delay = await running.run_in_executor(self._pool, self._source.next_delay)
-        except Exception:  # noqa: BLE001 - a failed read only moves the first tick
-            delay = float(TICK_SECS)
-        due = running.time() + delay
         while True:
-            await asyncio.sleep(max(0.0, min(PUSH_POLL_SECS, due - running.time())))
-            regular = running.time() >= due
-            if regular:
-                due = running.time() + TICK_SECS
+            await asyncio.sleep(PUSH_POLL_SECS)
             try:
+                self.note_refusals()
                 patrols = self.patrols()
-                step = self._source.tick if regular else self._source.pushed
-                await running.run_in_executor(self._pool, step, patrols)
+                await running.run_in_executor(self._pool, self._source.poll, patrols)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - the shadow must never stop or reach the patrol
@@ -172,6 +217,18 @@ def _guarded(call: Callable[..., Any], *args: Any) -> None:
         call(*args)
     except Exception:  # noqa: BLE001 - a record that fails is dropped, never raised
         logger.warning("patrol shadow: could not record an old patrol turn", exc_info=True)
+
+
+def _turn_running(svc: Any, slot_key: str) -> bool:
+    """The service's own answer to whether *slot_key* has a turn running or admitted;
+    False when it has none or it raises, as the service reads it."""
+    resolver = getattr(svc, "_slot_running_resolver", None)
+    if resolver is None or not slot_key:
+        return False
+    try:
+        return bool(resolver(slot_key))
+    except Exception:  # noqa: BLE001 - a liveness read must not fail a look
+        return False
 
 
 _ACTIVE: PatrolShadow | None = None
@@ -205,6 +262,7 @@ def start(svc: Any) -> None:
             held=svc._worker_loop_held,
             failing=lambda key: ledger_wake.worker_loop_failing(svc, key),
             background=svc._worker_background,
+            turn=lambda key: _turn_running(svc, key),
         )
         shadow = PatrolShadow(svc, LedgerShadow(ShadowStore(store_path(data_home())), liveness))
         if not getattr(svc, "_patrol_shadow_installed", False):

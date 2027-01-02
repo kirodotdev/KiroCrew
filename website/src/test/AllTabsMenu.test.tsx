@@ -7,7 +7,9 @@ import {
   ALL_TABS_CURRENT_TITLE_CLASS,
   type AllTabsGroup,
   type AllTabsMenuProps,
+  type AllTabsCloseProps,
 } from '../components/AllTabsMenu'
+import { useConfirm } from '../components/ConfirmDialog'
 
 const LABEL = 'List all tabs'
 
@@ -21,9 +23,9 @@ const GROUPS: AllTabsGroup[] = [
   { id: 'dynamic', rows: [{ id: 'd', title: <em data-testid="live-title">Delta live</em>, badge: <span data-testid="badge-d">3</span> }] },
 ]
 
-function renderMenu(overrides: Partial<AllTabsMenuProps> = {}) {
+function renderMenu(overrides: Partial<AllTabsMenuProps> | AllTabsCloseProps & Partial<AllTabsMenuProps> = {}) {
   const onSelect = vi.fn()
-  const props: AllTabsMenuProps = { groups: GROUPS, currentId: 'b', onSelect, label: LABEL, ...overrides }
+  const props = { groups: GROUPS, currentId: 'b', onSelect, label: LABEL, ...overrides } as AllTabsMenuProps
   const utils = render(<AllTabsMenu {...props} />)
   const rerender = (next: Partial<AllTabsMenuProps>) =>
     utils.rerender(<AllTabsMenu {...props} {...next} />)
@@ -483,5 +485,92 @@ describe('AllTabsMenu footer', () => {
     renderMenu()
     openMenu()
     expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
+  })
+})
+
+function ConfirmHost() {
+  const { confirm, confirmDialog } = useConfirm()
+  confirmAsk = () => confirm({ title: 'Discard?', confirmLabel: 'Discard' } as never)
+  return <>{confirmDialog}</>
+}
+let confirmAsk: () => Promise<boolean> = async () => true
+
+describe('AllTabsMenu close control', () => {
+  const CLOSABLE: AllTabsGroup[] = [
+    { id: 'fixed', rows: [{ id: 'a', title: 'Alpha' }] },
+    { id: 'dynamic', rows: [
+      { id: 'b', title: 'Bravo', closable: true },
+      { id: 'c', title: 'Charlie', closable: true },
+    ] },
+  ]
+  const closeBtn = (id: string) => rowById(id).querySelector<HTMLElement>('[data-testid="all-tabs-close-row"]')
+
+  it('shows a close control only on closable rows, and none without onCloseRow', () => {
+    const { unmount } = renderMenu({ groups: CLOSABLE, onCloseRow: vi.fn(), closeLabel: 'Close tab' })
+    openMenu()
+    expect(closeBtn('a')).toBeNull()
+    expect(closeBtn('b')?.getAttribute('aria-label')).toBe('Close tab')
+    expect(closeBtn('c')).not.toBeNull()
+    expect(rowById('b').getAttribute('aria-keyshortcuts')).toBe('Delete')
+    expect(rowById('a').hasAttribute('aria-keyshortcuts')).toBe(false)
+    unmount()
+    renderMenu({ groups: CLOSABLE })
+    openMenu()
+    expect(screen.queryByTestId('all-tabs-close-row')).toBeNull()
+  })
+
+  it('closes the row on click without selecting it, and keeps the menu open on the next row', () => {
+    const onCloseRow = vi.fn()
+    const { onSelect } = renderMenu({ groups: CLOSABLE, currentId: 'c', onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { fireEvent.click(closeBtn('b')!) })
+    expect(onCloseRow).toHaveBeenCalledWith('b')
+    expect(onSelect).not.toHaveBeenCalled()
+    expect(screen.getByRole('menu')).toBeTruthy()
+    expect(document.activeElement).toBe(rowById('c'))
+  })
+
+  it('closes the focused closable row on Delete, and ignores Delete on a fixed row', () => {
+    const onCloseRow = vi.fn()
+    renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { rowById('a').focus() })
+    fireEvent.keyDown(rowById('a'), { key: 'Delete' })
+    expect(onCloseRow).not.toHaveBeenCalled()
+    act(() => { rowById('b').focus() })
+    fireEvent.keyDown(rowById('b'), { key: 'Delete' })
+    expect(onCloseRow).toHaveBeenCalledWith('b')
+    expect(document.activeElement).toBe(rowById('c'))
+  })
+
+  it('ignores a held-down Delete, so one press closes one tab', () => {
+    const onCloseRow = vi.fn()
+    renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { rowById('b').focus() })
+    fireEvent.keyDown(rowById('b'), { key: 'Delete' })
+    fireEvent.keyDown(rowById('c'), { key: 'Delete', repeat: true })
+    expect(onCloseRow).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes the menu when the close raises a confirm', async () => {
+    render(<ConfirmHost />)
+    const onCloseRow = vi.fn(() => { void confirmAsk() })
+    renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { fireEvent.click(closeBtn('b')!) })
+    await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+  })
+
+  it('leaves the menu to the existing focus rule when the last row closes', () => {
+    const onCloseRow = vi.fn()
+    const { rerender } = renderMenu({ groups: CLOSABLE, onCloseRow, closeLabel: 'Close tab' })
+    openMenu()
+    act(() => { rowById('c').focus() })
+    fireEvent.keyDown(rowById('c'), { key: 'Delete' })
+    expect(onCloseRow).toHaveBeenCalledWith('c')
+    rerender({ groups: [CLOSABLE[0], { id: 'dynamic', rows: [CLOSABLE[1].rows[0]] }], onCloseRow, closeLabel: 'Close tab' })
+    expect(screen.queryByRole('menu')).toBeNull()
+    expect(document.activeElement).toBe(trigger())
   })
 })

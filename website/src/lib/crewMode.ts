@@ -333,6 +333,7 @@ export const CREW_APPROVAL_SURFACES = [
   'conductor_side_panel', // the conductor side panel's Approvals and attention tab
   'session_dashboards',   // All Dashboards' Needs you section
   'sidebar_hover_card',   // the Sessions sidebar's needs-me hover card
+  'decision_tray',        // the decision tray's command card
 ] as const
 export type CrewApprovalSurface = typeof CREW_APPROVAL_SURFACES[number]
 

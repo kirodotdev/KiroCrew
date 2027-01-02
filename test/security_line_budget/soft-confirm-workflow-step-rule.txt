@@ -1,0 +1,2 @@
++3
+security/soft_confirm.py: the module docstring says a Kiro Workflows step follows the chat that started its run: under Trust it asks once per CLI and service for the session, with the chat's own yeses, or for the run where it may not use those, and under YOLO or in an app's chat no person has opened it does not ask. Docstring only; no pattern, catalog row or check changes.

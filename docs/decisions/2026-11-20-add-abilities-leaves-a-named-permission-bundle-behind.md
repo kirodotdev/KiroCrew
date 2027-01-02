@@ -1,5 +1,6 @@
 # Add abilities leaves a named permission bundle behind and carries the rules beside it
 
+Summary: Add abilities leaves a named permission bundle (`policies`) beside an agent's rules behind and carries the rules, deny rules included, as the upgrade move does; what the bundle allowed asks instead (supersedes, in part, the 2026-11-07 Add abilities entry's "drop named permission bundles" option).
 Decided by: Ray Xu (buluoray), Kiro Crew maintainer
 Date: 2026-11-20
 Supersedes: 2026-11-07-add-abilities-leaves-out-a-grant-the-worker-already-holds.md (in part: its "Options not chosen" item "drop named permission bundles", at Add abilities time only)

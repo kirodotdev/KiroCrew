@@ -787,3 +787,24 @@ async def test_switched_off_the_gate_records_a_throttle_without_announcing_a_coo
     assert gate.snapshot()["state"] == "open"
     for t in held:
         t.release()
+
+
+@pytest.mark.asyncio
+async def test_what_a_caller_binds_before_a_send_is_awaited_in_its_own_task_only():
+    seen: list[str] = []
+
+    async def take_off() -> None:
+        seen.append("taken off")
+
+    await rlg.before_send()
+    rlg.going_out()
+    token = rlg.bind(rlg.PRIORITY_NORMAL, send=(take_off, lambda: seen.append("going out")))
+    try:
+        await await_until(asyncio.create_task(rlg.before_send()), what="another task's prompt")
+        assert seen == []
+        await rlg.before_send()
+        assert seen == ["taken off"]
+        rlg.going_out()
+        assert seen == ["taken off", "going out"]
+    finally:
+        rlg.unbind(token)

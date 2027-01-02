@@ -11,6 +11,8 @@
 import React, { createContext, useSyncExternalStore, useContext, memo, useEffect, useId, useLayoutEffect, useMemo, useCallback, useRef, useState } from 'react'
 import { capWhitespaceRuns, rehypeBoundRawDepth } from '../utils/markdownDepthBound'
 import { REMARK_BASE_PLUGINS } from './markdown/remarkBase'
+import { CALLOUT_ICON_TAG, CALLOUT_TITLE_TAG, MD_FRAME_CLS, MD_THEME_ROOT_CLS, rehypeMarkdownHooks } from './markdown/themeHooks'
+import { CalloutIcon, CalloutTitle } from './markdown/CalloutParts'
 import { canonicalChatHref, chatHrefSid, namesASession, rosterKeyFrom } from '../utils/sessionKeys'
 import { propsEqualExceptRoster } from '../utils/sessionRoster'
 import type { Components, ExtraProps } from 'react-markdown'
@@ -105,6 +107,7 @@ import { ELEMENT_OVERRIDES, sp, textOf } from './markdown/elements'
 import { wearsRefusedLinkCue } from './markdown/refusedLinkCue'
 import { linkAddress, useLinkAddressTip } from './markdown/linkAddressTip'
 import { useFilePeek } from './markdown/filePeek'
+import { SourceTitleTip } from './markdown/sourceTitleTip'
 import { MD_FLOW_ROOT_CLS, MD_PARAGRAPH_CLS } from './markdown/typography'
 import { InlineCode } from './markdown/InlineCode'
 import { MarkdownTable } from './markdown/MarkdownTable'
@@ -477,6 +480,11 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   // refused the gateway host's copy by the server, not only by the client.
   const chatSlot = useContext(ChatSlotCtx)
   const filePeek = useFilePeek(peekFile, `${peekId}-file-peek`, chatSlot)
+  // A source chip names its change or issue in the bubble once the gateway
+  // answers with a title; until then, and when it has none, it shows the address.
+  const forgeLabel = source ? forgeChipLabel(source) : null
+  const jiraLabel = source?.provider === 'jira' ? `${source.repo}-${source.number}` : null
+  const sourceLabel = jiraLabel ?? forgeLabel
   // The inert label carries the refused-link cue: a muted dotted underline and
   // a generic reason, as the hover title and as visually-hidden generated
   // content for touch, keyboard and screen-reader users. The reason lives in a
@@ -506,62 +514,73 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
   }
   if (!href) return keep(<span {...sp(node)}>{children}</span>)
   if (claimed) return keep(<>{claimed}</>)
-  const forgeLabel = source ? forgeChipLabel(source) : null
-  if (source && (source.provider === 'jira' || forgeLabel) && !labelIsSourceUrl(textOf(children), source, jiraHosts)) {
+  if (source && sourceLabel && !labelIsSourceUrl(textOf(children), source, jiraHosts)) {
     // Text the author wrote in place of the URL stays visible: the chip would
     // replace it with a reference built from the URL. The provider's mark
     // beside the text still identifies the source. A Jira link points at the
     // parser's canonical url, as the Jira chip does: a Jira source skips the
     // `safeHttpUrl` check, so its raw href may carry credentials.
+    const address = source.provider === 'jira' ? source.url : href
     return keep(
-      <a
-        {...sp(node)}
-        href={source.provider === 'jira' ? source.url : href}
-        target="_blank"
-        rel="noopener noreferrer"
-        title={href}
-        className="text-accent underline underline-offset-2 decoration-accent/40 hover:decoration-accent"
-      >
-        <span className="mr-1 inline-flex align-middle">
-          <SourceProviderMark provider={source.provider} size={12} />
-        </span>
-        <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
-      </a>,
+      <SourceTitleTip url={source.url} label={sourceLabel} address={address}>
+        {handlers => (
+          <a
+            {...sp(node)}
+            href={address}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-accent underline underline-offset-2 decoration-accent/40 hover:decoration-accent"
+            {...handlers}
+          >
+            <span className="mr-1 inline-flex align-middle">
+              <SourceProviderMark provider={source.provider} size={12} />
+            </span>
+            <InsideLinkCtx.Provider value={linkKind}>{children}</InsideLinkCtx.Provider>
+          </a>
+        )}
+      </SourceTitleTip>,
     )
   }
-  if (source?.provider === 'jira') {
-    const jira = source
+  if (source && jiraLabel) {
     return keep(
-      <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
-        <a
-          href={jira.url}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={href}
-          className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
-        >
-          <JiraLogo size={12} className="shrink-0" />
-          <span className="truncate max-w-[24ch]">{`${jira.repo}-${jira.number}`}</span>
-        </a>
-      </span>,
+      <SourceTitleTip url={source.url} label={jiraLabel} address={source.url}>
+        {handlers => (
+          <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip mc-md-chrome transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
+            <a
+              href={source.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
+              {...handlers}
+            >
+              <JiraLogo size={12} className="shrink-0" />
+              <span className="truncate max-w-[24ch]">{jiraLabel}</span>
+            </a>
+          </span>
+        )}
+      </SourceTitleTip>,
     )
   }
   if (source && forgeLabel) {
     return keep(
-      <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
-        <a
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={href}
-          className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
-        >
-          {/* The provider's logo, a registered provider's own mark, or the one
-              neutral glyph every source-link surface shares. */}
-          <SourceProviderMark provider={source.provider} size={12} />
-          <span className="truncate max-w-[32ch]">{forgeLabel}</span>
-        </a>
-      </span>,
+      <SourceTitleTip url={source.url} label={forgeLabel} address={href}>
+        {handlers => (
+          <span className="group inline-flex max-w-full items-center gap-1 rounded-md border border-border/60 bg-accent/10 px-1.5 py-px align-baseline text-[13px] mc-md-ref-chip mc-md-chrome transition-colors hover:border-border hover:bg-accent/20 focus-within:border-border">
+            <a
+              href={href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-w-0 items-center gap-1.5 text-text no-underline focus-ring"
+              {...handlers}
+            >
+              {/* The provider's logo, a registered provider's own mark, or the one
+                  neutral glyph every source-link surface shares. */}
+              <SourceProviderMark provider={source.provider} size={12} />
+              <span className="truncate max-w-[32ch]">{forgeLabel}</span>
+            </a>
+          </span>
+        )}
+      </SourceTitleTip>,
     )
   }
   if (target && meta) {
@@ -688,7 +707,7 @@ function MdAnchorBody({ node, href, children, [SESSION_REF_TRAILING]: trailing }
     {trailing}
     <ClosedSessionNotice failure={sessionLink?.failure} name={sessionLink?.title ?? ''} />
     {reveal.error && (
-      <ErrorNotice variant="inline" className="ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-link-reveal-error" />
+      <ErrorNotice variant="inline" className="mc-md-chrome ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-link-reveal-error" />
     )}
     </>
   )
@@ -766,7 +785,7 @@ function ParagraphWithNoticeSlot({ node, children }: { node?: HastElement; child
     <ParagraphNoticeSlotCtx.Provider value={slot}>
       <p {...sp(node)} className={MD_PARAGRAPH_CLS}>{children}</p>
       {/* A `div` so the notices stack as blocks; empty, it takes no height. */}
-      <div ref={setSlot} data-paragraph-notices="" />
+      <div ref={setSlot} data-paragraph-notices="" className="mc-md-chrome" />
     </ParagraphNoticeSlotCtx.Provider>
   )
 }
@@ -871,6 +890,9 @@ const MD_COMPONENTS = {
   'redaction-card-slot'({ node }: { node?: HastElement }) {
     return <RedactionCardSlot ids={String(node?.properties?.ids ?? '')} />
   },
+  // A GFM alert's title row and glyph (`rehypeMarkdownHooks`).
+  [CALLOUT_TITLE_TAG]: CalloutTitle,
+  [CALLOUT_ICON_TAG]: CalloutIcon,
 } as Components
 
 // Disable single-$ inline math so currency strings like `$9.99` don't
@@ -917,8 +939,9 @@ const REMARK_PLUGINS: PluggableList = [
 // past the depth bound is downgraded to text before rehype-raw's recursive
 // hast conversion can overflow on it.
 // `rehypeSessionRefPunctuation` runs after the sanitizer so the marker it
-// stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`.
-const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy]
+// stamps is the only one a session reference can carry into `MdAnchor` / `InlineCode`,
+// and `rehypeMarkdownHooks` for the same reason (the footnote and callout hooks).
+const REHYPE_PLUGINS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkdownHooks, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy]
 
 // User-message variant: base remark chain plus soft-break → hard-break.
 const REMARK_PLUGINS_WITH_BREAKS: PluggableList = [...REMARK_PLUGINS, remarkSoftBreaks]
@@ -943,7 +966,7 @@ const REMARK_PLUGINS_LITERAL_HTML_TEXT_PREVIEWS = withLiteralHtml(REMARK_PLUGINS
  *  block of the message after the message itself has re-armed its scan budget. */
 const TextPreviewsCtx = createContext(0)
 
-const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
+const REHYPE_PLUGINS_WITH_SOURCEPOS: PluggableList = [rehypeBoundRawDepth, [rehypeRaw, { passThrough: ['math', 'inlineMath'] }], rehypeMarkFencedCode, rehypeUnwrapBlocks, rehypeSanitize, rehypeMarkdownHooks, rehypeMarkSvgWithoutWidth, rehypeSessionRefPunctuation, rehypeKatexLazy, rehypeSourcepos]
 // NOTE: remark plugin config is shared via REMARK_PLUGINS above (singleDollarTextMath:
 // false). The sourcepos variant only differs in the rehype chain.
 
@@ -1271,7 +1294,7 @@ const MarkdownContentCard = memo(function MarkdownContentCard(
 
   return (
     <div className="my-2">
-      <div className="flex items-center justify-end mb-1">
+      <div className="mc-md-chrome flex items-center justify-end mb-1">
         <SegmentedControl<'formatted' | 'raw'>
           segments={[
             {
@@ -1387,13 +1410,13 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
     }
     case 'mermaid':
       return block.complete ? <MermaidBlock code={block.content} /> : (
-        <div data-fills-bubble="" className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
+        <div data-fills-bubble="" className="mc-md-chrome my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
       )
     case 'excalidraw':
       // Held back until the fence closes: a half-streamed scene is invalid JSON,
       // so attempting to draw it would only flash the raw-source fallback.
       return block.complete ? <ExcalidrawBlock code={block.content} /> : (
-        <div data-fills-bubble="" className="my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
+        <div data-fills-bubble="" className="mc-md-chrome my-2 p-3 bg-bg-elevated border border-border rounded-md text-muted text-[12px] italic animate-pulse">{i18nT('components.markdownRenderer.generating_diagram')}</div>
       )
     case 'code': {
       // A ```markdown / ```md / ```mdx fence (or an untagged one that is
@@ -1455,7 +1478,7 @@ function BlockRenderer({ block, prevBlock, onFileOpen, sourcePos, messageTs, slo
   }
 }
 
-export default withPeerMarkdown(memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot, claimChatLinks = false, peekSlot }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string; /** Chat message text only: offer a plain click on a chat link to a routed app page's `useClaimChatLinks` claim before the in-app navigator. Off everywhere else, so a link in a notification body or other overlay still navigates and closes that overlay. */ claimChatLinks?: boolean; /** The LOCAL chat a file link's hover peek reads on behalf of, and nothing else: a host passes it when it cannot pass that chat as `slotKey` or `redactionSlot`, which also key folds, widgets and the Blocked link card's Allow (the completion cards). Absent, the peek reads for `slotKey`, then `redactionSlot`. */ peekSlot?: string }) {
+export default withPeerMarkdown(memo(function MarkdownRenderer({ content, streaming = false, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, rawMode = false, sourcePos = false, messageTs, slotKey, glow = false, smooth, softBreaks = false, compactImages = false, linkPreviews = false, textPreviews = false, textPreviewsPaused = false, collapseDiffs = false, mdCardToggle = false, runYourselfCards, readOnlyCode = false, blockedLinks, redactions, redactionCoach = false, redactionSlot, claimChatLinks = false, peekSlot, themeScope = false }: { content: string; streaming?: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; rawMode?: boolean; sourcePos?: boolean; messageTs?: string; slotKey?: string; glow?: boolean; smooth?: boolean; softBreaks?: boolean; compactImages?: boolean; linkPreviews?: boolean; /** Chat transcript only: wrap text an enabled app's `contributes.linkPreviews[].textPatterns` match in a hoverable span. */ textPreviews?: boolean; /** With `textPreviews`: keep the chat scope but scan nothing yet. A streaming reply passes it so each frame's growing tail is not queued as new text (the scan cache is bounded); the final text is scanned once. */ textPreviewsPaused?: boolean; /** Chat transcript only: render a ```diff fence collapsed to a chip. Off everywhere else, where the patch IS the content rather than a retelling of it. */ collapseDiffs?: boolean; /** Chat transcript only: give a ```markdown content card a Formatted | Raw view toggle. Off everywhere else, where the fence IS the source being shown. */ mdCardToggle?: boolean; /** Assistant chat turns only: draw a closed ```run-yourself fence as the run-it-yourself card (RunYourselfCard). Off everywhere else, so text from outside the agent (an issue, a PR, a skill description) cannot pass as the agent's own hand-over; there the fence is a plain code block. */ runYourselfCards?: boolean; /** Render fenced code with the plain CodeBlock (copy only) instead of RunnableCodeBlock. For content the reader must not act on in place -- an approval's command beside its Approve control. */ readOnlyCode?: boolean; /** Raw `meta.link_blocks` off the assistant message: the links the server decided are not rendered live (`security/blocked_links.py`). Validated here; a link whose address matches one is drawn as a Blocked link chip, and the text keeps the address as written. */ blockedLinks?: unknown; /** Raw `meta.redactions` off the assistant message: one record per credential placeholder, validated here. */ redactions?: unknown; /** This reply is the session's first with removed values: show the one-time coach after its first such block. */ redactionCoach?: boolean; /** The LOCAL slot the reply's removed credentials were kept for, so the lock-tag card can offer the owner's reveal; falls back to `slotKey`. A host drawing another gateway's rows (the crew window) passes neither. */ redactionSlot?: string; /** Chat message text only: offer a plain click on a chat link to a routed app page's `useClaimChatLinks` claim before the in-app navigator. Off everywhere else, so a link in a notification body or other overlay still navigates and closes that overlay. */ claimChatLinks?: boolean; /** The LOCAL chat a file link's hover peek reads on behalf of, and nothing else: a host passes it when it cannot pass that chat as `slotKey` or `redactionSlot`, which also key folds, widgets and the Blocked link card's Allow (the completion cards). Absent, the peek reads for `slotKey`, then `redactionSlot`. */ peekSlot?: string; /** The Markdown file preview only: mark the root `mc-markdown` inside the product-owned `mc-md-frame` (website/docs/theming-contract.md, *Markdown hooks*). */ themeScope?: boolean }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   // One message = one config-rule scan pool. The blocks below each mount their
   // OWN remark tree, so the rearm cannot live at the plugin's tree entry — a
@@ -1724,7 +1747,7 @@ export default withPeerMarkdown(memo(function MarkdownRenderer({ content, stream
     (animOn && streaming ? ' ft-streaming' : '') +
     (animOn && revealIdle ? ' ft-idle' : '')
 
-  return (
+  const body = (
     // Presentational content wrapper for rendered markdown blocks. The onClick is
     // pure event delegation for `#heading` and `/artifacts/<slug>` links — path chips bind
     // their own handlers (see InlineCode), so this wrapper is not an interactive
@@ -1736,7 +1759,7 @@ export default withPeerMarkdown(memo(function MarkdownRenderer({ content, stream
     // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
     <div
       ref={rootRef}
-      className={`group${animClass}${streamClass} ${MD_FLOW_ROOT_CLS}`}
+      className={`group${animClass}${streamClass} ${MD_FLOW_ROOT_CLS}${themeScope ? ` ${MD_THEME_ROOT_CLS}` : ''}`}
       onClick={handleClick}
       data-image-scope=""
       data-tip-flow=""
@@ -1815,6 +1838,8 @@ export default withPeerMarkdown(memo(function MarkdownRenderer({ content, stream
       </PathActionCtx.Provider>
     </div>
   )
+  // The frame sits outside the scope, so no pack rule matches it.
+  return themeScope ? <div className={MD_FRAME_CLS}>{body}</div> : body
 // A sidebar change rebuilds the roster; only a renderer whose text names a
 // changed session has anything new to draw.
 }, (prev, next) => propsEqualExceptRoster(prev, next, [next.content])))

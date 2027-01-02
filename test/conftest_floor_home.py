@@ -415,6 +415,77 @@ _isolation_dirs.seq = 0  # type: ignore[attr-defined]
 #: (the operator's real home, legitimately) and must not be blamed for it.
 _HOME_PIN_ARMED = pytest.StashKey[bool]()
 
+#: ``KIROCREW_*`` names a developer's shell, or a shell a Kiro Crew gateway or agent
+#: started, can export. Each changes what some test reads when set, so this part drops
+#: them once when it loads and ``_isolate_kirocrew_home`` clears them for every test; a
+#: test of one sets it itself.
+_SHELL_OVERRIDES: tuple[str, ...] = (
+    # Set by a gateway or an agent session in the processes it starts.
+    "KIROCREW_BOUND_HOST",
+    "KIROCREW_SERVICE_MANAGED",
+    "KIROCREW_LIVE_EXECED",
+    "KIROCREW_LAUNCH_REFUSED_FD",
+    "KIROCREW_RECALL_POOL_CHILD",
+    "KIROCREW_MCP_PER_CHAT",
+    "KIROCREW_MCP_POOLED_BACKEND",
+    "KIROCREW_MCP_BACKEND_WORK_DIR",
+    "KIROCREW_SANDBOX_MOUNT_REPORT",
+    "KIROCREW_SPEC_CHECK_REEXEC",
+    # Not KIROCREW_POD_RUN_ID, KIROCREW_SPAWNED, KIROCREW_SPAWN_HOME or
+    # KIROCREW_SPAWN_INSTANCE: ``pod down`` and the gateway's orphan sweep find a run's
+    # processes by them in each one's exec-time environment, so a suite's workers and
+    # gateways keep them, and a test one changes clears it itself. Nor
+    # KIROCREW_SCRATCH, which this part reads when it loads.
+    # Settings and switches an operator exports.
+    "KIROCREW_BIND",
+    "KIROCREW_KAS_VERSION",
+    "KIROCREW_SECURITY_POLICY",
+    "KIROCREW_SHARED_CREW_PREVIEW",
+    "KIROCREW_WORKLOAD_IDENTITY",
+    "KIROCREW_BUNDLED_KAS_DIR",
+    "KIROCREW_BUNDLED_KIRO_DIR",
+    "KIROCREW_SERVICE_BIN",
+    "KIROCREW_BOT_MESSAGING_PYTHON",
+    "KIROCREW_EMBED_MODEL_PATH",
+    "KIROCREW_FEATURE_VIDEOS_MANIFEST_URL",
+    "KIROCREW_SKIP_APP_STORE_FETCH",
+    "KIROCREW_NATIVE_SKILL_PROJECTION",
+    "KIROCREW_HEARTBEAT_TASKS",
+    "KIROCREW_BOOT_IMAGE",
+    "KIROCREW_TRUSTED_FRONT_ORIGINS",
+    "KIROCREW_TRUSTED_FRONT_OWNER_SUBJECT",
+    "KIROCREW_STRANDS_KEYS_FILE",
+    "KIROCREW_STRANDS_PROJECT",
+    # Limits and timings.
+    "KIROCREW_CHANNEL_TURN_CEILING",
+    "KIROCREW_PATH_GATE_TTL_COST_RATIO",
+    "KIROCREW_PATH_GATE_TTL_MAX_SECS",
+    "KIROCREW_SESSION_FOLD_CACHE_BYTES",
+    "KIROCREW_SPAWN_SUB_AGENTS_MAX_WAIT",
+    "KIROCREW_SUBAGENT_DIGEST_HOLD_SECS",
+    "KIROCREW_WORK_LEDGER_WAKE_BATCH_SECS",
+    # Read by the fake ACP backend a test starts.
+    "KIROCREW_FAKE_ACP_RATE_DIR",
+    "KIROCREW_FAKE_ACP_STORE_DIR",
+)
+
+# Also dropped once for the whole run, when the rootdir conftest loads this part: a
+# module- or session-scoped fixture is set up before the per-test clear, and a
+# gateway it starts copies this environment. Some are read when their module is
+# first imported: ``security.paths_targets`` and ``subagent_parts.run_limits`` keep
+# them in module constants, and ``messaging.turn_ceiling`` in the shared instance it
+# builds. xdist workers inherit the drop.
+for _override in _SHELL_OVERRIDES:
+    os.environ.pop(_override, None)
+
+#: Set to "1" for the run and for every test, so no gateway or dashboard a test starts
+#: installs usearch into the interpreter running the tests. The memory index is on by
+#: default, and a teardown that cancels every task while that install is starting its
+#: child can hang. A test of the install deletes it. Spelled literally
+#: (``dashboard.memory_index_install.SKIP_INSTALL_ENV``).
+_SKIP_INDEX_INSTALL_ENV = "KIROCREW_SKIP_MEMORY_INDEX_INSTALL"
+os.environ[_SKIP_INDEX_INSTALL_ENV] = "1"  # flake-ok: set once at load, like the drops above
+
 
 @floor_guard
 def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
@@ -478,6 +549,13 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
     every test resolve scratch to that drive instead of the per-test home -- which
     also flips the ``scratch_root() == config_dir()/"scratch"`` invariant a sandbox
     seal test pins. A test that wants the override sets it itself.
+
+    The ``_SHELL_OVERRIDES`` names are cleared for the same reason: each failed tests
+    when the shell running pytest set it. ``KIROCREW_KAS_VERSION`` is one:
+    ``kas_pin.pinned_version()`` reads it on every call and it outranks this host's pin,
+    so every test that lays down or names the pinned engine read another version. This
+    part also drops them once when it loads, for the fixtures set up before this one and
+    the modules that read one at import. A test of one of them sets it itself.
 
     ``KIRO_HOME`` is deliberately NOT pinned here, even though the lazy
     ``config.paths.kiro_home()`` does name the operator's real machine-wide kiro-cli
@@ -544,12 +622,14 @@ def _isolate_kirocrew_home(request, _isolation_dirs, _floor_monkeypatch):
         # A shell inside a pod carries both, and they decide "is this a pod" and its unit.
         "KIROCREW_POD",
         "KIROCREW_POD_UNIT_PREFIX",
+        *_SHELL_OVERRIDES,
     ):
         if _name in os.environ:
             monkeypatch.delenv(_name)
         else:
             monkeypatch.setenv(_name, "")  # the undo for this entry is "was absent"
             monkeypatch.delenv(_name)
+    monkeypatch.setenv(_SKIP_INDEX_INSTALL_ENV, "1")
     from kiro_crew.platform import update_capability
 
     monkeypatch.setattr(update_capability, "_source_checkout_root", lambda: None)

@@ -33,6 +33,7 @@ from kiro_crew.dashboard.grant_answers import takes_answers
 from kiro_crew.dashboard.slot_queue_repository import (
     APPROVAL_OPENER_KEY,
     LIVE_SENDER_KEY,
+    OUTSIDE_SENDER_KEY,
     SOURCE_CHANNELS_KEY,
 )
 
@@ -161,6 +162,8 @@ class OpenerMarks:
     source_channels: tuple[str, ...] = ()
     sender: str = ""
     card: bool = False
+    #: With *card*: an untrusted chat app sender's turn, no page's.
+    outside_sender: bool = False
     outside: bool = False
     actor: str = ""
     #: Who started the asking turn, as a row's author stamp: the cards and questions the
@@ -191,6 +194,7 @@ class OpenerMarks:
             "_directive_source_channels": self.source_channels,
             "_live_sender_key": self.sender,
             "_card_origin": self.card,
+            "_outside_sender": self.outside_sender,
             "_outside_text": self.outside,
             "_turn_actor": self.actor,
         }
@@ -231,6 +235,8 @@ class OpenerMarks:
             entry[SOURCE_CHANNELS_KEY] = self.source_channels
         if self.sender:
             entry[LIVE_SENDER_KEY] = self.sender
+        if self.outside_sender:
+            entry[OUTSIDE_SENDER_KEY] = True
 
 
 def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> OpenerMarks:
@@ -257,6 +263,7 @@ def marks_of(turn: Any, key: str, *, asker: Principal, reply_only: bool) -> Open
         source_channels=tuple(turn._directive_source_channels),
         sender=turn._vouched_sender,
         card=turn._card_origin is True,
+        outside_sender=getattr(turn, "_outside_sender", False) is True,
         outside=opener_is_outside(turn),
         actor=turn._crew_log_actor,
         author=author_stamp(asker),

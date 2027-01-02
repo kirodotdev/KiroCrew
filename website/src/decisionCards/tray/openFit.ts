@@ -67,7 +67,7 @@ export function trayArea(tray: HTMLElement): HTMLElement | null {
   return tray.closest<HTMLElement>('[data-testid=decision-tray-area]')
 }
 
-/** The page as the geometry needs it, read once. *notice* is the tray's own line about a refused answer. */
+/** The page as the geometry needs it, read once. *notice* is the tray's own box of lines under the top bar. */
 export function readPage(tray: HTMLElement, narrow: boolean, face?: HTMLElement | null, notice?: HTMLElement | null): PageRead {
   const area = trayArea(tray)?.getBoundingClientRect(), T = tray.getBoundingClientRect()
   const main = document.getElementById('main-content')

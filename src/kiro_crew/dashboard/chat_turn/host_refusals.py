@@ -1,18 +1,29 @@
 """The refusals a dashboard turn takes over from the transport: their rows, what the
 refusal recovery is owed for them, and whether a refused turn still keeps the ordinary
-end-of-turn recoveries off."""
+end-of-turn recoveries off. Also the refusal of a call an override card was offered for."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.state import should_queue_refusal_recovery
-from kiro_crew.deny_notice import REFUSED_TURN_RESUME_MAX
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_ANSWER_FAILED,
+    DENY_CAUSE_POLICY,
+    REFUSED_TURN_RESUME_MAX,
+    host_reject_kwargs,
+)
 from kiro_crew.tool_row_prefix import tool_row
 
 if TYPE_CHECKING:
-    from kiro_crew.dashboard.chat_runner import logger
-    from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
+    from kiro_crew.dashboard.chat_runner import logger, sel
+    from kiro_crew.dashboard.chat_turn.deny_chokepoints import (
+        _redact_display_text,
+        _reject_attributed,
+        _steer_policy_notice,
+    )
+    from kiro_crew.dashboard.chat_turn.tool_rows import _tool_meta
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
 
 
@@ -78,8 +89,11 @@ def _owed_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
 
     That is every entry except the ones ``_fold_host_refusals`` recorded past the
     recovery cap, each removed once, so a policy refusal is never dropped for
-    sharing its text with one of them.
+    sharing its text with one of them. None for the one continuation of a cancelled
+    turn, which no automatic prompt follows.
     """
+    if turn_credit_cap.cancel_continued(turn):
+        return []
     unowed = list(turn._unowed_refusals)
     owed = []
     for entry in turn._refusal_reasons:
@@ -102,6 +116,8 @@ def _open_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
     the cap intends. A gate that asks whether a call was refused at all, such as the
     false-blocker replay, reads ``_refusal_reasons`` itself.
     """
+    if turn_credit_cap.cancel_continued(turn):
+        return []
     pending = len(turn._refusal_notices)
     unexplained = should_queue_refusal_recovery(
         turn._refusal_reasons,
@@ -111,3 +127,48 @@ def _open_refusal_reasons(turn: _ChatTurn) -> list[tuple[str, str]]:
         notices_pending=pending,
     )
     return turn._refusal_reasons if unexplained else []
+
+
+async def _refuse_overridden_call(
+    turn: _ChatTurn, event: Any, reason: str, *, why: str, persons: str | None = None
+) -> None:
+    """Refuse a call an override card was offered for, as the policy refusal it was.
+
+    *why* is the audit row's reason; ``approval_not_kept`` (no room for a Computer Use yes)
+    is no policy's refusal. *persons*: what a person's Reject says ("" if bare).
+    """
+    cause = DENY_CAUSE_ANSWER_FAILED if why == "approval_not_kept" else DENY_CAUSE_POLICY
+    client = turn.client
+    slot = turn.slot
+    _refusal_notices = turn._refusal_notices
+    _refusal_reasons = turn._refusal_reasons
+    title, said = _redact_display_text(event.title), _redact_display_text(reason)
+    sel().log_tool_invocation(
+        session_key=turn.session_key,
+        agent=slot.agent or "kirocrew",
+        source="dashboard",
+        tool_name=title,
+        tool_kind=event.tool_kind,
+        outcome="denied",
+        request_id=event.request_id,
+        error="hook_deny" if cause == DENY_CAUSE_POLICY else "host_declined",
+        metadata={"reason": why},
+    )
+    host = host_reject_kwargs(event, said, cause=cause) if persons is None else {}
+    sent = persons or host.get("reason", "")
+    await _steer_policy_notice(
+        client, title, said, _refusal_notices, slot, turn.state, cause=cause, reason_sent=bool(host)
+    )
+    await _reject_attributed(client, event.request_id, attribution="steered", reason=sent)
+    slot.append(
+        "tool",
+        tool_row("refused", f"{title} — {said}"),
+        "msg msg-tool",
+        meta=_tool_meta(event, refusal=True),
+    )
+    turn.state.broadcast_ws(
+        "activity_event",
+        {"slot": slot.key, "kind": "permission", "text": f"Blocked: {title} — {said}"},
+    )
+    _refusal_reasons.append((title, said))
+    turn._refusal_causes[(title, said)] = cause

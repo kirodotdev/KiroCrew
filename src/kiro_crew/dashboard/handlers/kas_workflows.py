@@ -28,7 +28,7 @@ from typing import Any, Awaitable, Callable
 from aiohttp import web
 
 from kiro_crew.dashboard import owed_tabs
-from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META
+from kiro_crew.dashboard.chat_utils_injected_rows import DRAINS_ALONE_META, KAS_MARKER_META_KEY
 from kiro_crew.dashboard.handlers.workflows import (
     _audit_authorization,
     _error,
@@ -89,7 +89,7 @@ async def _refusal(request: web.Request, operation: str) -> web.Response | None:
 
 
 #: What a route answers with the switch off on a Kiro Agent backend that holds a run.
-_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off, so this run can be viewed but not controlled"
+_OFF_WITH_HELD_RUNS = "Kiro Workflows is turned off. Turn it back on, or stop the run."
 
 
 def switched_off_text(config: Any) -> str:
@@ -193,15 +193,17 @@ async def _body(request: web.Request) -> dict[str, Any] | None:
 
 
 def _marker_queue_meta() -> dict[str, Any]:
-    """Queue meta for a reconnect or observe marker: it drains alone.
+    """Meta for a reconnect or observe marker: it drains alone, and its row says what it is.
 
     Turn admission knows each marker only when it is the whole prompt, so a
     queued marker never merges with another queued message, whatever
     ``dashboard.merge_queued_messages`` says. On a chat now on another harness the
     mark is also how turn admission knows the router sent it
-    (``kas_workflow_turn._router_sent``).
+    (``kas_workflow_turn._router_sent``). ``KAS_MARKER_META_KEY`` reaches the
+    marker's row, queued or not, so the dashboard draws that row as a workflow notice
+    and a person's message with the same text as the person's.
     """
-    return {DRAINS_ALONE_META: True}
+    return {DRAINS_ALONE_META: True, KAS_MARKER_META_KEY: True}
 
 
 def _marker_runner() -> Callable[..., Any]:
@@ -472,15 +474,27 @@ def observe_turn_starter(state: Any) -> Any:
     (``take_observe``), as the router drops it for a start refused at once.
 
     The turn running in a skipped chat reads the run's end, so it inherits the
-    run's origin as an observe turn does (:func:`_mark_running_turn`).
+    run's origin as an observe turn does (:func:`_mark_running_turn`). The end of
+    a run a Dashboard card's turn started is read as a card's turn.
     """
 
     def enqueue(slot: Any, message: str) -> bool:
-        started = bool(
-            slot.enqueue_or_run_prompt(
-                message, _marker_runner(), state, extra_meta=_marker_queue_meta()
-            )
-        )
+        from kiro_crew.dashboard.card_send import CARD_ORIGIN_META_KEY
+        from kiro_crew.kas_workflows import router as router_mod
+
+        run, meta = _marker_runner(), _marker_queue_meta()
+        router = getattr(router_mod, "_ROUTER", None)
+        card = router is not None and router.observe_from_card(message)
+        if card:
+            # A Dashboard card's turn started the run: its end is read as a card's turn.
+            run = functools.partial(run, _card_origin=True)
+            meta[CARD_ORIGIN_META_KEY] = True
+        started = bool(slot.enqueue_or_run_prompt(message, run, state, extra_meta=meta))
+        if started and card:
+            # Started at once, so no queue entry carries the mark: the row it appended
+            # does, as a card's own row does, so a Continue after the turn is a card's.
+            row = next(r for r in reversed(slot.messages) if r.get("role") == "user")
+            row.setdefault("meta", {})[CARD_ORIGIN_META_KEY] = True
         state.push_slots_update()
         return started
 
@@ -915,6 +929,32 @@ def _paused_refusal(slot: Any) -> web.Response | None:
     return _error(paused_text(slot, "send"), "crew_paused", 409)
 
 
+def _run_paused_refusal(request: web.Request, workflow_id: str) -> web.Response | None:
+    """:func:`_paused_refusal` for the open chat *workflow_id* belongs to, else None.
+
+    Run again, Retry, Resume, more passes, Mark done and a step reply start work
+    in the run's chat, so they answer what a launch into that chat answers, before
+    anything is sent. Pause, Stop, Delete, the reads and a person's answers stay open.
+    """
+    from kiro_crew.kas_workflows.router import get_router
+
+    key = get_router().slot_of(workflow_id)
+    state = request.app.get("state")
+    slot = state.get_slot(key) if key and state is not None else None
+    return _paused_refusal(slot) if slot is not None else None
+
+
+async def _noted_to_start(request: web.Request, workflow_id: str) -> Any:
+    """:func:`_noted` for a control that starts work, refused while the run's chat is paused.
+
+    Read again after the note, whose save the owner's Pause all can come in during.
+    """
+    refusal = _run_paused_refusal(request, workflow_id)
+    if refusal is None:
+        refusal = await _noted(request, workflow_id)
+    return _run_paused_refusal(request, workflow_id) if refusal is None else refusal
+
+
 def _owed_teardown_stops_launch(state: Any, slot: Any, key: str) -> bool:
     """Whether a teardown *slot* owes would stop the session a run starts on now.
 
@@ -1224,6 +1264,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.chat_runner import (
         _kas_step_identity_reader,
         _kas_step_mode_reader,
+        _kas_step_unattended_reader,
         _kas_turn_channel_reader,
     )
     from kiro_crew.dashboard.state import load_window_off_loop
@@ -1279,6 +1320,7 @@ async def api_kas_run_start(request: web.Request) -> web.Response:
                 _kas_step_mode_reader(state, slot),
                 identity=_kas_step_identity_reader(slot),
                 turn_channel=_kas_turn_channel_reader(slot),
+                unattended=_kas_step_unattended_reader(slot),
             )
             # The run is the session's engine state even where nobody typed, so a
             # teardown keeps the record of the run's parent; set before it goes out.
@@ -1389,7 +1431,8 @@ async def api_kas_run_control(request: web.Request) -> web.Response:
     reason = body.get("reason") if isinstance(body.get("reason"), str) else None
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    noted = _noted_to_start if action == "resume" else _noted
+    not_noted = await noted(request, workflow_id)
     if not_noted is not None:
         if action == "resume" or not_noted.status != 503:
             return not_noted
@@ -1423,7 +1466,7 @@ async def api_kas_step_reply(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import StepNotStarted, get_router
 
     workflow_id = request.match_info["workflow_id"]
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1578,7 +1621,7 @@ async def api_kas_run_retry(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1604,7 +1647,7 @@ async def api_kas_run_restart(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1642,7 +1685,7 @@ async def api_kas_step_grant(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:
@@ -1677,7 +1720,7 @@ async def api_kas_step_complete(request: web.Request) -> web.Response:
 
     workflow_id = request.match_info["workflow_id"]
     router = get_router()
-    not_noted = await _noted(request, workflow_id)
+    not_noted = await _noted_to_start(request, workflow_id)
     if not_noted is not None:
         return not_noted
     try:

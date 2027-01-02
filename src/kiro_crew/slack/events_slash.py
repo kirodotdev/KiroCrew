@@ -330,6 +330,8 @@ async def _handle_yolo(
 
     arg = args.strip().lower()
     so = safety_override()
+    # Before any wait: an ``on`` sent before an off-switch never outlives it.
+    off_fence = so.off_epoch
     from kiro_crew.slack import channel_yolo, slash_context  # local: see its docstring
 
     if channel_yolo.applies():
@@ -389,7 +391,7 @@ async def _handle_yolo(
         # Off-loop: activate() writes a SEL event and consults the
         # ``approval_modes`` policy, so running it inline stalls the whole gateway
         # on a slow home. The sibling slash path in handler.py already offloads it.
-        result = await asyncio.to_thread(so.activate, "slack")
+        result = await asyncio.to_thread(so.activate, "slack", off_fence=off_fence)
         if not result.active:
             # Arming can be REFUSED by policy, which the reply names. Any other
             # refusal (the audit, the kept record's save, a newer change) gets one
@@ -452,8 +454,18 @@ async def _handle_yolo(
             if orch.dashboard_state:
                 orch.dashboard_state.push_slots_update()
             await respond(f"🟢 YOLO mode *renewed* (auto-expires in {renew_result.ttl // 60}min).")
+        elif (
+            renew_result is not None
+            and so.is_active() is True
+            and (lifetime := describe_grant_lifetime()) != "off"
+        ):
+            await respond(f"⚠ YOLO mode was *not renewed*. It is still *ON* ({lifetime}).")
         else:
-            await respond("🔴 YOLO mode is not active. Use `on` to activate first.")
+            from kiro_crew.dashboard import chat_yolo
+
+            await respond(
+                chat_yolo.off_reply() or "🔴 YOLO mode is not active. Use `on` to activate first."
+            )
     else:
         if slack_yolo:
             await respond(

@@ -4,7 +4,7 @@ The tree reads each unit's own ``session/adopted``, ``session/released``,
 ``session/spawned`` and parent-naming ``session/opened``, and the created-session roster,
 the restart fence and an archived revive's ownership check read the same records. So
 when such a slot moves to a new crew log the carry stands down for the whole slot
-(``emit_session._holds_tree_record``): nothing is carried and none of its older crew logs
+(``emit_carry._holds_tree_record``): nothing is carried and none of its older crew logs
 is closed ``superseded``, so the sweep keeps every one of them, as before the carry.
 A plain chat, which holds none of them, still has its older crew logs collected.
 """

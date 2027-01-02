@@ -7,7 +7,7 @@
     "released_at": "2026-12-01",
     "supports_effort": false,
     "supports_image": false,
-    "aliases": ["amazon-ergo"],
+    "aliases": ["amazon-ergo", "amazon.ergo-1.0"],
     "providers": { "acp": "amazon-ergo" }
   },
   "fable-5-1m": {

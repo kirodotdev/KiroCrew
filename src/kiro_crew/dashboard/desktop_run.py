@@ -475,16 +475,6 @@ class _Env:
 
         return driving().turn_of(self.session_key) == self.turn
 
-    def settle(self) -> None:
-        from kiro_crew.computer_use.desktop_agent import hold
-
-        hold.get_hold().run_refusal(self.session_key)
-
-    def note_target(self, name: str, pid: int) -> None:
-        from kiro_crew.computer_use import desktop_agent
-
-        desktop_agent.note_target(name, pid, since_ask=True)
-
     def step_started(self, tool: str, args: Mapping[str, Any]) -> str:
         from kiro_crew.dashboard.chat_runner import _tool_call_ws_payload, _tool_meta
         from kiro_crew.tool_row_prefix import tool_row

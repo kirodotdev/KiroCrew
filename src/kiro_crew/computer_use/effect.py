@@ -36,8 +36,8 @@ A write that a trusted readback proves did not apply is not an Effect: it is the
 carries no Effect line. The line never quotes a value of its own; :func:`seen` has the words of
 ``what_changed``, which quotes no field.
 
-Platform-free and stdlib-only. :func:`reread` sleeps on this module's own ``time``
-binding, so a test drives it with a manual clock.
+Platform-free and stdlib-only. :func:`reread` and :func:`reread_late` sleep on this
+module's own ``time`` binding, so a test drives them with a manual clock.
 """
 
 from __future__ import annotations
@@ -83,6 +83,9 @@ REASONS: tuple[str, ...] = (
 #: The fact an action reports when it got no answer before its timeout: nothing was read
 #: back, and the app may still have done it. One fact for every driver that times out.
 TIMED_OUT = EffectFact(readback=READBACK_TIMED_OUT, same_handle=False)
+
+#: The fact of a state that was written and reads back so through the same element.
+READ_BACK = EffectFact(readback=READBACK_MATCHED, same_handle=True)
 
 EFFECT_PREFIX = "Effect: "
 _LINE_CONFIRMED = EFFECT_PREFIX + CONFIRMED + " (read back from the element)."
@@ -156,10 +159,11 @@ def line(fact: "EffectFact | None") -> str:
 
 
 _LINE_WINDOW_CHANGED = EFFECT_PREFIX + WINDOW_CHANGED + ": {words}."
-# Both are said: a form that was sent off can look as before, and is not to be sent twice.
+# Both are said: a form that was sent off can look as before, and is not to be sent twice. Nor
+# is a press that an app gets a moment later, as the first one in a browser that has just started.
 _LINE_WINDOW_SAME = (
-    f"{EFFECT_PREFIX}{NO_CHANGE_SEEN} in {{what}}{{words}}: the action did nothing, or something "
-    "that does not show here."
+    f"{EFFECT_PREFIX}{NO_CHANGE_SEEN} in {{what}}{{words}}: the action did nothing yet, or "
+    "something that does not show here."
 )
 _THIS_WINDOW = "this window"
 _READ_PART = "the part of this window that was read"
@@ -182,6 +186,26 @@ def seen(said: str, changed: bool, words: str, *, whole: bool) -> str:
     if changed and said in map(line, unread):
         return f"{said} {WINDOW_CHANGED.capitalize()}: {words}."
     return said
+
+
+#: How long an app is asked again for what it said yes to, and how far apart the reads are.
+LATE_SECS = 1.0
+LATE_POLL_SECS = 0.02
+
+
+def reread_late(read: Callable[[], _T], settled: Callable[[_T], bool]) -> _T:
+    """Return *read*'s answer once *settled*, asked again for :data:`LATE_SECS` at most.
+
+    For what an app says yes to first and does afterwards, as a browser does in the page's
+    own process. Bounded by the time and not by a count: no read starts after it, so one
+    that hangs is the last.
+    """
+    ends = time.monotonic() + LATE_SECS
+    while not settled(answer := read()):
+        time.sleep(LATE_POLL_SECS)
+        if time.monotonic() >= ends:
+            break
+    return answer
 
 
 def write_not_applied(fact: "EffectFact | None") -> bool:
@@ -221,7 +245,10 @@ __all__ = [
     "COULD_NOT_CONFIRM",
     "EFFECT_PREFIX",
     "ERR_WRITE_NOT_APPLIED",
+    "LATE_POLL_SECS",
+    "LATE_SECS",
     "NO_CHANGE_SEEN",
+    "READ_BACK",
     "REASONS",
     "REASON_DOCUMENT_EDIT",
     "REASON_NO_READBACK",
@@ -236,6 +263,7 @@ __all__ = [
     "line",
     "resolve",
     "reread",
+    "reread_late",
     "seen",
     "write_not_applied",
 ]

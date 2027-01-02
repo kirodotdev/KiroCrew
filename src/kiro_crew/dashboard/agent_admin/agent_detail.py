@@ -60,9 +60,11 @@ def _agent_detail_candidates(name: str) -> list[tuple[Path, dict[str, Any]]]:
 
     A thread-side read for :func:`api_agent_detail`: the walk and the hardened
     per-file parse are filesystem work, and the handler only ever acts on the
-    files that match.
+    files that match. A file known to declare another agent is passed over unread
+    (:mod:`kiro_crew.agent_spec_names`).
     """
     matches: list[tuple[Path, dict[str, Any]]] = []
+    from kiro_crew.agent_spec_names import declares_another
     from kiro_crew.config.paths import mate_agents_dir
 
     # The user-level agents dir, then the crewmate scope: a crewmate's config
@@ -72,6 +74,8 @@ def _agent_detail_candidates(name: str) -> list[tuple[Path, dict[str, Any]]]:
     roots = [kiro_agents_dir_path(), mate_agents_dir()]
     for root in roots:
         for f in iter_agent_spec_files(root, ordered=False):
+            if f.stem != name and declares_another(f, name):
+                continue
             spec = _read_agent_spec(
                 f,
                 operation="api_agent_detail",

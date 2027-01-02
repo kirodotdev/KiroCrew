@@ -52,7 +52,9 @@ class _Messages(logging.Handler):
 class _Fixture:
     """A started watchdog whose daemon thread never runs, stepped by hand."""
 
-    def __init__(self, *, stall_after: float = 30.0, exit_after: float = _BUDGET) -> None:
+    def __init__(
+        self, *, stall_after: float = 30.0, exit_after: float = _BUDGET, cpu_clock=None
+    ) -> None:
         self.clock = _Clock()
         self.arms: list[float] = []
         self.exits: list[float] = []
@@ -72,6 +74,7 @@ class _Fixture:
             exit_now=lambda: self.exits.append(self.clock.t),
             loop_major_faults=lambda _tid: None,
             log=log,
+            **({"cpu_clock": cpu_clock} if cpu_clock is not None else {}),
         )
         self.wd._run = lambda: None  # type: ignore[method-assign]
         self.wd.start()
@@ -429,3 +432,59 @@ def test_a_real_pause_past_the_backstop_still_ends_it_with_a_dump(tmp_path: Path
     assert status in (-signal.SIGALRM, -signal.SIGSEGV, -signal.SIGBUS)
     text = dump.read_text(encoding="utf-8", errors="replace")
     assert "Thread 0x" in text or "Current thread 0x" in text
+
+
+def _own_threads_fixture() -> _Fixture:
+    """A process whose CPU time runs with the clock: its own threads were busy."""
+    holder: list[_Fixture] = []
+    fixture = _Fixture(cpu_clock=lambda: holder[0].clock.t if holder else 0.0)
+    holder.append(fixture)
+    fixture.wd._last_check_cpu = fixture.clock.t
+    return fixture
+
+
+def test_time_the_process_spent_on_its_own_threads_counts_toward_the_exit() -> None:
+    """The GIL case: the watchdog could not run, but the process used CPU all along."""
+    fx = _own_threads_fixture()
+    try:
+        fx.beat()
+        fx.arms.clear()
+        fx.poll_at(5.0)
+        fx.poll_at(10.0)
+        fx.poll_at(55.0)  # 40s late, and 45s of CPU in the 45s gap
+        assert fx.exits == [fx.wd._last_beat + 55.0]
+        assert fx.pause_lines() == []
+        lines = [m for m in fx.messages.lines if "held the GIL" in m]
+        assert len(lines) == 1 and "about 40s" in lines[0]
+    finally:
+        fx.close()
+
+
+def test_a_busy_gateway_whose_loop_still_beats_does_not_exit() -> None:
+    fx = _own_threads_fixture()
+    try:
+        for _ in range(6):
+            fx.beat()
+            fx.poll_at(5.0)
+            fx.poll_at(25.0)  # 15s late on own threads, below the 30s budget
+        assert fx.exits == []
+    finally:
+        fx.close()
+
+
+def test_a_busy_poll_and_a_host_pause_in_one_silence_each_log_their_line() -> None:
+    cpu = [0.0]
+    fx = _Fixture(cpu_clock=lambda: cpu[0])
+    try:
+        fx.beat()
+        fx.arms.clear()
+        fx.wd._last_check_cpu = cpu[0]
+        fx.poll_at(5.0)
+        cpu[0] += 13.0
+        fx.poll_at(18.0)  # 8s late, 13s of CPU in the 13s gap: its own threads
+        fx.poll_at(36.0)  # 13s late, no CPU: the host paused it
+        assert len([m for m in fx.messages.lines if "held the GIL" in m]) == 1
+        assert len(fx.pause_lines()) == 1
+        assert fx.exits == []
+    finally:
+        fx.close()

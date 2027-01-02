@@ -1,5 +1,6 @@
 ---
 title: Efficient local inference -- an efficient CPU floor, accelerators when present, and a battery policy
+summary: "Phase 1, the sized encoder window for display-only STT decodes, is on main as `235e6b78a0` ([#18548](https://github.com/kirodotdev/KiroCrew/pull/18548)), and Phase 2's `power_source()` and `power.on_battery`, with the knowledge sweeps in `knowledge/watcher.py` as the only reader, from [#21763](https://github.com/kirodotdev/KiroCrew/pull/21763) (re-audited 2026-11-20 at `cdb601611f`); the status stays `draft` because the design is not accepted. The baseline, verified at `67c1304b06` before it: `audio_ctx` is set nowhere under `src/kiro_crew/stt/`, so every whisper decode, a live partial included, encodes the full 30 s window at `thread_count()`'s half of the CPUs (at most 16), and nothing under `src/` reads whether the host is on battery (`git grep power_source` is empty; `power.py`'s `SleepInhibitor` only keeps the host awake). The bundled embedding runtime links Metal on macOS and only the CPU backend on Linux and Windows. Of the Jev launchers in `decisions/local_servers/`, only `strands_decider_cpu.py` bounds its torch threads ([#17618](https://github.com/kirodotdev/KiroCrew/pull/17618)); all three pin `device=\"cpu\"`"
 status: draft
 author: Sergii Pogorielov
 created: 2026-10-07

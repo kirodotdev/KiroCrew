@@ -34,8 +34,9 @@ from test_decisions_points import _record_select_waits
 
 from kiro_crew import decisions as core
 from kiro_crew.decisions.points import skills_select as sel
+from kiro_crew.decisions.points import work_size
 from kiro_crew.decisions.types import Answer
-from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 BASELINE = "matcher"
 WIDENED = "unrelated"
@@ -57,11 +58,12 @@ def _write_skill(root, name, *, triggers, description="d"):
 
 @pytest.fixture
 def enabled(monkeypatch):
-    """The point on, with a budget small enough for a test to outlive."""
+    """The point on, with a wait that only a hang runs into: every answer comes at once."""
     monkeypatch.setattr(core, "is_enabled", lambda *args, **kwargs: True)
     monkeypatch.setattr(core, "timeout_secs", lambda *args, **kwargs: 0.0)
     monkeypatch.setattr(sel, "WAIT_MARGIN_SECS", 0.0)
-    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)
+    for bound in ("MIN_WAIT_SECS", "MAX_WAIT_SECS"):
+        monkeypatch.setattr(sel, bound, default_timeout())
 
 
 @pytest.fixture
@@ -71,6 +73,12 @@ def tree(tmp_path):
     _write_skill(root, BASELINE, triggers="zebra, giraffe", description="animal work")
     _write_skill(root, WIDENED, triggers="quarterly invoice", description="billing")
     return root
+
+
+@pytest.fixture(autouse=True)
+def _only_skills_select(_floor_monkeypatch):
+    """The same message asks ``work.size`` too: off here, so every call counted is this point's."""
+    _floor_monkeypatch.setattr(work_size, "estimate", lambda *_args, **_kwargs: None)
 
 
 @pytest.fixture(autouse=True)
@@ -308,13 +316,14 @@ async def test_an_expired_budget_keeps_the_baseline_and_leaves_no_task(
         return _answers(WIDENED)  # pragma: no cover - the sleep is cancelled
 
     monkeypatch.setattr(core, "decide", _slow)
+    monkeypatch.setattr(sel, "MIN_WAIT_SECS", 0.5)  # flake-ok: this wait has to run out
     waits = _record_select_waits(monkeypatch, lambda: observed.get("started"))
     builder = _builder(tmp_path, tree)
 
     message = await _message(builder)
 
     assert _bodies(message) == [BASELINE]
-    # The fixture's budget is the 0.5s floor; the message waits for it exactly once.
+    # The budget is the 0.5s floor set above; the message waits for it exactly once.
     assert waits == [sel.MIN_WAIT_SECS], f"the message waited {waits}, not the point's budget"
     await async_wait_until(lambda: observed.get("cancelled"), describe=lambda: observed)
     assert observed == {"started": True, "cancelled": True}

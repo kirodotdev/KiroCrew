@@ -18,6 +18,7 @@ import ctypes
 import ctypes.util
 import logging
 import threading
+from collections import OrderedDict
 from ctypes import (
     POINTER,
     c_bool,
@@ -35,7 +36,7 @@ from ctypes import (
     c_uint64,
     c_void_p,
 )
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Sequence
 
 from kiro_crew import platform_compat
@@ -476,10 +477,12 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # prompt the operator cannot attribute — never called anywhere.
     (LIB_CG, "CGPreflightScreenCaptureAccess", c_bool, []),
     # Seconds since the last event of one type on a source state, for the desktop
-    # agent's takeover poll. Read only, and it needs no Input Monitoring grant. The
+    # agent's wait for the person. Read only, and it needs no Input Monitoring grant. The
     # state is a ``CGEventSourceStateID`` (int32) and the type a ``CGEventType``
     # (uint32); the desktop agent never asks for the any-event type.
     (LIB_CG, "CGEventSourceSecondsSinceLastEventType", c_double, [c_int32, c_uint32]),
+    # How many events of one type a source state has had. Read only, as the one above.
+    (LIB_CG, "CGEventSourceCounterForEventType", c_uint32, [c_int32, c_uint32]),
     # ── CoreGraphics: displays, for the real-pointer guard ──
     # ``CGPoint`` by value, as everywhere else in this table. ``CGDisplayBounds``
     # RETURNS a ``CGRect`` by value, so its restype is the struct itself.
@@ -597,6 +600,9 @@ class Libs:
     cg: Any
     io: Any
     proc: Any
+    #: The elements that have a number (``macos_ffi_ax.element_number``), the one used last at the
+    #: end. They are of this binding, so they go with it.
+    numbered: "OrderedDict[int, Any]" = field(default_factory=OrderedDict)
 
 
 @dataclass(frozen=True)
@@ -794,15 +800,17 @@ def reset_frameworks() -> None:
 
     For the swap seam and for tests that install a fake ``CDLL``: without this a
     test's fake would never be bound because the real handles are already cached.
-    Releases the event source rather than leaking it.
+    Releases the event source and the numbered elements rather than leaking them.
     """
     global _libs, _type_ids, _event_source
     with _init_lock:
-        if _event_source is not None and _libs is not None:
+        if _libs is not None:
+            held = [*_libs.numbered.values(), *([_event_source] if _event_source else [])]
             try:
-                _libs.cf.CFRelease(_event_source)
+                for ref in held:
+                    _libs.cf.CFRelease(ref)
             except Exception:
-                logger.debug("event source release failed", exc_info=True)
+                logger.debug("releasing what the frameworks gave failed", exc_info=True)
         _event_source = None
         _libs = None
         _type_ids = None

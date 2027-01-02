@@ -39,6 +39,7 @@ from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Protocol
 
+from kiro_crew.channel_host import held_text
 from kiro_crew.portable_events.api import Fault, Port
 from kiro_crew.portable_events.worker import MAX_TRIES, Message, NotNow, Receiver
 
@@ -49,6 +50,11 @@ logger = logging.getLogger(__name__)
 
 BATCH_MAX = 20
 BATCH_TEXT_MAX = 32 * 1024
+#: A webhook message's row (``dashboard.webhook_wake_inbox.EVENT_TYPE``): always alone.
+WEBHOOK_TYPE = "kiro.webhook.message"
+#: Who a webhook message's refusal holds: the webhook messages behind it, in order, never
+#: a row of another kind (its signed kind is that of any untrusted row).
+WEBHOOK_KIND = ("webhook",)
 #: How many rows one look sets aside at most. Past it, a look only drops what it can.
 #: shortcut: a replacement further back than this is not seen before the row it replaces
 #: runs; carry the look's keys across windows if a sender ever keeps that many waiting.
@@ -83,6 +89,8 @@ class Row:
     #: Whether its turn is one like the listed sender's that set it
     #: (``wake_rights.runs_as_listed``): a trust class of its own, never with *trusted*.
     listed: bool = False
+    #: The held text it names, read by this look (``held_text``); None when it names none.
+    held: str | None = field(default=None, repr=False)
 
     @property
     def rights(self) -> tuple[bool, bool]:
@@ -116,8 +124,15 @@ class Row:
 
     @property
     def alone(self) -> bool:
-        """Whether it never shares a turn."""
-        return self.signed is None or self.job
+        """Whether it never shares a turn: nor does a row its own sender hands over
+        (``held_text.hands_over``), such as a webhook message, which keeps its own frame and
+        rights (``dashboard.webhook_wake_inbox``), also while its sender is not up."""
+        return (
+            self.signed is None
+            or self.job
+            or held_text.hands_over(self.event)
+            or self.event.get("type") == WEBHOOK_TYPE
+        )
 
     @property
     def key(self) -> str | None:
@@ -135,17 +150,38 @@ class Row:
         return stem if stem and occurrence else None
 
     @property
+    def webhook(self) -> bool:
+        """Whether it is a webhook message's row this gateway signed
+        (``dashboard.webhook_wake_inbox``)."""
+        return self.signed is not None and self.event.get("type") == WEBHOOK_TYPE
+
+    @property
     def kind(self) -> tuple[bool, bool, bool]:
         """Who a refusal of it holds: unsigned rows, untrusted ones, a listed sender's or
         the chat's own."""
         return (self.signed is None, *self.rights)
+
+    @property
+    def held_kind(self) -> tuple[object, ...]:
+        """Who a refusal of its turn holds: its :attr:`kind`, or for a webhook message the
+        webhook messages behind it only."""
+        return WEBHOOK_KIND if self.webhook else self.kind
+
+    def holds_kind(self, answer: NotNow) -> bool:
+        """Whether *answer* holds only rows of its kind, so a turn of another kind behind
+        it still starts: a policy refusal, or any wait of a webhook message (one whose text
+        cannot be handed over now must not stop a schedule behind it)."""
+        return self.webhook or answer.reason.startswith(_ROW_REFUSALS)
 
     def text_bytes(self, now: float) -> int:
         """The UTF-8 size of what the model reads of it in a turn of several."""
         from kiro_crew.channel_host.wake_receiver import wake_line
 
         line = wake_line(
-            Message(self.id, self.sender, self.event), crew=self.trusted or self.listed, now=now
+            Message(self.id, self.sender, self.event),
+            crew=self.trusted or self.listed,
+            now=now,
+            text=self.held,
         )
         return len(line.encode("utf-8")) + len(_SEPARATOR)
 
@@ -347,10 +383,18 @@ class Batcher:
         *,
         is_for: Callable[[Any], bool] | None = None,
         settled: Settled | None = None,
+        follows: Callable[[str, dict[str, Any]], bool | None] | None = None,
+        hold: Callable[[str, list[Row]], str | None] | None = None,
     ) -> None:
         from kiro_crew.scheduling.chat_wakes import conversation_of
 
         self._wakes = wakes
+        #: What this gateway signed for a row (``wake_rights.event_follows``); a reader may
+        #: answer None for more rows, which then each go to the receiver alone. Blocking.
+        self._follows = follows
+        #: Asked off the loop just before a turn of several rows is handed over: why it
+        #: waits now, or None. Blocking.
+        self._hold_turn = hold
         self._chat = chat
         #: Told of each row that left the inbox, before a row whose turn started is acked:
         #: the Receiver owes Scheduling its end (``wake_receiver``).
@@ -369,6 +413,9 @@ class Batcher:
         #: When the next look may start (``time.time``): a quiet-time event is held until
         #: then. 0 for at once.
         self._pause_until = 0.0
+        #: Whether this look set aside a webhook message that waits for its own side, not
+        #: for a policy: then the look answers False, so the reader's short backoff retries.
+        self._webhook_waits = False
 
     # ── The store calls ──
 
@@ -420,6 +467,10 @@ class Batcher:
         if lease is None:
             return False
         await self._call(port.ack, delivery_id=row.delivery_id, lease=lease["lease"])
+        if row.webhook:
+            from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+            await webhook_wake_inbox_boot.texts_gone([row.id])  # Acked with no hand-over.
         return True
 
     # ── The look ──
@@ -461,7 +512,8 @@ class Batcher:
                 return rows, False
             inbox, event = self._chat.inbox, lease["event"]
             try:
-                signed = await asyncio.to_thread(wake_rights.event_follows, inbox, event)
+                follows = self._follows or wake_rights.event_follows
+                signed = await asyncio.to_thread(follows, inbox, event)
                 trusted = signed is True and await asyncio.to_thread(
                     wake_rights.runs_in_chat_mode, inbox, event
                 )
@@ -492,7 +544,13 @@ class Batcher:
         from kiro_crew.channel_host.deliver import _holds_delivery, _ids_on_disk
         from kiro_crew.dashboard.chat_utils_slots import slot_history_key
 
-        wanted = {row.id for row in rows if row.signed is not None}
+        # Not a webhook message's: its own hand-over saves the chat's row before it lets the
+        # row go, where an unsaved row in memory would count here (``webhook_wake_inbox``).
+        wanted = {
+            row.id
+            for row in rows
+            if row.signed is not None and row.event.get("type") != WEBHOOK_TYPE
+        }
         slot = self._slot()
         # What the tab holds in memory, never loading a window it has not loaded yet.
         loaded = getattr(slot, "loaded_messages", None)
@@ -541,28 +599,38 @@ class Batcher:
         await self._rest()
         self._see_turns()
         if self._busy():
-            return await self._wait_busy(port, address)
+            return await self._wait_busy(port, address, receive)
         await self.restore(port, address)
         held: dict[str, Row] = {}
         self._refused = {}
-        refused: set[tuple[bool, bool, bool]] = set()
+        self._webhook_waits = False
+        refused: set[tuple[object, ...]] = set()
         try:
             for _ in range(PAGES_MAX):
                 rows, more = await self._gather(port, address)
                 held.update((row.delivery_id, row) for row in rows)
                 if not rows:
-                    return None
+                    # An exactly full page before this one may have set a webhook wait aside.
+                    return False if self._webhook_waits else None
                 answer = await self._act(port, address, receive, rows, more, held, refused)
                 if answer is _REFUSED:
                     if more:
                         continue
                     # A held quiet-time event: looked at again when its hold ends.
-                    return True if self._pause_until else None
+                    # shortcut: a webhook wait in the same look waits that hold too (at most
+                    # HOLD_LOOK_SECS, less when news comes); split the two pauses if a webhook
+                    # retry ever needs to come sooner.
+                    if self._pause_until:
+                        return True
+                    # A webhook message that waits for its own side (not a policy refusal)
+                    # is tried again with the reader's short backoff, not the idle look.
+                    return False if self._webhook_waits else None
                 self._pause_until = 0.0
                 return answer
                 # Every turn of this page is held by a refusal of its kind: its rows stay
                 # aside, and the next page is read, so a row behind them still starts.
-            return None
+            # Past the last page: a webhook wait still retries with the short backoff.
+            return False if self._webhook_waits else None
         finally:
             for delivery_id in list(held):
                 try:
@@ -663,6 +731,29 @@ class Batcher:
                     self._wakes._retire(self._chat, job)
         return ended, held
 
+    async def _read_held(
+        self, rows: list[Row], ran: set[str]
+    ) -> tuple[list[Row], set[str], set[str]]:
+        """Read the held text of each signed row not already run, once, in one thread
+        (``held_text``): *rows* with the texts on them, the ids whose text is gone (told
+        once, dropped with no turn) and the ids that cannot be read yet (set aside)."""
+        # Only an untrusted wake signed for this chat reads outside text in.
+        asked = [
+            (r.id, r.event)
+            for r in rows
+            if r.signed is not None and not (r.trusted or r.listed) and r.id not in ran
+        ]
+        if not any(held_text.held_of(event) is not None for _id, event in asked):
+            return rows, set(), set()
+        read = await asyncio.to_thread(held_text.read_all, asked, self._chat.inbox)
+        gone = {i for i, got in read.items() if got is held_text.GONE}
+        for row in rows:
+            if row.id in gone:
+                await asyncio.to_thread(held_text.lost, row.event, self._chat.inbox)
+        texts = {i: got for i, got in read.items() if isinstance(got, str)}
+        waits = {i for i, got in read.items() if got is held_text.WAIT}
+        return [replace(r, held=texts.get(r.id)) for r in rows], gone, waits
+
     async def _tell_why(self, port: Port, address: str) -> None:
         """A row put back has no reason: give the first one the refusal that holds it, so the
         inbox's backlog says why it waits."""
@@ -676,17 +767,43 @@ class Batcher:
                     reason=self._refused.get(lease["delivery_id"], ""),
                 )
 
-    async def _wait_busy(self, port: Port, address: str) -> bool | None:
+    async def _wait_busy(self, port: Port, address: str, receive: Receiver) -> bool | None:
         """The chat runs a turn: nothing starts, and the first row says why it waits. No row
-        is handed over here, so a turn that ends meanwhile cannot skip the rules above."""
+        is handed over here, so a turn that ends meanwhile cannot skip the rules above;
+        only a webhook message at the head, which keeps its own rules, goes in as the
+        chat's webhook card (``dashboard.webhook_wake_inbox``)."""
         lease = await self._call(port.claim, address=address)
         if lease is None:
             return None
+        if lease["event"].get("type") == WEBHOOK_TYPE:
+            from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+            # Only one this gateway signed: an unsigned row of the type starts nothing here.
+            if await webhook_wake_inbox_boot.takes(self._chat.inbox, lease["event"]):
+                return await self._webhook_card(port, lease, receive)
         await self._call(
             port.release,
             delivery_id=lease["delivery_id"],
             lease=lease["lease"],
             reason="the session runs a turn",
+        )
+        return False
+
+    async def _webhook_card(self, port: Port, lease: dict, receive: Receiver) -> bool:
+        """Hand a busy chat's head webhook row to *receive*, which puts it in the queue as
+        its card or settles it; any other answer leaves it waiting. The inbox keeps order,
+        so the next one gets its card once this one leaves the queue (a message sent while
+        the chat is busy gets its card at once, from the send)."""
+        delivery_id = lease["delivery_id"]
+        try:
+            answer = await receive(Message(delivery_id, lease.get("sender", ""), lease["event"]))
+        except Exception as exc:  # noqa: BLE001 - tried again by the next look
+            answer = NotNow(f"failed: {type(exc).__name__}")
+        if answer is None:
+            await self._call(port.ack, delivery_id=delivery_id, lease=lease["lease"])
+            return True
+        await self._call(
+            port.release, delivery_id=delivery_id, lease=lease["lease"], reason=answer.reason
         )
         return False
 
@@ -698,7 +815,7 @@ class Batcher:
         rows: list[Row],
         more: bool,
         held: dict[str, Row],
-        refused: set[tuple[bool, bool, bool]],
+        refused: set[tuple[object, ...]],
     ) -> Any:
         now = time.time()
         ran = await self._already_ran(rows)
@@ -706,6 +823,9 @@ class Batcher:
         ended, held_quiet = self._ended_runs(rows, now)
         unknown |= held_quiet
         ran |= stale | {row.id for row in self._older_runs(rows)} | ended
+        rows, gone, waits = await self._read_held(rows, ran)
+        ran |= gone
+        unknown |= waits
         paused = {
             row.delivery_id: self._wakes.pause_state(self._chat, row.event.get("id"))
             for row in rows
@@ -740,7 +860,7 @@ class Batcher:
         if more and left:
             return True  # What waits behind may hold newer ones: look again first.
         for turn in todo.turns:
-            if turn[0].kind in refused:
+            if turn[0].held_kind in refused:
                 continue
             wait = self._hold(turn, now)
             if wait > 0:
@@ -749,11 +869,13 @@ class Batcher:
                 self._pause_until = min(until, self._pause_until or until)
                 continue
             started, answer = await self._start(port, address, receive, turn, held)
-            if started or answer is None or not answer.reason.startswith(_ROW_REFUSALS):
+            if started or answer is None or not turn[0].holds_kind(answer):
                 return started or left
+            if turn[0].webhook and not answer.reason.startswith(_ROW_REFUSALS):
+                self._webhook_waits = True
             # Held for its kind only, and set aside again (put back at the end): another kind
             # of turn may still start behind it.
-            refused.add(turn[0].kind)
+            refused.add(turn[0].held_kind)
         if left:
             return True
         # Every row here is held by a refusal of its kind or waits on its subscription:
@@ -774,12 +896,27 @@ class Batcher:
         took = turn
         try:
             if len(turn) == 1:
-                answer = await receive(message)
+                # Its held text, read by this look, goes in with it: no second read.
+                given = held_text.given.set({first.id: first.held} if first.held else {})
+                try:
+                    answer = await receive(message)
+                finally:
+                    held_text.given.reset(given)
             else:
                 answer, took = await self._receive_turn(turn, receive, message, address)
         except Exception as exc:  # noqa: BLE001 - one bad row must not hold the rest for ever
             reason = f"failed: {type(exc).__name__}"
             tries = self._tries[first.delivery_id] = self._tries.get(first.delivery_id, 0) + 1
+            if max(tries, lease["attempt"]) < MAX_TRIES and first.webhook:
+                # Its own rules refused it for now (``webhook_inbox._Retry``): set aside with
+                # its tries counted, so a row of another kind behind it still starts.
+                logger.warning("inbox: delivery %s %s", first.delivery_id, reason, exc_info=True)
+                held[first.delivery_id] = first
+                self._refused[first.delivery_id] = reason
+                await self._call(
+                    port.park, delivery_id=first.delivery_id, lease=lease["lease"], reason=HELD
+                )
+                return False, NotNow(reason)
             if max(tries, lease["attempt"]) < MAX_TRIES:
                 logger.warning("inbox: delivery %s %s", first.delivery_id, reason, exc_info=True)
                 await self._call(
@@ -796,7 +933,7 @@ class Batcher:
                 port.park, delivery_id=first.delivery_id, lease=lease["lease"], reason=reason
             )
             return True, None
-        if answer is not None and answer.reason.startswith(_ROW_REFUSALS):
+        if answer is not None and first.holds_kind(answer):
             # Back among the rows set aside before the store answers, so a lost answer is
             # put right at the end of the look as well; its reason is told again there.
             held[first.delivery_id] = first
@@ -833,9 +970,19 @@ class Batcher:
         crew, listed = turn[0].rights
         ids = tuple(row.id for row in turn)
         lines = [
-            wake_line(Message(row.id, row.sender, row.event), crew=crew or listed, now=now)
+            wake_line(
+                Message(row.id, row.sender, row.event),
+                crew=crew or listed,
+                now=now,
+                text=row.held,
+            )
             for row in turn
         ]
+        held = (
+            await asyncio.to_thread(self._hold_turn, chat.inbox, turn) if self._hold_turn else None
+        )
+        if held is not None:
+            return NotNow(held), turn
         header = f"[{len(turn)} events waited for this chat, oldest first]"
         text = _SEPARATOR.join([header, *lines])
         answer = await inbox_worker._receive(

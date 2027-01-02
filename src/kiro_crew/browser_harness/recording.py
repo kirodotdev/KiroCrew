@@ -1222,7 +1222,7 @@ class LiveRecorder:
         """The person's takeover input (a parsed ``takeover.InputEvent``), as actions.
 
         A press-move-release becomes one ``click`` or ``drag``; a wheel is a
-        ``scroll``; keys that type text are counted, never kept, and become one
+        ``scroll``; keys and pastes that type text are counted, never kept, and become one
         ``type`` event of ``chars`` when the typing stops (another action, the
         turn's end). A named key with no text (Enter, Tab) is a ``key`` event.
         """
@@ -1231,7 +1231,9 @@ class LiveRecorder:
             return
         ts = self._clock_ms()
         kind = getattr(event, "type", "")
-        if kind == "key":
+        if kind == "focus":
+            return  # a long press that only placed the caret
+        if kind in ("key", "paste", "cut"):
             if getattr(event, "action", "press") == "up":
                 return
             text = getattr(event, "text", "") or ""

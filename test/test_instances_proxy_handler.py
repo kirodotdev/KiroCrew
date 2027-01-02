@@ -304,6 +304,7 @@ class TestProxyHandlerPolicy:
             ("GET", ("api", "notifications", "inbox")),
             ("POST", ("api", "notifications", "inbox", "dismiss")),
             ("POST", ("api", "notifications", "ack")),
+            ("POST", ("api", "notifications", "mute")),
             ("DELETE", ("api", "notifications")),
             ("POST", ("api", "ask-question", "*", "answer")),
             ("POST", ("api", "approvals", "*", "approve")),
@@ -669,6 +670,7 @@ class TestProxyHandlerPolicy:
             # The crew's Smart notification inbox and what answers it.
             "_lazy_notification_inbox",
             "api_notification_inbox_dismiss",
+            "api_notification_mute",
             "api_notification_ack",
             "api_notification_delete",
             "api_ask_question_answer",

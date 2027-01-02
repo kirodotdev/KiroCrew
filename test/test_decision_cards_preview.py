@@ -9,6 +9,7 @@ written. The switch is read through the real config path (``preview_on``).
 from __future__ import annotations
 
 import asyncio
+from unittest.mock import MagicMock
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -26,7 +27,7 @@ from decision_cards_helpers import (  # noqa: F401 - ``env`` and ``bot_session``
 )
 
 from kiro_crew.config import KiroCrewConfig
-from kiro_crew.dashboard import decision_cards
+from kiro_crew.dashboard import decision_cards, decision_cards_recent
 
 CARD = "0" * 32
 
@@ -65,14 +66,17 @@ def test_the_switch_is_off_by_default_and_read_from_the_config():
 
 @pytest.mark.asyncio
 async def test_off_every_route_refuses_before_the_store_is_read(
-    env, bot_session, tmp_path, no_store_read  # noqa: F811
+    env, bot_session, tmp_path, no_store_read, monkeypatch  # noqa: F811
 ):
+    for read in ("waiting_answers", "recent_answers"):
+        monkeypatch.setattr(decision_cards_recent, read, MagicMock(side_effect=AssertionError))
     state, slot, _, _, frames, app = env
     app.middlewares.append(bot_session)
     _switch(False)
     async with TestClient(TestServer(app)) as client:
         calls = [
             client.get("/api/decision-cards"),
+            client.get("/api/decision-cards/recent"),
             client.get(f"/api/decision-cards/{CARD}/frame"),
             client.post("/api/agent-decision/open", json=OPEN, headers=_bot()),
             client.post(f"/api/agent-decision/{CARD}/withdraw", headers=_bot()),

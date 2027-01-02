@@ -191,7 +191,9 @@ class TestKnowledgeStoreExtended:
         'pending_confirmation' over it. Binding the blob as read refuses every
         write for that row, and the next open converges it.
         """
-        import sqlite3
+        # The store's own driver: a second SQLite library in this process drops the store's
+        # file locks, and its close then deletes the log.
+        from kiro_crew._sqlite_compat import sqlite3
 
         db_path = str(tmp_path / "test.db")
         sid = str(uuid4())
@@ -1183,6 +1185,26 @@ class TestScheduledDedupCadence:
         from kiro_crew.knowledge.dedup import SCHEDULED_FUZZY_BUCKET_CAP
 
         assert all(c["max_fuzzy_bucket"] == SCHEDULED_FUZZY_BUCKET_CAP for c in calls)
+
+    @pytest.mark.asyncio
+    async def test_the_preview_log_escapes_control_codes_in_file_names(self, store, caplog):
+        w = self._watcher(store)
+        w._sweep_count = 4
+        title = "notes\x1b]0;owned\x07.md"
+        with (
+            patch("kiro_crew.knowledge.watcher.KiroCrewConfig") as cfg,
+            patch(
+                "kiro_crew.knowledge.watcher.dedup_sweep",
+                return_value=[{"loser": title, "winner": "b.md", "reason": "exact"}],
+            ),
+            caplog.at_level("WARNING", logger="kiro_crew.knowledge.watcher"),
+        ):
+            cfg.load.return_value = self._cfg(4)
+            await w._maybe_dedup_sweep()
+        text = caplog.text
+        assert "PREVIEW ONLY" in text
+        assert "\x1b" not in text and "\x07" not in text
+        assert repr(title) in text
 
     @pytest.mark.asyncio
     async def test_a_failed_pass_does_not_arm_the_applying_one(self, store):

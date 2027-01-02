@@ -258,7 +258,9 @@ for name, module in sorted(sys.modules.items()):
     except OSError:
         size = 0
     modules[name] = [size, importers.get(name, "")]
-reading = {{"modules": modules, "startup": sorted(startup)}}
+shim = sys.modules.get("kiro_crew._sqlite_compat")
+driver = shim.sqlite3.__name__ if shim else ""
+reading = {{"modules": modules, "startup": sorted(startup), "driver": driver}}
 sys.stderr.write({_MARK!r} + json.dumps(reading) + "\\n")
 """
 
@@ -426,25 +428,33 @@ def _is_package(name: str) -> bool:
 #: private ones that matter (``_ssl``, ``_hashlib``).
 _BUILD_NAMES = ("cython_runtime",)
 
+#: The module that picks a server's SQLite driver: ``pysqlite3`` where the host has its wheel,
+#: as the CI lane does, and the standard library's ``sqlite3`` anywhere else (Linux on ARM).
+_DRIVER_SHIM = "kiro_crew._sqlite_compat"
 
-def _key(name: str) -> str | None:
+
+def _key(name: str, reading: dict) -> str | None:
     """What the list records for module *name*: a ``kiro_crew`` module by its full name
     (the package is this checkout, so the names are exact), any other module by its
     top-level package (submodules of the standard library and of unpinned dependencies
-    move between patch releases), and nothing for a build-specific or private name."""
+    move between patch releases), and nothing for a build-specific or private name.
+    The list names the CI lane's driver, so the ``sqlite3`` that the shim of *reading*
+    loaded as its driver counts as ``pysqlite3``."""
     if _is_package(name):
         return name
     root = name.split(".")[0]
     if root.startswith("_") or root in _BUILD_NAMES:
         return None
+    if root == reading["driver"] == "sqlite3" and reading["modules"][root][1] == _DRIVER_SHIM:
+        return "pysqlite3"
     return root
 
 
 def _held(reading: dict) -> set[str]:
     """The list keys a reading holds beyond the bare interpreter's startup set."""
     startup = set(reading["startup"])
-    keys = {_key(name) for name in reading["modules"] if name not in startup}
-    return {key for key in keys if key is not None} - {_key(name) for name in startup}
+    keys = {_key(name, reading) for name in reading["modules"] if name not in startup}
+    return {key for key in keys if key is not None} - {_key(name, reading) for name in startup}
 
 
 def _without_line_tables(code: types.CodeType) -> types.CodeType:
@@ -623,7 +633,7 @@ def test_no_module_loads_that_the_baseline_does_not_list(
     new = _held(readings[command]) - known
     if not new:
         return
-    old = {name for name in modules if _key(name) not in new}
+    old = {name for name in modules if _key(name, readings[command]) not in new}
     graphs = _new_graphs(modules, old)
     count = sum(n for n, _size in graphs.values())
     lines = [
@@ -636,6 +646,17 @@ def test_no_module_loads_that_the_baseline_does_not_list(
         "If it must load there, refresh the baseline on purpose and say why in the PR: " + _UPDATE
     )
     pytest.fail("\n".join(lines), pytrace=False)
+
+
+def test_sqlite3_counts_as_pysqlite3_only_as_the_driver_the_shim_loaded() -> None:
+    def held(driver: str, importer: str, *others: str) -> set[str]:
+        modules = {name: [1, ""] for name in others}
+        modules |= {"sqlite3": [1, importer], "sqlite3.dbapi2": [1, "sqlite3"]}
+        return _held({"startup": [], "modules": modules, "driver": driver})
+
+    assert held("sqlite3", _DRIVER_SHIM) == {"pysqlite3"}
+    assert held("sqlite3", "opentelemetry") == {"sqlite3"}
+    assert held("pysqlite3", _DRIVER_SHIM, "pysqlite3") == {"pysqlite3", "sqlite3"}
 
 
 @pytest.mark.parametrize("command", sorted(CALLS))

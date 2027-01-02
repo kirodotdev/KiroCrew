@@ -22,8 +22,9 @@ import { sliceCodePoints } from '../../utils/codePoints'
  */
 const COMPOSER_COLLAPSED_LS_KEY = 'mc-composer-collapsed'
 
-export function useComposerCollapse({ collapsible, composerControl, value }: {
+export function useComposerCollapse({ collapsible, prefillHint, composerControl, value }: {
   collapsible: boolean
+  prefillHint?: boolean
   composerControl: () => ComposerControl | null
   value: string
 }) {
@@ -54,7 +55,8 @@ export function useComposerCollapse({ collapsible, composerControl, value }: {
     // MAIN composer wrote and comes up collapsed, which is how "hiding is not
     // collapsing" gets shipped by accident. `collapsible` is host-supplied and
     // constant for a mount, so a lazy initializer is the whole story.
-    () => collapsible && safeGetItem(COMPOSER_COLLAPSED_LS_KEY) === '1',
+    // Text the page put in before this mount is there to be reviewed: the box starts open for it.
+    () => collapsible && !prefillHint && safeGetItem(COMPOSER_COLLAPSED_LS_KEY) === '1',
   )
   const collapsedBarRef = useRef<HTMLButtonElement | null>(null)
   /** Latest-value mirror for the window listener below, which is bound once. */

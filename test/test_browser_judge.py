@@ -363,7 +363,9 @@ def test_a_long_step_label_with_no_key_is_judged(seam, notes, tmp_path):
 def test_a_note_keeps_no_part_of_a_key_its_first_cut_would_halve():
     """A line is cut at four times the note's length first, and what the scrub takes out
     of it after that (a link) brings a key at that cut into the note."""
-    key = "sk-" + "a1B2c3D4e5" * 3
+    # A key the rule table leaves: its run stops at the separator inside it, so the cut,
+    # not a mask, is what has to keep the note clear of it.
+    key = "sk-ant-" + "a1B2c3D4e5" * 3
     link = "https://example.com/" + "a/" * 215
     line = f"see {link} with {key} ran"
     assert line.index(key) < 4 * judge.NOTE_CAP < line.index(key) + len(key)
@@ -678,12 +680,13 @@ def test_a_note_holding_a_credential_is_redacted_and_cut():
     assert len(cut) <= judge.NOTE_CAP and cut.endswith("\u2026")
 
 
-def test_a_note_keeps_no_part_of_a_short_key_its_cut_halves():
-    # 23 characters: the token rule takes 24 or more, and the gate reads this one.
+def test_a_note_keeps_no_part_of_a_short_key_at_its_cut():
+    # The shortest plain key of this prefix. The rule table reads it, so the note is kept
+    # clear of it by the mask rather than by the cut; the gate refuses it either way.
     key = "sk-" + "a1B2c3D4e5" * 2
     assert gate.scrub_reason("", [], unclipped=key) == gate.ERROR_SCRUBBED_CREDENTIAL
     line = judge.scrub("Click " + "w " * 50 + key + " ran")
-    assert "sk-" not in line and line.endswith("\u2026")
+    assert key not in line and key[3:] not in line
     assert len(line) <= judge.NOTE_CAP
 
 

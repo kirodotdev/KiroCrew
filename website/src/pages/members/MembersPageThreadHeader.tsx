@@ -4,7 +4,7 @@
  * a phone), the identity pill that opens the Profile card, and the side
  * panel's opener. On a phone it moves into the shell's single top bar.
  */
-import { lazy, Suspense, useMemo, useRef } from 'react'
+import { lazy, Suspense, useLayoutEffect, useMemo, useRef } from 'react'
 import { type NavigateFunction, type Location, type SetURLSearchParams } from 'react-router-dom'
 import { ArrowLeft, ChevronRight, Search } from 'lucide-react'
 import { PanelLeftLight, PanelLeftSolid, PanelRightSolid } from '../../components/icons/panels'
@@ -23,10 +23,11 @@ import { createPortal } from 'react-dom'
 import { uiLocation } from '../../uiLocations/uiLocation'
 import { historySearchHint } from '../../components/chatHistorySearch/searchShortcut'
 import { type MembersPageProfileFlight, type MembersPageProfileState } from './MembersPageProfile'
-import { type MembersPageRosterView } from './MembersPageRoster'
+import { rosterClock, type MembersPageRosterView } from './MembersPageRoster'
 import { type MembersPageThreadState, type MembersPageThreadView } from './MembersPageThread'
 import { type ProfileCardOpen } from './membersPageModel'
 import { type MembersPageDrawers } from './useMembersPageDrawers'
+import { CHAT_SLIDE } from './useChatSlide'
 import { type MembersPageLayout } from './useMembersPageLayout'
 import { type MembersPageNavigation } from './useMembersPageNavigation'
 import { type MembersPageRosterSignals } from './useMembersPageRoster'
@@ -51,9 +52,6 @@ interface MembersPageThreadHeaderProps {
   location: Location
   setSearchParams: SetURLSearchParams
   profile: ProfileCardOpen | null
-  openQuick: () => void
-  createHeld: string | null
-  importHeld: boolean
   active: MemberRosterRow
   /** Opens the bot chat's history search; absent while no bot chat is mounted. */
   onOpenSearch?: () => void
@@ -113,23 +111,29 @@ function SearchOpener({ inBar, onOpen }: { inBar: boolean; onOpen: () => void })
 /** The thread header, portaled into the shell's top bar while the page has one there. */
 export function MembersPageThreadHeader({
   layout, profileCard, drawers, rosterView, thread, threadView, rosterSignals, profileFlight, navigation,
-  navigate, location, setSearchParams, profile, openQuick, createHeld, importHeld, active, onOpenSearch,
+  navigate, location, setSearchParams, profile, active, onOpenSearch,
 }: MembersPageThreadHeaderProps) {
   const { t } = useTranslation()
-  const { rosterPinned, switcherSlotRef, setRosterPin, panelVisible, showOpener, isMobile } = layout
+  const { rosterPinned, rosterFloat, pinMoves, roster, setRosterPin, panelVisible, showOpener, isMobile } = layout
   const { pillFaceRef, openProfile, schedGuardRef, schedAtStakeRef, requestCloseProfile, togglePanel } = profileCard
   const { rosterDrawerOpen, rosterDrawerMounted, openRosterDrawer, rosterDrawerAvailable, sidePanelPhase } = drawers
-  const { isRunning, orderedMembers, toggleStar, starPending } = rosterView
+  const { isRunning, orderedMembers } = rosterView
   const { activeSlot, confirmedSlot, entranceFaceHidden } = thread
   const {
-    threadHeaderRef, setSwitcherOpenRequest, switcherOpenRequest, topbarSlot, headerInBar, pillActivity,
+    threadHeaderRef, topbarSlot, headerInBar, pillActivity,
     updateLineRef, updateLineTop,
   } = threadView
   const { automationOf, isLoopOn, signalsOf } = rosterSignals
   // bot messaging (dev builds only): a channel covering the thread hosts the
   // folded switcher in its own header, so it stays reachable there.
   const channelSwitcherSlot = useBotMessagingSwitcherSlot()
-  const switcherHost = rosterPinned ? null : channelSwitcherSlot
+  const switcherHost = rosterPinned && !isMobile ? null : channelSwitcherSlot
+  const { focusAfterPick, setFocusAfterPick, chipRef } = rosterFloat
+  useLayoutEffect(() => {
+    if (!focusAfterPick || !chipRef.current?.isConnected || (focusAfterPick === 'channel') !== !!switcherHost) return
+    chipRef.current.focus()
+    setFocusAfterPick(null)
+  }, [focusAfterPick, setFocusAfterPick, chipRef, switcherHost])
   const { faceFlight } = profileFlight
   const { openMember } = navigation
   const othersUnread = useMemo(
@@ -158,19 +162,11 @@ export function MembersPageThreadHeader({
       members={orderedMembers}
       activeName={active.name}
       signals={signalsOf}
-      automationOf={automationOf}
-      onPick={(name) => {
-        const m = orderedMembers.find((row) => row.name === name)
-        if (m) void openMember(m)
-      }}
-      onCreate={createHeld ? undefined : openQuick}
-      canImport={!importHeld}
-      // Desktop only: a phone has no roster column, so a tap on the switcher
-      // (a channel header hosts it there) opens its list instead.
-      onShowRoster={isMobile ? undefined : () => setRosterPin(true)}
-      onToggleStar={toggleStar}
-      starPending={starPending}
-      openRequest={switcherOpenRequest}
+      // A phone has no column to pin: a channel's header hosts the chip there,
+      // and a press slides the same list in as the roster drawer.
+      onPress={isMobile ? openRosterDrawer : () => { rosterFloat.close(); setRosterPin(true) }}
+      drawerOpen={isMobile ? rosterDrawerOpen : undefined}
+      float={rosterFloat}
       faceOnStageFor={entranceFaceHidden ? active.name : ''}
     />
   )
@@ -200,22 +196,18 @@ export function MembersPageThreadHeader({
           cells span to the middle of the bar, so there they pass input
           through and only their controls catch it, or they would cover the face. */}
       <div ref={leadCellRef} className={`flex items-center justify-start min-w-0 gap-1 [&>*]:pointer-events-auto${headerInBar ? ' relative z-40 pointer-events-none' : ''}`} data-testid="member-thread-header-lead">
-        {/* The roster, folded into one chip (crewmate-panel IA): stacked
-            faces and the count; open, a searchable list that switches
-            the thread. Hidden below md, where the phone's back button
-            returns to the full-width roster instead. It carries the
-            same per-row signals the roster's status filters read
-            (`signalsOf`), so a crewmate parked on a question stays
-            visible while the roster column is folded away. With the
-            column pinned open beside the thread the chip only repeats
-            that list, so it fades out in place (`invisible` keeps its
-            box, so the identity pill does not move) until the column
-            closes; reduced motion cuts instead of fading. Only the
-            hide transitions `visibility`: on show it flips at once, or
-            the chip would still be hidden on the frame focus moves to it. */}
+        {/* The Bot list put away: one chip with the other Bots' faces. Hidden
+            below md, where the drawer toggle beside it brings the list in. With
+            the list pinned the chip fades out in place, on the card's clock
+            (`rosterClock`), and is inert from the first frame, so the two never
+            both take a press. Its `translate` cancels the chat's shift at once:
+            the chip stays where the card comes out of it. Only the hide
+            transitions `visibility`: on show it flips at once, or the chip would
+            still be hidden on the frame focus moves to it. */}
         <div
-          ref={switcherSlotRef}
-          className={`hidden md:flex duration-200 motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : 'opacity-100 visible transition-opacity'}`}
+          {...(rosterPinned ? { inert: '' } : {})}
+          className={`hidden md:flex ${rosterClock(pinMoves)} motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : `${rosterFloat.floating ? 'opacity-0' : 'opacity-100'} visible transition-opacity`}`}
+          style={{ translate: rosterPinned ? `${-(roster.width + 8)}px` : '0px' }}
           data-testid="crewmate-switcher-slot"
         >
         {switcherHost ? createPortal(switcher, switcherHost) : switcher}
@@ -320,6 +312,7 @@ export function MembersPageThreadHeader({
         title={t('pages.membersPage.profile_card')}
         aria-expanded={!!profile}
         data-testid="member-identity-pill"
+        {...CHAT_SLIDE}
         // In the shell bar the stack is what the transcript's inset measures.
         {...uiLocation('members.edit', headerInBar ? threadHeaderRef : undefined)}
       >
@@ -464,7 +457,9 @@ export function MembersPageThreadHeader({
           chip: desktop only, and gone (with the chip) while the roster
           column is pinned, which carries the same dots. */}
       <div
-        className={`absolute left-3 top-[calc(0.5rem+42px)] hidden md:flex [&>*]:pointer-events-auto duration-200 motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : 'opacity-100 visible transition-opacity'}`}
+        className={`absolute left-3 top-[calc(0.5rem+42px)] hidden md:flex [&>*]:pointer-events-auto ${rosterClock(pinMoves)} motion-reduce:transition-none ${rosterPinned ? 'opacity-0 invisible transition-[opacity,visibility]' : 'opacity-100 visible transition-opacity'}`}
+        {...(rosterPinned ? { inert: '' } : {})}
+        style={{ translate: rosterPinned ? `${-(roster.width + 8)}px` : '0px' }}
         data-testid="crewmate-unread-column-slot"
       >
         <CrewmateUnreadColumn
@@ -475,7 +470,7 @@ export function MembersPageThreadHeader({
             const m = orderedMembers.find((row) => row.name === name)
             if (m) void openMember(m)
           }}
-          onMore={() => setSwitcherOpenRequest((n) => n + 1)}
+          onMore={rosterFloat.openHeld}
         />
       </div>
     </header>

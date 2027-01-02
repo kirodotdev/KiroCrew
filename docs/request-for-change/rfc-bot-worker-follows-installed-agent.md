@@ -1,5 +1,6 @@
 ---
 title: A Bot's worker follows an installed agent live
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `f02c887f9a`: a Bot's worker spec is the worker base plus the Bot's own file (`resolve_worker_spec` in `mate_worker.py`), and Add abilities copies an agent into that file once (`_plan` in `mate_worker_kit.py`). Proposes an owner-set `base_agent` on the binding, read at every worker start and layered between the two, with stacked behaviour directions; the conductor is unchanged. It amends `rfc-mate-owned-agent-config` §3, §9 and §9a in its own document, so that accepted document is not edited, and asks a maintainer to supersede part of `docs/decisions/2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md`. Tracks [#31219](https://github.com/kirodotdev/KiroCrew/issues/31219)."
 status: draft
 author: leozhad
 created: 2026-11-06

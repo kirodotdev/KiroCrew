@@ -118,10 +118,11 @@ const cardVisible = (page) => page.getByTestId('member-create-pane').evaluate(el
 const railRow = (page, navId) => page.locator(`[data-onboarding-nav="${navId}"]`)
 const nameField = (page) => page.locator('#crewmate-create-name')
 
-/** The chat header's crewmate switcher holds the New crewmate door. */
+/** The roster's "+" menu holds the New crewmate door; a press on the chip pins the roster. */
 async function openCard(page) {
-  await page.getByTestId('crewmate-switcher').click()
-  await page.getByTestId('crewmate-switcher-create').click()
+  if (await page.getByTestId('crewmate-switcher').isVisible()) await page.getByTestId('crewmate-switcher').click()
+  await page.getByTestId('member-add').click()
+  await page.getByTestId('member-add-crewmate').click()
   await nameField(page).waitFor({ state: 'visible' })
 }
 

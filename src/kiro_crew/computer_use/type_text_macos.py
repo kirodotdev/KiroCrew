@@ -24,8 +24,11 @@ every app, with no list of names:
    quotes :data:`NOTE_OTHER_LETTERS`.
 3. **The result is read** and compared with the reading from before: the element's own
    value, or the text of its whole window for an element that has none, such as a slide or
-   a sheet. Nothing different adds :data:`NOTE_NOTHING_CHANGED`. A difference claims
+   a sheet. Nothing different adds :data:`NOTE_NOTHING_CHANGED`, and a field that does not
+   show the text once more :data:`NOTE_NOT_VERIFIED`, in front too. A difference claims
    nothing: the result's Effect line stays what it is without a readback.
+4. **A line break at the start is sent by itself** to a field of an app in front, and once
+   more when an open suggestion used it up (:func:`_break_first`).
 
 :func:`press` borrows the window for a named key too. Giving it back ends an open edit in
 some apps: after a cell name typed into Excel's name box, a Return posted to the app
@@ -40,6 +43,7 @@ import threading
 import time
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
+from functools import partial
 from typing import Callable, Final, Iterable, Iterator, NamedTuple, TypeVar
 
 from kiro_crew.computer_use import (
@@ -56,12 +60,21 @@ from kiro_crew.computer_use import (
 from kiro_crew.computer_use.types import (
     AX_FOCUSED_UI_ELEMENT,
     AX_ROLE,
+    AX_SELECTED_TEXT_RANGE,
     AX_SUBROLE,
+    AX_TEXT_ROLES,
     AX_VALUE,
+    READBACK_INCONCLUSIVE,
+    READBACK_MATCHED,
+    READBACK_UNCHANGED,
+    REFUSAL_SECURE_TARGET,
     SURFACE_DOCUMENT,
     SURFACE_NATIVE,
     AppRef,
     ComputerUseError,
+    DriverResult,
+    EffectFact,
+    ElementRec,
     SnapshotRequest,
 )
 from kiro_crew.messaging.graphemes import joins_previous
@@ -84,8 +97,8 @@ PART_CHARS: Final = 200
 #: No new part starts when it would end later than this. The tool server's caller gives up
 #: after 90 s, and an answer it does not get invites a second try.
 TYPING_BUDGET_SECS: Final = 45.0
-#: Elements whose missing value is an empty text and not a value they do not have.
-TEXT_ROLES: Final = ("AXTextField", "AXTextArea", "AXComboBox")
+#: Where a walk over the parents of an element ends.
+_TOP_ROLES: Final = ("AXWindow", "AXApplication")
 #: How long the window stays borrowed after a key.
 KEY_WAIT_SECS: Final = 0.5
 _POLL_SECS: Final = 0.05
@@ -96,6 +109,10 @@ NOTE_NOTHING_CHANGED: Final = (
     ", but nothing that can be read there changed, so '{app}' may not have taken the text, "
     "or not all of it. Check before you type it again. If it is not there, click where it belongs with "
     'computer_click first (click_method "sky_click" while another app is in front)'
+)
+ERR_FIELD_NOT_FOCUSED: Final = (
+    "element {index} of '{app}' is a text field that did not take the focus (accessibility "
+    "error {code}), and nothing else was sent. Click it at its x and y"
 )
 _ERR_PASSWORD_FOCUS: Final = (
     "nothing was sent: '{app}' has a password field focused now, which is not the element "
@@ -127,15 +144,16 @@ NOTE_OTHER_LETTERS: Final = (
     ", and they are all there: the app itself changed capitals or quotes in them, so do not "
     "type them again"
 )
-#: What a Mac app puts for a typed quote by itself, in one language or another.
-_CURLY: Final = str.maketrans(
-    "\u2018\u2019\u201a\u2039\u203a\u201c\u201d\u201e\u00ab\u00bb", "'" * 5 + '"' * 5
+#: What a Mac app puts for a typed quote or line break by itself, in one language or another.
+_OTHER_SIGNS: Final = str.maketrans(
+    "\u2018\u2019\u201a\u2039\u203a\u201c\u201d\u201e\u00ab\u00bb\r\u2028\u2029",
+    "'" * 5 + '"' * 5 + "\n" * 3,
 )
 _REST: Final = "so the rest was NOT sent: check what is there, then type from character {next} on"
 NOTE_REST_TIME: Final = f". The time of this call was used up, {_REST}"
 NOTE_REST_MOVED: Final = (
-    ". The focus went to another field, the window was closed, or the user brought the app to "
-    f"the front, {_REST}"
+    ". The focus went to another field, some text was selected, the window was closed, or the "
+    f"user brought the app to the front, {_REST}"
 )
 _ERR_ENDED: Final = "{refusal} {sent} of {total} character(s) had been typed"
 
@@ -171,6 +189,8 @@ class Look(NamedTuple):
 
     read: "Callable[[str], Reading | None]"
     before: "Reading | None"
+    #: The element, when it is read by its own value, which is the whole text of a field.
+    field: "object | None" = None
 
 
 def look(app: AppRef, element: object, text: str, budget: "SnapshotRequest | None" = None) -> Look:
@@ -183,7 +203,7 @@ def look(app: AppRef, element: object, text: str, budget: "SnapshotRequest | Non
     first = parts(text)[0]
     before = _read_own(element, first)
     if before is not None and before is not _GONE:
-        return Look(lambda typed: _read_own(element, typed), before)
+        return Look(lambda typed: _read_own(element, typed), before, element)
     before = _read_window(app, budget, first)
     return Look(lambda typed: _read_window(app, budget, typed), None if before is _GONE else before)
 
@@ -279,15 +299,141 @@ def type_into(
     if borrowed and seen is not None:
         return _type_in_parts(app, text, seen, soft_breaks)
     ends = time.monotonic() + TYPING_BUDGET_SECS
-    macos_ffi.post_text(app.pid, text, why_stop=_until(app, ends), soft_breaks=soft_breaks)
-    note = ""
-    if seen is not None and seen.before is not None:
-        same = effect.reread(lambda: seen.read(""), lambda now: not _same(now, seen.before))
-        if _same(same, seen.before):
-            note = NOTE_NOTHING_CHANGED.format(app=app.name)
-        elif apps_macos.is_frontmost(app.pid) is not True:
-            note = NOTE_NOT_VERIFIED  # an app that is not in front may have lost a part of it
-    return len(text), note
+    post = partial(
+        macos_ffi.post_text,
+        app.pid,
+        total=len(text),
+        why_stop=_until(app, ends),
+        soft_breaks=soft_breaks,
+    )
+    if seen is None or seen.before is None:
+        post(text)
+        return len(text), ""
+    before, had, sent = seen.before, None, 0
+    if seen.field is not None:
+        before = seen.read(text) or before
+        at_caret = macos_ffi.ax_range_length(seen.field, AX_SELECTED_TEXT_RANGE) == 0
+        # The text replaces a selection, which can hold the same text itself.
+        had = before.alike if at_caret else 0
+        if at_caret and text.startswith("\n"):
+            sent, goes_on = _break_first(app, seen, post)
+            if text[sent:] and not goes_on:
+                return sent, NOTE_REST_MOVED.format(next=sent + 1)
+    if text[sent:]:
+        with _counted(sent, len(text)):
+            post(text[sent:], done=sent)
+    now = _once_shown(seen, text, before, had, ends)
+    if _same(now, before):
+        return len(text), NOTE_NOTHING_CHANGED.format(app=app.name)
+    if apps_macos.is_frontmost(app.pid) is not True or _lacks(now, had):
+        return len(text), NOTE_NOT_VERIFIED  # an app that is not in front may have lost a part
+    return len(text), ""
+
+
+@contextmanager
+def _counted(sent: int, total: int) -> "Iterator[None]":
+    """Have a refusal that comes before the first key say that *sent* characters went out already."""
+    try:
+        yield
+    except macos_ffi.TextCutShort:
+        raise  # it counts in the whole text itself
+    except ComputerUseError as stop:
+        if not sent:
+            raise
+        raise ComputerUseError(_ERR_ENDED.format(refusal=stop, sent=sent, total=total)) from stop
+
+
+def _break_first(app: AppRef, seen: Look, post: "Callable[[str], None]") -> "tuple[int, bool]":
+    """Send the line break a text begins with by itself: 1 once it is sent, and 0 for it to be sent
+    with the text. And whether more may be sent: not when another field is seen to have the focus,
+    nor when something is selected by then, which the text would replace. An app that does not say
+    where its focus is gets the text as it is, without a second break.
+
+    A suggestion that is open for the word before the caret uses up the first Return after the
+    caret was moved, whatever key or character it comes as (TextEdit, measured: "one", Command
+    and Down, a break and "two" became "Onetwo"). The next one goes in. Only a text that changed
+    and has no break more shows that. One that did not change can be late, and one that is empty
+    or lost the focus took the break as Return: no second one is sent there.
+    """
+    before = seen.read("\n")
+    if before is None or not before.length:
+        return 0, True
+    if not snapshot_macos.holds_focus(app, seen.field):
+        return 0, not _focus_elsewhere(app, seen.field)
+    post("\n")
+    now = effect.reread(
+        lambda: seen.read("\n"), lambda read: read is None or read.alike > before.alike
+    )
+    # The focus last: the look at the selection can wait, and a person can click meanwhile.
+    if _selects(seen.field) or _focus_elsewhere(app, seen.field):
+        return 1, False
+    if now is None or not now.length or now.alike > before.alike or _same(now, before):
+        return 1, True
+    return 0 if snapshot_macos.holds_focus(app, seen.field) else 1, True
+
+
+def _focus_elsewhere(app: AppRef, field: object) -> bool:
+    """Is *app*'s focus seen on an element that is not *field*, not in it and not around it?
+
+    An app that does not say, or not in time, is no sign of that: some have their focus on a
+    part of the field, or name none.
+    """
+    with macos_ffi.ax_read_scope(), macos_ffi.ax_application(app.pid) as app_elem:
+        with snapshot_macos._focused_element(app_elem) as focused:
+            return (
+                focused is not None
+                and not macos_ffi.same_element(focused, field)
+                and _inside(focused, field) is False
+                and _inside(field, focused) is False
+            )
+
+
+def _inside(element: object, other: object) -> "bool | None":
+    """Is *element* somewhere in *other*? ``None`` when the walk up did not get to a window."""
+    owned: list[object] = []
+    try:
+        while len(owned) < set_value_macos.SURFACE_HOPS:
+            at = owned[-1] if owned else element
+            above = macos_ffi.ax_parent(at)
+            if above is None:
+                return False if macos_ffi.ax_str(at, AX_ROLE) in _TOP_ROLES else None
+            owned.append(above)
+            if macos_ffi.same_element(above, other):
+                return True
+        return None
+    finally:
+        macos_ffi.release_all(owned)
+
+
+def _selects(field: object) -> bool:
+    """Is some text of *field* selected, and still a moment later? An app can select a word for a
+    moment while it corrects it. One that does not say has none."""
+    if not macos_ffi.ax_range_length(field, AX_SELECTED_TEXT_RANGE):
+        return False
+    time.sleep(effect.REREAD_INTERVAL_SECS)
+    return bool(macos_ffi.ax_range_length(field, AX_SELECTED_TEXT_RANGE))
+
+
+def _once_shown(
+    seen: Look, text: str, before: Reading, had: "int | None", ends: float
+) -> "Reading | None":
+    """The reading once a field shows *text*, once it changes no more or does not answer, or once
+    the time of the call *ends*. Without a value of its own, once anything changed."""
+    now: "Reading | None" = before
+    ends = min(ends, time.monotonic() + _needs(text))
+    while True:
+        last = now
+        now = effect.reread(lambda: seen.read(text), lambda read: not _same(read, last))
+        if now in (None, _GONE) or _same(now, last) or not _lacks(now, had):
+            return now
+        if time.monotonic() >= ends:
+            return now
+
+
+def _lacks(now: "Reading | None", had: "int | None") -> bool:
+    """Is *now* a field not seen to have the typed text? *had*: how often it stood there before,
+    and ``None`` for an element that is not read by its own value."""
+    return had is not None and (now is None or now.alike <= had)
 
 
 def _type_in_parts(
@@ -326,26 +472,22 @@ def _send_parts(
             if rest:
                 break
         try:
-            served_call.check()
-            macos_ffi.post_text(
-                app.pid,
-                part,
-                done=sent,
-                total=total,
-                why_stop=_until(app, ends),
-                soft_breaks=soft_breaks,
-            )
+            with _counted(sent, total):
+                served_call.check()
+                macos_ffi.post_text(
+                    app.pid,
+                    part,
+                    done=sent,
+                    total=total,
+                    why_stop=_until(app, ends),
+                    soft_breaks=soft_breaks,
+                )
         except macos_ffi.TextCutShort as cut_short:
             if not sent + cut_short.sent:
                 raise
             # Its count is of what was sent, and that must arrive too.
             _await_taken(seen, before, part[: cut_short.sent])
             raise ComputerUseError(f"{cut_short} {_READ_FIRST}") from cut_short
-        except ComputerUseError as stop:
-            if not sent:
-                raise
-            ended = _ERR_ENDED.format(refusal=stop, sent=sent, total=total)
-            raise ComputerUseError(ended) from stop
         sent, last = sent + len(part), part
         after, took_all = _await_taken(seen, before, part)
         whole = whole and took_all
@@ -428,6 +570,44 @@ def focus(app: AppRef, element: object) -> "tuple[int, bool]":
     return macos_ffi.ax_set_true(element, AX_FOCUSED), True
 
 
+def click(app: AppRef, rec: ElementRec, element: object) -> "DriverResult | None":
+    """A click in the text field *element*, which takes no press: it gets the app's focus, and
+    no action is sent. A password field is refused, as it is for typing. ``None`` for one that
+    cannot have the focus, as text in a row that is not edited now."""
+    label = app.bundle_id or app.name
+    if rec.secure:
+        kind = rec.subrole or rec.role
+        refused = REFUSAL_SECURE_TARGET.format(index=rec.index, app=label, subrole=kind)
+        return DriverResult(ok=False, text=refused)
+    if snapshot_macos.holds_focus(app, element):
+        text = f"element {rec.index} has the focus already"
+        same = EffectFact(READBACK_UNCHANGED, same_handle=True)
+        return DriverResult(ok=True, text=text, app=app, effect=same)
+    if macos_ffi.ax_settable_opt(element, AX_FOCUSED) is False:
+        return None
+    # Read before the write: the person can change apps while the focus is read back.
+    front = apps_macos.is_frontmost(app.pid)
+    served_call.check()
+    err, timed_out = macos_ffi.ax_set_true_bounded(element, AX_FOCUSED)
+    if err != macos_ffi.AX_ERR_SUCCESS and not timed_out:
+        text = ERR_FIELD_NOT_FOCUSED.format(index=rec.index, app=label, code=err)
+        return DriverResult(ok=False, text=text)
+    # Bounded, also for an app that stops answering: other calls wait for the keyboard's turn.
+    with macos_ffi.ax_read_scope(time.monotonic() + set_value_macos.READBACK_BUDGET_SECS):
+        held = not timed_out and effect.reread(
+            lambda: snapshot_macos.holds_focus(app, element), bool
+        )
+    did = f"focused element {rec.index}" if held else f"asked element {rec.index} to take the focus"
+    read = EffectFact(READBACK_MATCHED if held else READBACK_INCONCLUSIVE, same_handle=True)
+    return DriverResult(
+        ok=True,
+        text=f"{did} (a text field takes the focus rather than a press)",
+        app=app,
+        effect=effect.TIMED_OUT if timed_out else read,
+        took_focus=front if held or front is False else None,
+    )
+
+
 def borrows(key: str, flags: int) -> bool:
     """Is *key* one :func:`press` borrows the window for: no character, and no Command?
 
@@ -439,8 +619,10 @@ def borrows(key: str, flags: int) -> bool:
 
 def press(app: AppRef, keycode: int, flags: int, key: str, borrowed: bool) -> None:
     """Post one key where *app*'s focus is, and keep a borrowed window until it is taken."""
-    check_keys(app)
+    # Whether it may can wait for the app, in which another window can take the keys meanwhile.
     served_call.check()
+    check_keys(app)
+    served_call.check_over()
     macos_ffi.post_key(app.pid, keycode, flags, name=key)
     if borrowed:
         time.sleep(KEY_WAIT_SECS)
@@ -488,7 +670,7 @@ def _plain(text: str) -> str:
     """*text* without what an app changes in it by itself: TextEdit makes a capital of the
     first letter of a sentence, and a curly quote of a straight one. Two letters for one, as
     "ss" for a sharp s, are another spelling."""
-    return text.translate(_CURLY).lower()
+    return text.replace("\r\n", "\n").translate(_OTHER_SIGNS).lower()
 
 
 def _measure(parts: "Iterable[str]", typed: str) -> Reading:
@@ -520,7 +702,7 @@ def _read_own(element: object, typed: str) -> "Reading | None":
             role = macos_ffi.ax_str(element, AX_ROLE)
             if scope.timed_out:
                 return None
-            if role in TEXT_ROLES:
+            if role in AX_TEXT_ROLES:
                 return _measure(("",), typed)  # how some fields say that they are empty
         if err != macos_ffi.AX_ERR_SUCCESS or not macos_ffi.cf_is(raw, macos_ffi.type_ids().string):
             return _GONE
@@ -577,6 +759,7 @@ def _refuse_password_focus(app: AppRef) -> None:
 
 
 __all__ = [
+    "ERR_FIELD_NOT_FOCUSED",
     "ERR_KEYS_ELSEWHERE",
     "KEY_WAIT_SECS",
     "NOTE_NOTHING_CHANGED",
@@ -593,6 +776,7 @@ __all__ = [
     "aimed",
     "borrows",
     "check_keys",
+    "click",
     "focus",
     "in_turn",
     "is_native",

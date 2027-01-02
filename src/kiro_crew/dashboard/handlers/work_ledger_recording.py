@@ -180,6 +180,7 @@ def _baseline_fields(item: Any, header: Any) -> dict[str, Any]:
         "ask": getattr(item, "ask", None) or None,
         "discussion": getattr(item, "discussion", None) or None,
         "deliverables": getattr(item, "deliverables", None) or None,
+        "wake_ref": getattr(item, "wake_ref", None),
     }
 
 

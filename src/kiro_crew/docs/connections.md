@@ -47,7 +47,9 @@ can add. The search box filters both.
 | **Off** | Chats do not get it | turn it on in the details |
 
 **Sign-ins**, at the bottom, holds one switch, **Remember sign-ins across sessions**:
-off, each new Kiro Agent chat asks you to sign in again.
+off, Kiro Agent keeps its MCP sign-ins only until its program stops, so a new chat can ask you
+to sign in again. On, new Kiro Agent chats reuse your saved MCP sign-ins, also in chats of people you share Kiro Crew with. Turning it off keeps
+your saved sign-ins.
 
 ## The vendor catalogue
 
@@ -406,6 +408,10 @@ made before the card asked for `repo` keeps its old grant: press **Disconnect**,
 then **Connect**, so GitHub asks for the new access. **Reconnect** alone can ask
 for the old access again, because it keeps the scopes stored with the entry.
 
+A card asks for its own list of scopes. To ask for others, edit the `scopes` list of
+its entry in `mcp.json`, then press **Reconnect**: Kiro Crew asks for exactly that list.
+Disconnect removes the entry, so a later Connect asks for the card's own scopes again.
+
 Do not hand-write a client secret into a server entry instead. A secret there sits in
 plaintext in a file the agent can read. For a remote server you added yourself whose
 `oauth` block names a `clientId`, enter the secret on its row on the **MCP Servers**
@@ -686,7 +692,12 @@ way it always did.
 
 **Sharing assessment** is read-only: what Kiro Crew observed about each server, and
 whether that argues for or against sharing it. Nothing on it changes anything; the
-switches are under **Per-server sharing**.
+switches are under **Per-server sharing**. A server can read as not measured
+until Kiro Crew measures it. The button measures the local servers in the list that are
+switched on. It leaves out one whose env names a vault secret, and one only another agent declares. A
+measurement compares how a server answers two different callers when they connect. It runs no
+tool, so it cannot see what a tool call would keep. Measured and no objection found are
+therefore normal results, and sharing stays your choice.
 
 ## Behind enterprise MCP governance
 

@@ -1,5 +1,6 @@
 ---
 title: Remote Instance on Fargate
+summary: "The Fargate launch path exists. Verified at `80bd0a81f`: `cloud/fargate/` carries `taskdef.py` (task-definition document), `runtask.py` (`run_task_request`, `Placement`, `TaskSize` and their refusals) and `identity.py` (`SecretRef`, `sole_binding`); `cloud/fargate_engine.py` is the engine with `TaskBounds` and `TaskSighting`; `cloud/config.py` consumes all of it, and `dashboard/handlers_cloud.py` / `handlers_instances.py` expose it. `launch_job.py` carries the `FargateSigninHandle` no-browser sign-in shape. Consult [`../system-specs/modules/cloud.md`](../system-specs/modules/cloud.md) and [`../system-specs/modules/instances.md`](../system-specs/modules/instances.md) for the shipped contract"
 status: partial
 kind: framework
 author: Raymond Chen (chenmingwei23)

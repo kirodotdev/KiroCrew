@@ -577,14 +577,34 @@ async def api_workflow_definition_remove(request: web.Request) -> web.Response:
     expected_id, id_err = _expected_id(request.query.get("expected_id"))
     if id_err is not None:
         return id_err
+    from kiro_crew.dashboard.handlers import undo_identity_guard as undo_guard
+    from kiro_crew.workflows.guarded_remove import remove_if_unchanged
+
+    # A card's Undo removes the workflow only at the revision its save made.
+    expected = undo_guard.expected_fingerprint(request)
     try:
-        out = await asyncio.to_thread(svc.remove_definition, workflow_ref, expected_id=expected_id)
+        if expected is None:
+            out = await asyncio.to_thread(
+                svc.remove_definition, workflow_ref, expected_id=expected_id
+            )
+        else:
+            out = await asyncio.to_thread(
+                lambda: remove_if_unchanged(
+                    svc,
+                    workflow_ref,
+                    expected_id=expected_id,
+                    still=lambda d: undo_guard.workflow_fingerprint(d) == expected,
+                )
+            )
     except Exception:
         logger.exception("workflow definition remove failed")
         _audit_authorization(
             request, _OP_DEFINITION_REMOVE, "failed", error="workflow definition remove failed"
         )
         return _error("could not remove workflow", "workflow_definition_write_failed", 500)
+    if out.get("changed"):
+        _audit_authorization(request, _OP_DEFINITION_REMOVE, "denied", error="changed_since_apply")
+        return undo_guard.changed_since_apply()
     if out.get("conflict"):
         return _error(
             _redact_obj(out.get("error") or "workflow revision conflict"),
@@ -826,7 +846,7 @@ async def api_workflow_author(request: web.Request) -> web.Response:
     intent = intent.strip()
     if not intent:
         return web.json_response({"error": "intent is required"}, status=400)
-    redirect = _kas_chat_redirect(request)
+    redirect = await _kas_chat_redirect(request)
     if redirect is not None:
         return redirect
     author = request.headers.get("X-Session-Key", "")
@@ -998,7 +1018,7 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     source = body.get("source", "")
     if not isinstance(source, str) or not source.strip():
         return web.json_response({"error": "source is required"}, status=400)
-    redirect = _kas_chat_redirect(request)
+    redirect = await _kas_chat_redirect(request)
     if redirect is not None:
         return redirect
     # ``_opt_int``, not a bare int check: JSON ``true``/``false`` arrive as a
@@ -1057,18 +1077,31 @@ async def api_workflow_run(request: web.Request) -> web.Response:
     return web.json_response(_redact_obj(out), status=status)
 
 
-def _kas_chat_redirect(request: web.Request) -> web.Response | None:
+async def _kas_chat_redirect(request: web.Request) -> web.Response | None:
     """Refuse a NEW Crew script from a chat whose model holds KAS's run_workflow.
 
     Two engines offered to one model is the confusion ``agent.kas_workflows``
-    exists to end: in such a chat a new workflow is a KAS run. Only authoring is
-    refused -- a saved Crew workflow (``/definitions/{ref}/run``) still runs. The
-    header only ever narrows what its caller may do, so a forged one refuses
-    nobody but the forger.
+    exists to end: in such a chat a new workflow is a KAS run. The model holds it
+    while the chat's live session is the KAS session started or loaded with the
+    workflow tools (``has_kas_workflows``) and the switch is still on; otherwise the
+    new workflow is Crew's own, as on main. Only authoring is refused -- a saved
+    Crew workflow (``/definitions/{ref}/run``) still runs. The header only ever
+    narrows what its caller may do, so a forged one refuses nobody but the forger.
     """
-    from kiro_crew.kas_workflows.chat import AUTHOR_REDIRECT, has_kas_workflows
+    from kiro_crew.kas_workflows.chat import (
+        AUTHOR_REDIRECT,
+        chat_workflows_enabled,
+        has_kas_workflows,
+    )
 
-    if not has_kas_workflows(request.headers.get("X-Session-Key", "")):
+    session_key = request.headers.get("X-Session-Key", "")
+    state = request.app.get("state")
+    sessions = getattr(state, "sessions", None)
+    provider = sessions.get_provider(session_key) if session_key and sessions is not None else None
+    if not has_kas_workflows(session_key, provider):
+        return None
+    # The switch's fallback reads config.json: off the loop.
+    if not await asyncio.to_thread(chat_workflows_enabled):
         return None
     return web.json_response(
         {"error": AUTHOR_REDIRECT, "code": "kas_workflows_in_chat"}, status=409
@@ -1113,7 +1146,7 @@ async def api_workflow_run_intent(request: web.Request) -> web.Response:
     intent = intent.strip()
     if not intent:
         return web.json_response({"error": "intent is required"}, status=400)
-    redirect = _kas_chat_redirect(request)
+    redirect = await _kas_chat_redirect(request)
     if redirect is not None:
         return redirect
     # ``_opt_int``, not a bare int check: JSON ``true``/``false`` arrive as a
@@ -1167,7 +1200,10 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
     ``kas`` reports only when the surfaces should actually render; the raw
     ``backend``, the ``kas_workflows`` switch value and ``kas_backend`` (whether
     the backend COULD serve KAS workflows) ride along so the settings UI can
-    explain whether the switch has any effect on this backend.
+    explain whether the switch has any effect on this backend. ``kas_held_runs``
+    says a run started before the switch went off has not ended, so the chat page
+    keeps reading the runs and offering Stop, which those routes still serve
+    (``handlers.kas_workflows._refusal``).
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.kas_workflows.engine import (
@@ -1175,6 +1211,7 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
         ENGINE_KAS,
         backend_brings_kas_workflows,
         kas_workflows_enabled,
+        unfinished_run_held_while_off,
     )
 
     config = await asyncio.to_thread(KiroCrewConfig.load)
@@ -1191,6 +1228,8 @@ async def api_workflow_engine(request: web.Request) -> web.Response:
             # The single opt-in's stored value (``agent.kas_workflows``): the
             # settings toggle reflects this even off a Kiro Agent backend.
             "kas_workflows": bool(getattr(config.agent, "kas_workflows", False)),
+            # The switch is off and a run has not ended: view and Stop only.
+            "kas_held_runs": unfinished_run_held_while_off(config),
         }
     )
 

@@ -13,7 +13,10 @@ operator's deny rule is not a question for whoever is watching the run.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Mapping
+from typing import TYPE_CHECKING, Any, Callable, Mapping
+
+from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid, told_cause
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.answering_mode import Answer
@@ -87,6 +90,26 @@ def resolve_step_command(params: Mapping[str, Any]) -> StepCommand:
     if any(text is None for text in texts) or len(set(texts)) != 1:
         return _UNREADABLE
     return StepCommand(texts[0])
+
+
+#: The consent capabilities whose ``resource`` is a file or folder.
+_PATH_CAPABILITIES = ("fs_read", "fs_write")
+
+
+def request_path(params: Mapping[str, Any]) -> str | None:
+    """The file or folder a step's permission request asks to read or write, or None.
+
+    KAS names it in ``_meta.kiro.consent.resource`` under an ``fs_*`` capability; the
+    request's title says only what the tool is ("Read File"), and it carries no
+    ``rawInput``.
+    """
+    meta = params.get("_meta")
+    kiro = meta.get("kiro") if isinstance(meta, Mapping) else None
+    consent = kiro.get("consent") if isinstance(kiro, Mapping) else None
+    if not isinstance(consent, Mapping) or consent.get("capability") not in _PATH_CAPABILITIES:
+        return None
+    resource = consent.get("resource")
+    return resource if isinstance(resource, str) and resource.strip() else None
 
 
 #: Largest screening snapshot a held step keeps (:func:`screen_snapshot`). A
@@ -207,7 +230,7 @@ def step_input_denial(
         return hit[1]
     screened = _screen_event(event, params)
     if screened is None:
-        return "the step's tool inputs could not be read"
+        return HostSaid("the step's tool inputs could not be read", DENY_CAUSE_CHECK_FAILED)
     hit = tool_input_screen(screened, None, title, title, regexes, waived)
     return hit[1] if hit is not None else None
 
@@ -223,12 +246,19 @@ class StepGate:
     #: The held Bot limits among what holds it: under Trust one yes covers each for the
     #: chat's session (``dashboard.session_approvals``).
     limits: tuple[str, ...] = ()
+    #: The cloud services (``aws ec2``) whose command that cannot be undone holds it
+    #: (``security.soft_confirm``), each covered the same way.
+    services: tuple[str, ...] = ()
+    #: The call runs such a command that no yes covers yet, whether or not it holds the
+    #: call: a card that asks about it says so.
+    irreversible: bool = False
 
 
 #: Why a step whose chat's ``(agent, app)`` cannot be read is refused: the
 #: governance profile bound to either cannot be found, and the step is unattended.
-REASON_NO_CHAT_IDENTITY = (
-    "Blocked by governance policy: it could not be evaluated without the chat's agent and app"
+REASON_NO_CHAT_IDENTITY = HostSaid(
+    "Blocked by governance policy: it could not be evaluated without the chat's agent and app",
+    DENY_CAUSE_CHECK_FAILED,
 )
 
 
@@ -321,6 +351,7 @@ async def step_gate(
     fire_hooks: bool = True,
     answer: Answer | None = None,
     waived: frozenset[str] = frozenset(),
+    cloud_allowed: Callable[[], frozenset[str]] | None = None,
 ) -> StepGate:
     """The tool gate a chat turn runs before any approval path, over a step's event.
 
@@ -345,7 +376,10 @@ async def step_gate(
     A *chat* of None (no reader, or one that raised) refuses. A re-judgement
     passes ``fire_hooks=False``: the hooks fired once for the request, as the chat
     path fires them once and re-judges an overridden call on the gate alone, and
-    the unattended audit row was written once with them.
+    the unattended audit row was written once with them. With *cloud_allowed* (the
+    chat is on Trust, ``router_gate._asks_cloud``) a cloud command that cannot be undone
+    holds the call for a person too, except one of a service it answers: those the owner
+    allowed in the chat's session.
     Fails closed: a gate that cannot be built and a hook fire that raises both
     refuse.
     """
@@ -368,7 +402,8 @@ async def step_gate(
             also_agent_id=_chat_hooks_agent(provider, chat[0]),
         )
         if blocked:
-            return StepGate(refusal=f"PreToolUse hook: {blocked}")
+            cause = told_cause(blocked)
+            return StepGate(refusal=HostSaid(f"PreToolUse hook: {blocked}", cause))
     limits = await asyncio.to_thread(_held, event, session_key, chat[0], agent)
     if answer is not None and answer.mode:
         limits = answer.limits_left(limits)
@@ -382,20 +417,28 @@ async def step_gate(
     from kiro_crew import person_ask
     from kiro_crew.security import soft_confirm
 
-    # A cloud command that cannot be undone is not a call a step holds for a
-    # person: it runs as before and leaves an audit row (``security.soft_confirm``).
+    # A cloud command that cannot be undone leaves an audit row
+    # (``security.soft_confirm``), whether or not it then asks the person.
     # Written at admission only: a re-judgement gets a fresh copy of the event, so
     # the row's own once-per-call mark would not stop a second row.
     if fire_hooks:
         await soft_confirm.audit_unattended(
             event, session_key=session_key, agent=agent, surface="workflow"
         )
+    allowed = cloud_allowed() if cloud_allowed is not None else frozenset()
+    found = await soft_confirm.held_services(event, allowed)
+    services = found if cloud_allowed is not None else ()
     phrases = await person_ask.held_phrases(copy.copy(event))
     if answer is not None and answer.mode:
         kept = {*person_ask.held_past_trust(phrases), person_ask.PLAN_HELD_PHRASE}
         phrases = [phrase for phrase in phrases if phrase in kept]
         person_ask.answered_by_mode(event, answer.mode)
-    return StepGate(held=bool(limits or phrases), limits=tuple(limits))
+    return StepGate(
+        held=bool(limits or services or phrases),
+        limits=tuple(limits),
+        services=services,
+        irreversible=bool(found),
+    )
 
 
 def deny_reason(command: str, *, waived: frozenset[str] = frozenset()) -> str | None:
@@ -404,7 +447,8 @@ def deny_reason(command: str, *, waived: frozenset[str] = frozenset()) -> str | 
     *waived* are the deny rules the chat's YOLO passes.
     """
     if len(command) > MAX_SCREENED_COMMAND_CHARS:
-        return "command is too long to screen"
+        # A limit on what may be asked, not a rule's verdict on the command.
+        return HostSaid("command is too long to screen", DENY_CAUSE_SURFACE_POLICY)
     from kiro_crew.hooks import effective_denied_regexes_from_config
     from kiro_crew.platform import current_context
     from kiro_crew.security import (

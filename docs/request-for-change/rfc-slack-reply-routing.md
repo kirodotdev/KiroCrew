@@ -1,5 +1,6 @@
 ---
 title: Slack page replies route back to the sending session
+summary: "Nothing. Acceptance requested from a maintainer; the status flips to `accepted` when one records it here. This document lands first because it narrows what a reply to an agent's Slack page does, and the First Principles lane reads that decision from the base branch. Verified at `8c7417ea8`: `send_message(session=\"slack\")` returns `ts` and sets no mirror (`dashboard/messaging_api/proactive_send.py`); a threaded reply to that DM mints a fresh `slack:<ts>` session because `get_session_for_thread(reply_ts)` resolves no owner (`slack/handler.py`, `slack/thread_parent.py`); and a mirrored session is refused `session_create` / `session_send` / `session_read_message` (`dashboard/session_control.py` `mirrored_caller` / `mirrored_target`). Tracked by [#17933](https://github.com/kirodotdev/KiroCrew/issues/17933)"
 status: draft
 author: phantom-tim
 created: 2026-10-08

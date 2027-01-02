@@ -17,6 +17,7 @@ from kiro_crew.computer_use import (
     macos_skylight,
     other_space_macos,
     render,
+    scroll_bar_macos,
     service,
     snapshot_macos,
     tools_shape,
@@ -501,7 +502,7 @@ class TestOnlyItsOwn:
         posted: list[int] = []
         monkeypatch.setattr(macos_ffi, "ax_perform", lambda *_a: -25205)
         monkeypatch.setattr(macos_ffi, "ax_frame", lambda _e: (x, 250.0, 20.0, 20.0))
-        monkeypatch.setattr(macos_driver, "_scroll_bar_for", lambda *_a: None)
+        monkeypatch.setattr(scroll_bar_macos, "bar_for", lambda *_a: None)
         monkeypatch.setattr(macos_ffi, "post_scroll", lambda pid, *_a, **_kw: posted.append(pid))
         monkeypatch.setattr(macos_ffi, "release_all", lambda _refs: None)
         app = apps_macos.resolve_app(f"Slides#{window}")
@@ -510,7 +511,7 @@ class TestOnlyItsOwn:
 
         def last_look(*args):
             monkeypatch.setattr(
-                macos_driver.served_call, "check", lambda: stop_asked.append(len(posted))
+                macos_driver.served_call, "check_over", lambda: stop_asked.append(len(posted))
             )
             return covered(*args)
 

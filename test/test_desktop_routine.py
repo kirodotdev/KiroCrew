@@ -68,7 +68,7 @@ def _stored(world: SimpleNamespace, record: Any) -> Any:
         get_job=lambda _id: record,
         raise_if_store_unreadable=lambda: None,
         list_jobs_async=AsyncMock(return_value=[]),
-        file_later_end=AsyncMock(),
+        **{"get_job_async": AsyncMock(return_value=record), "file_later_end": AsyncMock()},
     )
     return record
 
@@ -117,7 +117,6 @@ class _State:
 @pytest.fixture
 def world(monkeypatch: pytest.MonkeyPatch) -> Iterator[SimpleNamespace]:
     hold = Hold(idle_reader=lambda _t: 3600.0, frontmost=lambda _p: True)
-    monkeypatch.setattr(hold, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", hold)
     monkeypatch.setattr(routine, "_LOOK_SECS", 0.0)
     monkeypatch.setattr(routine, "_WAIT_LOOK_SECS", 0.0)

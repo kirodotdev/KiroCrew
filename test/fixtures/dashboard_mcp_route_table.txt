@@ -163,6 +163,7 @@ POST /api/member/self/goals/report api_member_self_goal_report
 POST /api/member/self/notes api_member_self_notes
 HEAD /api/members/{slug}/usage api_member_usage
 GET /api/members/{slug}/usage api_member_usage
+POST /api/member-routing/decision api_member_routing_decision
 PUT /api/members/{slug}/goals/long-term api_member_goals_long_term
 PUT /api/members/{slug}/goals/key-results api_member_goals_key_results
 PUT /api/members/{slug}/goals/schedules api_member_goals_schedules
@@ -342,6 +343,8 @@ POST /api/agent-ask/{ask_id}/wait api_agent_ask_wait
 POST /api/agent-ask/{ask_id}/withdraw api_agent_ask_withdraw
 HEAD /api/decision-cards api_decision_cards_list
 GET /api/decision-cards api_decision_cards_list
+HEAD /api/decision-cards/recent api_decision_cards_recent
+GET /api/decision-cards/recent api_decision_cards_recent
 HEAD /api/decision-cards/{card_id}/frame api_decision_card_frame
 GET /api/decision-cards/{card_id}/frame api_decision_card_frame
 HEAD /api/decision-cards/{card_id}/picture/{name} api_decision_card_picture
@@ -349,6 +352,9 @@ GET /api/decision-cards/{card_id}/picture/{name} api_decision_card_picture
 POST /api/agent-decision/open api_agent_decision_open
 POST /api/agent-decision/{card_id}/withdraw api_agent_decision_withdraw
 POST /api/agent-decision/list api_agent_decision_list
+POST /api/agent-decision/command-picture api_agent_command_picture
+HEAD /api/command-cards/{slot}/face api_command_card_face
+GET /api/command-cards/{slot}/face api_command_card_face
 HEAD /api/artifacts api_artifacts_list
 GET /api/artifacts api_artifacts_list
 POST /api/workflows/author api_workflow_author

@@ -38,6 +38,12 @@ test.beforeEach(() => {
   expect(process.env.KIROCREW_E2E_EPHEMERAL, 'Use the isolated gateway E2E harness').toBe('1')
 })
 
+test.afterEach(async ({ page }) => {
+  // A config read still inside turnOnDecisionCards' route.fetch when the test ends
+  // throws once the page closes; drop the handlers so it cannot fail the test.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
+})
+
 async function bot(request: APIRequestContext, name: string) {
   const response = await request.post('/api/agents', { data: { name, kiro_agent: 'kirocrew' } })
   expect(response.ok(), await response.text()).toBeTruthy()

@@ -18,6 +18,8 @@ describe('resolveLegacyHighlightId', () => {
     expect(resolveLegacyHighlightId('voice.dictation-panel')).toBe('voice.animation-while-recording')
     expect(resolveLegacyHighlightId('voice.voice-2')).toBe('voice.voice')
     expect(resolveLegacyHighlightId('voice.speed-2')).toBe('voice.speed')
+    expect(resolveLegacyHighlightId('developer.keep-a-chat-s-loop-check-ins-running-through-a-restart'))
+      .toBe('developer.keep-a-chat-s-loops-running-through-a-restart')
   })
 
   it('maps slack.* ids to the suffixed channels.* forms (tab collapse + label suffix)', () => {
@@ -99,6 +101,7 @@ describe('resolveLegacyHighlightId', () => {
       'developer.remote-instance-sessions', 'developer.remote-crew-sessions',
       'about.auto-update-on-restart', 'about.update-notifications',
       'notifications.show-a-banner-for-new-notifications',
+      'notifications.learn-when-to-ping-from-my-answers',
     ]) {
       const target = resolveLegacyHighlightId(legacy)
       expect(ids.has(target), `${legacy} -> ${target} missing from registry`).toBe(true)

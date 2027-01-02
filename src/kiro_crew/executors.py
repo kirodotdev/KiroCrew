@@ -494,13 +494,15 @@ def configure_default_executor() -> None:
     * Keeps Python's default cap (``min(32, cpu_count + 4)``).
     * Names threads ``mc-default`` so they appear labeled in profilers like
       py-spy, instead of the anonymous ``ThreadPoolExecutor-N_M``.
-    * Its ``submit`` only enqueues (:class:`EnqueueOnlyThreadPoolExecutor`).
+    * Its ``submit`` only enqueues, and starts take turns (:mod:`kiro_crew.start_lane`).
 
     It does NOT keep the default executor free for the loop's own I/O: most
     blocking call sites still route onto it.
     """
     loop = asyncio.get_running_loop()
-    pool = EnqueueOnlyThreadPoolExecutor(max_workers=None, thread_name_prefix="mc-default")
+    from kiro_crew.start_lane import StartLanePool
+
+    pool = StartLanePool(max_workers=None, thread_name_prefix="mc-default")
     loop.set_default_executor(pool)
 
 
@@ -1005,8 +1007,8 @@ def crew_log_executor() -> ThreadPoolExecutor:
     """Return the process-wide append-only crew log writer pool, creating it on first use.
 
     Threads are named ``mc-crewlog``, one per writer lane, so the pool is sized from
-    ``WriterLimits.lanes`` of the default limits and the number exists once. An
-    append-only crew log assigns ``seq`` by reading the file's own tail under its
+    ``writer_limits.configured_lanes()``, the count the writer is built with. An append-only
+    crew log assigns ``seq`` by reading the file's own tail under its
     lock, and a turn's entries thread under the ``seq`` its ``turn/started``
     returned, so one unit's entries must reach the file in the order they were
     produced. The writer keeps that: a lane holds one unit at a time and no other
@@ -1033,10 +1035,10 @@ def crew_log_executor() -> ThreadPoolExecutor:
         with _lock:
             if _crew_log_pool is None:
                 # Lazy: the writer module stays off the boot path until the pool exists.
-                from kiro_crew.crew_log.writer import DEFAULT_LIMITS
+                from kiro_crew.crew_log.writer_limits import configured_lanes
 
                 _crew_log_pool = EnqueueOnlyThreadPoolExecutor(
-                    max_workers=DEFAULT_LIMITS.lanes,
+                    max_workers=configured_lanes(),
                     thread_name_prefix="mc-crewlog",
                 )
                 atexit.register(shutdown_maintenance_executor)

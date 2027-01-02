@@ -74,14 +74,12 @@ interface Frame {
   waiting: boolean
 }
 
-/** What the roster looks like in a committed DOM: whether its column is folded
- *  away (class `hidden`, no `flex` at any breakpoint), which rows it draws, and
- *  how many team groups. */
+/** What the roster looks like in a committed DOM: whether it is put away
+ *  (its `data-mode`), which rows it draws, and how many team groups. */
 function snapshot(): Frame {
   const aside = document.querySelector('[data-testid="member-roster"]')
-  const cls = (aside?.getAttribute('class') ?? '').split(/\s+/)
   return {
-    folded: cls.includes('hidden') && !cls.includes('flex') && !cls.includes('md:flex'),
+    folded: aside?.getAttribute('data-mode') === 'hidden',
     rows: Array.from(document.querySelectorAll('[data-testid^="member-star-"]')).map((el) =>
       el.getAttribute('data-testid')!.replace('member-star-', ''),
     ),

@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 
 from kiro_crew.acp import user_manager_exit
+from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeDead
 from kiro_crew.service import linger_keep
 from kiro_crew.service import linux as svc_linux
 
@@ -51,5 +52,7 @@ async def test_a_refused_start_in_a_test_never_asks_the_host_user_manager(
     runs = _recorder(monkeypatch, user_manager_exit)
 
     assert await user_manager_exit.settle(expire=lambda: None) == user_manager_exit.NOT_EXITING
-    assert await user_manager_exit.manager_unavailable() is False
+    death = AcpRuntimeDead("x")
+    await user_manager_exit.mark_refusal(death)
+    assert death.scope_start_refused is False
     assert runs == [], "no systemctl --user call from a test"

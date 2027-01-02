@@ -202,7 +202,7 @@ def _create_skill_pinned(
         # swapped in at the name is reported rather than removed. A bare rmdir by
         # name would delete whatever answers to the name.
         outcome = sk.pinned_fs.remove_dir_verified(
-            parent_fd, skill_dir.name, expect=(created.st_dev, created.st_ino)
+            parent_fd, skill_dir.name, expect=(created.st_dev, created.st_ino), held_fd=dir_fd
         )
         if not outcome.removed:
             # Reported, not raised over: the original failure is the one the caller

@@ -113,6 +113,27 @@ describe('run background-job endpoints', () => {
     expect(read).toBeInstanceOf(ApiError)
   })
 
+  it('carries the refusal header on a list read whose body the deadline cut, unjournaled', async () => {
+    vi.useFakeTimers()
+    onTestFinished(() => { vi.useRealTimers(); vi.unstubAllGlobals() })
+    const { api } = await import('../api/client')
+    const errorReport = await import('../utils/errorReport')
+    // The headers arrive; the body never does, until the deadline's abort.
+    const stalled = (headers: Record<string, string>) => vi.fn(async (_url: unknown, init?: RequestInit) => new Response(new ReadableStream({
+      start(c) { init?.signal?.addEventListener('abort', () => c.error(new Error('aborted'))) },
+    }), { status: 403, headers }))
+    const read = async (headers: Record<string, string>) => {
+      errorReport.__resetErrorJournalForTests()
+      vi.stubGlobal('fetch', stalled(headers))
+      let caught: unknown = null
+      void api.runBackgroundJobs('spawn', 'ab12').then(() => {}, (e: unknown) => { caught = e })
+      await vi.advanceTimersByTimeAsync(RUN_JOBS_READ_DEADLINE_MS + 10)
+      return { caught, journaled: errorReport.recentErrors().length }
+    }
+    expect(await read({ 'X-Crew-Refusal': 'owner_only' })).toMatchObject({ caught: { name: 'ApiError', status: 403, refusal: 'owner_only' }, journaled: 0 })
+    expect(await read({})).toMatchObject({ caught: { name: 'ApiError', status: 403, refusal: '' }, journaled: 1 })
+  })
+
   it('times out a refusal whose body the deadline cut, unless the bound keeps refusals', async () => {
     vi.useFakeTimers()
     onTestFinished(() => { vi.useRealTimers() })

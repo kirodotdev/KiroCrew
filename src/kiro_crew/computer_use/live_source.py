@@ -60,6 +60,8 @@ REASON_MINIMIZED = "minimized"
 REASON_BLANK = "blank"
 REASON_DENIED_APP = "denied_app"
 REASON_OBSERVATION_WITHHELD = "observation_withheld"
+REASON_NO_SCREEN_RECORDING = "no_screen_recording"
+REASON_CHECK_PENDING = "check_pending"
 REASON_NOT_DRIVING = "not_driving"
 REASON_NOT_WATCHED = "not_watched"
 REASON_CONSENT_PENDING = "consent_pending"
@@ -71,6 +73,8 @@ REASON_LIVE_OFF = "live_off"
 REASON_UNSUPPORTED = "unsupported"
 REASON_NO_DESKTOP_SESSION = "no_desktop_session"
 REASON_SCREEN_LOCKED = "screen_locked"
+#: The lock could not be read, so the frame is held as if the screen were locked.
+REASON_LOCK_UNREADABLE = "lock_unreadable"
 REASON_NOT_RESPONDING = "not_responding"
 REASON_ANOTHER_WINDOW = "another_window"
 
@@ -84,8 +88,11 @@ PAUSE_REASONS = frozenset(
         REASON_BLANK,
         REASON_DENIED_APP,
         REASON_OBSERVATION_WITHHELD,
+        REASON_NO_SCREEN_RECORDING,
+        REASON_CHECK_PENDING,
         REASON_NO_DESKTOP_SESSION,
         REASON_SCREEN_LOCKED,
+        REASON_LOCK_UNREADABLE,
         REASON_NOT_RESPONDING,
     }
 )
@@ -113,7 +120,14 @@ LIVE_REASONS = PAUSE_REASONS | END_REASONS | {REASON_ANOTHER_WINDOW}
 #: What keeps every frame of a session from leaving whatever window it drives. The source
 #: asks for it between the session's calls and tells it to a watching card with no stream
 #: (:data:`Blocked`); a tick that meets one first pauses its stream instead.
-BLOCK_REASONS = frozenset({REASON_NO_DESKTOP_SESSION, REASON_OBSERVATION_WITHHELD})
+BLOCK_REASONS = frozenset(
+    {
+        REASON_NO_DESKTOP_SESSION,
+        REASON_OBSERVATION_WITHHELD,
+        REASON_NO_SCREEN_RECORDING,
+        REASON_CHECK_PENDING,
+    }
+)
 #: The ends that say a switch, or a policy over it, keeps the view off.
 _OFF_REASONS = frozenset({REASON_DISABLED, REASON_NOT_ALLOWED, REASON_LIVE_OFF})
 

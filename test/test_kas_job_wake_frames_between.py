@@ -21,6 +21,7 @@ from kiro_crew.acp.session_handle_agent_turns import KasJobsFrameQueue
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, JsonRpcMessage
 from kiro_crew.agent_sdk import background_tasks as bt
 from kiro_crew.agent_sdk import held_job_notices as held
+from kiro_crew.agent_sdk import pending_wakes
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 SID = "sess-job"
@@ -215,6 +216,12 @@ def test_a_job_the_model_stopped_leaves_another_jobs_wake():
     assert _see(_row("j1"), _row("j2"), _START) == [True]
 
 
+def test_a_held_result_of_a_job_the_model_stopped_waits_for_no_wake():
+    bt.STORE.upsert(SID, bt.BACKEND_KAS, "j2", status=bt.STATUS_CANCELLED, stop_reason="model")
+    assert _see(_PROMPT, _row("j2", held=True), _end(), _START) == [False, False]
+    assert held.owe_unread(SID) is False
+
+
 def test_a_prompts_turn_is_no_wake_and_reads_what_waited():
     assert _see(_row(), _PROMPT, _end(), _START) == [False, False]
 
@@ -228,8 +235,6 @@ def test_a_held_row_with_no_id_waits_for_nothing():
 @pytest.fixture
 def most(monkeypatch) -> int:
     """The limit of one session's record, with nothing dropped yet."""
-    from kiro_crew.agent_sdk import pending_wakes
-
     monkeypatch.setattr(pending_wakes, "_dropped", 0)
     return pending_wakes.NOTICES_MAX
 
@@ -241,7 +246,8 @@ def test_past_the_limit_the_turn_keeps_its_origin_and_the_rest_are_counted(most,
     bt.STORE.take_wake(SID)
     assert bt.STORE.wake_origin(SID) == {"reason": "job_end", "task_id": "n0"}
     assert len(bt.STORE.wake_ended_ids(SID)) == most
-    assert [r.args for r in caplog.records] == [(most, n) for n in (1, 2, 4)]
+    said = [r.args for r in caplog.records if r.name == pending_wakes.__name__]
+    assert said == [(most, n) for n in (1, 2, 4)]
 
 
 def test_only_reads_with_no_row_yet_are_kept_and_no_more_than_the_limit(most, caplog):
@@ -259,6 +265,27 @@ def test_a_failed_turn_past_the_limit_still_owes_its_first_results(most):
     _see(_PROMPT, *rows, _end("error"), _cleared(*(f"n{n}" for n in range(most + 1))))
     assert list(held._HELD[SID]) == [f"notify-job-n{n}" for n in range(most)]
     assert len(held.carry_owed(SID)) == most
+
+
+@pytest.mark.usefixtures("most")
+def test_a_result_past_the_limit_is_not_told_again_at_the_sessions_end(monkeypatch):
+    """KAS's turn told of both, and its record names the first alone."""
+    monkeypatch.setattr(pending_wakes, "NOTICES_MAX", 1)
+    _see(_row("j1"), _row("j2"), _START)
+    bt.STORE.take_wake(SID)
+    assert held.owe_unread(SID) is False
+
+
+@pytest.mark.usefixtures("most")
+def test_a_held_result_past_the_limit_ends_its_wait_and_is_not_told_again(monkeypatch):
+    monkeypatch.setattr(pending_wakes, "NOTICES_MAX", 1)
+    _see(_PROMPT, _row("j1", held=True))
+    assert held.take_for_wait(SID, "wait-1")
+    _see(_row("j2", held=True))
+    assert held.take_for_wait(SID, "wait-2")
+    _see(_end(), _START)
+    bt.STORE.take_wake(SID)
+    assert held.owe_unread(SID) is False
 
 
 @pytest.mark.asyncio

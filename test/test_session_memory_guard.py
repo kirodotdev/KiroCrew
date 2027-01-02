@@ -62,6 +62,8 @@ class FakeHost:
         self.parents: dict[int, int] = {}
         #: Shells started as an MCP server's command: no shell-tool launch marker.
         self.unmarked: set[int] = set()
+        #: The ``KIRO_SESSION_ID`` a root carries, by pid; none when absent.
+        self.sessions: dict[int, str] = {}
 
     def add(self, pid: int, cmd: bytes, rss: float = 10.0, parent: int | None = None) -> int:
         self.procs[pid] = (cmd, rss, [])
@@ -81,6 +83,7 @@ class FakeHost:
             parent_of=lambda pid: self.parents.get(pid),
             verifies_parents=True,
             is_shell_tool=lambda pid: pid not in self.unmarked,
+            session_id=self.sessions.get,
         )
 
 
@@ -700,7 +703,9 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
         return candidate.procs, "TERM"
 
     monkeypatch.setattr(session_memory_guard, "stop", fake_stop)
-    return FakeManager({"chat-a": 100, "chat-b": 200}), stops
+    manager = FakeManager({"chat-a": 100, "chat-b": 200})
+    manager.host = host  # type: ignore[attr-defined]
+    return manager, stops
 
 
 class TestPass:
@@ -872,6 +877,84 @@ class TestPass:
             session.provider.client._start_time = "spawned-earlier"  # pid since reused
         asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
         assert stops == [] and manager.told == []
+
+    @staticmethod
+    def _model_notes(manager: FakeManager, host: FakeHost) -> list[tuple[str, str, str]]:
+        """Give each session an ACP id, have each tree's root name its runtime's first
+        session, and keep every model note the pass asks for."""
+        for key, session in manager._sessions.items():
+            session.provider.client.session_id = f"acp-{key}"
+        host.sessions.update({110: "acp-chat-a", 210: "acp-chat-b"})
+        notes: list[tuple[str, str, str]] = []
+        manager.memory_guard_tell_model = lambda *args: notes.append(args)  # type: ignore[attr-defined]
+        return notes
+
+    def test_a_stop_tells_the_model_of_the_session_that_ran_the_tree_only(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        manager, stops = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        notes = self._model_notes(manager, manager.host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [c.session_key for c in stops] == ["chat-a"]
+        # The chat's own notice, to chat-a's model alone: chat-b's model hears nothing.
+        assert notes == [("chat-a", "acp-chat-a", manager.told[0][1])]
+
+    @pytest.mark.parametrize(("can_stop", "ended"), [(True, 0), (False, 0)])
+    def test_a_tree_that_was_not_stopped_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch, can_stop: bool, ended: int
+    ) -> None:
+        manager, _ = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: can_stop)
+        monkeypatch.setattr(session_memory_guard, "stop", lambda c, p: (ended, "TERM"))
+        notes = self._model_notes(manager, manager.host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert len(manager.told) == 1 and "Crew stopped" not in manager.told[0][1]
+        assert notes == []
+
+    def test_a_shared_runtime_tells_no_model_even_when_the_root_names_one_chat(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The root's own environment picks the chat the notice goes to; it is no proof of
+        # which model started the tree, so no model is told.
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        host = two_sessions[0].host
+        manager = FakeManager({"chat-a": 100, "chat-c": 100, "chat-b": 200})
+        notes = self._model_notes(manager, host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [key for key, _, _ in manager.told] == ["chat-a"]
+        assert notes == []
+
+    def test_a_sub_agent_on_the_runtime_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A sub-agent sharing chat-a's runtime is recorded only by its tenancy claim.
+        from kiro_crew.runtime_ownership import RUNTIME_TENANCY
+
+        manager, stops = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        monkeypatch.setattr(
+            RUNTIME_TENANCY,
+            "tenant_keys_on_pid",
+            lambda pid: frozenset({"subagent:x"}) if pid == 100 else frozenset(),
+        )
+        notes = self._model_notes(manager, manager.host)
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert [c.session_key for c in stops] == ["chat-a"] and len(manager.told) == 1
+        assert notes == []
+
+    @pytest.mark.parametrize("root_names", ["acp-of-a-sub-agent", ""])
+    def test_a_root_that_does_not_name_the_session_tells_no_model(
+        self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch, root_names: str
+    ) -> None:
+        # A sub-agent's job that outlived its claim still names the sub-agent's session.
+        manager, _ = two_sessions
+        monkeypatch.setattr(session_memory_guard, "can_stop_trees", lambda: True)
+        notes = self._model_notes(manager, manager.host)
+        manager.host.sessions[110] = root_names
+        asyncio.run(session_memory_guard.pressure_reclaim(manager, _status(), None, "critical"))
+        assert len(manager.told) == 1 and "Crew stopped" in manager.told[0][1]
+        assert notes == []
 
     def test_a_failed_stop_is_told_once_and_a_later_success_still_reports(
         self, two_sessions: Any, monkeypatch: pytest.MonkeyPatch

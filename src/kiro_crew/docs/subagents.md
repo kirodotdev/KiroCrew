@@ -29,7 +29,8 @@ The grammar is `spawn <task>` (or `bg <task>`) — there is no `run` subcommand;
 
 The `spawn_run` tool accepts:
 - `task` — single task description
-- `tasks` — array of tasks for parallel execution. Give `task` or `tasks`, never both: a call whose `task` holds text and whose `tasks` is not empty is refused and starts nothing, so write what every task needs into each entry of `tasks`
+- `tasks` — array of tasks for parallel execution. Give `task` or `tasks`, never both: a call whose `task` holds text and whose `tasks` is not empty is refused and starts nothing
+- `shared_brief` — what every sub-agent of the call must know (the goal, the rules, the paths), written once. Each sub-agent reads it after its own task, and the two together keep to the length limit of one task. `spawn_sub_agents` takes it too
 - `agent` / `agents` — optional agent name(s) for each task
 - `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
@@ -103,6 +104,19 @@ them yet:
 
 #### When to delegate
 
+The agent sizes each request before it starts. It counts the long parts that can run
+at the same time and, for two or more, starts them all together: it does one itself and
+gives each of the others to its own sub-agent.
+Short parts stay with the agent: a sub-agent takes time and credits to start. A
+decision model can help it judge the size (see
+[Sizing a request](decisions.md#sizing-a-request)). Where one reply is the whole result,
+the agent gives out every part and waits for its sub-agents in the same turn. That is
+a scheduled job, a webhook, a task or workflow step, and a turn another program asked
+for through the API. Nobody is there to approve a sub-agent, so such a run splits its work
+only when its sub-agents start without asking: a job on Trust, YOLO, or
+`hooks.auto_approve_subagent_spawn` set to `true`. A run that can start no sub-agent is
+not told to size its work: a heartbeat check, for example.
+
 Do focused work directly: one task is faster done in the parent, even a
 multi-step one. Spawn when the work splits into two or more independent tasks,
 when a step would flood the parent's context with bulk output and only the
@@ -166,7 +180,23 @@ When a backend does not run an agent's own guards and the chat the work came fro
    you asks on every call, under Trust and YOLO too. A cloud command that cannot be
    undone asks once per service under Trust and never under YOLO. Every other call a
    helper makes under Trust or YOLO, browser scripts included, shows no card (see
-   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask))
+   [What Trust and YOLO ask](security-model.md#what-trust-and-yolo-ask)).
+   Under Approve for me, Kiro Agent judges the calls of a helper you asked for as it
+   judges the chat's own: a safe call runs without a card, and one it finds unsafe
+   or is not sure of shows a card. The agent writes what a
+   helper is told, so it never counts as your request: a call Kiro Agent finds
+   dangerous, such as deleting a folder or a push, shows a card in a helper even if you
+   asked the chat for it. A helper's call that
+   deletes, uploads, sends or stops something never runs on Kiro Agent's word alone: it
+   shows a card also when Kiro Agent finds it safe. So does a command that opens a web
+   address (`curl`, `git clone https://…`). Kiro Crew does not look inside a
+   script the helper runs, so add a denied command for what must never run. The helper
+   starts without a card too, on every
+   harness; on one other than Kiro Agent nothing judges its calls, so each call that
+   asks shows a card. Take the chat off Approve for me and no later call runs on Kiro
+   Agent's word. A helper that a schedule, a wake-up, another helper's result, an app or a
+   messaging channel started does not follow Approve for me, nor does one that goes on
+   with a conversation another chat started
 3. Results are automatically injected back as `[Subagent completion event]`
 4. Kiro Crew synthesizes the results into a final response
 

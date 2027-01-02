@@ -62,6 +62,8 @@ import { pendingRefresh, refreshOnce, RENEWAL_WAIT_MS } from '../api/refreshOnce
 import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 
 const NOTICE = 'first-run-owner-check-error'
+/** The chapters and this notice load on first use; a wait for them crosses that import. */
+const CHAPTERS_LOAD = { timeout: 5000 }
 const importChapterOpen = () => screen.queryByText(/bring your crew with you/i) !== null
 const banner = () => document.getElementById('mc-session-expired')
 const OWNER_CHECK = ['shared-crew', 'viewer', 'owner-ok']
@@ -146,7 +148,7 @@ describe('first run while the browser is not signed in', () => {
     signedOut = false
     vi.spyOn(api, 'viewerOwnerOk').mockRejectedValue(new Error('502'))
     renderWithProviders(<App />, { route: '/chat' })
-    expect(await screen.findByTestId(NOTICE)).toBeInTheDocument()
+    expect(await screen.findByTestId(NOTICE, {}, CHAPTERS_LOAD)).toBeInTheDocument()
     // The watcher the other cases rely on sees it.
     await waitFor(() => expect(noticeSeen).toBe(true))
   })
@@ -210,7 +212,7 @@ describe('first run while the browser is not signed in', () => {
     signedOut = false
     act(() => { removeAuthBanner() })
     act(() => { refuse() })
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(read.mock.calls.length).toBeGreaterThan(1)
     expect(noticeSeen).toBe(false)
   })
@@ -221,12 +223,12 @@ describe('first run while the browser is not signed in', () => {
     const read = vi.spyOn(api, 'viewerOwnerOk').mockRejectedValue(new Error('502'))
     renderWithProviders(<App />, { route: '/chat' })
     await waitFor(() => expect(banner()).not.toBeNull())
-    const notice = await screen.findByTestId(NOTICE)
+    const notice = await screen.findByTestId(NOTICE, {}, CHAPTERS_LOAD)
 
     signedOut = false
     read.mockResolvedValue(true)
     fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(screen.queryByTestId(NOTICE)).toBeNull()
   })
 
@@ -240,12 +242,12 @@ describe('first run while the browser is not signed in', () => {
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await proxyBannerUp()
     await ownerCheckSettled(queryClient)
-    const notice = await screen.findByTestId(NOTICE)
+    const notice = await screen.findByTestId(NOTICE, {}, CHAPTERS_LOAD)
 
     signedOut = false
     read.mockResolvedValue(true)
     fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(screen.queryByTestId(NOTICE)).toBeNull()
   })
 
@@ -267,13 +269,13 @@ describe('first run while the browser is not signed in', () => {
     const read = vi.spyOn(api, 'viewerOwnerOk').mockImplementation(refusedForSignIn)
     const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
     await ownerCheckSettled(queryClient)
-    const notice = await screen.findByTestId(NOTICE)
+    const notice = await screen.findByTestId(NOTICE, {}, CHAPTERS_LOAD)
     expect(banner()).toBeNull()
 
     signedOut = false
     read.mockResolvedValue(true)
     fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(screen.queryByTestId(NOTICE)).toBeNull()
   })
 
@@ -289,7 +291,7 @@ describe('first run while the browser is not signed in', () => {
     signedOut = false
     read.mockResolvedValue(true)
     act(() => { removeAuthBanner() })
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(noticeSeen).toBe(false)
   })
 
@@ -305,7 +307,7 @@ describe('first run while the browser is not signed in', () => {
     signedOut = false
     read.mockResolvedValue(true)
     await act(async () => { await refreshOnce() })
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(screen.queryByTestId(NOTICE)).toBeNull()
   })
 
@@ -343,7 +345,7 @@ describe('first run while the browser is not signed in', () => {
 
     signedOut = false
     await act(async () => { renewed(200) })
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(read).toHaveBeenCalledTimes(2)
     expect(noticeSeen).toBe(false)
   })
@@ -362,14 +364,14 @@ describe('first run while the browser is not signed in', () => {
 
     await act(async () => { await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS) })
     // No banner says the cause: a renewal with no answer yet is not a refused sign-in.
-    const notice = await screen.findByTestId(NOTICE)
+    const notice = await screen.findByTestId(NOTICE, {}, CHAPTERS_LOAD)
     expect(banner()).toBeNull()
     expect(pendingRefresh()).not.toBeNull()
 
     signedOut = false
     read.mockResolvedValue(true)
     fireEvent.click(within(notice).getByRole('button', { name: 'Try again' }))
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(screen.queryByTestId(NOTICE)).toBeNull()
   })
 
@@ -381,12 +383,12 @@ describe('first run while the browser is not signed in', () => {
     renderWithProviders(<App />, { route: '/chat' })
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
     await act(async () => { await vi.advanceTimersByTimeAsync(RENEWAL_WAIT_MS) })
-    await screen.findByTestId(NOTICE)
+    await screen.findByTestId(NOTICE, {}, CHAPTERS_LOAD)
 
     signedOut = false
     read.mockResolvedValue(true)
     await act(async () => { renewed(200) })
-    await screen.findByText(/bring your crew with you/i)
+    await screen.findByText(/bring your crew with you/i, {}, CHAPTERS_LOAD)
     expect(screen.queryByTestId(NOTICE)).toBeNull()
   })
 })

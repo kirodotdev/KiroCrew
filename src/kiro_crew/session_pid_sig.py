@@ -123,27 +123,27 @@ import hmac
 import logging
 import os
 import stat
+import sys
 import threading
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 from kiro_crew import platform_compat
-from kiro_crew.atomic_write import atomic_write
 from kiro_crew.config.paths import config_dir, peek_data_home
-from kiro_crew.sel import _sel_hmac_key_bytes, sel_hmac_key_path
+from kiro_crew.trust_root_path import _HMAC_KEY_FILE, _TRUST_SUBDIR
 
 logger = logging.getLogger(__name__)
 
 # Mirrors sel_trust_root.py: minimum trust-root key length. A shorter key on disk means
 # truncation/corruption/tampering — signing with it would yield a predictable,
 # forgeable MAC, so both publish and verify treat a short key as absent (fail
-# closed on the verify side). The key PATH is not re-derived here: it comes
-# from :func:`kiro_crew.sel.sel_hmac_key_path`, the single source of truth
-# owned by the key's creator, so the sidecar protocol and the SEL audit chain
-# can never resolve different trust-root files (config_dir() honors
-# KIROCREW_HOME while SEL's default dir does not — deriving the path
-# independently would split the trust root under isolated-home deployments).
+# closed on the verify side). The key PATH comes from :func:`sel_hmac_key_path`
+# below, which answers with :func:`kiro_crew.sel.sel_hmac_key_path`, the single
+# source of truth owned by the key's creator, whenever the log is loaded, so the
+# sidecar protocol and the SEL audit chain can never resolve different
+# trust-root files (a log initialized with its own ``base_dir`` keeps its key
+# outside ``config_dir()``).
 _HMAC_KEY_MIN_BYTES = 32
 
 # Domain-separation label. ``sel_hmac.key`` anchors two independent protocols:
@@ -175,13 +175,46 @@ def _sig_path(pid: int | str, cfg: Path) -> Path:
     return cfg / f"session_pid_{pid}.sig"
 
 
+def sel_hmac_key_path() -> Path:
+    """The SEL trust-root key file that :func:`kiro_crew.sel.sel_hmac_key_path` names.
+
+    That accessor follows the live ``SecurityEventLog``, and only a process that
+    imported ``kiro_crew.sel`` can hold one. Any other process gets the accessor's
+    default, built here from the same ``config_dir()`` and the
+    :mod:`kiro_crew.trust_root_path` names, so a bridging MCP stub, which only
+    verifies mappings, does not load the log for it. Kiro Crew's own MCP servers
+    import the log anyway and take the first branch. The import, unlike a
+    ``sys.modules`` read, waits for a module another thread is still importing.
+    """
+    if "kiro_crew.sel" in sys.modules:
+        from kiro_crew.sel import sel_hmac_key_path as live_key_path
+
+        return live_key_path()
+    return config_dir() / _TRUST_SUBDIR / _HMAC_KEY_FILE
+
+
+def _sel_hmac_key_bytes() -> bytes | None:
+    """The live ``SecurityEventLog``'s key bytes, as :func:`kiro_crew.sel._sel_hmac_key_bytes`.
+
+    A process that never imported ``kiro_crew.sel`` holds no log, which that
+    accessor answers with ``None`` too. :func:`_load_hmac_key` is the only caller,
+    and it asks only after the key FILE failed to load (see that accessor for why).
+    """
+    if "kiro_crew.sel" not in sys.modules:
+        return None
+    from kiro_crew.sel import _sel_hmac_key_bytes as live_key_bytes
+
+    return live_key_bytes()
+
+
 def _load_hmac_key() -> bytes | None:
     """Load the SEL trust-root key; None when absent/short (never creates).
 
     Only ``SecurityEventLog`` creates the key (gateway boot). Creating it here
     would let a first-touch race mint a key the SEL then distrusts. The path
-    comes from :func:`kiro_crew.sel.sel_hmac_key_path` so both protocols
-    always anchor on the same file.
+    comes from :func:`sel_hmac_key_path`, which asks
+    :func:`kiro_crew.sel.sel_hmac_key_path` whenever the log is loaded, so both
+    protocols always anchor on the same file.
 
     The FILE is authoritative when it loads: it is the anchor every other
     process resolves independently, so a publisher must not sign with anything
@@ -475,6 +508,10 @@ def publish_session_pid(
     agent cannot add itself to a signed pid's tenant list to have an
     authorization check admit its declared key.
     """
+    # Imported here: only the gateway publishes, and every MCP stub and server
+    # imports this module to read a mapping.
+    from kiro_crew.atomic_write import atomic_write
+
     cfg = config_dir()
     token = platform_compat.get_process_start_id(pid)
     # The "\n" guard keeps a pathological multi-line session key (never

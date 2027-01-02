@@ -115,7 +115,7 @@ _repair_walked: "OrderedDict[str, bool]" = OrderedDict()
 _growth_listeners: "list[Callable[[str], None]]" = []
 
 #: The process's answer to "which session-map key maps this session id", at most one,
-#: registered by the gateway (:func:`~kiro_crew.crew_log.emit_session.set_session_key_probe`).
+#: registered by the gateway (:func:`~kiro_crew.crew_log.emit_carry.set_session_key_probe`).
 #: A list filled in place rather than a rebound global, so the facade's mirror needs no
 #: rebound slot for it. Empty means no probe: no slot carry runs and no unit is closed
 #: ``superseded``. Survives ``reset_caches``, like the growth listeners: it is a property

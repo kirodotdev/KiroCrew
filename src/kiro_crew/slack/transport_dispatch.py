@@ -1329,7 +1329,11 @@ async def handle_message_transport(
             ),
             audit_session_key=session_key,
             audit_agent=_agent or "kirocrew",
-            closing_gate=turn_ceiling.gate(session_key, lambda: sessions.begin_turn(session_key)),
+            closing_gate=turn_ceiling.gate(
+                session_key,
+                lambda: sessions.begin_turn(session_key),
+                person=not from_trusted_bot,
+            ),
             undelivered_watch_key=session_key,
             event_tap=_live.observe if _live is not None else None,
             script_hooks=hook_turn,

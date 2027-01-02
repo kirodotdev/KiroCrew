@@ -129,10 +129,16 @@ export function TrayBarIcon({ slot, shown, count, allDone = false, faces, countF
   const { t } = useTranslation()
   const digits = useRef<HTMLSpanElement>(null)
   const pill = useRef<HTMLSpanElement>(null)
+  // It does so too as the tray lands in it, so the eye finds where the cards went.
+  const came = useRef(false), landed = came.current && !coming && shown
+  const nudged = useRef(0)
+  useEffect(() => { came.current = coming }, [coming])
   useEffect(() => {
-    if (nudge > 0 && !reduced) pill.current?.animate?.([{ transform: 'none' }, { transform: `scale(${NUDGE_SCALE})`, offset: 0.4 }, { transform: 'none' }], { duration: NUDGE_MS, easing: 'ease-in-out' })
+    const asked = nudge !== nudged.current
+    nudged.current = nudge
+    if ((asked || landed) && !reduced) pill.current?.animate?.([{ transform: 'none' }, { transform: `scale(${NUDGE_SCALE})`, offset: 0.4 }, { transform: 'none' }], { duration: NUDGE_MS, easing: 'ease-in-out' })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [nudge])
+  }, [nudge, coming])
   // A count that changes fades in at once, on a plate that stays: nothing in the bar moves or goes for it.
   const was = useRef(count)
   useEffect(() => {

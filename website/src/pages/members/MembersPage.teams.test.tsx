@@ -320,6 +320,8 @@ beforeEach(() => {
   resetFirstGreetingRequests()
   // The remembered member must not leak between cases.
   localStorage.clear()
+  // The full list: filters, team headers and labels are drawn in that one alone.
+  localStorage.setItem('mc-members-roster-pinned', '1')
   // Nor the crewmate-created receipts (browser-session record).
   sessionStorage.clear()
   chatPaneMounts.count = 0
@@ -837,12 +839,11 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       .mockRejectedValue(new Error('boom'))
     vi.mocked(api.teams.update).mockResolvedValue({ team: { ...triage, name: 'Release' } })
     await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
-    // Pinning lives on the thread header's switcher: open a thread, pin, then
+    // Pinning is a press on the thread header's chip: open a thread, pin, then
     // open the team from the roster the pin brought back.
     fireEvent.click(await rosterRow('oncall'))
-    fireEvent.keyDown(await screen.findByTestId('crewmate-switcher'), { key: 'ArrowDown' })
-    fireEvent.click(await screen.findByTestId('crewmate-switcher-roster'))
-    await waitFor(() => expect(screen.getByTestId('member-roster').className.split(/\s+/)).toContain('md:flex'))
+    fireEvent.click(await screen.findByTestId('crewmate-switcher'))
+    await waitFor(() => expect(screen.getByTestId('member-roster')).toHaveAttribute('data-mode', 'pinned'))
     fireEvent.click((await screen.findAllByTestId('team-group-header'))[0])
     const view = await screen.findByTestId('team-view')
     fireEvent.click(within(view).getByTestId('team-edit'))
@@ -916,20 +917,28 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     // The header's click opens rather than folds, so it says so.
     expect(within(header).getByTestId('team-group-open')).toHaveTextContent('Open team')
     expect(header).toHaveAttribute('aria-label', 'Open team Triage')
-    // The "Open team ›" chevron sits in the row's right padding, so the header
-    // must WIN the padding merge against ROW_BOX_CLS's `pr-3`: with `pr-3` kept
-    // the absolute chevron lands on the label's tail and reads "Open te ›".
-    expect(header.className.split(/\s+/)).toContain('pr-8')
-    expect(header.className.split(/\s+/)).not.toContain('pr-3')
-    expect(header.className.split(/\s+/)).toContain('py-1.5')
-    expect(header.className.split(/\s+/)).not.toContain('py-2')
+    // The hint comes with the mouse or the keyboard. So does the count, which
+    // always stands there where nothing hovers, "No team" and the open team too.
+    const seen = ['hidden', 'group-hover/row:inline', 'group-has-[:focus-visible]/row:inline']
+    expect(within(header).getByTestId('team-group-open')).toHaveClass(...seen, '[@media(hover:none)]:hidden')
+    const counts = screen.getAllByTestId('team-group-count')
+    expect(counts.map((c) => c.textContent)).toEqual(['1 bot', '1 bot'])
+    for (const c of counts) expect(c).toHaveClass(...seen, '[@media(hover:none)]:inline')
+    // The arrow is a button of its own, and "No team" only folds.
+    expect(screen.getAllByTestId('team-group-toggle')).toHaveLength(1)
     const noTeamHeader = (await screen.findAllByTestId('team-group-header'))[1]
-    expect(noTeamHeader.className.split(/\s+/)).toContain('py-1.5')
-    expect(noTeamHeader.className.split(/\s+/)).not.toContain('py-2')
+    expect(noTeamHeader).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(noTeamHeader)
+    expect(noTeamHeader).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('team-view')).toBeNull()
     // The team dialog, reached the way it still can be (the group header's
     // team view, then Edit): nothing changed -> Escape closes; a typed name ->
     // Escape is ignored.
+    expect(header).not.toHaveAttribute('aria-current')
     fireEvent.click(header)
+    await screen.findByTestId('team-view')
+    expect(screen.getAllByTestId('team-group-header')[0]).toHaveAttribute('aria-current', 'true')
+    expect(screen.getAllByTestId('team-group-header')[0]).toHaveAccessibleName('Open team Triage')
     fireEvent.click(within(await screen.findByTestId('team-view')).getByTestId('team-edit'))
     await screen.findByTestId('team-dialog-body')
     // A crewmate on the team being edited reads "On this team"; one on another
@@ -975,14 +984,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(navigateSpy).not.toHaveBeenCalledWith(expect.stringContaining('/capabilities'))
   })
 
-  it('the page header draws the same two-ghost brand mark as the nav rail, and both add entries a bare plus', async () => {
+  it('an empty roster has no header "+", and its add entry carries a bare plus', async () => {
     await renderPage([])
-    const roster = await screen.findByTestId('member-roster')
-    // The nav rail names this page with `CrewMemberMark` (surfaces/builtins),
-    // so the header that opens under that row must not switch to Lucide's
-    // person-pair `Users` — one glyph for one thing. The mark is a CSS mask
-    // over currentColor, so it is found by its test id, not an svg class.
-    expect(within(roster).getByTestId('crew-member-mark')).toBeInTheDocument()
+    await screen.findByTestId('member-roster')
     // On an empty roster the hero is the one create door: no header "+".
     expect(screen.queryByTestId('member-add')).toBeNull()
     // Every "add" entry carries a bare `Plus`, not `UserPlus`: the page

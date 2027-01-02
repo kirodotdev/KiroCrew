@@ -10,8 +10,8 @@ Each function here whose first parameter is ``self`` is an ``AcpSessionHandle`` 
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_audit_tasks``, ``_host_refusals_dropped``, ``_permission_gate_events``,
-``_permission_options``, ``_permission_state_issue``.
+Instance fields written: ``_audit_tasks``, ``_cancel_doubt``, ``_host_refusals_dropped``,
+``_permission_gate_events``, ``_permission_options``, ``_permission_state_issue``.
 
 Instance fields read: ``_bound_cwd``, ``_config_options``, ``_runtime``,
 ``_session_id``, ``_session_key``,
@@ -88,7 +88,11 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
 )
-from kiro_crew.deny_notice import host_reject_kwargs, unreadable_identity_clause
+from kiro_crew.deny_notice import (
+    DENY_CAUSE_NO_ALLOW_OFFERED,
+    host_reject_kwargs,
+    unreadable_identity_clause,
+)
 from kiro_crew.metrics.events import CHILD_PERMISSION_DENIED, emit_counter
 from kiro_crew.platform.guest_paths import runs_in_session_shell
 from kiro_crew.platform.spec_denied_grant import SpecDeniedGrant, as_spec_denied_grant
@@ -198,7 +202,8 @@ async def approve_tool(
         if gate_event is None:
             await self.reject_tool(request_id)
         else:
-            await self._reject_with_host_notice(gate_event, reason, cause=DENY_CAUSE_POLICY)
+            cause = getattr(reason, "cause", DENY_CAUSE_POLICY)
+            await self._reject_with_host_notice(gate_event, reason, cause=cause)
         return False
     if withdraw_if is not None and withdraw_if():
         # The floor's thread hop is an await: read again before anything else
@@ -238,9 +243,17 @@ async def approve_tool(
             "approve_tool: req=%s offers no allow of the kind asked for; refusing",
             _loggable_request_id(request_id),
         )
+        batch_guard.keep_refusal(
+            self,
+            request_id,
+            permission_floor.REASON_NO_ALLOW_OFFERED,
+            store=batch_guard.FLOOR_REFUSALS,
+        )
         # Put back what was taken, so the reject answers with the offered reject id.
         self._restore_withdrawn(request_id, gate_event, recorded)
-        await self.reject_tool(request_id)
+        await self.reject_tool(
+            request_id, **host_reject_kwargs(gate_event, "", cause=DENY_CAUSE_NO_ALLOW_OFFERED)
+        )
         return False
     resolved_id = offered_id
     # The wait for the write lock is the last await before the answer goes
@@ -338,6 +351,7 @@ async def reject_tool(self: AcpSessionHandle, request_id: str | int, reason: str
     # Answered (see approve_tool) — a rejection ends the human wait too.
     self._end_human_wait()
     self._note_steering_denial()
+    self._cancel_doubt = True  # codex and kiro-cli can end the turn on a refusal
     reject_id = recorded.get("reject") if recorded else None
     if reject_id:
         response: dict[str, Any] = {"outcome": {"outcome": OUTCOME_SELECTED, "optionId": reject_id}}

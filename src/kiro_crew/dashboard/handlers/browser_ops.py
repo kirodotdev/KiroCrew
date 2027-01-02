@@ -134,6 +134,7 @@ from kiro_crew.browser_harness.supervisor import (
 )
 from kiro_crew.browser_harness.upload_copy import COPY_ARG
 from kiro_crew.config.paths import config_dir
+from kiro_crew.dashboard import browser_continue
 from kiro_crew.dashboard.handlers import browser_windows
 from kiro_crew.dashboard.handlers.browser_op_pin import other_contexts, pin_to_judged_browser
 from kiro_crew.dashboard.handlers.browser_own_origins import _own_origins
@@ -954,7 +955,8 @@ async def follow_popup(
         hub.note_tab_moved(key, {"popup": view})
         return view
     url = str(tab.get("url") or "") if isinstance(tab, dict) else ""
-    if url and url_allowed(url):
+    allowed = await asyncio.to_thread(url_allowed, url)
+    if url and allowed:
         view["url"] = url[:POPUP_URL_CAP]
         view["title"] = str(tab.get("title") or "")[:POPUP_TITLE_CAP]
     hub.note_tab_moved(key, {"popup": view})
@@ -1343,6 +1345,7 @@ async def run_browser_op(
         # turn the Bot has open and never opens one, since nothing would end it,
         # and opening one would wipe what the person said for the Bot.
         _open_turn(hub, key)
+        browser_continue.began(state, key)
     try:
         supervisor = await _supervisor(hub, key)
     except BrowsingDenied:
@@ -1397,9 +1400,13 @@ async def run_browser_op(
 
     # An upload or js a person's act grant on this host covers runs with no card; the
     # host goes down to the op, which re-reads the bound tab before the op runs.
-    granted_host = (
-        "" if approval else browser_card_ask.site_grant_host(state, session_key, op, args, request)
-    )
+    if op == "upload" and (refused := await harness_ops.aim_upload(ctx, args)) is not None:
+        browser_host_trust.take_host_approval(key, op, args)  # this call ends here
+        _audit(request, "error", str(refused["code"]))
+        return refused, 200
+    await browser_card_ask.refresh_job_mode(state, session_key, op, approval)
+    site = (state, session_key, op, args, request, ctx.upload_frame)
+    granted_host = "" if approval else browser_card_ask.site_grant_host(*site)
     ctx.approved_host = granted_host if op in ("upload", "js") else ""
     ctx.upload_copy = copy if isinstance(copy, str) else ""
     # The caller as the tool gate names it: an agent- or app-bound profile narrows too.
@@ -1427,7 +1434,7 @@ async def run_browser_op(
         # bound tab against it first, an upload again after staging and a script again in
         # the page, so a tab that moved while the card waited or later gets nothing.
         granted_host = allowed_host
-        ctx.approved_host = allowed_host if op in ("upload", "js") else ""
+        ctx.carded_host = allowed_host
     if carded is None and op == "upload" and approval:
         if listed is None:
             carded = harness_ops.refusal("approval_mismatch", "that card listed no files")
@@ -1647,6 +1654,7 @@ async def api_browser_handback(request: web.Request) -> web.Response:
                 "hold_over": True,
                 "hold_timeout_s": HOLD_TIMEOUT_S,
                 "handed_back": said,
+                "continues": browser_continue.owe(_request_state(request), key),
             }
         )
     answer: dict[str, Any] = {"released": released, "hold_timeout_s": HOLD_TIMEOUT_S}
@@ -1777,11 +1785,11 @@ async def _bound_op(
             # A claim landed during the bind; the op has not touched the page yet.
             # Its host-grant note stays for the same call the shim re-posts.
             return _HELD
-        # The call's own host-grant note, taken once whatever this op's answer, so
-        # a later identical call never inherits it.
-        noted_host = browser_host_trust.take_host_approval(key, op, args)
-        # An upload the route let through on an act grant is checked the same way.
-        noted_host = granted_host or noted_host
+        # The call's own host-grant note, taken once whatever this op's answer, so a later
+        # identical call never inherits it: after the answered card, before a site grant.
+        note = browser_host_trust.take_host_approval(key, op, args)
+        noted_host = ctx.carded_host or note or granted_host or None
+        ctx.approved_host = (noted_host or "") if op in ("upload", "js") else ""
         if op == "ask":
             # A quick ask binds to the card's own stream: make sure one runs on the
             # tab just bound, then put the ask on the card (it never runs ``run_op``).
@@ -1811,7 +1819,9 @@ async def _bound_op(
         if moved is not None:
             # The ref or point the agent sent belongs to the page it left.
             result = moved
-        elif off_host := await browser_host_trust.recheck(noted_host, op, args, ctx.helper):
+        elif off_host := await browser_host_trust.recheck(
+            noted_host, op, args, ctx.helper, ctx.upload_frame
+        ):
             # Approved for one host, but the tab is on another now (audited below).
             result = off_host
         else:
@@ -1847,7 +1857,7 @@ async def _bound_op(
                     return _INTERRUPTED
                 raise
             finally:
-                hub.op_finished(key)
+                browser_windows.op_ran(hub, key, op, getattr(supervisor, "relay", None))
             if (
                 counted is not None
                 and (granted_host or ctx.upload_strict)

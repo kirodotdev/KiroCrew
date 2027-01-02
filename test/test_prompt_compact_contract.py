@@ -174,7 +174,7 @@ def test_single_task_default_survives_prompt_compaction() -> None:
                 r"language, or tells you to delegate: start one with `spawn_run`, however "
                 r"small the task",
                 r"Otherwise do the task yourself by default",
-                r"TWO OR MORE independent tasks",
+                r"TWO OR MORE long parts that can run at the same time",
                 r"flood your context with bulk output",
                 r"Unless the user asks for a helper, never hand the whole request to one worker just",
                 r"ONE `spawn_run\(tasks=\[…\]\)` batch",
@@ -740,7 +740,7 @@ def test_the_mechanics_the_browser_section_leaves_out_are_the_tools_own_text() -
         r"fill \{ref, text",
         r"wait_for_element \{selector",
         r"upload \{ref \| x,y, path, via\?\}",
-        r"at most 100 files and 25 MiB",
+        r"at most 100 files and 200 MiB",
         r"drop drops them on the ref, a drop zone",
         r"set_appearance \{scheme: light\|dark\|reset\}",
         r"resize \{width, height\} sets the current tab's viewport in CSS pixels",

@@ -19,6 +19,7 @@ from types import SimpleNamespace
 import pytest
 from redaction_structured_cases import aws_secret, github_classic, session_token
 
+from kiro_crew.decisions import gate as gate_mod
 from kiro_crew.decisions import log as log_mod
 from kiro_crew.decisions.points import message_steer as ms
 from kiro_crew.decisions.types import Answer
@@ -110,6 +111,27 @@ class TestTheAnswerIsTheDecision:
         ), "the call row and the outcome row have to name the same turn"
 
 
+class TestASentRequestWithNoAnswerQueues:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            gate_mod.ERROR_TIMEOUT,
+            gate_mod.ERROR_PROVIDER,
+            f"{gate_mod.ERROR_PROVIDER_PREFIX}busy",
+            gate_mod.ERROR_INVALID_RESULT,
+        ],
+    )
+    async def test_a_sent_request_with_no_answer_queues(self, monkeypatch, error):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=error, sent=True)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        decided = await ms.steer_or_queue("hello")
+        assert decided == {"choice": ms.CHOICE_QUEUE, "error": error}
+
+
 class TestEveryRefusalKeepsTheShippedPath:
     @pytest.mark.asyncio
     async def test_a_refused_decision_is_none_not_a_choice_of_steer(self, answer):
@@ -117,6 +139,42 @@ class TestEveryRefusalKeepsTheShippedPath:
         assert (
             await ms.steer_or_queue("hello") is None
         ), "None and a steer answer are different facts: one has a receipt"
+
+    @pytest.mark.asyncio
+    async def test_a_provider_error_before_the_call_keeps_the_steer_path(self, monkeypatch):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=gate_mod.ERROR_PROVIDER, sent=False)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        assert await ms.steer_or_queue("hello") is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "error",
+        [
+            None,
+            gate_mod.ERROR_REFUSED_PREFIX + "policy",
+            gate_mod.ERROR_SCRUBBED_CREDENTIAL,
+            f"{gate_mod.ERROR_PROVIDER_PREFIX}busy",
+        ],
+    )
+    async def test_a_request_that_was_never_sent_keeps_the_steer_path(self, monkeypatch, error):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=error, sent=False)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        assert await ms.steer_or_queue("hello") is None
+
+    @pytest.mark.asyncio
+    async def test_a_provider_that_refused_after_the_call_keeps_the_steer_path(self, monkeypatch):
+        async def _decide(point, state, questions, *, receipt, **kwargs):
+            receipt.update(error=gate_mod.ERROR_REFUSED_PREFIX + "paused", sent=True)
+            return None
+
+        monkeypatch.setattr("kiro_crew.decisions.decide", _decide)
+        assert await ms.steer_or_queue("hello") is None
 
     @pytest.mark.asyncio
     async def test_an_answer_outside_the_two_options_is_none(self, monkeypatch):
@@ -339,13 +397,13 @@ class TestTheTurnTextIsRedacted:
 
 
 class TestATailNeverStartsInsideAKey:
-    """The redactors leave a bare ``sk-`` key and only the gate reads it, so each tail
-    :func:`ms.redacted` takes starts after such a key, never inside it."""
+    """Each tail :func:`ms.redacted` takes starts after a key only the gate reads, never
+    inside it."""
 
-    KEY = "sk-" + "a1B2c3D4e5" * 3
+    KEY = "sk-ant-" + "a1B2c3D4e5" * 3
 
     @pytest.mark.parametrize("into", [1, 3, 10, len(KEY) - 1])
-    def test_a_tail_cut_inside_a_bare_key_keeps_no_part_of_it(self, into):
+    def test_a_tail_cut_inside_a_key_keeps_no_part_of_it(self, into):
         text = "head words " + self.KEY + " tail words"
         assert self.KEY in ms.redacted(text, len(text)), "the redactors leave this key"
         limit = len(text) - text.index(self.KEY) - into
@@ -355,7 +413,7 @@ class TestATailNeverStartsInsideAKey:
         assert ms.redacted("one two three", 5) == "three"
         assert ms.redacted("one two three", 6) == " three"
 
-    def test_neither_half_sends_part_of_a_bare_key_across_its_cut(self):
+    def test_neither_half_sends_part_of_a_key_across_its_cut(self):
         request, _activity = ms.running_turn_excerpts(
             _rows(("user", "deploy " + self.KEY + " now")), budget=20
         )
@@ -376,7 +434,7 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
 
     #: A vendor token the canonical redactor does NOT carry and the gate DOES, so
     #: it is the shape that proves the cut itself leaves a straddling credential out.
-    CRED = "sk-" + "a" * 32
+    CRED = "sk-ant-" + "a" * 32
 
     def test_a_credential_straddling_the_budgets_cut_is_left_out_whole(self):
         room = ms.MAX_ACTIVITY_CHARS

@@ -1,5 +1,6 @@
 # A Remote Crew update names the work it waits on
 
+Summary: While a Remote Crew update waits for the crew to go idle, its job and the Remote Crew row name the first holders the crew's idle check names (at most five, then a count), read from one stdout line the crew prints before its unchanged counts marker only when the hub's stdout handling, as the crew's own build has it, keeps it intact; a caller acting for a session on the crew, the sentences, the `still_busy` error, the Restart route's `409 busy` and every log line keep the counts alone.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-26
 

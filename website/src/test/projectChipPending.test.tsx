@@ -30,6 +30,7 @@ function mount(slot: string) {
     queryClient: new QueryClient(),
     activeSlot,
     codexPairModels: false,
+    advertisedModels: [],
     setModelDropdown: vi.fn(),
     modelPickerReturnsFocusRef: { current: false },
     setPendingAgent: vi.fn(),

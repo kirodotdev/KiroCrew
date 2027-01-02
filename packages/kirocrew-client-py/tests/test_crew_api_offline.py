@@ -1208,6 +1208,32 @@ def test_an_owner_question_operation_sends_its_method_path_query_and_body(
     assert (json.loads(request.content) if request.content else None) == sent
 
 
+@BOTH_CLIENTS
+def test_the_decision_card_operations_send_their_method_path_query_and_body(mode: str) -> None:
+    card_id, seen = "c" * 32, []
+    answered = {"object": "decision_card.answer", "card_id": card_id, "state": "answered", "already": False}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.raw_path.decode(), request.content))
+        empty = {"object": "list", "data": [], "first_id": None, "last_id": None, "has_more": False}
+        return httpx.Response(200, json=answered if request.method == "POST" else empty)
+
+    _call(mode, handler, "list_owner_decision_cards", after=card_id, limit=5)
+    opened = {"chat": "chat_1", "open_id": "open_1"}
+    bodies = [
+        {**opened, "action": "choose", "answer_id": "a", "confirm_final": True},
+        {**opened, "action": "reply", "text": "Wait a day.", "when_busy": "queue"},
+        {**opened, "action": "decline"},
+    ]
+    for body in bodies:
+        assert _call(mode, handler, "answer_owner_decision_card", card_id, body).already is False
+
+    root = "/v1/crew/owner/decision-cards"
+    assert seen[0][:2] == ("GET", f"{root}?after={card_id}&limit=5")
+    assert [s[:2] for s in seen[1:]] == [("POST", f"{root}/{card_id}/answer")] * 3
+    assert [json.loads(s[2]) for s in seen[1:]] == bodies
+
+
 def _waiting_questions(mode: str, handler: Any) -> list[models.OwnerQuestion]:
     """The loop of the README's "Waiting questions"."""
     found: list[models.OwnerQuestion] = []

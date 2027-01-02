@@ -236,6 +236,44 @@ class TestTheReread:
         assert (effect.REREAD_COUNT, effect.REREAD_INTERVAL_SECS) == (3, 0.1)
 
 
+class TestTheLateReread:
+    """What an app said yes to and does afterwards is asked again for a second at most."""
+
+    @pytest.fixture
+    def clock(self, monkeypatch) -> ManualClock:
+        clock = ManualClock()
+        clock.install(monkeypatch, effect)
+        return clock
+
+    def test_a_settled_first_answer_never_sleeps(self, clock: ManualClock):
+        assert effect.reread_late(lambda: "new", lambda a: a == "new") == "new"
+        assert clock.sleeps == ()
+
+    def test_it_stops_at_the_first_settled_answer(self, clock: ManualClock):
+        answers = iter(["old", "old", "new"])
+        assert effect.reread_late(lambda: next(answers), lambda a: a == "new") == "new"
+        assert clock.sleeps == (effect.LATE_POLL_SECS,) * 2
+
+    @pytest.mark.parametrize(
+        ("takes", "in_all"),
+        [(0.0, 1.0), (0.4, 1.26), (5.0, 5.02)],
+        ids=["quick reads", "slow reads", "a read that hangs"],
+    )
+    def test_no_read_starts_after_the_second(self, clock: ManualClock, takes: float, in_all: float):
+        """It gives the last answer, and a read that hangs is not made again."""
+        start = clock.monotonic()
+        began: list[float] = []
+
+        def read() -> int:
+            began.append(clock.monotonic() - start)
+            clock.advance(takes)
+            return len(began)
+
+        assert effect.reread_late(read, lambda a: False) == len(began)
+        assert max(began) < effect.LATE_SECS
+        assert clock.monotonic() - start == pytest.approx(in_all)
+
+
 class TestOnlyEffectWordsTheLine:
     """No other computer-use module, and no driver, phrases an Effect line.
 

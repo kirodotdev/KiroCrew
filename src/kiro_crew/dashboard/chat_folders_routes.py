@@ -12,6 +12,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.chat_list_pool import chat_list_pool_off_loop
 from kiro_crew.config.fields import _coerce_bool
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.chat_folders_icons import (
@@ -65,9 +66,11 @@ from kiro_crew.dashboard.folder_ownership import (
     _subtree_holds_foreign_folder,
 )
 from kiro_crew.dashboard.handlers._shared import (
+    _owner_denial_response,
     read_bounded_json,
     require_owner_for_dashboard_caller,
 )
+from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import (
     MateFolderError,
     home_create_target,
@@ -87,7 +90,6 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.token_auth import MEMBER_CHAT_PRINCIPAL_KEY
 from kiro_crew.dashboard.token_auth import effective_request_app as _effective_request_app
 from kiro_crew.dashboard.token_auth import folder_principal
-from kiro_crew.executors import discovery_executor
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.sel import sel
 
@@ -123,15 +125,14 @@ async def api_chat_folders(request: web.Request) -> web.Response:
         async with state._folders_lock:
             with contextlib.suppress(OSError):
                 await asyncio.to_thread(state._reload_folders_if_unknown)
-    # _folders_with_history_counts walks the on-disk session list (a synchronous
-    # filesystem scan) that is user-triggered (every GET) and scales with the
-    # archived-session count. Offload it to keep the event loop responsive, on
-    # discovery_executor, the pool for the dashboard's read-only filesystem scans:
-    # process-tree walks can hold every subprocess_executor worker past their
-    # callers' timeouts, and maintenance_executor's sweeps (the orphan reaper)
-    # must stay responsive.
+    # _folders_with_history_counts reads the session listing index, which can stat
+    # the store or build the index, so it runs off the loop. On the chat list pool,
+    # not discovery_executor: the catalog scans there can hold every worker for
+    # seconds to minutes, and this read of tens of milliseconds waited behind them.
     loop = asyncio.get_running_loop()
-    folders = await loop.run_in_executor(discovery_executor(), _folders_with_history_counts, state)
+    folders = await loop.run_in_executor(
+        await chat_list_pool_off_loop(), _folders_with_history_counts, state
+    )
     member_principal = str(request.get(MEMBER_CHAT_PRINCIPAL_KEY) or "")
     if member_principal.startswith("member:"):
         # The member also sees the folder its own session is filed in, and that
@@ -674,10 +675,9 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     # A person editing anything beyond layout claims the folder: its agent mark
     # goes, and chat_folder_delete refuses it from then on. ``regenerate_icon``
     # is not in ``changes`` (the icon lands later, from the generator), so it
-    # is counted here by name. A person moving a folder INTO another also
+    # ``_apply`` counts it by name. A person moving a folder INTO another also
     # claims that destination, the same as nesting a new folder under it.
     by_person = origin_source == "dashboard"
-    claims_for_person = by_person and (regenerate_icon or bool(set(changes) - LAYOUT_ONLY_FIELDS))
     claims_parent_for_person = by_person and reparenting and bool(new_parent)
     # An agent rename, restyle or move from a session a channel can drive is
     # refused here, not only in the MCP tool: a conversation resumed from a
@@ -692,6 +692,20 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
         target = next((f for f in folders if f["id"] == fid), None)
         if target is None:
             return False, "not_found"
+        if (
+            "name" in changes
+            and request.get("app") == ""
+            and not is_owner_dashboard_request(request)
+        ):
+            # Only the owner or a teammate renames a folder; an app, a crew member
+            # and an internal caller stay under the ownership rules below. A save
+            # that carries the stored name beside other fields is not a rename.
+            # Compared here, with the committed name; spaces at the ends do not
+            # count, since the cap can leave one.
+            stored_name = str(target.get("name") or "").strip()[:100].strip()
+            if str(changes["name"]).strip() != stored_name:
+                return False, "rename_denied"
+            del changes["name"]
         # Ownership, decided here for the same reason the cycle rule is: a
         # concurrent reparent can change who the target or the destination
         # belongs to between validation and the write.
@@ -745,7 +759,7 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
             ):
                 return False, "name_exists"
         target.update(changes)
-        if claims_for_person:
+        if by_person and (regenerate_icon or set(changes) - LAYOUT_ONLY_FIELDS):
             target.pop(CREATED_BY_SESSION, None)
         if claims_parent_for_person:
             dest_row = next((f for f in folders if f["id"] == new_parent), None)
@@ -811,6 +825,12 @@ async def api_chat_folder_update(request: web.Request) -> web.Response:
     if err == "not_found":
         # Deleted between the validation above and acquiring the store lock.
         return web.json_response({"error": "not found", "code": "folder_not_found"}, status=404)
+    if err == "rename_denied":
+        # Audits the refusal; the answer below says what was refused.
+        await require_owner_for_dashboard_caller(request, "chat.folder_rename")
+        return _owner_denial_response(
+            request, "only the owner of this Crew can rename a chat folder"
+        )
     if err in ("not_owned", "forbidden_parent", "foreign_descendant"):
         # Distinguished in the audit, not to the caller: one code for all three
         # keeps the response from reporting which folder was foreign.
@@ -1430,7 +1450,9 @@ async def api_chat_folder_delete(request: web.Request) -> web.Response:
         archived, listed = (
             ({}, True)
             if not_yours
-            else await loop.run_in_executor(discovery_executor(), archived_folder_counts, state)
+            else await loop.run_in_executor(
+                await chat_list_pool_off_loop(), archived_folder_counts, state
+            )
         )
         if archived.get(fid, 0):
             return web.json_response(

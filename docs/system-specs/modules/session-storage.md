@@ -33,7 +33,7 @@ binding: `store_inventory.py` rebinds them, so a copy on the facade would go sta
 |---|---|
 | `session_storage_parts/store_layout.py` | the trash, staging and manifest names, `BUCKET_DAYS`, `MIN_RECLAIM_AGE_DAYS`, `MUTATION_LOCK_NAME`, the unit-id shape, `SessionStorageError`, the index, unit, report and batch types, an empty's callbacks and `SKIP_*` codes, `BatchIdentity`, `trash_root` and the transcript directories, the archive index, and the tree walk (`_tree_files`, `_tree_bytes`) |
 | `session_storage_parts/batch_manifest.py` | a batch's manifest: the header and entries, `_manifest_records` under `_MANIFEST_RECORD_CAP`, `_read_manifest`, the summary and rewrite, `_manifest_rels`, `_rels_digest`, `_header_names_this_batch`, and making a batch durable (`_sync_batch`) |
-| `session_storage_parts/crew_staging.py` | a session's crew logs in the trash: `_stage_crew_logs`, putting them back, the holds file, the staged units no manifest lists (which nothing that removes the batch may remove), and discarding a batch's staging after an empty |
+| `session_storage_parts/crew_staging.py` | a session's crew logs in the trash: `_stage_crew_logs`, putting them back, the holds file, the staged units no manifest lists (which nothing that removes the batch may remove), and discarding a batch's staging after an empty, with the retry of what a held file kept |
 | `session_storage_parts/store_inventory.py` | the read side: the cached scan (`_scan_units`, `_scan_raw`, `invalidate_scan_cache`), `_unit_paths`, `measure` and its Claude Code figure (`_claude_code_usage`), `list_units`, `select_reclaimable`, `cotenant_sids`, `reclaim_block_reason` and `list_trash` |
 | `session_storage_parts/pinned_delete.py` | deleting a batch's listed files by descriptor (`_FD_SAFE_DELETE`, `_delete_listed_files`), renaming a batch aside and back (`_stage_batch_by_name`), and the coarse path (`_coarse_remove`, `_sweep_staged`) |
 | `session_storage_parts/file_moves.py` | `_mutation_lock`, `_batch_dir`, the no-follow movers and the cross-filesystem copy, `_rollback`, `_canonical_origin`, `_origin_path` and `_unlisted_files` |
@@ -213,6 +213,8 @@ the legacy stem fails instead of agreeing with itself.
 `cotenant_sids()` handles discoverable pod candidates differently. A pod with its own replay store cannot own files in this store. A candidate that claims sessions but has no own store, or whose map cannot be read or parsed, makes `move_to_trash()` refuse because it can resume a session after the pre-move snapshot. A dev gateway at an arbitrary data home is not discoverable and remains a Known Limitation.
 
 The freshness floor narrows the window but does not establish ownership, so the report exposes `reclaim_blocked_reason` for a client to explain rather than offering an action that `move_to_trash()` must refuse. Tests that inspect this host state isolate `KIROCREW_POD_ROOT` with the homes.
+
+A session map that cannot be read or parsed names no session, which is not the same as no session being mapped. The re-read below then raises (`_MapBackedRefresh`), and `move_to_trash()` starts no batch; a batch already moving keeps the last view read, as for any failed re-read. The report and a dry run still count from the empty map.
 
 ### The index is re-read after the scan, and again per session
 
@@ -445,8 +447,21 @@ fails -- that unit stays live while its session stays in the batch. It is HELD: 
 `<uid>/held` beside the session's staging lists it, so the hold is released when that
 session is restored whole or its batch is emptied. Only emptying the batch the user selected removes its
 crew-log staging: the batch directory is agent-writable, so a batch missing from it
-approves nothing, and its staging is kept. `list_trash` adds the staged crew-log bytes
-to each batch.
+approves nothing, and its staging is kept. On Windows that removal is `_sweep_staged`: a file
+another process holds open does not keep the rest, and a junction is removed as a link, its
+target untouched. What stays is named in a last warning and retried by the next empty. For that,
+the gateway writes the batch's id to `<batch>/.deletion-approved`, beside the crew logs.
+A retry reads that mark from the pinned directory it will sweep and removes the mark last. A
+missing, linked, unreadable or malformed mark keeps the staging, as does a batch of the same
+name still in the trash. Automatic retry refuses a link at `crew-log/trash`, even though
+explicit deletion supports a trash root on another drive. An invalid entry with the mark's
+name counts as unlisted data, so its batch is not emptied. Leftovers from before the mark
+existed therefore stay. The mark is no barrier against code running as the user: whoever can write
+it can delete the files beside it. What a retry frees is logged, not added to the empty job's
+bytes. Restoring a session from a batch that was put back by hand removes the mark. Linux and macOS
+write no mark and retry nothing. `list_trash`
+adds the staged crew-log bytes to each batch. That size, the empty job's total and the bytes
+it reports as freed are one sum (`_tree_bytes`), without links and without what cannot be read.
 
 Staged batches live at `<data home>/trash/sessions/<batch id>/`, with each file
 kept under a `cli/` or `crew/` subdirectory. The two halves can share a filename,
@@ -588,7 +603,20 @@ path and the manifest already avoid this way.
 `test_a_directory_swapped_after_its_identity_check_is_not_removed` covers the
 interval, and `test_a_directory_is_removed_under_a_name_nothing_can_predict`
 covers the unguessable name; the first fails if the re-check goes, the second if
-the rename does.
+the rename does. A directory that already has a staging name is staged again under its
+original name with a new suffix, so a re-check that fails every time keeps one leftover of
+a fixed length instead of a longer name per retry.
+
+**On a Windows drive under WSL 2 (`/mnt/c`) the held descriptor is let go before the
+re-check.** There a directory renamed while it is open cannot be found until it is closed,
+so the re-check would fail every time. Callers pass their own descriptor as `held_fd`. Only
+when the mount table says `9p` with `aname=drvfs` and the descriptor itself answers `ENOENT`
+does `remove_dir_verified()` close it, by pointing the number at the null device, and ask
+for the identity again. Nothing is removed unless that answer matches; on every other file
+system the refusal stands as before. What is left on this mount: from the close to the
+`rmdir` the inode number is not held, so a swapped-in directory that also got the same
+number would pass. `rmdir` removes only an empty directory and follows no link.
+`test/test_removal_on_a_wsl_drive.py` covers each part.
 
 A REFUSAL leaves the object under the staging name; only a matched identity is renamed
 back. Renaming back on a mismatch writes to a name the refusal has just proved is not

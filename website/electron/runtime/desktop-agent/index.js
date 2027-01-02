@@ -20,7 +20,9 @@
 // nobody told it of (an edited or repaired config file, a slow gateway) is heard.
 //
 // Settings live in the app's electron-store: `desktopAgent.enabled` (only a
-// stored true is on) and `desktopAgent.hotkey` (an accelerator, "" for none).
+// stored true is on), `desktopAgent.hotkey` (an accelerator, "" for none) and
+// `desktopAgent.iconSize` (how large the person made the panel's icon by its grip, in
+// the page's pixels; anything but a size they can choose is the usual one).
 //
 // A run the panel reported live outlives the panel's document only under the
 // shell's watch. The panel asks for a run only once the shell has answered its
@@ -70,6 +72,7 @@
 
 const { createDesktopAgentHotkey, SUGGESTED_HOTKEY } = require("./hotkey");
 const { createPanelWindow } = require("./panel-window");
+const { orbSize, PANEL_ORB_LEAST, PANEL_ORB_MOST, PANEL_ORB_SIZE } = require("./panel-placement");
 const { desktopAgentTrayItems } = require("./tray-items");
 const { registerDesktopAgentIpc } = require("./ipc");
 const { createMicOwner } = require("./mic-owner");
@@ -81,6 +84,7 @@ const { reportedTrayFace } = require("./tray-face");
 
 const ENABLED_KEY = "desktopAgent.enabled";
 const HOTKEY_KEY = "desktopAgent.hotkey";
+const ICON_SIZE_KEY = "desktopAgent.iconSize";
 /** How long after an answer the shell reads the preview again. */
 const PREVIEW_READ_MS = 30_000;
 /** How long after a read with no answer it tries again: doubled for each more in a
@@ -258,6 +262,16 @@ function init({
     showFace();
   };
 
+  /** The size the person chose for the panel's icon. */
+  function iconSize() {
+    try {
+      return orbSize(store.get(ICON_SIZE_KEY));
+    } catch (err) {
+      log(`desktop agent: icon size read failed: ${err && err.message}`);
+      return PANEL_ORB_SIZE;
+    }
+  }
+
   const front = createFrontReturn({ app, platform, openPath, BaseWindow, isPanel: (one) => panel.isPanelContents(one.webContents), frontNow, front: readFront, runs, log });
   const panel = createPanelWindow({
     BrowserWindow,
@@ -270,6 +284,7 @@ function init({
     admitLocalSurface,
     openExternal,
     front,
+    orb: iconSize(),
     log,
     onGone: () => panelGone(),
     onHidden: () => {
@@ -730,6 +745,9 @@ function init({
       hidePanel: () => {
         if (!live || stopsOutside()) panel.hide();
       },
+      giveKeys: () => panel.giveKeys(),
+      pressAgain: () => panel.pressAgain(),
+      pointerAt: () => panel.pointerAt(),
       passClicks: (on) => panel.passClicks(on),
       // Settings' Open: only while the panel could show, as the button reads it.
       openAskApp: async () => {
@@ -738,6 +756,10 @@ function init({
         return openAskApp();
       },
       claimMic: (sender) => mic.claim(sender),
+      iconSize: () => ({ size: iconSize(), least: PANEL_ORB_LEAST, most: PANEL_ORB_MOST, usual: PANEL_ORB_SIZE }),
+      keepIconSize: (size) => {
+        if (orbSize(size) === size) store.set(ICON_SIZE_KEY, size);
+      },
       fitPanel: (size) => {
         panel.fitSize(size);
         return panel.room();
@@ -832,4 +854,4 @@ function init({
   };
 }
 
-module.exports = { init, ENABLED_KEY, HOTKEY_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS, PANEL_LOAD_MS };
+module.exports = { init, ENABLED_KEY, HOTKEY_KEY, ICON_SIZE_KEY, PREVIEW_READ_MS, PREVIEW_RETRY_MS, PANEL_LOAD_MS };

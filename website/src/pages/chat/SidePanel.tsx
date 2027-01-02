@@ -38,7 +38,7 @@ import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
-import { offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
+import { addPanelView, offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
 import { usePanelTabDescriptors, isEditionPanelTabKind, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
@@ -58,6 +58,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
 import { useAppSelector } from '../../store'
 import { selectSlotSubagents, selectSlotToolLog } from '../../store/chatSlice'
+import { useKasChatHasRuns, useKasSidebarActivity } from '../../components/workflows/kas/useKasWorkflows'
 import type { ExtractedLink } from '../../utils/extractChatLinks'
 import type { PullRequestLink } from '../../utils/pullRequestLinks'
 import type { ChatPin } from '../../api/pins'
@@ -104,8 +105,10 @@ function countRunningSubagents(subagents: Record<string, SubagentActivity>): num
 
 /** A launcher view's live count: a quiet accent pill when non-zero, nothing
  *  otherwise. It selects its own string, so a streamed frame re-renders this
- *  pill alone and only when the string changes. */
-function LauncherBadge({ kind, slot }: { kind: AddMenuKind; slot: string }) {
+ *  pill alone and only when the string changes. The Workflows view's text is
+ *  the panel's own (`workflowsText`, from the Kiro Agent workflow read the tab
+ *  chip also draws). */
+function LauncherBadge({ kind, slot, workflowsText = null }: { kind: AddMenuKind; slot: string; workflowsText?: string | null }) {
   const badge = useAppSelector(s => {
     if (kind === 'subagents') {
       const n = countRunningSubagents(selectSlotSubagents(s, slot))
@@ -117,7 +120,8 @@ function LauncherBadge({ kind, slot }: { kind: AddMenuKind; slot: string }) {
     }
     return null
   })
-  return badge ? <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0">{badge}</span> : null
+  const text = kind === 'workflows' ? workflowsText : badge
+  return text ? <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-accent-subtle text-accent font-medium shrink-0" data-testid={kind === 'workflows' ? 'side-grid-workflow-badge' : undefined}>{text}</span> : null
 }
 
 /** Whether two sub-agent maps hold the same agents, equal apart from the text a
@@ -201,6 +205,8 @@ export interface SidePanelSegment {
 }
 
 interface SidePanelProps {
+  /** False on a host whose chat draws no Background tasks bar (a Bot's page). */
+  backgroundTasksBar?: boolean
   tabsCtl: ReturnType<typeof usePanelTabs>
   slot: string
   /** Stable identity of the chat the panel shows, held constant while the host
@@ -361,6 +367,8 @@ interface SidePanelProps {
    *  clamp and the user's persisted width, and retires the resize handle —
    *  there is nothing to resize against. Undefined = beside mode. */
   fillWidth?: number
+  /** The host draws the panel over the chat (the Bots page in a narrow window). */
+  overlay?: boolean
   /** Whether this frame can host the bottom dock (the main App shell has a
    *  bottom grid row; embed/popout/artifact frames do not). When false, the
    *  panel always renders as the right column and the dock toggle is hidden,
@@ -386,9 +394,9 @@ export default function SidePanel({
   onAddSourceToChat, onSubmitComments, connected = true, onFileSave, onClose, panelHidden,
   pins, pinsLoading, pinsLoadFailed, onJumpToPin, onPutPinInComposer, onUnpin,
   slotTitle, chatMode,
-  expanded, fillWidth, canDockBottom = true,
+  expanded, fillWidth, overlay = false, canDockBottom = true,
   leadingTabs, segments, extraReserveW = 0, defaultWidth, hiddenViews: hostHiddenViews, onActiveTabChange, pinSummary = false,
-  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone,
+  viewTitles, onOpenHistorySearch, browserFollowKeys, browserFollowTitles, sideTerminalAsk, onSideTerminalAskDone, backgroundTasksBar = true,
 }: SidePanelProps) {
   const { tabs, activeId: storedActiveId, openView, openPanelTab, openTerminal, openFolder, setActive, closeTab, patchTab, setOrder } = tabsCtl
   // Whether this build offers conductor mode, subscribed so the edition lock redraws
@@ -443,6 +451,32 @@ export default function SidePanel({
   const terminalEnabled = useTerminalEnabled() && remoteEnvironment !== undefined
   const placementRef = useRef(remoteEnvironment)
   placementRef.current = remoteEnvironment
+  // Gap 8: this chat's Kiro Agent workflow activity, from the shared KAS state
+  // read narrowed to this slot (inert unless the KAS preview is on and the
+  // backend is KAS). Drives the Workflows tab chip's needs-you / live-run badge
+  // and the pick-a-panel grid badge — the chat chrome never showed either.
+  const kasWf = useKasSidebarActivity(slot)
+  const workflowsBadge = kasWf
+    ? kasWf.attention
+      ? (
+        <span
+          className="inline-flex items-center justify-center w-2 h-2 rounded-full bg-warn shrink-0"
+          role="img"
+          aria-label={i18nT('pages.chat.sidePanel.workflow_needs_you')}
+          title={i18nT('pages.chat.sidePanel.workflow_needs_you')}
+          data-testid="side-tab-workflow-needs-you"
+        />
+      )
+      : kasWf.count > 0
+        ? <span className="tabular-nums" data-testid="side-tab-workflow-count">{kasWf.count}</span>
+        : null
+    : null
+  // The grid's text for the same read: needs-you outranks a plain run count.
+  const workflowsGridBadge = kasWf
+    ? kasWf.attention
+      ? i18nT('pages.chat.sidePanel.workflow_needs_you')
+      : kasWf.count > 0 ? i18nT('pages.chat.sidePanel.workflows_running', { count: kasWf.count }) : null
+    : null
   // Whether to offer the Summary row at all. Read from the panel's OWN endpoint
   // and under the SAME query key the Summary tab uses, so this is one cheap
   // request per slot that doubles as that tab's prefetch rather than a second
@@ -462,16 +496,27 @@ export default function SidePanel({
   })
   const summaryEnabled = summaryMeta?.enabled !== false
   // Whether to offer the Workflows row: once this chat has a run, listed (the
-  // command center's entry, which the socket refreshes) or live. Fails OPEN like
-  // Summary. No query-level options here: they would apply to that entry's reads.
+  // command center's entry, which the socket refreshes) or live, or a Kiro
+  // Workflows run in the shared state. Fails OPEN like Summary. No query-level
+  // options here: they would apply to that entry's reads.
   const { data: workflowRunList, isSuccess: workflowRunsRead } = useQuery({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
   const linkedSessionKey = useAppSelector(st => slotRowByKey(st.dashboard.slots, slot)?.linked_session_key || '')
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
     Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot, linkedSessionKey))
-  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
+  const hasKasRuns = useKasChatHasRuns(slot)
+  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun || hasKasRuns
     || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot, linkedSessionKey)
+  // A chat with a Kiro Workflows run, live or finished, shows its Workflows tab
+  // without a trip to the + menu, behind whatever tab is in front. Kiro Crew's
+  // own runs only make the menu offer it and add no tab, also with
+  // agent.kas_workflows off. Put there when the chat is shown or its first Kiro
+  // Workflows run appears; one the person closes stays closed until the chat
+  // is shown again, as Workers does.
+  const ranKasWorkflow = !!slot && hasKasRuns
+  const workflowsWithheld = !!hiddenViews?.has('workflows')
+  useEffect(() => { if (ranKasWorkflow && !workflowsWithheld) addPanelView(slot, 'workflows') }, [ranKasWorkflow, workflowsWithheld, slot])
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /
@@ -834,13 +879,19 @@ export default function SidePanel({
     rootRef, isMobile, isBottom, setDock, effectiveWidth, effectiveHeight, dimTransition,
     resizing, slotSwitched, dimAnimating, panelResize, panelResizeV,
   } = useSidePanelSize({ slot, slotOwner, persistSlot, widthKey, defaultWidth, extraReserveW, canDockBottom, expanded, fillWidth })
+  const coversChat = fillWidth != null && !isBottom
 
   return (
     <SidePanelDockHost value={canDockBottom}>
+    {/* Right-docked, the panel is a card that ends 8px above the window's
+        bottom. While a step chat's composer is shown (it carries the step
+        composer's `PANEL_BOTTOM_BAR` attribute), the card runs to the bottom
+        with no bottom border or rounding, so that composer is the panel's
+        bottom bar and sits level with the main chat's. */}
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? '[--safe-area-rail-left:0px] [--safe-area-rail-right:0px] ' : isMobile ? '' : '[--safe-area-rail-left:0px] '}${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl has-[[data-panel-bottom-bar]]:mb-0 has-[[data-panel-bottom-bar]]:border-b-0 has-[[data-panel-bottom-bar]]:rounded-bl-none'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}
@@ -995,6 +1046,7 @@ export default function SidePanel({
               onCloseOthers={() => handleCloseTabs(dynamicTabs.filter(tab => tab.id !== t.id))}
               onCloseRight={() => handleCloseTabs(dynamicTabs.slice(i + 1))}
               onCloseAll={() => handleCloseTabs(dynamicTabs)}
+              badge={t.kind === 'workflows' ? workflowsBadge : undefined}
             />
           ))}
         </Reorder.Group>
@@ -1091,7 +1143,14 @@ export default function SidePanel({
         <div aria-hidden="true" className="flex-1 min-w-0" />
         {/* Every open tab, for the ones the scrollers clip. Fixed at the trailing
             edge, outside both scrollers, so it never scrolls away or reads as part of +. */}
-        <AllTabsMenu groups={tabNav.groups} currentId={activeId} onSelect={tabNav.onSelect} label={i18nT('pages.chat.sidePanel.all_tabs')} />
+        <AllTabsMenu
+          groups={tabNav.groups}
+          currentId={activeId}
+          onSelect={tabNav.onSelect}
+          onCloseRow={(id) => { const t = dynamicTabs.find(tab => tab.id === id); if (t) closeTabFromChip(t) }}
+          closeLabel={i18nT('pages.chat.sidePanel.close_tab')}
+          label={i18nT('pages.chat.sidePanel.all_tabs')}
+        />
         {/* Panel chrome, trailing edge. Collapse (frequent) stays a one-tap
             button; the rarely-used dock toggle moves into a ⋯ menu so the two
             panel-square glyphs are never adjacent look-alikes. A permanent
@@ -1203,7 +1262,7 @@ export default function SidePanel({
                     <div className="flex items-center gap-2.5 w-full text-text">
                       <span className="shrink-0 opacity-80">{item.icon}</span>
                       <span className="text-[13px] font-medium">{i18nT(NEW_MENU_LABEL_KEY[item.kind])}</span>
-                      {item.kind === 'background' ? <BackgroundTasksLauncherBadge slot={slot} /> : <LauncherBadge kind={item.kind} slot={slot} />}
+                      {item.kind === 'background' ? <BackgroundTasksLauncherBadge slot={slot} /> : <LauncherBadge kind={item.kind} slot={slot} workflowsText={workflowsGridBadge} />}
                     </div>
                     {descKey && (
                       <div className="text-[11px] text-muted leading-snug">{i18nT(descKey)}</div>
@@ -1242,8 +1301,8 @@ export default function SidePanel({
             unmounting a live browser for that moment would destroy its page. */}
         {tabs.map(t => {
           const isActive = t.id === activeId
-          // Category views mount only while active (VIEW_KINDS below): they hold
-          // no editable buffer, so unmounting an inactive one loses nothing, and
+          // Category views mount only while active (VIEW_KINDS below): what a person
+          // types in one is kept outside it, so unmounting it loses nothing, and
           // it keeps exactly one panel-level Escape handler live at a time. Files
           // and Command Center are kept mounted instead, each for its own reason.
           // App tabs render from `allAppTabs` below (one stable key for every slot);
@@ -1326,7 +1385,7 @@ export default function SidePanel({
             if (!isActive || panelHidden) return null
             return (
               <div key={`${t.id}:${slot}`} className="absolute inset-0">
-                <BackgroundTasksPanel slot={slot ?? null} coversChat={fillWidth != null && !isBottom} onClose={onClose} />
+                <BackgroundTasksPanel slot={slot ?? null} coversChat={coversChat} onClose={onClose} hasBar={backgroundTasksBar} />
               </div>
             )
           }
@@ -1428,6 +1487,7 @@ export default function SidePanel({
                   slotTitle={slotTitle} chatMode={chatMode}
                   remoteEnvironmentName={remoteEnvironment?.name}
                   navLinks={navLinks} navResolving={navResolving}
+                  coversChat={coversChat || overlay}
                 />
               </div>
             )

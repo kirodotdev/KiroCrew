@@ -77,8 +77,7 @@ async function scene(file, { view = { width: 1280, height: 760 }, collapsed = fa
 
 const openRoster = async p => {
   await p.getByTestId('crewmate-switcher').waitFor({ timeout: 20000 })
-  await p.getByTestId('crewmate-switcher').click(); await p.waitForTimeout(300)
-  await p.getByText('Show the full roster').click(); await p.waitForTimeout(600)
+  await p.getByTestId('crewmate-switcher').click(); await p.waitForTimeout(600)
 }
 const openMenu = async p => { await p.getByRole('button', { name: 'Open menu' }).first().click(); await p.waitForTimeout(900) }
 

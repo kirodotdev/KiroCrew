@@ -11,7 +11,7 @@ import { MemoryRouter } from 'react-router-dom'
 import { configureStore } from '@reduxjs/toolkit'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
-import chatReducer, { createSlot } from '../store/chatSlice'
+import chatReducer, { createSlot, stageToMainComposer, switchSlot } from '../store/chatSlice'
 import dashboardReducer, { sseStatus } from '../store/dashboardSlice'
 import notificationsReducer from '../store/notificationsSlice'
 import { ThemeProvider } from '../hooks/useTheme'
@@ -115,6 +115,7 @@ import { keepInComposer } from '../utils/composerRestore'
 import { PANE_DRAFTS_KEY, readPaneDraft, writePaneDraft, __resetPaneDraftsForTests } from '../utils/chatPaneDrafts'
 import { PANE_DICTATION_SCOPE, isDictated, markDictated } from '../chat-core/composer/dictationProvenance'
 import { isExternalPrefill, markExternalPrefill } from '../utils/externalPrefill'
+import { writePrefill } from '../utils/navIntent'
 import { captureMockDefaults } from './mockDefaults'
 import { pressSplitChord } from './splitChordPress'
 
@@ -1093,6 +1094,37 @@ describe('Split View drafts on ChatPage', () => {
     } finally {
       dashboardConfig.mockResolvedValue({})
     }
+  })
+
+  it('a collapsed message box opens for each text handed to its chat, also when it was collapsed again in between', async () => {
+    const store = await renderWith({ messages: [], connected: true })
+    const dock = () => within(screen.getByTestId('composer-dock'))
+    // The bar tells collapsed from open: the box's exit animation never ends in this DOM.
+    const handOverCollapsed = (text: string) => {
+      fireEvent.click(dock().getByTitle('Add files & options'))
+      fireEvent.click(screen.getByTestId('composer-collapse-row'))
+      expect(screen.getByTestId('composer-collapsed-bar')).toBeInTheDocument()
+      act(() => { store.dispatch(stageToMainComposer({ slot: 'slot-a', text })) })
+      expect(screen.queryByTestId('composer-collapsed-bar')).toBeNull()
+    }
+    fireEvent.change(dock().getByRole('textbox'), { target: { value: 'typed' } })
+    handOverCollapsed('first artifact')
+    expect(dock().getByRole('textbox')).toHaveValue('typed\n\nfirst artifact')
+    handOverCollapsed('second artifact')
+    expect(dock().getByRole('textbox')).toHaveValue('typed\n\nfirst artifact\n\nsecond artifact')
+  })
+
+  it('leaving Split View for a chat that text was handed to shows it in the message box, though that was collapsed', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    localStorage.setItem('mc-composer-collapsed', '1')
+    const store = await renderWith({ messages: [], slotKeys: ['slot-a', 'slot-b'], connected: true })
+    await pressSplitChord()
+    // The pane stands behind the config read and the lazy grid.
+    await waitFor(() => expect(document.querySelector('[data-split-slot="slot-a"]')).not.toBeNull(), { timeout: 5000 })
+    writePrefill('slot-b', 'typed\n\nartifact')
+    await act(async () => { await store.dispatch(switchSlot({ key: 'slot-b', leaveSplit: true })) })
+    await waitFor(() => expect(within(screen.getByTestId('composer-dock')).getByRole('textbox')).toHaveValue('typed\n\nartifact'))
+    expect(document.querySelector('[data-split-slot]')).toBeNull()
   })
 
   it("in Split View, a native screenshot finishing while the pane's memory switch moves the main chat lands in the replacement", async () => {

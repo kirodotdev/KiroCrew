@@ -80,7 +80,7 @@ export const ContentRenderer = memo(function ContentRenderer({
   lang, lineNums, wordWrap, onChange, onSave,
   previewRef, displayContent, isMarkdown,
   markdownClassName, previewStyle, flush, editorRef, diffBase, diffSplit, diffExpandUnchanged, onLiveDiffDegraded,
-  onFileOpen, onFolderOpen, frontmatterStrip = false,
+  onFileOpen, onFolderOpen, frontmatterStrip = false, themeScope = false,
 }: {
   isRichType: boolean
   /** Show a markdown file's leading YAML frontmatter as a metadata strip.
@@ -134,6 +134,9 @@ export const ContentRenderer = memo(function ContentRenderer({
   /** Live-diff editing only: whether the code editor dropped its live diff
    *  for being over the inline budget (see `PierreEditorImpl`). */
   onLiveDiffDegraded?: (degraded: boolean) => void
+  /** The Markdown file preview (MarkdownPanel) only: the rendered document is
+   *  the `mc-markdown` theme scope. An artifact (ArtifactBody) never sets it. */
+  themeScope?: boolean
 }) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const codeFile = useMemo(
@@ -262,7 +265,7 @@ export const ContentRenderer = memo(function ContentRenderer({
             <>
               {frontmatter.hasFrontmatter && <FrontmatterCard entries={frontmatter.entries} />}
               <BasePathCtx.Provider value={filePath || null}>
-                <MarkdownRenderer content={frontmatter.body} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} />
+                <MarkdownRenderer content={frontmatter.body} sourcePos onFileOpen={onFileOpen} onFolderOpen={onFolderOpen} themeScope={themeScope} />
               </BasePathCtx.Provider>
             </>
           )}

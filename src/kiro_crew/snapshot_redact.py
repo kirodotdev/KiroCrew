@@ -41,6 +41,7 @@ from kiro_crew import memory_record_metadata
 from kiro_crew._sqlite_compat import sqlite3
 from kiro_crew.config.loader import config_dir
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE_RUN_RE
+from kiro_crew.egress_files import scrub_file
 from kiro_crew.memory import INDEX_DB_FILE
 from kiro_crew.memory_graph_files import is_graph_layout_file
 from kiro_crew.memory_index import changelog as memory_index_changelog
@@ -286,6 +287,16 @@ def _scrub_unrecognised(text: str) -> tuple[str, int]:
 
     def _bearer(m: "re.Match[str]") -> str:
         nonlocal hits
+        # The shape also fits a plain dotted name, such as the memory key
+        # `project.my_long_project_name_demo.stage1_fix_round.some_long_descriptive_key_name`.
+        # Both token kinds are random base64 over 51+ characters, which mixes upper and
+        # lower case in all but about 1 in 10**11 draws; a snake_case or UPPER_CASE name
+        # has one case only (or no letters at all), so it is kept.
+        # shortcut: a mixed-case dotted name (camelCase segments) is still replaced;
+        # narrow this further only if such keys turn up.
+        text = m.group(0)
+        if text in (text.lower(), text.upper()):
+            return text
         hits += 1
         return _TAG
 
@@ -626,7 +637,10 @@ def _redact_text_file(path: Path, report: RedactionReport, rel: str) -> bool:
             to_scan, omitted = snapshot_config_for_app(original)
         except (ValueError, RecursionError):
             return False
-    cleaned, hits = _scrub(to_scan)
+    # The rule for this kind of file reads the text as it is, before the others rewrite it.
+    by_kind, found = scrub_file(path.name, to_scan)
+    cleaned, hits = _scrub(by_kind)
+    hits += found
     if hits or omitted:
         if "\x00" in original:
             # Kept as well as the pre-scan above: that one answers "can this file hide a
@@ -800,6 +814,27 @@ _REPLACING_WRITE_RE = re.compile(r"\b(?:insert\s+or\s+replace|replace\s+into)\b"
 # inserted copy is exactly what the fixpoint exists to clean on the next pass, which is why
 # `INSERT INTO audit VALUES(OLD.body)` stays allowed while `UPDATE audit SET ...` does not.
 _UPDATE_TARGET_RE = re.compile(r"\bupdate\s+(?:or\s+\w+\s+)?[\"'`\[]?([A-Za-z0-9_]+)")
+
+# The keyword of a conflict policy that resolves a conflict by deleting the other row.
+# Matched as a bare word rather than as the whole clause: comments and literals can split
+# or mimic the clause, never hide the keyword, and a false match (a column named
+# `replace`, the word in a literal) only makes the rewrite stricter. The keyword is never
+# followed by `(`, so the scalar `replace(...)` call is not counted.
+_REPLACE_WORD_RE = re.compile(r"\breplace\b(?!\s*\()", re.IGNORECASE)
+
+
+def _reaches_replace_policy(conn: "sqlite3.Connection") -> bool:
+    """Whether the word REPLACE appears in any table's or trigger's SQL.
+
+    Comments and literals cannot hide the word; a false match only makes the rewrite
+    stricter.
+    """
+    return any(
+        _REPLACE_WORD_RE.search(sql or "")
+        for (sql,) in conn.execute(
+            "SELECT sql FROM sqlite_schema WHERE type IN ('table', 'trigger')"
+        )
+    )
 
 
 # Rows held in memory at once while scanning a table. Bounded so a large table cannot take
@@ -1100,6 +1135,11 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                     "AND name NOT LIKE 'sqlite_%'"
                 ).fetchall()
             ]
+            # OR ABORT overrides every REPLACE policy the rewrite can reach: the table's own,
+            # a trigger's OR REPLACE, or a table a trigger writes to. A collision then refuses
+            # instead of deleting a row. It also overrides a fired trigger's OR IGNORE, so it is
+            # used only when REPLACE appears; that collision refuses the send, with nothing lost.
+            update = "UPDATE OR ABORT" if _reaches_replace_policy(conn) else "UPDATE"
             hits = 0
             # Scanned to a FIXPOINT rather than once. An UPDATE fires this database's
             # triggers, and a trigger can copy the pre-update value somewhere the scan
@@ -1266,11 +1306,19 @@ def _redact_database(path: Path, report: RedactionReport, rel: str, *, product: 
                                 pass_hits += n
                         if changes:
                             assignments = ", ".join(f"{_quote_ident(c)} = ?" for c in changes)
-                            conn.execute(
-                                f"UPDATE {_quote_ident(table)} SET {assignments} "
-                                f"WHERE {handle} = ?",
-                                (*changes.values(), handle_value),
-                            )
+                            try:
+                                conn.execute(
+                                    f"{update} {_quote_ident(table)} SET {assignments} "
+                                    f"WHERE {handle} = ?",
+                                    (*changes.values(), handle_value),
+                                )
+                            except sqlite3.IntegrityError as e:
+                                raise _TableNotInspectable(
+                                    f"{table}.{', '.join(changes)}: the redacted value breaks "
+                                    f"a constraint ({e}), such as matching another row's "
+                                    "unique value. Refusing rather than merging rows; the "
+                                    "local archive is unaffected."
+                                ) from e
                 hits += pass_hits
                 if not pass_hits:
                     break

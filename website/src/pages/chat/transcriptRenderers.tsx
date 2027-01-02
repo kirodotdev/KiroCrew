@@ -32,6 +32,7 @@
  * and a narrow entry must precede the broader one it refines.
  */
 import type React from 'react'
+import { Fragment } from 'react'
 import ElicitationCard from './ElicitationCard'
 import ThinkingBlock from './ThinkingBlock'
 import ToolCallLine from './ToolCallLine'
@@ -41,7 +42,8 @@ import RecoveryCard, { opensTurn, resolveNoteCard } from './RecoveryCard'
 import { SystemNoticeRow } from './CompactionCard'
 import { isSystemNoticeRow } from '../../lib/systemNotice'
 import SkillLoadCard, { isSkillLoadRow } from './SkillLoadCard'
-import { ErrorCard, SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './ErrorCard'
+import { ErrorCard } from './lazyErrorCard'
+import { SESSION_START_REPEAT_REFUSAL_AT, capabilityRefusal, isAppAgentRefused, isAuthRequired, isKiroCliSignIn, kiroCliRowOffersCrewSignIn, isContextOverflow, isImageRepair, isKiroCliMissing, isModelUnentitled, isSessionStartFailed, isTurnTimeout, isUsageLimit, sessionStartFailureStreak, type CapabilityFix, type FreshSessionState, type RepairImagesState } from './errorCardKinds'
 import { isFeatureRequestRow } from '../../prompts/featureRequest'
 import { feedbackTracker } from '../../feedbackTracker'
 import NoticeCard from './NoticeCard'
@@ -53,6 +55,11 @@ import CrewPausedNoticeCard from './CrewPausedNoticeCard'
 import McpSignInNeededNotice, { isMcpSignInNeededNotice } from './McpSignInNeededNotice'
 import TrustResetNoticeCard, { type LostMode } from './TrustResetNoticeCard'
 import WorkflowRunCard, { extractWorkflowRunId, isWorkflowRunTool } from './WorkflowRunCard'
+import {
+  KasInlineRunCard, extractKasWorkflowId, isKasRunWorkflowTool, KasTurnMarkerRow, KasEventMarkerRow, parseKasEventMarker,
+  KasWorkflowToolLine, kasWorkflowToolKind,
+} from '../../components/workflows/kas/kasChatParts'
+import { parseKasTurnMarker } from '../../components/workflows/kas/kasTurnMarkers'
 import SubagentRunCard, { extractSpawnRunLaunch, isSpawnRunTool } from './SubagentRunCard'
 import WorkflowCompletionCard from './WorkflowCompletionCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
@@ -568,9 +575,9 @@ export function createTranscriptRenderers(
   // and its `slot` names no local chat. Peek only: `slotKey` would also key the
   // card's folds, widgets and Blocked link Allow.
   const peekSlot = o.onFileOpen ? o.slot : undefined
-  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => {
+  const toolLineContent = (m: ChatMessage, ctx: MessageRenderContext) => {
     const dKey = toolDisclosureKey(m, ctx.key)
-    return ctx.row(
+    return (
       <ToolCallLine
         message={m}
         slot={o.slot}
@@ -582,10 +589,10 @@ export function createTranscriptRenderers(
         onOpenApp={o.onOpenApp}
         transcriptHot={o.transcriptHot}
         crewItemsOverlay={o.crewItemsOverlay}
-      />,
-      true,
+      />
     )
   }
+  const toolLine = (m: ChatMessage, ctx: MessageRenderContext) => ctx.row(toolLineContent(m, ctx), true)
   // Narrowed once here so the crewmate entry below can close over a definite
   // identity instead of re-asserting `o.crewmate` inside its render.
   const crewmate = o.crewmate
@@ -646,12 +653,11 @@ export function createTranscriptRenderers(
     },
     {
       // The main chat's one "You paused the crew" row (conductor mode Pause all).
+      // A card row when it counts dropped work: a Bot's own chat draws no notice row.
       id: 'crew_paused_notice',
-      roles: ['notice'],
+      roles: ['notice', CARD_ROLE],
       match: m => m.meta?.kind === 'crew_paused_notice',
-      render: (m, ctx) => ctx.row(
-        <CrewPausedNoticeCard key={ctx.key} stopped={Number(m.meta?.stopped) || 0} bot={m.meta?.bot === true} />,
-      ),
+      render: (m, ctx) => ctx.row(<CrewPausedNoticeCard key={ctx.key} meta={m.meta} />),
     },
     {
       // The row a restart leaves on a chat it took Trust or Reads from, with
@@ -707,6 +713,54 @@ export function createTranscriptRenderers(
     //    grouping logic uses, so a launch card and TurnBlock can never
     //    disagree about whether a row is a launch. ──
     {
+      // The gateway's KAS workflow turn markers (reconnect / observe):
+      // machinery rows, drawn as one quiet notice instead of a user bubble. An
+      // observe row draws nothing: the run-end or step-note row written before
+      // it (`kas_event_marker`) is that turn's line.
+      // It is a `user` row, so a crewmate's chat draws its time line as the
+      // `user` entry below does. That line's look-back counts every `user` row
+      // as one that drew it, so there an observe row still draws its line,
+      // alone, and the reply after it reads in its group. Its node is an empty
+      // fragment, not null, so the unread divider, which the list draws only
+      // above a node, still shows when the unseen messages start at it.
+      id: 'kas_turn_marker',
+      roles: ['user'],
+      match: m => parseKasTurnMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasTurnMarker(m)
+        if (!marker) return null
+        if (marker.kind === 'observe') return crewmate ? withTimeBreak(m, ctx, <Fragment key={ctx.key} />) : null
+        return (crewmate ? withTimeBreak : keepNode)(m, ctx, ctx.row(<KasTurnMarkerRow key={ctx.key} />, true))
+      },
+    },
+    {
+      // The gateway's KAS run-end / step-note rows (role 'notice', carrying
+      // meta.kas_event): drawn as one localized notice line (gap 10). Only a
+      // notice: a person's own row is never drawn as the gateway's words.
+      id: 'kas_event_marker',
+      roles: ['notice'],
+      match: m => parseKasEventMarker(m) !== null,
+      render: (m, ctx) => {
+        const marker = parseKasEventMarker(m)
+        return marker ? ctx.row(<KasEventMarkerRow key={ctx.key} marker={marker} />, true) : null
+      },
+    },
+    {
+      // KAS's own run_workflow (agent.kas_workflows): the run's live card,
+      // with its steps, controls and approvals, where the launch happened.
+      id: 'kas_run_workflow_tool',
+      roles: ['tool'],
+      match: m => isKasRunWorkflowTool(m),
+      render: (m, ctx) => {
+        const workflowId = extractKasWorkflowId(m)
+        if (!workflowId) return toolLine(m, ctx)
+        return ctx.row(
+          <KasInlineRunCard key={ctx.key} workflowId={workflowId} fallback={toolLineContent(m, ctx)} />,
+          true,
+        )
+      },
+    },
+    {
       id: 'workflow_run_tool',
       roles: ['tool'],
       match: m => isToolCallRow(m.content) && isWorkflowRunTool(m),
@@ -726,6 +780,32 @@ export function createTranscriptRenderers(
         const launch = extractSpawnRunLaunch(m)
         if (!launch) return toolLine(m, ctx)
         return ctx.row(<SubagentRunCard key={ctx.key} launch={launch} slot={o.slot ?? ''} />, true)
+      },
+    },
+    {
+      // KAS's other workflow tools (validate / inspect / update / save / send):
+      // a compact line with a verdict badge and an Open-run link, instead of the
+      // generic tool pill (gap 26). run_workflow is handled above and wins.
+      id: 'kas_workflow_tool_line',
+      roles: ['tool'],
+      match: m => isToolCallRow(m.content) && kasWorkflowToolKind(m) !== null,
+      render: (m, ctx) => {
+        const kind = kasWorkflowToolKind(m)
+        if (!kind) return toolLine(m, ctx)
+        // The same key as the generic line's: either draws this one tool row.
+        const dKey = toolDisclosureKey(m, ctx.key)
+        return ctx.row(
+          <KasWorkflowToolLine
+            key={ctx.key}
+            message={m}
+            kind={kind}
+            fallback={toolLineContent(m, ctx)}
+            disclosure={o.toolDisclosure?.[dKey]}
+            disclosureKey={dKey}
+            onDisclosureChange={o.onToolDisclosureChange}
+          />,
+          true,
+        )
       },
     },
     {

@@ -398,3 +398,96 @@ test("the app in front is one with a bundle that is not this process, read at on
   assert.equal(await stillRuns(one, later(told(12, NOTES))), false);
   assert.equal(await stillRuns(one, (_bin, _args, _opts, done) => done(new Error("gone"))), false);
 });
+
+/** What the page asks once nothing in the panel is to be typed in. */
+const give = async (p) => {
+  await p.h.send("desktop-agent:give-keys", p.win.webContents);
+  await settled();
+  assert.equal(p.win.visible, true, "the panel stays");
+};
+const blurs = (p) => p.win.calls.filter(([name]) => name === "blur").length;
+
+test("a panel that stays gives its keys back to where the person was", BOUNDED, async (t) => {
+  // A click made this app the front one, so theirs is brought forward, and only once.
+  let p = await overNotes(t);
+  p.press();
+  p.h.state.inFront = true;
+  await give(p);
+  assert.deepEqual([p.h.opened, blurs(p)], [[NOTES], 0]);
+  assert.equal(p.h.main.focusable, true, "the panel did not hide, so no window of this app is raised");
+  p.win.keys(false);
+  p.h.appSays("did-resign-active");
+  p.h.state.inFront = false;
+  p.h.globalShortcut.registered.get(SUGGESTED_HOTKEY)();
+  assert.equal(p.win.focused, true);
+  await give(p);
+  assert.deepEqual([p.h.opened, blurs(p), p.win.focused], [[NOTES], 1, false], "a shortcut since brought the keys with no click");
+  p.h.agent.dispose();
+  t.mock.restoreAll();
+
+  // The shortcut, and no click: theirs stayed in front, also with the main window open behind it.
+  p = await overNotes(t);
+  await give(p);
+  assert.deepEqual([p.h.opened, blurs(p), p.win.focused, p.h.main.focused], [[], 1, false, false]);
+  p.h.agent.dispose();
+  t.mock.restoreAll();
+
+  // A click made this app the front one, and Finder is not brought forward: this app stays
+  // in front, and would give the keys to its next window.
+  p = await overNotes(t, { over: FINDER });
+  p.press();
+  p.h.state.inFront = true;
+  await give(p);
+  await give(p);
+  assert.deepEqual([p.h.opened, blurs(p), p.win.focused], [[], 0, true]);
+  p.h.agent.dispose();
+  t.mock.restoreAll();
+
+  // The person was in the main window.
+  p = await overNotes(t);
+  p.win.keys(false);
+  p.h.state.inFront = true;
+  p.h.main.focus();
+  p.h.main.focused = false;
+  p.win.keys(true);
+  await give(p);
+  assert.deepEqual([p.h.opened, blurs(p), p.h.main.focused], [[], 0, true]);
+  p.h.agent.dispose();
+});
+
+test("a panel that stays gives nothing back that it does not have, or that the person took again", BOUNDED, async (t) => {
+  const cases = {
+    "without the keys": ({ h, press, win }) => { press(); win.keys(false); h.state.inFront = false; },
+    "hidden": ({ win }) => win.hide(),
+  };
+  for (const [name, act] of Object.entries(cases)) {
+    const p = await overNotes(t);
+    act(p);
+    await p.h.send("desktop-agent:give-keys", p.win.webContents);
+    await settled();
+    assert.deepEqual([p.h.opened, blurs(p)], [[], 0], name);
+    p.h.agent.dispose();
+    t.mock.restoreAll();
+  }
+  // While macOS is asked whether that app still runs.
+  const meanwhile = {
+    "a press on the panel": (p) => p.press(),
+    "a key in it": (p) => p.win.webContents.emit("before-input-event", {}, { type: "keyDown", key: "Tab" }),
+  };
+  for (const [name, act] of Object.entries(meanwhile)) {
+    const p = await overNotes(t);
+    let answer;
+    p.h.state.behindRuns = new Promise((resolve) => { answer = resolve; });
+    p.press();
+    p.h.state.inFront = true;
+    await give(p);
+    act(p);
+    answer(true);
+    await settled();
+    assert.deepEqual(p.h.opened, [], name);
+    await give(p);
+    assert.deepEqual(p.h.opened, [NOTES], `${name}: it still goes back once that is over`);
+    p.h.agent.dispose();
+    t.mock.restoreAll();
+  }
+});

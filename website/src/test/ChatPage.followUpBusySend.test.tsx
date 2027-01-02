@@ -192,6 +192,19 @@ describe('chip sends while only sub-agents run', { timeout: 20_000 }, () => {
   })
 })
 
+describe('a typed send while only sub-agents run', { timeout: 20_000 }, () => {
+  // No turn runs, so the message gets its own. The gateway decides what its address names.
+  it('carries the person\'s own text beside the steer flag', async () => {
+    const { input } = await renderChat({ subagentsRunning: true, turnRunning: false })
+    editField(input, 'open localhost:5173')
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }) })
+
+    await waitFor(() => expect(sendChat).toHaveBeenCalledTimes(1))
+    expect(steerArgOf(sendChat.mock.calls[0])).toBe(true)
+    expect(sendChat.mock.calls[0][10]).toBe('open localhost:5173')
+  })
+})
+
 describe('chip sends while a turn runs', { timeout: 20_000 }, () => {
   it('the ↑ segment steers the chip text into the turn, leaving the draft alone', async () => {
     sendChat.mockResolvedValue({ ok: true, json: () => Promise.resolve({ ok: true, steered: true }) })

@@ -43,6 +43,7 @@ from kiro_crew.decisions.points import (
     model_route,
     nudge_wake,
     skills_select,
+    work_size,
 )
 from kiro_crew.decisions.types import question_texts
 
@@ -100,6 +101,11 @@ SOURCES: dict[str, dict[str, tuple[str, str]]] = {
         "?pick": SKILLS,
     },
     "model.route chat turn": {
+        "message": STARTS,
+        "history[].role": OURS,
+        "history[].text": EARLIER,
+    },
+    "work.size": {
         "message": STARTS,
         "history[].role": OURS,
         "history[].text": EARLIER,
@@ -317,7 +323,16 @@ def test_a_turns_message_requests(sent, monkeypatch):
     asyncio.run(model_route.routed_spawn_model(f"{MARK} task", session_key="s"))
     sent.record("message.steer")
     asyncio.run(message_steer.steer_or_queue(f"{MARK} wait", rows=ROWS))
-    _check(sent, "skills.select", "model.route chat turn", "model.route sub-agent", "message.steer")
+    sent.record("work.size")
+    asyncio.run(work_size.ask(f"{MARK} ship", history=ROWS, history_budget_chars=2000))
+    _check(
+        sent,
+        "skills.select",
+        "model.route chat turn",
+        "model.route sub-agent",
+        "message.steer",
+        "work.size",
+    )
 
 
 def test_the_compaction_request(sent, monkeypatch):
@@ -553,6 +568,7 @@ def test_every_call_that_sends_a_request_is_captured_here():
         "compaction_keep.py": 1,
         "memory_recall.py": 1,
         "nudge_wake.py": 1,
+        "work_size.py": 1,
         # The browser's and the desktop run's, one ``_ask`` each.
         "decide.py": 2,
     }

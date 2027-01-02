@@ -94,6 +94,7 @@ DECISION_POINT_NAMES = (
     "nudge.wake",
     "browser.step",
     "computer.task",
+    "work.size",
 )
 
 #: The ONE point that has two providers, so its authority is not simply "the
@@ -1383,6 +1384,11 @@ async def decide(
     budget. If neither arrives within the bounded grace it stays ``None`` and the
     gate logs one warning naming the point, the row and the time waited. Without a
     receipt the call returns when the write budget expires and pays no grace.
+    ``error`` starts ``None`` and is set to the row's ``error`` whenever this call
+    attempts a row, even one that fails to build or append. ``sent`` starts
+    ``False`` and turns ``True`` when the provider's ``ask`` is called, so a caller
+    can tell a request ``ask`` was called with from one it never was. It goes back
+    to ``False`` when every ``ask`` raised an exception whose ``sent`` is ``False``.
 
     *scopes* names keystone scopes THIS request needs beyond its point's own
     (:data:`REQUEST_SCOPES`). They are checked against the same keystone read that
@@ -1405,6 +1411,8 @@ async def decide(
     """
     if receipt is not None:
         receipt["row_written"] = False
+        receipt["error"] = None
+        receipt["sent"] = False
     needs = _request_needs(questions, images)
     if _provider.KIND_BOX in needs and not images:
         return None
@@ -1476,6 +1484,8 @@ async def decide(
         provider_ms: int | None = None,
         model_id: str | None = None,
     ) -> None:
+        if receipt is not None:
+            receipt["error"] = error
         # Counted for every row this call writes, before the row is built, so a
         # row that fails to build or append is still an attempted decision. Never
         # raises (``metrics/decision_calls.py``). The latency sample is the
@@ -1609,10 +1619,12 @@ async def decide(
     # full turn each time, so it gets ONE retry inside the same budget. A second
     # failure still lands on ERROR_PROVIDER, and the caller fires as before.
     attempts = 2 if lane == LANE_LLM else 1
+    dispatched = False
 
     async def _ask() -> Answers:
-        nonlocal oracle, attempt_started, answered_ms
+        nonlocal oracle, attempt_started, answered_ms, dispatched
         for attempt in range(1, attempts + 1):
+            asked = False
             try:
                 # Constructed inside the guard so a lane import or constructor failure
                 # is the same never-raise ERROR_PROVIDER as a call failure, not an
@@ -1641,6 +1653,9 @@ async def decide(
                 _note_call_started(provider_kind, now=time.monotonic())
                 # The latency sample starts after the burst count, at ``ask``.
                 attempt_started = time.monotonic()
+                if receipt is not None:
+                    receipt["sent"] = True
+                asked = True
                 result = await oracle.ask(state, questions, **ask_kwargs)
                 # Timed here, the moment this attempt's ``ask`` returned, so the
                 # latency sample is the provider round trip alone: no earlier failed
@@ -1650,6 +1665,8 @@ async def decide(
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
+                if asked and getattr(exc, "sent", None) is not False:
+                    dispatched = True
                 if attempt >= attempts:
                     raise
                 logger.info(
@@ -1673,6 +1690,8 @@ async def decide(
     except Exception as exc:
         if attempt is not None:
             attempt.failed(exc)
+        if receipt is not None and not dispatched:
+            receipt["sent"] = False
         # The class, and no traceback: a provider message -- and the locals a
         # traceback renders -- can quote the request back. The class still
         # separates a transport failure from a protocol one. WARNING the first time

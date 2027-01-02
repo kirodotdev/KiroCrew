@@ -25,6 +25,7 @@ import { MARKER_WALK_MAX_PAGES, OWNER_WAIT_MS, UNREAD_LANDING_PAD_PX, deliveredB
 import { UNREAD_DIVIDER_ATTR } from '../app-sdk/NewMessagesDivider'
 import { loadSeenTail, saveSeenTail } from '../chat-core/transcript/caughtUpMarker'
 import { ANCHOR_KEY_PREFIX } from '../hooks/virtualizer/ScrollAnchorCache'
+import { clearMessageJump, requestMessageJump } from '../lib/pendingMessageJump'
 import type { ChatMessage } from '../types'
 import type { DisplayItem } from '../pages/chat/types'
 
@@ -103,6 +104,7 @@ function renderLanding(scroller: ReturnType<typeof makeScroller>, init: {
   slotKey?: string
   ownRow?: (m: ChatMessage) => boolean
   ownHeld?: (m: ChatMessage) => boolean
+  jumping?: boolean
 } = {}) {
   const slot = init.slotKey ?? SLOT
   const props = {
@@ -120,6 +122,7 @@ function renderLanding(scroller: ReturnType<typeof makeScroller>, init: {
     restoreOwned: init.restoreOwned ?? (() => false),
     ownRow: init.ownRow ?? ((m: ChatMessage) => m.meta?.author == null),
     ownHeld: init.ownHeld,
+    jumping: init.jumping ?? false,
   }
   const hook = renderHook((p: typeof props) => useUnreadLanding(p), { initialProps: props })
   return { ...hook, props }
@@ -323,6 +326,38 @@ describe('useUnreadLanding', () => {
     scroller.sc.scrollTop = scroller.max
     rerender({ ...props, messages: [...WITH_NEW], isAtBottom: false })
     rerender({ ...props, messages: [...WITH_NEW], isAtBottom: true })
+    expect(loadSeenTail(SLOT)).toBe(T[3])
+    expect(result.current.unreadCount).toBe(0)
+  })
+
+  it('a link that opens the chat outranks the landing; the divider still marks the run', () => {
+    saveSeenTail(SLOT, T[1])
+    requestMessageJump({ slotKey: SLOT, ts: '' })
+    const s = makeScroller(-400)
+    const { result } = renderLanding(s)
+    act(runFrame)
+    act(runFrame)
+    expect(s.scrollTopNow()).toBe(s.max)
+    expect(result.current.unreadRun).toEqual({ startId: T[2], count: 2 })
+    clearMessageJump(null)
+  })
+
+  it('a jump to one message saves nothing until it is over; then the place it ends at decides', () => {
+    saveSeenTail(SLOT, T[1])
+    requestMessageJump({ slotKey: SLOT, ts: T[0] })
+    const s = makeScroller(-400)
+    const { result, rerender, props } = renderLanding(s, { jumping: true })
+    clearMessageJump(null)
+    rerender({ ...props, messages: [...WITH_NEW, msg(T[4])] })
+    expect(loadSeenTail(SLOT)).toBe(T[1])
+    // It ended far above, and the host still says "at bottom" in that render.
+    s.sc.scrollTop = 300
+    rerender({ ...props, jumping: false })
+    expect(loadSeenTail(SLOT)).toBe(T[1])
+    expect(result.current.unreadCount).toBe(2)
+    rerender({ ...props, jumping: false, isAtBottom: false })
+    s.sc.scrollTop = s.max
+    rerender({ ...props, jumping: false, isAtBottom: true })
     expect(loadSeenTail(SLOT)).toBe(T[3])
     expect(result.current.unreadCount).toBe(0)
   })

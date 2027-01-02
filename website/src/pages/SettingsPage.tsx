@@ -405,6 +405,7 @@ export default function SettingsPage() {
         {tab === 'agent' && (
           <Suspense fallback={<ContentSkeleton rows={4} />}>
             <div className="mt-4"><AgentRunSettings /></div>
+            <SettingsLearnMore doc="dashboard.md#agent" />
           </Suspense>
         )}
         {tab === 'chat' && <ChatPanel basePath={SETTINGS_BASE_PATH} />}

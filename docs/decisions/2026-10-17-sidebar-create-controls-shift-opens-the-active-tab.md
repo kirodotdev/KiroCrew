@@ -1,5 +1,6 @@
 # Cmd/Ctrl-click opens a background tab everywhere in the sidebar; Cmd/Ctrl-Shift-click on a create control opens an active tab
 
+Summary: Cmd/Ctrl-click opens a background tab everywhere in the sidebar; Cmd/Ctrl-Shift-click on New, a folder "+" or an empty-folder row opens the new chat in an active tab.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-10-17
 

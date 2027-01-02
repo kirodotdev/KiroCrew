@@ -129,6 +129,10 @@ def init_session_fields(self: _ChatSlot) -> None:
     # ``session_context_scope``); empty = none. Set at birth, never cleared, and
     # restored with the slot.
     self.context_withheld = frozenset()
+    # The person's own "Use workflows" pick for this chat, "" for none
+    # (``kas_workflows.launch_setting``). Set by its write route on every slot of the
+    # session, never cleared, and restored with the slot.
+    self.workflow_launch = ""
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's
@@ -495,6 +499,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # covers every app-owned slot no human has ever touched, which is what
     # a crew, a cron worker and an app-spawned session all are.
     self._human_seen = False
+    self._grant_stop = ""
     # Deliberately "" (not USER): a slot built outside get_or_create_slot
     # matches NO slots:* scope, so it stays invisible to app tokens rather
     # than being silently classified as user-initiated. Deny-by-default.

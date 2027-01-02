@@ -1,5 +1,6 @@
 # The owner can turn off the notice for a scheduled run held for the host's sign-in
 
+Summary: `cron.sign_in_notice`, on by default; off, a scheduled run held because the host's own sign-in expired tells nobody (no bell note, conversation or channel message, or direct message) for every job on the gateway, while the run stays held, reads as an error with the sign-in remedy on the Schedules page and keeps its history rows.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-10
 

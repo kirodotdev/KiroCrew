@@ -26,41 +26,50 @@ what only the driver can:
 from __future__ import annotations
 
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from pathlib import Path
-from typing import Any, Iterator
+from types import SimpleNamespace
+from typing import Any, Callable, Iterator
 
 import pytest
 from mcp_computer_helpers import fake_backend_fixture  # noqa: F401
 from mcp_computer_helpers import home_fixture  # noqa: F401
 from mcp_computer_helpers import keystone_fixture  # noqa: F401
-from mcp_computer_helpers import _dispatch, _enable
+from mcp_computer_helpers import _SESSION, _dispatch, _enable
 
 from kiro_crew import mcp_computer, platform_compat
 from kiro_crew.computer_use import backend as cu_backend
-from kiro_crew.computer_use import disabled_windows
+from kiro_crew.computer_use import commit_rule, disabled_windows
 from kiro_crew.computer_use import index as cu_index
-from kiro_crew.computer_use import point_click, point_click_windows, point_hit_windows
+from kiro_crew.computer_use import point_click, point_click_windows, point_hit_windows, served_call
 from kiro_crew.computer_use import service as cu_service
 from kiro_crew.computer_use import snapshot_windows
 from kiro_crew.computer_use import tools as cu_tools
 from kiro_crew.computer_use import windows_desktop, windows_driver, windows_ffi
+from kiro_crew.computer_use.index import ReadAgain
 from kiro_crew.computer_use.lookup_drift import DriftFact, fact_of, refused
 from kiro_crew.computer_use.point_click import PointHit
 from kiro_crew.computer_use.types import (
     CLICK_METHOD_ACCESSIBILITY,
     CLICK_METHOD_AUTO,
+    CLICK_METHOD_GLOBAL,
     ERROR_PREFIX,
+    NEXT_CLICK_SETTLE_SECS,
     TOOL_CLICK,
+    TOOL_DRAG,
     TOOL_GET_STATE,
     AppRef,
     ClickRequest,
+    ComputerUseError,
     DriverResult,
     ElementRec,
+    PartialPointerGesture,
     Snapshot,
     SnapshotRequest,
 )
 from kiro_crew.computer_use.windows_driver import WindowsBackend
+from kiro_crew.testing.clock import ManualClock
 
 _APP = AppRef(
     name="target", pid=99, bundle_id="target.exe", window_id=0x2222, window_title="Target"
@@ -81,7 +90,7 @@ _AT_BUTTON = (_BOUNDS[0] + 420.0, _BOUNDS[1] + 110.0)
 
 #: What the hit test reports at each point: the record itself, live.
 _HITS: "dict[tuple[float, float], PointHit | str]" = {
-    point: PointHit(role=rec.role, title=rec.title, frame=rec.frame, enabled=True)
+    point: PointHit(rec.role, rec.title, rec.frame, enabled=True, itself=(42, rec.index))
     for point, rec in (
         (_AT_LIST_ITEM, _LIST_ITEM),
         (_AT_TREE_ITEM, _TREE_ITEM),
@@ -89,6 +98,10 @@ _HITS: "dict[tuple[float, float], PointHit | str]" = {
     )
 }
 
+# The fixture below puts a tripwire in the place of each.
+_POST_CLICK, _POST_DRAG = windows_ffi.post_mouse_click, windows_ffi.post_mouse_drag
+#: The libraries as far as a double click needs them: the time the user set for one.
+_DOUBLE_CLICK_500_MS = {"user32": SimpleNamespace(GetDoubleClickTime=lambda: 500)}
 _RUNGS = ("invoke_element", "toggle_element", "select_element", "do_default_action")
 _INPUT = ("post_mouse_click", "post_mouse_drag", "send_text", "send_key_chord", "set_element_focus")
 
@@ -109,6 +122,8 @@ class _Native:
         self.on_top: "str | None" = None
         #: The record each check at the press was handed.
         self.confirmed: list[ElementRec] = []
+        #: What it was told the control by.
+        self.told_by: list[object] = []
 
     @contextmanager
     def scope(self) -> Iterator[None]:
@@ -150,10 +165,16 @@ class _Native:
         )
 
     def confirm(
-        self, app: AppRef, point: "tuple[float, float]", element: Any, rec: ElementRec
+        self,
+        app: AppRef,
+        point: "tuple[float, float]",
+        element: Any,
+        rec: ElementRec,
+        itself: object = None,
     ) -> "str | None":
         self.log.append(("confirm", point, element))
         self.confirmed.append(rec)
+        self.told_by.append(itself)
         return self.on_top
 
     def rung(self, name: str) -> Any:
@@ -573,6 +594,7 @@ class TestTheWholeCall:
         assert _entries(windows, "confirm") == [("confirm", _AT_BUTTON, ("element", _BUTTON.index))]
         kinds = [e if isinstance(e, str) else e[0] for e in windows.log]
         assert kinds.index("hit") < kinds.index("confirm") < kinds.index("invoke_element")
+        assert windows.told_by == [None]  # no card was for that very one
 
     def test_a_control_the_snapshot_does_not_hold_refuses_with_nothing_sent(
         self, windows: _Native
@@ -603,6 +625,102 @@ class TestTheWholeCall:
         assert windows.called(*_RUNGS) == []
         _no_input(windows)
 
+    @pytest.mark.parametrize("there", ["Save", "another", "none"])
+    def test_the_card_names_the_control_and_the_yes_is_for_that_one(
+        self, windows: _Native, there: str
+    ) -> None:
+        args = {"app": _APP.name, "x": _AT_BUTTON[0], "y": _AT_BUTTON[1]}
+        named = cu_tools.control_at_point(args, session_key=_SESSION)
+        assert named is not None
+        assert (named.name, named.app, named.at) == ("Save", _APP.name, _BUTTON.index)
+        assert windows.called(*_RUNGS) == []
+        _no_input(windows)
+        if there == "another":
+            windows.hits[_AT_BUTTON] = PointHit("Button", "Send", _BUTTON.frame, True)
+        elif there == "none":
+            windows.hits[_AT_BUTTON] = "nothing here"
+        out = cu_tools.dispatch_tool(TOOL_CLICK, args, session_key=_SESSION, allowed=named)
+        assert out.startswith(ERROR_PREFIX) is (there != "Save")
+        assert ("is not at that point of" in out) is (there != "Save")
+        assert bool(windows.called(*_RUNGS)) is (there == "Save")
+        assert windows.told_by == ([(42, _BUTTON.index)] if there == "Save" else [])
+        _no_input(windows)
+
+    def test_where_no_control_is_found_the_card_names_none(self, windows: _Native) -> None:
+        windows.owned = False
+        args = {"app": _APP.name, "x": _AT_BUTTON[0], "y": _AT_BUTTON[1]}
+        named = cu_tools.control_at_point(args, session_key=_SESSION)
+        assert named is not None and (named.name, named.at) == ("", None)
+        assert len(named.readings) == 1
+
+    @pytest.mark.parametrize(
+        ("allowed", "count"),
+        [(True, 2), (True, 3), (False, 2)],
+        ids=["a card was answered", "a card for three", "nobody asked"],
+    )
+    @pytest.mark.parametrize("then", ["Save", "Submit", "another window"])
+    def test_what_the_first_click_brought_there_gets_no_further_one(
+        self,
+        windows: _Native,
+        monkeypatch: pytest.MonkeyPatch,
+        then: str,
+        allowed: bool,
+        count: int,
+    ) -> None:
+        """With the real cursor, which presses whatever is at the point by then. Another app's
+        window gets none in any mode, another control none when nobody was asked."""
+        clicks: "list[int]" = []
+
+        def send(records: "list[windows_ffi.INPUT]") -> "tuple[int, int]":
+            clicks.append(len(records))
+            windows.hits[_AT_BUTTON] = PointHit("Button", then, _BUTTON.frame, True)
+            windows.owned = then != "another window"
+            return len(records), 0
+
+        monkeypatch.setattr(windows_ffi, "post_mouse_click", _POST_CLICK)
+        monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+        monkeypatch.setattr(windows_ffi, "_send", send)
+        monkeypatch.setattr(windows_ffi, "_libraries", lambda: _DOUBLE_CLICK_500_MS)
+        clock = ManualClock(monotonic_start=0.0)
+        clock.install(monkeypatch, windows_ffi)
+        args = {"app": _APP.name, "x": _AT_BUTTON[0], "y": _AT_BUTTON[1], "click_count": count}
+        args["click_method"] = CLICK_METHOD_GLOBAL
+        yes = None if allowed else commit_rule.judged(_SESSION, TOOL_CLICK, args)
+        assert allowed or yes is not None
+        out = cu_tools.dispatch_tool(TOOL_CLICK, args, session_key=_SESSION, allowed=yes)
+        whole = then == "Save" or (allowed and then == "Submit")
+        assert clicks == [3] * (count if whole else 1)
+        waited = (count - 1 if whole else 1) * NEXT_CLICK_SETTLE_SECS
+        assert clock.monotonic() == pytest.approx(waited)
+        assert out.startswith(ERROR_PREFIX) is not whole, out
+        assert (f"1 of {count} clicks had gone out by then." in out) is not whole
+        if not whole:
+            other = "is not owned by" if windows.owned is False else "needs the person's yes"
+            assert other in out
+
+    @pytest.mark.parametrize(("says", "clicks"), [("ended", 1), ("over", 2)])
+    def test_between_two_clicks_a_stop_holds_the_second_back_and_the_persons_hands_do_not(
+        self, windows: _Native, monkeypatch: pytest.MonkeyPatch, says: str, clicks: int
+    ) -> None:
+        """For a call that an Allow or its mode let go, which brings no question of its own."""
+        sent: "list[int]" = []
+        monkeypatch.setattr(windows_ffi, "post_mouse_click", _POST_CLICK)
+        monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+        monkeypatch.setattr(windows_ffi, "_libraries", lambda: _DOUBLE_CLICK_500_MS)
+        monkeypatch.setattr(
+            windows_ffi, "_send", lambda records: (sent.append(len(records)) or len(records), 0)
+        )
+        clock = ManualClock(monotonic_start=0.0)
+        clock.install(monkeypatch, windows_ffi)
+        call = served_call.ServedCall(ended=lambda: None)
+        call = replace(call, **{says: lambda: "stopped" if sent else None})
+        twice = ClickRequest(point=_AT_BUTTON, count=2, method=CLICK_METHOD_GLOBAL)
+        with served_call.serving(call):
+            result = WindowsBackend().click(_APP, None, twice)
+        assert (sent, clock.monotonic()) == ([3] * clicks, NEXT_CLICK_SETTLE_SECS), result.text
+        assert result.ok is (clicks == 2)
+        assert result.ok or result.text == "stopped. 1 of 2 clicks had gone out by then."
+
     def test_a_right_click_at_a_point_keeps_the_auto_refusal(self, windows: _Native) -> None:
         out = _click(_AT_BUTTON, mouse_button="right")
         assert windows_driver._REFUSE_AUTO_POINT in out
@@ -618,3 +736,149 @@ class TestTheWholeCall:
         assert f"click_method '{method}' is macOS-only" in out
         assert windows.called(*_RUNGS) == []
         _no_input(windows)
+
+    @pytest.mark.parametrize("then", ["Docs", "Recycle Bin", "another window"])
+    def test_a_drag_goes_by_what_is_at_its_ends_right_before_it_takes_hold(
+        self, windows: _Native, monkeypatch: pytest.MonkeyPatch, then: str
+    ) -> None:
+        """The look before that waits for the app. The list can move meanwhile, and another app's
+        window come up, which the real cursor would press."""
+        sent: "list[int]" = []
+
+        def screen() -> "tuple[int, int, int, int]":
+            """Asked for once the driver has checked the points and builds the press."""
+            windows.hits[_AT_TREE_ITEM] = PointHit("TreeItem", then, _TREE_ITEM.frame, True)
+            windows.owned = then != "another window"
+            return 0, 0, 1920, 1200
+
+        def send(records: "list[windows_ffi.INPUT]") -> "tuple[int, int]":
+            sent.append(len(records))
+            return len(records), 0
+
+        monkeypatch.setattr(windows_ffi, "post_mouse_drag", _POST_DRAG)
+        monkeypatch.setattr(windows_ffi, "_virtual_screen", screen)
+        monkeypatch.setattr(windows_ffi, "_send", send)
+        ends = zip(("from_x", "from_y", "to_x", "to_y"), (*_AT_LIST_ITEM, *_AT_TREE_ITEM))
+        args = {"app": _APP.name, **dict(ends), "click_method": CLICK_METHOD_GLOBAL}
+        nobody_asked = commit_rule.judged(_SESSION, TOOL_DRAG, args)
+        assert nobody_asked is not None
+        out = cu_tools.dispatch_tool(TOOL_DRAG, args, session_key=_SESSION, allowed=nobody_asked)
+        goes = then == "Docs"
+        assert sent == ([2, 1, 2] if goes else []), "the press, the move and the release"
+        assert out.startswith(ERROR_PREFIX) is not goes, out
+        other = {"Recycle Bin": "needs the person's yes", "another window": "is not owned by"}
+        assert goes or other[then] in out
+
+
+@pytest.fixture
+def sent_clicks(monkeypatch: pytest.MonkeyPatch) -> "list[int]":
+    """The record counts of the batches ``post_mouse_click`` hands to ``SendInput``."""
+    batches: "list[int]" = []
+
+    def send(records: "list[windows_ffi.INPUT]") -> "tuple[int, int]":
+        batches.append(len(records))
+        return len(records), 0
+
+    monkeypatch.setattr(windows_ffi, "_virtual_screen", lambda: (0, 0, 1920, 1200))
+    monkeypatch.setattr(windows_ffi, "_send", send)
+    monkeypatch.setattr(windows_ffi, "_libraries", lambda: _DOUBLE_CLICK_500_MS)
+    return batches
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
+    clock = ManualClock(monotonic_start=0.0)
+    clock.install(monkeypatch, windows_ffi)
+    return clock
+
+
+def _another_control() -> str:
+    return "another control is there."
+
+
+def _read_again() -> str:
+    raise ReadAgain("the window was read again.", budget=None)
+
+
+def _unreadable() -> str:
+    raise OSError("/its/own/path")
+
+
+@pytest.mark.parametrize(
+    ("sent", "no", "words"),
+    [
+        *((sent, _another_control, "another control is there.") for sent in (0, 1, 2)),
+        *(
+            (sent, _read_again, "the window was read again. Call computer_get_state again.")
+            for sent in (0, 1)
+        ),
+        (1, _unreadable, "click failed unexpectedly (OSError)."),
+    ],
+)
+def test_a_click_that_may_not_go_out_any_more_is_not_sent(
+    sent_clicks: "list[int]",
+    clock: ManualClock,
+    sent: int,
+    no: "Callable[[], str]",
+    words: str,
+) -> None:
+    """A call that asked nobody is asked again right before each press. However that stops a
+    further one, the model is told how many went out."""
+    asked: "list[int]" = []
+
+    def press() -> "str | None":
+        asked.append(len(sent_clicks))
+        return no() if len(sent_clicks) == sent else None
+
+    with served_call.serving(served_call.ServedCall(press=press)):
+        with pytest.raises(ComputerUseError) as raised:
+            windows_ffi.post_mouse_click(10.0, 20.0, button="left", count=3)
+    assert (len(sent_clicks), asked) == (sent, list(range(sent + 1)))
+    said = f"{words} {sent} of 3 clicks had gone out by then."
+    assert str(raised.value) == (said if sent else words)
+    assert getattr(raised.value, "pointer_moved", False) is bool(sent)
+
+
+@pytest.mark.parametrize("fails", ["_send", "_virtual_screen", "_libraries"])
+def test_a_further_click_that_cannot_be_sent_says_how_many_went_out(
+    sent_clicks: "list[int]", clock: ManualClock, monkeypatch: pytest.MonkeyPatch, fails: str
+) -> None:
+    """Its input, its place on the screen or the user's double-click time. The error alone reads
+    as if nothing had been clicked."""
+    works, released = getattr(windows_ffi, fails), []
+
+    def after_the_first(*args: Any) -> Any:
+        if len(sent_clicks) == 1:
+            raise OSError("/its/own/path")
+        return works(*args)
+
+    monkeypatch.setattr(windows_ffi, fails, after_the_first)
+    monkeypatch.setattr(
+        windows_ffi, "_send_release", lambda records, **_: released.append(len(records))
+    )
+    with pytest.raises(PartialPointerGesture) as raised:
+        windows_ffi.post_mouse_click(10.0, 20.0, button="left", count=2)
+    assert str(raised.value) == (
+        "click failed unexpectedly (OSError). 1 of 2 clicks had gone out by then."
+    )
+    assert raised.value.pointer_moved and sent_clicks == [3]
+    assert released == [1] * (fails == "_send"), "what went down is not known then"
+
+
+@pytest.mark.parametrize("took", [0.0, 0.3, 0.6], ids=["at once", "in time", "too late"])
+def test_a_next_click_is_part_of_a_double_click_or_is_not_sent(
+    sent_clicks: "list[int]", clock: ManualClock, took: float
+) -> None:
+    asked: "list[float]" = []
+
+    def press() -> None:
+        asked.append(clock.monotonic())
+        clock.advance(took if sent_clicks else 9.0)
+
+    late = pytest.raises(PartialPointerGesture, match="too late .* 1 of 2 clicks had gone out")
+    with served_call.serving(served_call.ServedCall(press=press)):
+        with late if took > 0.5 else nullcontext():
+            windows_ffi.post_mouse_click(10.0, 20.0, button="left", count=2)
+    settled = 9.0 + NEXT_CLICK_SETTLE_SECS
+    assert asked == pytest.approx([0.0, settled]), "the app gets its time before the question"
+    assert len(sent_clicks) == (1 if took > 0.5 else 2)

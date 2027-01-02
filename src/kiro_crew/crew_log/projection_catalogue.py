@@ -182,7 +182,7 @@ CARRIED_SESSION_FOLD_NAMES: Final[tuple[str, ...]] = ("status",)
 #: The folds a slot's newest unit CARRIES: every slot-keyed fold, advertised or part of
 #: one, every tree fold, and the session folds above. No fold carries a retired type's
 #: entry or an app's own guest entry, so an older unit holding one is never closed
-#: ``superseded`` (``emit_session._fold_carry``). A ``session/carried`` entry holds
+#: ``superseded`` (``emit_carry._fold_carry``). A ``session/carried`` entry holds
 #: one of them's state over every unit the slot ran under before it, and the drivers that
 #: fold a slot's units replace the state with it
 #: (:func:`~kiro_crew.crew_log.projection_kernel.carried_state`), so a unit the slot
@@ -346,6 +346,10 @@ class _Fold:
     default here rather than have the check refuse the older carry. A key the carry has
     is never replaced, and the check still refuses any other shape.
 
+    ``carried_apart`` is the same for keys the carry holds beside its ``state``
+    (``state_added``), so a build from before them still reads the ``state`` after a
+    rollback instead of refusing a carry with keys it does not know.
+
     ``None`` for ``count_rows`` charges the one-row floor. That suits a SESSION-keyed
     fold, whose memo weighs it by serialized size (:func:`session_fold_state_bytes`); a
     slot-keyed fold without one is refused at import, since its state grows.
@@ -364,9 +368,10 @@ class _Fold:
     count_rows: Callable[[Mapping[str, Any]], int] | None = None
     count_opaque: Callable[[Mapping[str, Any]], int] | None = None
     carried_defaults: tuple[tuple[str, Any], ...] = ()
+    carried_apart: tuple[tuple[str, Any], ...] = ()
 
     def __post_init__(self) -> None:
-        if self.carried_defaults and self.name not in CARRIED_FOLD_NAMES:
+        if (self.carried_defaults or self.carried_apart) and self.name not in CARRIED_FOLD_NAMES:
             raise ValueError(
                 f"the {self.name} fold sets carried_defaults but is not carried, so no "
                 "carry would ever be read with them"

@@ -7,10 +7,11 @@ import ErrorNotice from '../ErrorNotice'
 import { OverlayPortal } from '../overlayRoot'
 import FilePathMenu, { useCanReveal, useRevealFailure } from '../FilePathMenu'
 import { i18nT } from '../../i18n/t'
-import { GatewayPlatformCtx, InsideLinkCtx, PathActionCtx, PathProbeCtx, SessionActionCtx, SidebarFolderCtx } from './contexts'
+import { GatewayPlatformCtx, InsideLinkCtx, PathActionCtx, PathProbeCtx, SessionActionCtx, SidebarFolderCtx, WorkflowRunLinkCtx } from './contexts'
 import { activatePath, basenameOf, usePathResolution } from './pathReferences'
 import { folderSegmentsOf, resolveFolderChip, useSessionChip } from './linkTargets'
 import { ClosedSessionNotice } from './ClosedSessionNotice'
+import { RunChip } from './RunChip'
 import { SESSION_REF_TRAILING } from './treeTransforms'
 import { useBubbleCuedCopy, useTitleCuedCopy } from './copyFeedback'
 import { ELEMENT_OVERRIDES, isElementWithProps } from './elements'
@@ -96,7 +97,7 @@ const CHIP_BASE = 'bg-bg-elevated px-1.5 py-0.5 rounded text-sm font-mono'
  *  underline that links wear, the pointer hand, and (at each call site) a
  *  leading glyph. A chip that only copies must NOT use this: looking like a
  *  link is a promise to go somewhere. */
-const CHIP_ACTIONABLE = `${CHIP_BASE} text-accent cursor-pointer hover:underline`
+const CHIP_ACTIONABLE = `${CHIP_BASE} mc-md-chrome text-accent cursor-pointer hover:underline`
 
 /** Geometry of a path chip's leading glyph, shared by the confirmed chip and by
  *  the reserve that stands in for it while the path is unconfirmed.
@@ -493,6 +494,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
   const actions = useContext(PathActionCtx)
   const sessionActions = useContext(SessionActionCtx)
   const folderActions = useContext(SidebarFolderCtx)
+  const runLinks = useContext(WorkflowRunLinkCtx)
   const insideLink = useContext(InsideLinkCtx)
   const gatewayPlatform = useContext(GatewayPlatformCtx)
   // Whether shift+click can reveal at all (FilePathMenu.useCanReveal): the
@@ -529,7 +531,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
   const safeProps = Object.fromEntries(
     Object.entries(props).filter(([k]) => {
       const name = k.toLowerCase()
-      return !name.startsWith('data-path') && !name.startsWith('data-session') && !name.startsWith('data-folder') && name !== 'data-chip-action'
+      return !name.startsWith('data-path') && !name.startsWith('data-session') && !name.startsWith('data-folder') && !name.startsWith('data-run') && name !== 'data-chip-action'
     }),
   )
   // Sentence punctuation `rehypeSessionRefPunctuation` lifted off the text after
@@ -613,6 +615,14 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
           <ClosedSessionNotice failure={session.failure} name={session.key} />
         </>
       )
+    }
+    // A workflow run named by its id, which the host can open: its name stands
+    // in for the id, and the click opens the run. After the session chip (a
+    // session is the more specific target) and before the folder chip, which no
+    // `wf_…` id can match.
+    const runName = raw.startsWith('wf_') && runLinks.onRunOpen ? runLinks.runs?.get(raw) : undefined
+    if (runName && runLinks.onRunOpen) {
+      return keep(<RunChip workflowId={raw} name={runName} safeProps={safeProps} onOpen={runLinks.onRunOpen} />)
     }
     // A sidebar folder named by its full human path. After the session chip (a
     // session is the more specific target) and before the autolink rule (in-app
@@ -761,7 +771,7 @@ export function InlineCode({ children, ...props }: { children?: React.ReactNode 
     {/* askAgent on: a transcript chip holds no draft; the host composer's
         draft is persisted per slot. */}
     {reveal.error && (
-      <ErrorNotice variant="inline" className="ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-chip-reveal-error" />
+      <ErrorNotice variant="inline" className="mc-md-chrome ml-1.5 align-baseline" message={reveal.error} askAgent onDismiss={reveal.clear} testId="md-chip-reveal-error" />
     )}
     {pathCopy.failureBubble}
     {shiftCopy.failureBubble}

@@ -317,6 +317,13 @@ describe('CSS selector lists are exempt', () => {
   })
 })
 
+describe('a page height built from a number is exempt', () => {
+  it('stays quiet on the CSS value but still reports copy that opens like it', async () => {
+    expect(await lint('export const f = (n: number) => `calc(100dvh + ${n}px)`')).toEqual([])
+    expect(await lint('export const f = (n: number) => `calc(100dvh + the keyboard ${n}px)`')).toHaveLength(1)
+  })
+})
+
 describe('string comparison is a position exemption', () => {
   it('stays quiet on a literal compared with startsWith', async () => {
     // The argument is the value being compared AGAINST, so the call cannot
@@ -481,5 +488,12 @@ describe('tool-name leads in a call title are exempt', () => {
   it('stays quiet on the exact leads but still reports a running label', async () => {
     expect(await lint("const s = 'x'; export const PROBE = [`Running: @${s}/`, `mcp__${s}__`, 'mcp__kirocrew_computer__']")).toEqual([])
     expect(await lint("export const PROBE = ['Running: 3 tools']")).toHaveLength(1)
+  })
+})
+
+describe('aria-keyshortcuts is a key token, not copy', () => {
+  it('exempts the attribute value but still reports a bare Delete label', async () => {
+    expect(await lint('export const A = () => <X aria-keyshortcuts="Delete" />')).toEqual([])
+    expect(await lint('export const B = () => <X title="Delete" />')).toHaveLength(1)
   })
 })

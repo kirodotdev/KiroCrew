@@ -677,7 +677,9 @@ Inside a step (`task_executor.execute_task(..., taskq=handle)`):
   session resident; the coordinator's wake (or `admission.tick()` at
   `retry_at`) re-admits it through capacity and re-runs the turn without
   spending an attempt. Terminal signals (auth, permanent parameter error) and
-  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step.
+  more than `DEFAULT_MAX_ATTEMPTS` waits fail the step. A sign-in error is
+  answered before the classifier runs and fails the run too (see Cycle
+  Detection).
 - **Input wait.** The runner adapter's `waiting_input` / `answer_input` pair
   (`taskq/adapters/runner.py`) parks a row with its lane slot released and
   wakes it with the operator's answer; a step re-dispatched after a crash
@@ -1418,6 +1420,11 @@ finalizer removes the worktree.
 - 3rd identical error → step FAILED with "Loop detected" message
 - Different error resets the counter
 - `AcpProcessDied` (process crash) does NOT count — crashes don't pollute the error tracker
+- A turn error that says the harness needs a new sign-in
+  (`llm_helpers.acp_error_needs_sign_in`, typed tags only) never reaches the
+  counter: the step fails on that attempt with the sign-in message, and so does
+  the run, so `_try_replan` plans no turn on the same harness. With or without a
+  task queue. Pinned by `test/test_task_signed_out_fails_fast.py`.
 
 Applies to both exception errors and test failure outputs.
 
@@ -1683,9 +1690,9 @@ pre-grants the directive tools, so they run without a permission request.
 The page uses a left run rail plus a detail/compose area. The rail defaults to
 260px, is resizable from 220–460px, and can collapse to a 48px strip.
 
-- **Run rail**: always present; compact run cards show status, name, progress, live auto-approve state, and cancel/delete controls. The top action starts a new task. Runs are listed newest first by `started_at`, sorted on the client (`listedRuns` in `website/src/pages/ProjectsPage.tsx`); the API keeps the registry's insertion order. Equal stamps put the later-inserted run first. A run is stamped when it starts, when a plan is executed, and on Restart (`retry_from_task`), so a restarted run moves to the top. A plan that has not run yet has `started_at` 0 and sits at the bottom.
-- **Compose area** (no run selected): **Compose**, **From Spec**, and **From YAML** modes share `AgentSelector` and an optional workspace override.
-- **Compose mode**: task text, **Refine into Spec**, **Plan**, per-run auto-approve, and **Run** controls; planning has a cancellable `PlanningBanner`.
+- **Run rail**: always present; compact run cards show status, name, progress, live auto-approve state, and cancel/delete controls. The top action starts a new task, on Compose when the Workflows tab is showing. Runs are listed newest first by `started_at`, sorted on the client (`listedRuns` in `website/src/pages/ProjectsPage.tsx`); the API keeps the registry's insertion order. Equal stamps put the later-inserted run first. A run is stamped when it starts, when a plan is executed, and on Restart (`retry_from_task`), so a restarted run moves to the top. A plan that has not run yet has `started_at` 0 and sits at the bottom. While Kiro Agent owns workflows, the rail also lists the Workflows tab's picked project's workflow runs among these, each by when it last changed (its end, else its last update, else its creation), in one newest-first list: every unfinished one and the five newest finished ones. A workflow row shows its status icon, title and last change, then the step count (a finished run's comes from its step tree, which the Workflows tab reads through the run's chat, so a row whose tree is not read yet shows the status word alone) and status word; a click opens the Workflows tab on that run's card, selected and scrolled into view. A last row, **All workflow runs**, opens the Workflows tab ([kas-workflows](kas-workflows.md)).
+- **Compose area** (no run selected): **Compose**, **From Spec**, and **From YAML** modes share `AgentSelector` and an optional workspace override. While Kiro Agent owns workflows (`agent.kas_workflows`), a fourth tab, **Workflows**, launches and lists Kiro Agent's workflow runs instead, with no agent or workspace row ([kas-workflows](kas-workflows.md)); a remembered Workflows tab reads as Compose while it does not.
+- **Compose mode**: task text, **Refine into Spec**, **Plan**, per-run auto-approve, and **Run** controls; planning has a cancellable `PlanningBanner`. While a plan is generated the mode chips are disabled, so the person stays on the tab that shows the banner; on the Workflows tab, which a run rail pick can open meanwhile and which has no banner, Compose, From Spec and From YAML stay enabled.
 - **From Spec / From YAML**: editable text plus file upload, **Run**, and **Plan**. YAML mode states that a workflow-shaped document bypasses the LLM decomposer.
 - **Project detail** (`ProjectDetailPage`): Idea/Tasks tab bar. A failed run shows its `error` under the bar: a run can fail with no failed step to read a reason from.
   - **Idea tab**: read-only spec content + **Edit in Chat**.

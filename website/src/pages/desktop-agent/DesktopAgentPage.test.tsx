@@ -63,7 +63,14 @@ describe('desktop agent panel: its faces', () => {
     expect(document.documentElement.hasAttribute('data-desktop-agent-island')).toBe(true)
   })
 
-  it('listening, the ghost listens in its breathing ring beside Stop listening, the level bars and the switch to typing', async () => {
+  it('with nothing to say, the notices have no element in them, so they take no room under the row', async () => {
+    // `empty:hidden` drops their padding only while they are empty: one child, even a hidden one, keeps it.
+    mount(state('idle'))
+    await ready()
+    expect(screen.getByTestId('desktop-agent-notes')).toBeEmptyDOMElement()
+  })
+
+  it('listening, the ghost listens in its breathing ring beside Stop listening and the switch to typing, with no level bars beside the ring', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
@@ -71,33 +78,28 @@ describe('desktop agent panel: its faces', () => {
     expect(panel()).toHaveAttribute('data-view', 'pill')
     expect(screen.getByTestId('desktop-agent-ring')).toHaveAttribute('data-ring', 'listening')
     const row = screen.getByTestId('desktop-agent-voice-row')
-    // The words line is the field, sized to its words: the bars while it is empty.
+    // The words line is the field, sized to its words.
     expect(within(row).getByTestId('desktop-agent-field')).toHaveAttribute('placeholder', i18nT('desktopAgent.panel.status_listening'))
     expect(within(row).getByTestId('desktop-agent-mode')).toHaveAccessibleName(i18nT('components.chatInput.type_label'))
     expect(within(row).getByTestId('desktop-agent-stop-listening')).toHaveAccessibleName(i18nT('desktopAgent.panel.stop_listening'))
-    expect(within(row).getByTestId('desktop-agent-bars')).toBeInTheDocument()
+    expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent('Listening')
   })
 
-  it('listening with no words yet, the level bars are the words line\'s width: the field lies over them and its unseen placeholder holds no room', async () => {
+  it('listening with no words yet, the field takes the room of its caret alone: its unseen placeholder holds none', async () => {
     mount(state('idle'))
     await waitFor(() => expect(bridge.onShortcut).toHaveBeenCalled())
     act(() => shortcut())
     await waitFor(() => expect(screen.getByTestId('desktop-agent-ghost')).toHaveAttribute('data-mood', 'listening'))
-    const bars = within(screen.getByTestId('desktop-agent-voice-row')).getByTestId('desktop-agent-bars')
-    const line = bars.parentElement!
-    // The bars stand in the line's flow; the field, over them, takes the line's width.
-    expect(field().parentElement).toBe(line)
-    expect(field()).toHaveClass('absolute', 'inset-0', 'w-full')
+    expect(field()).toHaveClass('w-1')
     expect(field()).not.toHaveClass('field-sizing-content')
     expect(field().className).toContain('placeholder:text-transparent')
-    // Words take the bars' place, and the field is as wide as they are.
+    // With words the field is as wide as they are.
     const listening = field()
     type('open')
     expect(field()).toBe(listening)
-    expect(field()).not.toHaveClass('absolute')
+    expect(field()).not.toHaveClass('w-1')
     expect(field()).toHaveClass('field-sizing-content')
-    expect(screen.queryByTestId('desktop-agent-bars')).toBeNull()
   })
 
   it('a send turns the pill into the run: the ghost at work in its ring, and Stop', async () => {
@@ -121,7 +123,7 @@ describe('desktop agent panel: its faces', () => {
   })
 
   it('paused, the row reads Paused and offers Resume beside Stop', async () => {
-    mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
+    mount(state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Notes' } }))
     await viewIs('island')
     const row = screen.getByTestId('desktop-agent-run-row')
     expect(row).toHaveTextContent('Paused')
@@ -318,8 +320,11 @@ describe('desktop agent panel: its faces', () => {
     await viewIs('pill')
     // New shows its word, not the icon alone.
     expect(screen.getByTestId('desktop-agent-new')).toHaveTextContent(/^New$/)
-    fireEvent.click(screen.getByTestId('desktop-agent-new'))
     expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(false)
+    fireEvent.click(screen.getByTestId('desktop-agent-new'))
+    // At the press, before a word: the gateway starts the next chat then.
+    expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true)
+    expect(api.askDesktopAgent).not.toHaveBeenCalled()
     act(() => shortcut())
     await waitFor(() => expect(api.summonDesktopAgent).toHaveBeenLastCalledWith(true))
     expect(screen.queryByTestId('desktop-agent-new')).toBeNull()
@@ -335,7 +340,7 @@ describe('desktop agent panel: its faces', () => {
       return { width, height, x: 0, y: 0, top: 0, left: 0, right: 0, bottom: 0, toJSON: () => ({}) } as DOMRect
     })
     mount(state('idle'))
-    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112 }))
+    await waitFor(() => expect(bridge.setPanelSize).toHaveBeenCalledWith({ width: 392, height: 112, icon: 112 }))
   })
 
   it('shows nothing, and takes no press, until the shell took a size for this document', async () => {
@@ -413,13 +418,51 @@ describe('desktop agent panel: live run', () => {
     await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Stopped$/))
   })
 
-  it('a takeover pause reads Paused, with Resume and Stop', async () => {
-    mount(state('paused', { run: { state: 'paused', reason: 'takeover', target_app: 'Notes' } }))
+  it('a pause reads Paused, with Resume and Stop', async () => {
+    mount(state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Notes' } }))
     await viewIs('island')
     expect(screen.getByTestId('desktop-agent-resume')).toBeInTheDocument()
     expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/)
     expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
     expect(screen.queryByTestId('desktop-agent-pause')).toBeNull()
+  })
+
+  it('a run that waits for the person says in which app, and asks for no press', async () => {
+    const view = mount({ ...state('running', { run: { state: 'running', reason: '', target_app: 'Mail', waits_in: 'Notes' } }), waiting: 1 })
+    await viewIs('island')
+    expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_waiting_in', { app: 'Notes' }))
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent(i18nT('desktopAgent.panel.status_waiting_in', { app: 'Notes' }))
+    // The icon keeps its hourglass beside the words.
+    expect(screen.getByTestId('desktop-agent-icon-mark')).toHaveAttribute('data-mark', 'waiting')
+    // The requests behind it have their own line.
+    expect(screen.getByTestId('desktop-agent-waiting')).toHaveTextContent(i18nT('desktopAgent.panel.waiting', { n: 1 }))
+    // It goes on by itself, so there is nothing to resume: only Stop, or Pause for somebody who leaves.
+    expect(screen.queryByTestId('desktop-agent-resume')).toBeNull()
+    expect(screen.getByTestId('desktop-agent-pause')).toBeInTheDocument()
+    expect(screen.getByTestId('desktop-agent-stop')).toBeInTheDocument()
+    // A tip beside the words, which a screen reader gets there, says when.
+    const tips = () => within(screen.getByTestId('desktop-agent-run-row')).queryAllByRole('button', { name: 'More information' })
+    expect(tips()).toHaveLength(1)
+    expect(tips()[0]).toHaveAttribute('title', 'Goes on 2 seconds after your last key or click.')
+    act(() => { view.queryClient.setQueryData(DESKTOP_AGENT_STATE_QUERY_KEY, state('running', { run: { state: 'running', reason: '', target_app: 'Mail' } })) })
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_working_in', { app: 'Mail' })))
+    expect(tips()).toHaveLength(0)
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-icon-mark')).toBeNull())
+    expect(screen.getByTestId('desktop-agent-pause')).toBeInTheDocument()
+  })
+
+  it('a Pause while it waits is paused at once, and the words, the tip and the hourglass go', async () => {
+    const paused = state('paused', { run: { state: 'paused', reason: 'person', target_app: 'Mail' } })
+    const pause = vi.spyOn(api, 'pauseDesktopAgent').mockResolvedValue(paused)
+    mount(state('running', { run: { state: 'running', reason: '', target_app: 'Mail', waits_in: 'Notes' } }))
+    await viewIs('island')
+    fireEvent.click(screen.getByTestId('desktop-agent-pause'))
+    await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(/^Paused$/))
+    expect(pause).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId('desktop-agent-now')).toHaveTextContent(/^Paused$/)
+    expect(screen.getByTestId('desktop-agent-resume')).toBeInTheDocument()
+    expect(within(screen.getByTestId('desktop-agent-run-row')).queryByRole('button', { name: 'More information' })).toBeNull()
+    await waitFor(() => expect(screen.queryByTestId('desktop-agent-icon-mark')).toBeNull())
   })
 
   it('the Stop button sends one stop request and the status reads Stopping until the run ends', async () => {
@@ -966,7 +1009,7 @@ describe('desktop agent panel: approvals', () => {
 
   it('a paused run, and a stop for Computer Use turned off, keep the card in view', async () => {
     const view = await withCard()
-    runTo(view, { state: 'paused', reason: 'takeover', target_app: 'Notes' })
+    runTo(view, { state: 'paused', reason: 'person', target_app: 'Notes' })
     await waitFor(() => expect(screen.getByTestId('desktop-agent-status')).toHaveTextContent(i18nT('desktopAgent.panel.status_paused')))
     expect(screen.getByTestId('desktop-agent-approval')).toBeInTheDocument()
     runTo(view, { state: 'stopped', reason: 'computer_use_off', target_app: '' })

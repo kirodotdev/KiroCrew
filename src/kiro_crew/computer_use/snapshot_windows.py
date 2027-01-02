@@ -362,8 +362,8 @@ def _traits(element: object, role: str, *, secure: bool) -> tuple[str, ...]:
     # Only ``Expanded``. ``PartiallyExpanded`` is not "open" (a tree node whose
     # children are partly realized), and ``LeafNode`` means the control cannot expand
     # at all, so publishing either would tell the model something untrue about what a
-    # collapse would do. A provider without the pattern answers the not-supported
-    # sentinel, which ``cached_prop`` surfaces as neither state.
+    # collapse would do. For an element without the pattern the cache has ``LeafNode`` too,
+    # the property's default.
     if state == windows_ffi.ExpandCollapseState_Expanded:
         out.append(TRAIT_EXPANDED)
     return tuple(out)
@@ -475,7 +475,7 @@ def _role_and_name(element: Any, reads: "_WalkReads") -> "tuple[str, str]":
 
 
 def _read(element: Any, reads: "_WalkReads") -> "tuple[str, str, str, bool, int]":
-    """*element*'s role, name, value, secure verdict and ``ToggleState`` (``-1`` for none), as
+    """*element*'s role, name, value, secure verdict and :func:`_toggle_state`, as
     :func:`build_snapshot` reads them.
 
     The secure flag is read LIVE, never from the cache (see the module docstring and
@@ -500,11 +500,12 @@ _TOGGLE_VALUES: "dict[int, str]" = {
 
 
 def _toggle_state(element: Any) -> int:
-    """*element*'s ``ToggleState`` from the walk's cache, ``-1`` when it has none.
+    """*element*'s ``ToggleState`` from the walk's cache, ``-1`` when it is no state.
 
     Without it a Windows check box or toggle switch showed no state, so a model had to
-    toggle it and read it back, and a second toggle undid the first. A provider without
-    ``TogglePattern`` answers the not-supported sentinel, which is not an ``int`` state.
+    toggle it and read it back, and a second toggle undid the first. For an element
+    without ``TogglePattern`` the cache has the property's default, ``Indeterminate``, so
+    :func:`build_snapshot` takes the state only of a row that offers ``toggle``.
     """
     state = windows_ffi.cached_prop(element, windows_ffi.UIA_ToggleToggleStatePropertyId)
     return state if type(state) is int else -1
@@ -689,9 +690,9 @@ def _answering(app: AppRef) -> Iterator[None]:
 
     A UI Automation read that times out inside the block (``windows_ffi.UiaTimedOut``)
     becomes the same refusal. Every read that can raise it comes before the call's
-    action, and the one verb that reads again after sending (a scroll, between its
-    pages and after the last) handles a timeout itself, so the refusal's "nothing was
-    sent" holds.
+    action, and the verbs that read again after sending (a scroll, between its pages and
+    after the last, and a write to a drop-down) handle a timeout themselves, so the
+    refusal's "nothing was sent" holds.
     """
     label = app.bundle_id or app.name
     with stuck_windows.hold(app.window_id, label):
@@ -703,6 +704,14 @@ def _answering(app: AppRef) -> Iterator[None]:
             yield
         except windows_ffi.UiaTimedOut as exc:
             raise stuck_windows.not_responding(label) from exc
+
+
+def secure_refusal(app: AppRef, rec: ElementRec, element: Any) -> "str | None":
+    """The refusal of a write to *element*, which *rec* names, while it masks its value, read
+    LIVE; ``None`` when it does not."""
+    if not _secure_for_role(element, rec.role):
+        return None
+    return _ERR_SECURE_TARGET.format(index=rec.index, app=app.bundle_id or app.name, role=rec.role)
 
 
 @contextmanager
@@ -831,20 +840,12 @@ def _lookup(
                         ):
                             drift = lookup_drift.refused(rec.index, _secured(element, now))
                         else:
-                            secure = (
-                                _secure_for_role(element, now.role) if for_write or chain else False
-                            )
-                            if for_write and secure:
+                            if for_write and (refusal := secure_refusal(app, rec, element)):
                                 # Read LIVE off this element, not from ``rec``: the field
                                 # may have started masking since the model saw it. Raised
                                 # rather than yielded so it cannot be confused with drift.
-                                raise SecureTargetError(
-                                    _ERR_SECURE_TARGET.format(
-                                        index=rec.index,
-                                        app=app.bundle_id or app.name,
-                                        role=now.role,
-                                    )
-                                )
+                                raise SecureTargetError(refusal)
+                            secure = chain and _secure_for_role(element, now.role)
                             # AddRef so the yielded reference outlives the walk's own
                             # release in the ``finally`` below. ``add_ref`` returns None,
                             # so the pointer itself is what we keep.
@@ -929,7 +930,10 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                             inner[at] = containers
                             continue
                         inner[at] = (index, *containers)
-                        on, mixed = _switch(state, value)
+                        actions = _actions(element, secure=secure)
+                        on, mixed = _switch(
+                            state if WINDOWS_ACTION_TOGGLE in actions else -1, value
+                        )
                         enabled = windows_ffi.cached_prop(
                             element, windows_ffi.UIA_IsEnabledPropertyId
                         )
@@ -946,7 +950,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                                 value=value,
                                 on=on,
                                 mixed=mixed,
-                                actions=_actions(element, secure=secure),
+                                actions=actions,
                                 depth=1 + len(containers),
                                 secure=secure,
                                 enabled=enabled is not False,
@@ -1017,4 +1021,5 @@ __all__ = [
     "addressed_chain",
     "build_snapshot",
     "refresh_fingerprints",
+    "secure_refusal",
 ]

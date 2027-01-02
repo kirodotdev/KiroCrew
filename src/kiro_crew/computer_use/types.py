@@ -17,6 +17,8 @@ beside the dataclasses means a caller needs exactly one import.
 
 from __future__ import annotations
 
+import itertools
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any, Mapping
 
@@ -278,12 +280,17 @@ NOTE_APPS_SILENT = (
 # a second row deleted). 150ms is what the reference implementation settled on after
 # live tuning, and it is below the threshold where a turn feels slow.
 POST_ACTION_SETTLE_SECS = 0.15
+#: How long an app gets for one click of the real pointer before its point is looked at again for
+#: the next one, on Windows and on Linux. Measured on Windows with a button that a click renames or
+#: replaces, in a Win32 window and in Edge: the hit test had the new name after 3 to 4 ms, at most
+#: 14, in 59 of 60 clicks. In the other one, the first in a new Edge, no new name came within 2 s.
+NEXT_CLICK_SETTLE_SECS = 0.05
 
 # ── Observation channels ──
 # Was the ``computer_use.observations`` scope's item vocabulary; that scope is gone.
 # ``gate.permitted_observation_channels`` returns all of these, less
 # ``OBS_SCREENSHOT`` for a desktop agent session while the keystone
-# ``desktop_agent_screenshots`` leaf is not literally ``true``, and
+# ``desktop_agent_screenshots`` switch is off, and
 # ``gate.apply_observation_ceiling`` drops a screenshot only in that case. Nothing
 # else is narrowed. Retained as the shared names the renderers and the screenshot
 # relay agree on.
@@ -321,6 +328,10 @@ OBS_SUPPRESSED_DESKTOP_NOTE = (
     "Screenshot not taken: screenshots are off for the desktop agent. The "
     "accessibility tree above is the full available detail."
 )
+OBS_UNCHECKED_DESKTOP_NOTE = (
+    "No picture: run the check in Settings > Computer Use once. The accessibility tree above "
+    "is the full available detail. Tell the user at most once in this chat."
+)
 GOVERNED_VALUE_PLACEHOLDER = "<redacted:policy>"
 
 # ── Keystone primary-enable state file ──
@@ -341,7 +352,7 @@ STATE_KEY_KEEP_SCREEN_AWAKE = "keep_screen_awake"
 #: Computer Use opens there run outside the agent's sandbox.
 STATE_KEY_VIRTUAL_DESKTOP = "virtual_desktop"
 #: Let the desktop agent's ``computer_*`` results carry screenshots. Owner-only and
-#: default off: only a literal JSON ``true`` turns it on (``enable_state``).
+#: default on: an absent leaf is on, any value but a JSON ``true`` off (``enable_state``).
 STATE_KEY_DESKTOP_AGENT_SCREENSHOTS = "desktop_agent_screenshots"
 
 # ── Snapshot index lifecycle ──
@@ -368,6 +379,8 @@ AX_SUBROLE = "AXSubrole"
 AX_TITLE = "AXTitle"
 AX_VALUE = "AXValue"
 AX_DESCRIPTION = "AXDescription"
+#: What a person writes a text in on a Mac. One with no value is empty.
+AX_TEXT_ROLES = ("AXTextField", "AXTextArea", "AXComboBox")
 AX_CHILDREN = "AXChildren"
 AX_WINDOWS = "AXWindows"
 AX_FOCUSED_WINDOW = "AXFocusedWindow"
@@ -415,12 +428,15 @@ AX_SELECTED_TEXT_RANGE = "AXSelectedTextRange"
 #: A window's document, as a URL string: the file, a Finder folder, or a page's address.
 AX_DOCUMENT = "AXDocument"
 AX_PRESS_ACTION = "AXPress"
+#: Asked of a window, it brings the window and its app to the front.
+AX_RAISE_ACTION = "AXRaise"
 # The press LADDER, tried in order when an element advertises no usable ``AXPress``.
 # ``-25206`` (action unsupported) is the single most common click failure, and it is
 # recoverable: a disclosure triangle answers ``AXConfirm``, a Finder row and a link
 # answer ``AXOpen``, and a right-click target answers ``AXShowMenu`` and nothing
 # else. Trying the siblings costs one AX round-trip each (~1ms) and converts a
 # refusal — which the model can only answer by guessing coordinates — into a click.
+# A text field is never sent ``AXConfirm`` by a click: there it submits the text.
 AX_CONFIRM_ACTION = "AXConfirm"
 AX_OPEN_ACTION = "AXOpen"
 AX_SHOW_MENU_ACTION = "AXShowMenu"
@@ -562,6 +578,9 @@ OMITTED_WINDOW_CHANGED = "window_changed"
 OMITTED_OFF_SCREEN = "off_screen"
 #: macOS: the title of the window was a refused one, or not read, right before or after.
 OMITTED_TITLE = "title"
+#: macOS: Screen Recording does not read as granted. A capture would make macOS ask for it,
+#: which only the person's own click on a setup step may do.
+OMITTED_NO_GRANT = "no_grant"
 #: The one code stamped with no capture attempted: the session has no capture route.
 #: Stamped on every snapshot there, an image asked for or not.
 OMITTED_NO_CAPTURE_ROUTE = "no_capture_route"
@@ -604,6 +623,12 @@ TITLE_NOTE = (
     "Screenshot not taken: the window shows something else now, with a title that computer use "
     "may not drive, or its title could not be read. Read the window again."
 )
+NO_GRANT_NOTE = (
+    "Screenshot not taken: macOS does not let Kiro Crew record the screen; the tree above is "
+    "complete. "
+    "The user can turn on Screen Recording in Settings > Computer Use. Tell them at most once "
+    "in this chat."
+)
 #: ``Snapshot.page_unseen``: the window is not on the screen, or that could not be read.
 PAGE_OFF_SCREEN = "off_screen"
 PAGE_PLACE_UNKNOWN = "place_unknown"
@@ -633,6 +658,7 @@ IMAGE_OMITTED_NOTES: dict[str, str] = {
     OMITTED_WINDOW_CHANGED: WINDOW_CHANGED_NOTE,
     OMITTED_OFF_SCREEN: OFF_SCREEN_NOTE,
     OMITTED_TITLE: TITLE_NOTE,
+    OMITTED_NO_GRANT: NO_GRANT_NOTE,
     OMITTED_NO_CAPTURE_ROUTE: NO_CAPTURE_ROUTE_NOTE,
 }
 #: ``computer_list_apps`` omits a refused app entirely, so a listing that does not
@@ -763,6 +789,9 @@ ERR_POINT_NOT_OWNED = (
     "whatever application is there. Use click_method 'app_post' (or 'accessibility' "
     "with an element_index), which deliver to '{app}' directly."
 )
+#: After why a click or a drag stopped, when a part of it had gone out. That part stays.
+ERR_CLICKS_SENT = "{why}. {sent} of {count} clicks had gone out by then."
+ERR_PARTLY_SENT = "{why}. A part of the {gesture} was already sent."
 ERR_UNKNOWN_MOUSE_BUTTON = "unknown mouse_button '{button}'."
 #: An unknown drag ``path``. Refused rather than defaulted to straight, for the same
 #: reason an unknown mouse button is refused: a substituted shape draws a DIFFERENT
@@ -951,11 +980,11 @@ class ComputerUseUnsupported(ComputerUseError):
 
 
 class PartialPointerGesture(ComputerUseUnsupported):
-    """A real-pointer gesture the system accepted only part of.
+    """A pointer gesture of which only a part went out, which the message says.
 
-    ``pointer_moved`` says whether the part that did land moved the operator's real
-    pointer. The driver reports it as ``DriverResult.moved_pointer``, so the refusal
-    still tells the model the pointer stays where that part left it.
+    ``pointer_moved`` says whether that part moved the operator's real pointer. The
+    driver reports it as ``DriverResult.moved_pointer``, so the refusal still tells the
+    model the pointer stays where that part left it.
     """
 
     def __init__(self, message: str, *, pointer_moved: bool) -> None:
@@ -1189,6 +1218,20 @@ class LaunchIdentity:
         )
 
 
+def is_word(text: str) -> bool:
+    """Whether *text* can say what a control does. An arrow, a number, an "X" or a "[X]" does not;
+    one letter of Chinese, a wide one, does. Only its letters count, and the vowel signs that
+    Hindi, for one, writes after them."""
+    letters = [one for one in text if one.isalpha() or unicodedata.category(one) == "Mc"]
+    return len(letters) > 1 or any(unicodedata.east_asian_width(one) == "W" for one in letters)
+
+
+def is_sign(role: str, text: str) -> bool:
+    """Whether *text* is no word for what a Mac's button, by its *role*, does. Blanks alone are
+    none: a button that has them is read as anything else is."""
+    return role == "AXButton" and not is_word(text) and not text.isspace()
+
+
 #: The elements that a press turns on or off.
 TOGGLE_ROLES: frozenset[str] = frozenset({"AXCheckBox", "AXRadioButton"})
 TOGGLE_SUBROLES: frozenset[str] = frozenset({"AXSwitch", "AXToggle"})
@@ -1241,6 +1284,15 @@ class ElementRec:
     #: macOS: :attr:`value` is the element's description, which it has instead of a value. No
     #: tool's text shows this.
     described: bool = False
+    #: macOS: a button shows only a sign, as "\u27a4" or "1", and :attr:`value` is the text beside it.
+    beside_sign: bool = False
+    #: Linux: the title can be what a person typed, since some fields give their text as their
+    #: name. So it is for a field whose text did not answer, or whose name changed while the
+    #: two were read, and for what says that it can be edited and offers no text to edit.
+    unread: bool = False
+    #: macOS: the number that the app gave as the value, as a cell of a sheet can. :attr:`value`
+    #: is no such number, so no tool's text shows it.
+    number: "float | None" = None
     #: Windows: where the breadth-first walk reached this element, wrappers counted.
     #: The element lookup walks to it. -1 for a record no Windows walk made.
     walk_position: int = -1
@@ -1258,6 +1310,12 @@ class ElementRec:
         """Compact role for rendering: ``AXButton`` -> ``button``."""
         role = self.role[2:] if self.role.startswith("AX") else self.role
         return role.lower() if role else "?"
+
+    @property
+    def iconic(self) -> bool:
+        """macOS: the title of a button does not say what it does, and its :attr:`value` does: its
+        description, or a word that it shows."""
+        return is_sign(self.role, self.title) and is_word(self.value)
 
     @property
     def toggles(self) -> bool:
@@ -1337,6 +1395,9 @@ class Snapshot:
     #: The text the selection lies in, when the walk could read it: read with the rest for
     #: credentials (``render.cleaned``), and not kept.
     selected_from: str = ""
+    #: Where the selection starts in the focused element and its length, 0 for a caret alone.
+    #: ``None`` where the walk did not read it, as in a password field. Only compared.
+    caret: "tuple[int, int] | None" = None
     #: The tree budget this snapshot was actually WALKED at, stamped by
     #: ``service.snapshot``. The drift-verification re-walk reads it so it re-walks
     #: the same tree the model was shown: verifying a snapshot taken at
@@ -1348,6 +1409,12 @@ class Snapshot:
     #: for dense apps). ``None`` for a snapshot a backend built directly, in which
     #: case the caller's own request is used.
     walk_budget: "SnapshotRequest | None" = None
+    #: macOS: whether the app was in front as this read began; ``None`` when that is not known.
+    in_front: "bool | None" = None
+    #: macOS: how often each kind of press had been made as this read began
+    #: (``desktop_agent.hold.count_presses``). ``()`` when that could not be told, ``None`` from
+    #: a driver that does not count.
+    presses: "tuple[int, ...] | None" = None
     #: macOS: the window shows a web page, which is redrawn only on the desktop the person sees.
     web_page: bool = False
     #: Such a window is not known to be there: :data:`PAGE_OFF_SCREEN` or
@@ -1366,6 +1433,9 @@ class Snapshot:
     #: how many others there were.
     rows: "ListRows | None" = None
     rows_unread: int = 0
+    #: Which walk this is. What is left of one, cleaned or cut to a reply, keeps its number; the
+    #: time does not tell two apart where the clock moves in steps.
+    walk: int = field(default_factory=itertools.count(1).__next__, repr=False, compare=False)
     #: The app's name, its bundle id and the window title as a reply shows them, once no
     #: credential is left in them, the rows and the selection (``render.cleaned``).
     heading: "tuple[str, str, str] | None" = None
@@ -1451,6 +1521,9 @@ class DriverResult:
     moved_pointer: bool = False
     effect: "EffectFact | None" = None
     unsupported: bool = False
+    #: A launch's result: the app read as in front before it was launched (a running
+    #: app with no window), so its being in front afterwards is not a focus take.
+    was_front: bool = False
 
 
 @dataclass(frozen=True)
@@ -1558,6 +1631,16 @@ class ClickRequest:
     #: indexed control under it (``point_click``), so ``method`` is ``accessibility``
     #: and ``point`` is ``None``. The backend re-checks its window owns it before acting.
     resolved_from: "tuple[float, float] | None" = None
+    #: A control is at the point of this coordinate ``auto`` click, but not as the session's last
+    #: state has it, so it is sent as an event and the result says to read the window again.
+    another_there: bool = False
+    #: That control itself (``point_click.PointHit.itself``), for a yes that is for it alone, and
+    #: its ``PointHit.text``.
+    resolved_to: "int | tuple[int, ...] | None" = None
+    resolved_text: str = ""
+    #: Only this control was judged, or allowed by a person, so no other one is pressed in its
+    #: place.
+    for_it_alone: bool = False
 
     @property
     def moves_pointer(self) -> bool:

@@ -6,8 +6,42 @@ stays under its size cap; callers import them from ``writer``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import os
+from dataclasses import dataclass, field
 from typing import Final
+
+from kiro_crew.config.sections_defaults import MAX_CREW_LOG_WRITER_LANES
+
+#: Fewest lanes the default gives, and most any setting may ask for. A lane is one thread
+#: that holds one unit at a time (and so one slot), so the writer needs more of them than a
+#: handful of slots carrying or recording at once.
+LANES_FLOOR: Final[int] = 4
+LANES_CAP: Final[int] = MAX_CREW_LOG_WRITER_LANES
+
+
+def auto_lanes(cpus: "int | None" = None) -> int:
+    """The default lane count: a quarter of the cpus, at least :data:`LANES_FLOOR`, at most :data:`LANES_CAP`."""
+    count = (os.cpu_count() or 1) if cpus is None else cpus
+    return max(LANES_FLOOR, min(LANES_CAP, count // 4))
+
+
+def configured_lanes() -> int:
+    """``session.crew_log_writer_lanes`` when it is set above 0, else :func:`auto_lanes`.
+
+    Read where the writer and its executor are built, so the two agree; a value changed later
+    applies at the next gateway start.
+    """
+    try:
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        # The gateway's applied config is a plain attribute read; the disk read is for a
+        # process with no config watcher (the CLI, a test), never the gateway's event loop.
+        config = live.snapshot() or KiroCrewConfig.load()
+        lanes = config.session.crew_log_writer_lanes
+    except Exception:
+        lanes = 0
+    return min(lanes, LANES_CAP) if lanes > 0 else auto_lanes()
 
 
 @dataclass(frozen=True)
@@ -56,7 +90,9 @@ class WriterLimits:
     ``lanes``: most drain loops running at once, each on its own executor worker. A lane
     holds one unit at a time and no other lane or inline write touches a held unit, so a
     unit still has one writer and keeps its order; a slow unit holds one lane, not all.
-    The executor needs at least this many workers to run them side by side.
+    The executor needs at least this many workers to run them side by side. The default
+    scales with the host (:func:`auto_lanes`); ``session.crew_log_writer_lanes`` sets it
+    (:func:`configured_lanes`).
     """
 
     batch_deadline_seconds: float = 0.02
@@ -71,7 +107,7 @@ class WriterLimits:
     retry_backoff_seconds: float = 0.05
     retry_backoff_max_seconds: float = 2.0
     max_write_attempts: int = 6
-    lanes: int = 4
+    lanes: int = field(default_factory=auto_lanes)
 
     def retry_delay(self, attempts: int) -> float:
         """How long to wait before retry number *attempts* + 1. Seconds.

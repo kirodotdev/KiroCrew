@@ -7,8 +7,11 @@ its OPTIONS parsing.
 Instance fields of ``_ChatSlot`` this module reads and writes:
 
 Writes: ``_channel_window_mtime``, ``_dirty_flag``, ``_dirty_gen``,
-``_disk_older_count``, ``_disk_older_durable_count``, ``_disk_older_generation``,
-``_disk_older_rebases``, ``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``, ``_frozen_prefix_cache``,
+``_disk_commits``, ``_disk_edits``, ``_disk_left``, ``_disk_older_count``,
+``_disk_older_durable_count``,
+``_disk_older_generation``,
+``_disk_older_rebases``, ``_disk_row_ids``, ``_disk_tail_ts``, ``_disk_window_len``, ``_foreign_reported``,
+``_frozen_prefix_cache``,
 ``_guarded_history_writes``, ``_lazy_tail``, ``_lazy_window``, ``_messages``,
 ``_metadata_persist_inflight``, ``_pending_rewrite``, ``_question_pending``,
 ``_resumed_count``, ``_rotation_owed``, ``_rotation_retry_at``, ``_row_links_memo``, ``_row_redacted_memo``,
@@ -248,6 +251,8 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     self._row_redacted_memo = None
     self._row_links_memo = None
     self._slot_links_memo = None
+    self._run_yourself_ts = None
+    self._command_pictures = {}
     # Transcript mtime the in-memory window was last brought up to date
     # against. Only meaningful for a slot bound to a channel session, whose
     # transcript the channel also writes to (see channel_slots).
@@ -287,6 +292,13 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # bumped twice by each re-base: a reader on the loop that sees it odd or moved
     # read a torn pair (``chat_api.resume_live``).
     self._disk_older_rebases = 0
+    # The saves of this slot that went on to write rows into its file, counted under the
+    # transcript lock. A save reads the count before it copies the chat: one that finds
+    # it moved at the lock holds a copy that can be older than the file.
+    self._disk_commits = 0
+    # Those of them that wrote an edit from its caller's own copy, which the slot shows only
+    # after the save. Counted under the same lock, last of all marks the save sets.
+    self._disk_edits = 0
     # The transcript is due for a size rotation that the last save left to the
     # periodic flush, because a turn or a request was waiting for that save.
     self._rotation_owed = False
@@ -298,6 +310,10 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # watermark is what makes the #8 trim credit safe. It is NOT a fragile
     # "what to append" counter — saves always re-serialize the WHOLE window.
     self._disk_window_len = 0
+    # The ids of the rows that the last save wrote; ``None`` before the first one. The count
+    # above cannot tell which row is saved: it holds the pieces of a streaming answer too, and
+    # when the answer ends its one row takes their place, even in front of a saved row.
+    self._disk_row_ids = None
     # The newest ``ts`` seen on disk at the last save, INCLUDING rows this
     # slot never observed. A subagent, cron, or CLI appending to a session a
     # live tab also has open writes rows that ``_save_slot_to_history``
@@ -325,6 +341,9 @@ def init_transcript_fields(self: _ChatSlot) -> None:
     # the next save can append its new rows instead of rewriting the file.
     # None: the next save rewrites.
     self._append_basis = None
+    # The path, file identity and metadata line of the last committed save, also when the file
+    # holds rows of another writer: a closed chat's turn tells by it that the chat went on.
+    self._disk_left = None
     from kiro_crew.dashboard.late_results import SlotResults  # circular: reads through state
 
     # The saved tool rows whose calls had not ended, and what the file still lacks of them.
@@ -525,6 +544,11 @@ def append(
         # A webhook message opened this turn: no memory pass may read what it writes. A
         # message only waiting behind the turn (``queued``) belongs to its own turn.
         meta = with_out_of_memory(meta)
+    if getattr(self, "_app_rows_end", False) and mint_mid and role != "queued":
+        # The app's running turn is no app's from here (``_app_rows_end``).
+        from kiro_crew.dashboard.crew_api_app_chats import AFTER_STEER_META_KEY
+
+        meta = {**(meta or {}), AFTER_STEER_META_KEY: True}
     if meta:
         msg["meta"] = meta
     # Stamp a per-row delivery identity. A client sees the SAME row through

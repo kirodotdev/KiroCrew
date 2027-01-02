@@ -3,12 +3,12 @@
 Production sets some process-global state once and never resets it, so a test that
 changes it would hand the change to the next test; the rootdir conftest puts it back.
 Covers the dynamic ``JIRA_TOKEN_<HEX>`` credential keys, the inherited shell preloads
-``name_grant`` refuses, the logging record factory, logger levels, the CLI log queue
-listener, the environment CLI startup mutates, the hooks dispatcher globals, the
-globals a gateway wires once at boot (relay ingress, the dashboard state's hooks), the
-adoption pin table's caches, the skills loaders a test opened, and the standard
-library's ``ssl.SSLContext`` after a truststore injection. The other floor guards are in
-``test_host_isolation_floor.py`` and the worker budget in
+``name_grant`` refuses, the Kiro Crew overrides a shell exports, the logging record
+factory, logger levels, the CLI log queue listener, the environment CLI startup mutates,
+the hooks dispatcher globals, the globals a gateway wires once at boot (relay ingress,
+the dashboard state's hooks), the adoption pin table's caches, the skills loaders a test
+opened, and the standard library's ``ssl.SSLContext`` after a truststore injection. The
+other floor guards are in ``test_host_isolation_floor.py`` and the worker budget in
 ``test_host_isolation_floor_worker_budget.py``; the conftest loader comes from
 ``host_isolation_floor_helpers.py``.
 """
@@ -22,18 +22,23 @@ import os
 import queue
 import random
 import ssl
+import subprocess
 import sys
 from logging.handlers import QueueListener
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+from conftest_floor_home import _SHELL_OVERRIDES
 from host_isolation_floor_helpers import (
+    _REPO_ROOT,
     _root,
 )
 
 from kiro_crew import cli, cli_log_files
 from kiro_crew.log_redaction import install_log_redaction
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.wait import default_timeout
 
 # ── driving the floor's own between-test restores ─────────────────────────
 
@@ -229,6 +234,127 @@ class TestInheritedShellEnvironmentIsScrubbed:
         finally:
             mp.undo()
             os.environ.pop("BASH_FUNC_kcfloor%%", None)
+
+
+#: Another process reads the first four from a process's exec-time environment to find a
+#: run's processes (``pod down``, the gateway's orphan sweep), and the floor reads
+#: ``KIROCREW_SCRATCH`` when it loads, so none of them may join ``_SHELL_OVERRIDES``. A
+#: test gives each the value this worker inherited, else a stand-in, so a child it starts
+#: still carries the run's own identity.
+_NAMES_THE_RUN_READS = (
+    "KIROCREW_POD_RUN_ID",
+    "KIROCREW_SPAWNED",
+    "KIROCREW_SPAWN_HOME",
+    "KIROCREW_SPAWN_INSTANCE",
+    "KIROCREW_SCRATCH",
+)
+
+
+class TestTheShellsKiroCrewOverridesAreHidden:
+    """An override the operator's shell exports is absent in every test, then comes back.
+
+    ``kas_pin.pinned_version()`` reads ``KIROCREW_KAS_VERSION`` on every call and it
+    outranks this host's pin, so on a host that exported it every test that lays down
+    or names the pinned engine read another version and failed; each other name in
+    ``_SHELL_OVERRIDES`` failed tests the same way. The clear under test is
+    ``conftest._isolate_kirocrew_home``'s, driven directly (see
+    ``_autouse_floor_generator``) so it also runs on CI, whose shell exports none; the
+    drop when the conftest loads runs in a child that exports every name.
+    """
+
+    def test_every_exported_override_is_hidden_then_restored_by_one_cycle(
+        self, request: pytest.FixtureRequest, tmp_path: Path
+    ) -> None:
+        floor = _autouse_floor_generator("_isolate_kirocrew_home")
+        assert "KIROCREW_KAS_VERSION" in _SHELL_OVERRIDES
+        mp = pytest.MonkeyPatch()
+        with pytest.MonkeyPatch.context() as shell:
+            for name in _SHELL_OVERRIDES:
+                shell.setenv(name, f"exported-by-the-shell-{name}")
+            try:
+                floor(request, lambda folder: tmp_path / folder, mp)
+                assert [name for name in _SHELL_OVERRIDES if name in os.environ] == []
+            finally:
+                mp.undo()  # the restore under test: rides the floor's undo stack
+            assert {name: os.environ.get(name) for name in _SHELL_OVERRIDES} == {
+                name: f"exported-by-the-shell-{name}" for name in _SHELL_OVERRIDES
+            }
+
+    def test_one_cycle_turns_the_memory_index_install_off_again(
+        self, request: pytest.FixtureRequest, tmp_path: Path
+    ) -> None:
+        """A test that writes the switch straight into ``os.environ`` leaves it for the next.
+
+        The drop at load runs once, so only the per-test floor sets it again.
+        """
+        floor = _autouse_floor_generator("_isolate_kirocrew_home")
+        mp = pytest.MonkeyPatch()
+        with pytest.MonkeyPatch.context() as leak:
+            leak.setenv("KIROCREW_SKIP_MEMORY_INDEX_INSTALL", "0")
+            try:
+                floor(request, lambda folder: tmp_path / folder, mp)
+                assert os.environ.get("KIROCREW_SKIP_MEMORY_INDEX_INSTALL") == "1"
+            finally:
+                mp.undo()
+
+    def test_the_rootdir_conftest_drops_every_override_when_it_loads(self, tmp_path: Path) -> None:
+        """A module- or session-scoped fixture is set up before the per-test clear.
+
+        So only the drop at load keeps a gateway such a fixture starts from copying the
+        shell's value. The child exports every name beside ``_NAMES_THE_RUN_READS``,
+        imports the rootdir conftest, and prints the names still set, then the names a
+        run reads whose value it lost. It is this module's one child. ``-B``: it imports
+        this checkout, so it must not write bytecode there.
+        """
+        kept = {name: os.environ.get(name) or str(tmp_path / name) for name in _NAMES_THE_RUN_READS}
+        probe = (
+            "import sys; sys.path.insert(0, %r)\n"
+            "import conftest, os\n"
+            "print(' '.join(name for name in %r if name in os.environ))\n"
+            "print(' '.join(name for name, value in %r.items() if os.environ.get(name) != value))\n"
+            % (str(_REPO_ROOT), _SHELL_OVERRIDES, kept)
+        )
+        shell = {name: f"exported-by-the-shell-{name}" for name in _SHELL_OVERRIDES}
+        out = subprocess.run(
+            [sys.executable, "-B", "-c", probe],
+            capture_output=True,
+            **UTF8_TEXT,
+            cwd=str(tmp_path),
+            env={**os.environ, **shell, **kept},
+            timeout=default_timeout(),
+        )
+        assert out.returncode == 0, out.stderr
+        assert out.stdout.splitlines() == ["", ""]
+
+    def test_the_names_the_run_itself_reads_stay_set_through_one_cycle(
+        self, request: pytest.FixtureRequest, tmp_path: Path
+    ) -> None:
+        """The per-test half of ``_NAMES_THE_RUN_READS``; the child above checks the load."""
+        kept = {name: os.environ.get(name) or str(tmp_path / name) for name in _NAMES_THE_RUN_READS}
+        floor = _autouse_floor_generator("_isolate_kirocrew_home")
+        mp = pytest.MonkeyPatch()
+        with pytest.MonkeyPatch.context() as shell:
+            for name, value in kept.items():
+                shell.setenv(name, value)
+            try:
+                floor(request, lambda folder: tmp_path / folder, mp)
+                assert {name: os.environ.get(name) for name in kept} == kept
+            finally:
+                mp.undo()
+
+    def test_the_engine_a_test_runs_is_this_hosts_pin(self) -> None:
+        from kiro_crew.acp import kas_pin
+
+        assert kas_pin.pinned_version() == kas_pin.host_pin_version()
+
+    def test_a_test_can_still_set_the_kas_override_itself(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from kiro_crew.acp import kas_pin
+
+        monkeypatch.setenv(kas_pin.KAS_VERSION_OVERRIDE_ENV, "0.1.2")
+
+        assert kas_pin.pinned_version() == "0.1.2"
 
 
 # ── the logging record factory ─────────────────────────────────────────────

@@ -4,6 +4,7 @@ import type { NavigateFunction } from 'react-router-dom'
 import { api } from '../../../api/client'
 import { readsOfflineNow } from '../../../lib/offlineReading'
 import { apiErrorCode } from '../../../api/apiError'
+import { OTHER_CONVERSATION_BOX } from '../../../components/otherConversationBox'
 import { settingsPath } from '../../../components/settingsPath'
 import { useContinuePress } from '../../../hooks/useContinuePress'
 import { SETTINGS_DEFAULT_MODEL_ID, SETTINGS_TURN_TIME_LIMIT_HIGHLIGHT } from '../../../hooks/settingHighlightIds'
@@ -12,7 +13,7 @@ import { i18nT } from '../../../i18n/t'
 import { selectContinuable, selectResumeInterrupted, selectTrailingSendUnconfirmed } from '../../../store/chatSlice'
 import type { ChatMessage } from '../../../types'
 import { KIRO_SIGN_IN_PATH } from '../../developer/kiroSignInLink'
-import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../ErrorCard'
+import { memberCapabilitiesLink, type CapabilityFix, type FreshSessionState, type RepairImagesState } from '../errorCardKinds'
 import { authRequiredIsNewest, newestErrorOwnsRecovery } from '../transcriptRenderers'
 
 /** A slot's repair-images state and the error row it was pressed for. */
@@ -26,6 +27,13 @@ function newestErrorRowKey(messages: readonly ChatMessage[]): string {
     if (m.role === 'error') return JSON.stringify([m.ts ?? null, m.content])
   }
   return ''
+}
+
+/** A chip of the chat's own composer. A workflow step's box in the side panel draws the
+ *  same chips, and the panel stands before the chat in the document. */
+function composerChip(testId: string): HTMLElement | null {
+  const chips = document.querySelectorAll<HTMLElement>(`[data-testid="${testId}"]`)
+  return Array.from(chips).find(chip => !chip.closest(OTHER_CONVERSATION_BOX)) ?? null
 }
 
 interface TurnRecoveryOptions {
@@ -104,7 +112,7 @@ export function useTurnRecovery({
   // where the user already knows to look; when the chip is not on screen (a
   // collapsed composer) the picker still opens, anchored to the composer edge.
   const openModelPickerFromError = useCallback(() => {
-    const chip = document.querySelector<HTMLElement>('[data-testid="composer-model-chip"]')
+    const chip = composerChip('composer-model-chip')
     const rect = chip?.getBoundingClientRect()
       ?? new DOMRect(16, Math.max(0, window.innerHeight - 96), 160, 28)
     anchorModelBtn(rect, chip)
@@ -114,7 +122,7 @@ export function useTurnRecovery({
   }, [anchorModelBtn, setModelDropdown, modelPickerReturnsFocusRef])
   // Same anchoring for a `project_identity_changed` row that names no project.
   const openProjectPickerFromError = useCallback(() => {
-    const chip = document.querySelector<HTMLElement>('[data-testid="composer-project-chip"]')
+    const chip = composerChip('composer-project-chip')
     const rect = chip?.getBoundingClientRect()
       ?? new DOMRect(16, Math.max(0, window.innerHeight - 96), 160, 28)
     anchorProjectBtn(rect, chip)

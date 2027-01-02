@@ -400,3 +400,34 @@ async def test_a_heartbeats_prompt_is_the_owners_own_and_goes_on_as_theirs(tmp_p
     (entry,) = list(slot._queue)
     assert entry["_directive_owner_origin"] is True
     assert CARD_ORIGIN_META_KEY not in entry["meta"]
+
+
+@pytest.mark.parametrize(
+    ("senders", "page"),
+    [(("open",), False), ((), True), (("open", "steer"), False), (("steer",), True)],
+    ids=["a sender's", "a page's or from before a restart", "a sender's alone", "both"],
+)
+def test_a_card_mark_is_a_senders_only_when_every_card_row_is_noted(tmp_path, senders, page):
+    """An untrusted chat app sender's row holds the card mark too; one row nobody noted as a
+    sender's makes the request a page's, whose turn may start no workflow run."""
+    slot = _make_state(tmp_path).get_or_create_slot("chat")
+    rows = [_user({**_CARD, "mid": "open"})]
+    if senders != ("open",):
+        rows.append(_user({**_CARD, **_STEER, "mid": "steer"}))
+    for row in rows:
+        if row["meta"]["mid"] in senders:
+            card_send.note_sender_row(slot, row)
+
+    marks = archived_prefix.request_marks(reversed(rows), "owner", slot)
+
+    assert (marks.is_card(), marks.is_page()) == (True, page)
+
+
+def test_a_chat_remembers_a_bounded_number_of_senders_rows(tmp_path):
+    slot = _make_state(tmp_path).get_or_create_slot("chat")
+    rows = [_user({**_CARD, "mid": f"m{i}"}) for i in range(card_send._MAX_SENDER_ROWS + 1)]
+    for row in [*rows, _user(_CARD)]:
+        card_send.note_sender_row(slot, row)
+    assert len(slot._sender_rows) == card_send._MAX_SENDER_ROWS
+    assert not card_send.is_sender_row(slot, rows[0])
+    assert card_send.is_sender_row(slot, rows[-1]) and not card_send.is_sender_row(slot, _user())

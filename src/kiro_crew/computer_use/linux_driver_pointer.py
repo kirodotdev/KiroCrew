@@ -108,21 +108,22 @@ def click(
         if method == CLICK_METHOD_ACCESSIBILITY:
             return self._press(app, rec, req, moves)
         if method == CLICK_METHOD_APP_POST:
-            return self._posted_click(app, req)
+            return self._posted_click(app, req, moves)
         if method == CLICK_METHOD_SKY_CLICK:
             return _fail(_REFUSE_SKY_CLICK)
         return _fail(ERR_UNKNOWN_CLICK_METHOD.format(method=req.method))
 
-    return moves.report(_guarded("click", _named("click", run)))
+    return moves.report(_guarded("click", _named("click", run)), clicks=req.count)
 
 
 def _press(
     self: LinuxBackend, app: AppRef, rec: ElementRec | None, req: ClickRequest, moves: _Moves
 ) -> DriverResult:
-    from kiro_crew.computer_use import atspi_actions
+    from kiro_crew.computer_use import atspi_actions, atspi_select
     from kiro_crew.computer_use.atspi_tree import (
         CONDITIONAL_TEXT_ROLES,
         IFACE_EDITABLE_TEXT,
+        ROLE_PAGE_TAB,
         STATE_EDITABLE,
         TEXT_INPUT_ROLES,
     )
@@ -151,6 +152,7 @@ def _press(
                 ref,
                 node,
                 atspi_actions.MENU_LADDER,
+                toolkit=refs.toolkit,
                 verb=_VERB_MENU,
                 index=rec.index,
                 app_label=label,
@@ -181,6 +183,7 @@ def _press(
                 clock=self._clock,
                 sleep=self._sleep,
                 refuse_secure=True,
+                late=atspi_actions.shows_late(refs.toolkit, refs.surfaces[rec.index]),
             )
             if held:
                 moves.held = True
@@ -191,15 +194,33 @@ def _press(
             ref,
             node,
             atspi_actions.PRESS_LADDER,
+            toolkit=refs.toolkit,
             verb=_VERB_PRESS,
             index=rec.index,
             app_label=label,
             deadline=deadline,
         )
+        effect = None
+        if name is None and node.role == ROLE_PAGE_TAB:
+            name, effect = atspi_select.open_tab(
+                client,
+                ref,
+                node,
+                toolkit=refs.toolkit,
+                surface=refs.surfaces[rec.index],
+                verb=_VERB_PRESS,
+                index=rec.index,
+                app_label=label,
+                deadline=deadline,
+                clock=self._clock,
+                sleep=self._sleep,
+            )
     if name is None:
         tried = ", ".join(atspi_actions.PRESS_LADDER)
         return _fail(_ERR_NO_PRESS.format(index=rec.index, app=label, tried=tried))
-    return DriverResult(ok=True, text=_RESULT_PRESSED.format(index=rec.index, name=name))
+    return DriverResult(
+        ok=True, text=_RESULT_PRESSED.format(index=rec.index, name=name), effect=effect
+    )
 
 
 def _button(self: LinuxBackend, name: str) -> int:
@@ -211,7 +232,9 @@ def _button(self: LinuxBackend, name: str) -> int:
     return button
 
 
-def _posted_click(self: LinuxBackend, app: AppRef, req: ClickRequest) -> DriverResult:
+def _posted_click(
+    self: LinuxBackend, app: AppRef, req: ClickRequest, moves: _Moves
+) -> DriverResult:
     from kiro_crew.computer_use import x11_input
 
     if req.point is None:
@@ -223,7 +246,9 @@ def _posted_click(self: LinuxBackend, app: AppRef, req: ClickRequest) -> DriverR
         refusal = floors.check_point_in_window(app, _bounds(win), [req.point])
         if refusal:
             return _fail(refusal)
-        x11_input.post_click(sess.conn, win, x, y, button=button, count=req.count)
+        x11_input.post_click(
+            sess.conn, win, x, y, button=button, count=req.count, went_out=moves.went_out
+        )
     text = _RESULT_POSTED_CLICK.format(
         button=req.button, x=x, y=y, app=_label(app), count=req.count
     )
@@ -233,19 +258,36 @@ def _posted_click(self: LinuxBackend, app: AppRef, req: ClickRequest) -> DriverR
 def _global_click(
     self: LinuxBackend, app: AppRef, req: ClickRequest, moves: _Moves
 ) -> DriverResult:
-    from kiro_crew.computer_use import x11_input, x11_windows
+    from kiro_crew.computer_use import served_call, x11_input, x11_windows
+    from kiro_crew.computer_use.x11_wire import X11RequestError
 
     if req.point is None:
         return _fail(ERR_POINT_REQUIRED.format(method=req.method))
     button = self._button(req.button)
     x, y = _check_point(req.point)
+    not_owned = ERR_POINT_NOT_OWNED.format(x=x, y=y, app=app.label, winner="")
     with self._input_session(self._deadline()) as sess:
         opcode = x11_input.require_xtest(sess.conn, what=_WHAT_GLOBAL_CLICK)
         win = self._window(sess, app)
-        if not x11_windows.owns_point(sess.conn, win, x, y):
-            return _fail(ERR_POINT_NOT_OWNED.format(x=x, y=y, app=app.label, winner=""))
-        # A pointer grab sends every XTest button to the grabbing client.
-        x11_input.require_pointer_free(sess.conn, app_label=_label(app))
+
+        def elsewhere() -> str | None:
+            try:
+                if not x11_windows.owns_point(sess.conn, win, x, y):
+                    return not_owned
+                # A pointer grab sends every XTest button to the grabbing client.
+                x11_input.require_pointer_free(sess.conn, app_label=_label(app))
+            except X11RequestError:  # the window is gone
+                return not_owned
+            except x11_input.InputRefused as grabbed:
+                return str(grabbed)
+            return None
+
+        def further() -> str | None:
+            # After a Stop the pointer is not even tried, and a Stop can fall into that look.
+            return served_call.why_ended() or elsewhere() or served_call.why_ended()
+
+        if refused := elsewhere():
+            return _fail(refused)
         x11_input.xtest_click(
             sess.conn,
             opcode,
@@ -256,6 +298,8 @@ def _global_click(
             clock=self._clock,
             sleep=self._sleep,
             moved=moves.aimed,
+            went_out=moves.went_out,
+            elsewhere=further,
         )
     text = _RESULT_GLOBAL_CLICK.format(
         button=req.button, x=x, y=y, app=_label(app), count=req.count
@@ -308,6 +352,7 @@ def _drag(
                 clock=self._clock,
                 sleep=self._sleep,
                 moved=moves.aimed,
+                went_out=moves.went_out,
             )
             text = _RESULT_GLOBAL_DRAG.format(x0=x0, y0=y0, x1=x1, y1=y1, shape=shape)
             return DriverResult(ok=True, text=text)
@@ -315,6 +360,6 @@ def _drag(
         refusal = floors.check_point_in_window(app, _bounds(win), points)
         if refusal:
             return _fail(refusal)
-        x11_input.post_drag(sess.conn, win, ints, button=button)
+        x11_input.post_drag(sess.conn, win, ints, button=button, went_out=moves.went_out)
     text = _RESULT_POSTED_DRAG.format(x0=x0, y0=y0, x1=x1, y1=y1, shape=shape)
     return DriverResult(ok=True, text=text + POSTED_NOTE)

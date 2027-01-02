@@ -55,6 +55,7 @@ from kiro_crew.embeddings_settings import (
     _MAX_BULK_PREEMPTS,
     _MAX_EMBED_BATCH_TEXTS,
     _MAX_EMBED_CHARS,
+    _MAX_INTERACTIVE_PENDING_EMBEDS,
     _MAX_PENDING_EMBEDS,
     _MODEL_ID,
     _N_CTX,
@@ -67,11 +68,14 @@ from kiro_crew.embeddings_settings import (
     PRIORITY_INTERACTIVE,
     PRIORITY_NORMAL,
     SESSION_QUERY_INSTRUCTION,
+    EmbeddingQueueBusy,
     EmbeddingWork,
     _embed_threads,
+    _priority_label,
     _work_for_priority,
     bulk_embed_threads,
     bulk_pace_delay,
+    embed_queue_refused,
     embedding_child_process_enabled,
     embedding_idle_evict_secs,
     embedding_weight_repack,
@@ -343,12 +347,15 @@ def _emit_embed_timing(
     )
     try:
         recorder = get_recorder()
-        recorder.histogram("kirocrew.embed.queue_wait", wait_ms, unit="ms")
+        label = _priority_label(priority)
+        recorder.histogram(
+            "kirocrew.embed.queue_wait", wait_ms, unit="ms", attrs={"priority": label}
+        )
         recorder.histogram(
             "kirocrew.embed.inference",
             infer_ms,
             unit="ms",
-            attrs={"chars_bucket": _chars_bucket(chars)},
+            attrs={"chars_bucket": _chars_bucket(chars), "priority": label},
         )
     except Exception:
         logger.debug("Embed timing metric emission failed", exc_info=True)
@@ -573,7 +580,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
         # priorities stay FIFO — and also means the heap never has to compare two
         # _InferJob objects, which are not orderable.
         self._jobs: "queue.PriorityQueue[tuple[int, int, _InferJob | None]]" = queue.PriorityQueue(
-            maxsize=_MAX_PENDING_EMBEDS + 1  # the extra slot is reserved for shutdown
+            maxsize=_MAX_INTERACTIVE_PENDING_EMBEDS + 1  # the extra slot is reserved for shutdown
         )
         self._jobs_changed = threading.Event()
         self._bulk_ready_at = 0.0
@@ -1286,7 +1293,7 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 # New worker, new queue. A straggler left behind by a timed-out
                 # close() join keeps draining its OWN queue, so it can neither
                 # consume this worker's jobs nor eat this worker's future sentinel.
-                self._jobs = queue.PriorityQueue(maxsize=_MAX_PENDING_EMBEDS + 1)
+                self._jobs = queue.PriorityQueue(maxsize=_MAX_INTERACTIVE_PENDING_EMBEDS + 1)
                 thread = threading.Thread(
                     target=self._infer_loop,
                     args=(self._jobs,),
@@ -1296,11 +1303,12 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 self._infer_thread = thread
                 thread.start()
             priority = min(priority, job.work.priority)
-            capacity = _MAX_PENDING_EMBEDS
             if priority >= PRIORITY_NORMAL:
-                capacity -= _INTERACTIVE_QUEUE_RESERVE
+                capacity = _MAX_PENDING_EMBEDS - _INTERACTIVE_QUEUE_RESERVE
+            else:
+                capacity = _MAX_INTERACTIVE_PENDING_EMBEDS
             if self._jobs.qsize() >= capacity:
-                job.error = RuntimeError("embedding queue is busy; retry deferred work later")
+                job.error = EmbeddingQueueBusy("embedding queue is busy; retry deferred work later")
                 job.done.set()
                 return job
             if job.work.expired():
@@ -1457,6 +1465,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 raise job.error
             logger.debug("In-process embed failed", exc_info=job.error)
             _emit_embed_timing(_t0, _started, clipped, priority=priority, failed=True)
+            if isinstance(job.error, EmbeddingQueueBusy):
+                embed_queue_refused.set(True)
             return None
         try:
             vectors = [item["embedding"] for item in job.result["data"]]  # type: ignore[index]
@@ -1678,7 +1688,8 @@ class LlamaCppEmbedder(EmbeddingBackend):
                 thread, self._infer_thread = self._infer_thread, None
                 # Retire the queue at the same time as the thread, so a late caller
                 # cannot enqueue onto a queue that is shutting down.
-                jobs, self._jobs = self._jobs, queue.PriorityQueue(maxsize=_MAX_PENDING_EMBEDS + 1)
+                jobs = self._jobs
+                self._jobs = queue.PriorityQueue(maxsize=_MAX_INTERACTIVE_PENDING_EMBEDS + 1)
                 if thread is not None and thread.is_alive():
                     # The sentinel outranks queued work, so a large sweep already
                     # in the queue cannot delay shutdown. The worker fails

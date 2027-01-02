@@ -1,5 +1,6 @@
 # A bulk memory forget asks once, for the number of keys
 
+Summary: `kirocrew memory forget --file <path>` shows every listed key once with a short preview, asks once for the number of keys, and forgets each only if its value is still the one shown; no `learn remove --file`, `--dry-run`, per-line `--superseded-by` or automatic backup.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-11-28
 

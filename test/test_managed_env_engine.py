@@ -524,3 +524,100 @@ def test_an_uncertain_create_is_not_confirmed_as_never_created(world, svc, monke
     assert svc.requests == []
     assert engine.resource_exists(tag=TAG, profile="crew-a", region="") is True
     assert engine.teardown(tag=TAG, profile="crew-a", region="") is False
+
+
+# ---- rollback sends as before; a 404 under another sign-in marks nothing ----------------------
+
+
+@pytest.fixture
+def switching(svc, tmp_path):
+    """An engine whose sign-in can change mid-launch (``cred["now"]``)."""
+    cred = {"now": Credential("tok", "a")}
+    client = SandboxClient(
+        lambda: cred["now"],
+        SandboxGuard(tmp_path / "state"),
+        settings=lambda: _settings(svc.endpoint),
+        sleep=lambda s: None,
+    )
+    box, reg = FakeBox(), FakeRegistry()
+    engine = SandboxLaunchEngine(
+        client=client,
+        registry_factory=lambda: reg,
+        run=box,
+        settings=lambda: _settings(svc.endpoint),
+        sleep=lambda s: None,
+        machine_shipped=lambda: True,
+        ssh_block=lambda: True,
+    )
+    return engine, box, cred
+
+
+def _fail_install_and_switch(engine, box, cred, sign_in):
+    """The install step fails; the sign-in id changes while it runs."""
+    real = engine._run
+
+    def run(host, script, **kw):
+        if box.step_of(script) == "install":
+            cred["now"] = sign_in
+        return real(host, script, **kw)
+
+    engine._run = run
+    box.fail.add("install")
+
+
+def _marked(engine) -> bool:
+    (row,) = engine.client._guard.ledger()
+    return "deletedAt" in row
+
+
+def test_a_rollback_under_another_persons_sign_in_marks_nothing(switching, svc):
+    """Switched to another person mid-launch: both passes send the Delete, as before; the
+    404 marks nothing, so the creator can still manage the environment (row L9)."""
+    engine, box, cred = switching
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    _fail_install_and_switch(engine, box, cred, Credential("tok", "b"))
+    for _ in range(2):
+        svc.answer("DeleteSandbox", 404, {"__type": "x#ResourceNotFoundException"})
+    with pytest.raises(SandboxEngineError):
+        engine.provision(tag=TAG, profile="crew-a")
+    assert engine.teardown(tag=TAG, profile="crew-a", region="") is False
+    assert svc.ops().count("DeleteSandbox") == 2 and not _marked(engine)
+    cred["now"] = Credential("tok", "a")
+    assert engine.client.stop_sandbox("env-001")["status"] == "STOPPING"
+
+
+def test_a_cancel_rollback_under_another_persons_sign_in_marks_nothing(switching, svc):
+    """A cancel after provision, under another person's sign-in (row L11)."""
+    engine, box, cred = switching
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    engine.provision(tag=TAG, profile="crew-a")
+    cred["now"] = Credential("tok", "b")
+    svc.answer("DeleteSandbox", 404, {"__type": "x#ResourceNotFoundException"})
+    assert engine.teardown(tag=TAG, profile="crew-a", region="") is False
+    assert not _marked(engine)
+    cred["now"] = Credential("tok", "a")
+    assert engine.client.stop_sandbox("env-001")["status"] == "STOPPING"
+
+
+@pytest.mark.parametrize("list_answer", [(503, {}), (200, {"sandboxes": []})], ids=["503", "lag"])
+def test_a_rollback_after_a_refresh_sends_its_delete_as_before(switching, svc, list_answer):
+    """A refresh mid-launch, with the List failing or not listing the new id yet: the
+    cleanup Delete goes out as before and reads no List."""
+    engine, box, cred = switching
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    svc.answer("ListSandboxes", *list_answer)
+    _fail_install_and_switch(engine, box, cred, Credential("tok", "a-rotated"))
+    with pytest.raises(SandboxEngineError):
+        engine.provision(tag=TAG, profile="crew-a")
+    assert "env-001" not in svc.sandboxes and _marked(engine)
+    assert svc.ops()[-1] == "DeleteSandbox" and "ListSandboxes" not in svc.ops()
+
+
+def test_a_cancel_rollback_after_a_refresh_sends_its_delete_as_before(switching, svc):
+    engine, box, cred = switching
+    svc.answer("GetSandbox", 200, {"execEnvironmentId": "env-001", "status": "RUNNING"})
+    engine.provision(tag=TAG, profile="crew-a")
+    cred["now"] = Credential("tok", "a-rotated")
+    assert engine.teardown(tag=TAG, profile="crew-a", region="") is True
+    assert "env-001" not in svc.sandboxes and _marked(engine)
+    assert svc.ops()[-2:] == ["DeleteSandbox", "ListSandboxes"]

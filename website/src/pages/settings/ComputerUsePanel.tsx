@@ -17,7 +17,9 @@ import { ComputerUseSetupStatus } from './ComputerUseSetupStatus'
 import { SETUP_QUERY_PARAM, namesRetiredDriver } from './computerUseSetup'
 import { COMPUTER_USE_SETUP_QK } from '../../hooks/useComputerUseSetup'
 import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
+import { canReadGrantState } from '../desktop-agent/permissionGrants'
 import { DESKTOP_AGENT_STATE_QUERY_KEY } from '../../api/desktopAgentStateQuery'
+import { useAppSelector } from '../../store'
 
 // The setup dialog opens only on a click (or ?setup=1), so it is its own chunk
 // rather than part of the Settings page bundle.
@@ -44,8 +46,8 @@ const LINUX = 'linux'
  *  means there is nothing to grant on this host. `missing` flips when the user
  *  allows the app in System Settings, and `unknown` (a probe that timed out or
  *  could not run) can answer on the next try, so both are polled inside the
- *  bound. No reading is authoritative: macOS attributes a grant to the process that
- *  launched Kiro Crew. */
+ *  bound, and so is a gateway that may not record the screen yet. No reading is
+ *  authoritative: macOS attributes a grant to the process that launched Kiro Crew. */
 const TERMINAL_PERM_STATES = new Set([GRANTED, 'unsupported'])
 
 /** The two macOS grants the card shows a row for. */
@@ -76,7 +78,7 @@ export function permissionPollInterval(
 ): number | false {
   if (!cfg?.supported || cfg.platform !== DARWIN || !cfg.permissions) return false
   const { permissions } = cfg
-  if (POLLED_GRANTS.every(grant => TERMINAL_PERM_STATES.has(permissions[grant]))) return false
+  if (permissions.may_record !== false && POLLED_GRANTS.every(grant => TERMINAL_PERM_STATES.has(permissions[grant]))) return false
   if (since > 0 && now - since >= PERM_POLL_MAX_MS) return false
   return PERM_POLL_MS
 }
@@ -164,6 +166,13 @@ export function ComputerUsePanel() {
   // `refetchInterval` and arms the poll again. A click while it runs leaves the
   // interval as it is, so it adds no probe.
   const [pollSince, setPollSince] = useState(() => Date.now())
+  // A gateway that started again can have a grant that the one before waited for.
+  const gatewayStart = useAppSelector(s => s.dashboard.status?.start_time)
+  const [polledFor, setPolledFor] = useState(gatewayStart)
+  if (gatewayStart !== polledFor) {
+    setPolledFor(gatewayStart)
+    setPollSince(Date.now())
+  }
 
   const cfgQ = useQuery<ComputerUseConfigData>({
     queryKey: QK,
@@ -355,7 +364,7 @@ export function ComputerUsePanel() {
                 <span>{lockedNote(editionLock)}</span>
               </div>
             )}
-            <ComputerUseSetupStatus part="summary" onOpenSetup={() => setSetupOpen(true)} permissions={cfg.permissions} locked={locked} />
+            <ComputerUseSetupStatus part="summary" onOpenSetup={() => setSetupOpen(true)} permissions={cfg.permissions} locked={locked} permissionsBelow={desktopAgentOffered && canReadGrantState()} />
             {/* No hand-off: the limit fields under More hold drafts that commit on blur. */}
             {specNotRewritten && <AgentSpecNotRewrittenNotice className="pt-1" askAgent={false} />}
             {restarted && (

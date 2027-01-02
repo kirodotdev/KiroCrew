@@ -145,7 +145,9 @@ async def _identity(request: web.Request, handler):
     request["is_dashboard_user"] = True
     if request.headers.get("X-Test-Grant"):
         request["app"] = "local-grant:g1"
-        request[CREDENTIAL_KEY] = SimpleNamespace(grant_id="g1")
+        request[CREDENTIAL_KEY] = SimpleNamespace(
+            grant_id="g1", scopes=frozenset(), entitlements=frozenset()
+        )
     return await handler(request)
 
 
@@ -279,7 +281,6 @@ async def test_the_id_works_at_once_while_the_saved_chats_come_back(
         "null",
         "0",
         {"title": "x"},
-        {"model": "auto"},
         {"agent": "kirocrew"},
         {"folder": "f1"},
         {"folder_id": "f1"},
@@ -455,8 +456,8 @@ async def test_a_create_before_the_restore_starts_keeps_the_saved_chats(crew) ->
 async def test_a_restore_that_starts_during_a_create_keeps_the_chat(crew, monkeypatch) -> None:
     real = create._through_the_dashboard
 
-    async def _then_the_restore(template: web.Request) -> Any:
-        response = await real(template)
+    async def _then_the_restore(template: web.Request, *asked: Any) -> Any:
+        response = await real(template, *asked)
         crew.state.restoring_open_slots = True
         return response
 
@@ -491,10 +492,10 @@ async def test_a_client_that_leaves_gets_its_chat_on_a_retry(crew, monkeypatch) 
     entered, go = asyncio.Event(), asyncio.Event()
     real = create._through_the_dashboard
 
-    async def _slow(template: web.Request) -> Any:
+    async def _slow(template: web.Request, *asked: Any) -> Any:
         entered.set()
         await go.wait()
-        return await real(template)
+        return await real(template, *asked)
 
     monkeypatch.setattr(create, "_through_the_dashboard", _slow)
     # A gateway does not cancel a handler whose client left; aiohttp's test server does.
@@ -656,8 +657,8 @@ async def test_a_create_that_fails_after_its_write_leaves_at_most_an_empty_chat(
 async def test_a_chat_closed_before_the_answer_is_404(crew, monkeypatch) -> None:
     real = create._through_the_dashboard
 
-    async def _closed(template: web.Request) -> Any:
-        response = await real(template)
+    async def _closed(template: web.Request, *asked: Any) -> Any:
+        response = await real(template, *asked)
         crew.state._slots.clear()
         return response
 
@@ -942,23 +943,30 @@ async def test_a_create_held_past_the_prune_budget_says_so_and_then_works(
 
 def test_the_route_is_one_row_in_every_table() -> None:
     key = ("POST", names.PATH)
-    assert key not in crew_api_auth.APP_SERVED_ROUTES
+    # Served to an app that holds ``chats:write`` (``crew_api_app_chats``).
+    assert key in crew_api_auth.APP_SERVED_ROUTES
     assert route_access.ROUTES[key].action == create.OPERATION
     assert route_access.ROUTES[key].tier == route_access.PREVIEW
     assert "chat_create" in crew_api_instance.SERVED_FEATURES
     public = yaml.safe_load((_SPEC / "crew-public.yaml").read_text(encoding="utf-8"))
     op = public["paths"][names.PATH]["post"]
     assert op["operationId"] == names.CREATE_OPERATION_ID
-    assert op["x-crew-available-to"] in ("owner", ["owner"])
-    assert "requestBody" not in op
+    assert op["x-crew-available-to"] == ["owner", "app"]
+    assert op["x-crew-scope"] == "chats:write"
+    parts = yaml.safe_load((_SPEC / "components.yaml").read_text(encoding="utf-8"))["components"]
+    body = op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
+    assert set(parts["schemas"][body.rsplit("/", 1)[1]]["properties"]) == {
+        *create.FIELDS,  # the machine owner's
+        *("bot", "title"),  # an app's
+    }
 
 
 #: Every error the route answers. 401 is token auth's and the owner gate's, before the route.
 ERRORS = {
-    "400": {"invalid_request"},
+    "400": {"invalid_request", "model_unavailable"},
     "401": {"invalid_token", "token_revoked", "stale_session_reauth"},
     "403": {"owner_only", "lts_gate_closed", "origin_not_allowed"},
-    "404": {"not_found", "slot_not_found"},
+    "404": {"not_found", "slot_not_found", "model_not_found"},
     "409": {"idempotency_key_in_use", "agent_choice_unavailable", "session_rebound"},
     "413": {"payload_too_large"},
     "415": {"unsupported_media_type", "unsupported_content_encoding"},

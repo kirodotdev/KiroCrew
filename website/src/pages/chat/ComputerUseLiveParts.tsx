@@ -7,7 +7,7 @@ import InfoTip from '../../components/InfoTip'
 import { SettingsLink } from '../../components/SettingsLink'
 import { useDesktopAgentOffered } from '../../hooks/useDesktopAgent'
 import { i18nT } from '../../i18n/t'
-import { COMPUTER_USE_SETTING_ID, SCREENSHOTS_SETTING_ID, type CardCaption } from './computerUseLiveCaption'
+import { COMPUTER_USE_SETTING_ID, SCREENSHOTS_SETTING_ID, SETUP_STATUS_ID, type CardCaption } from './computerUseLiveCaption'
 import { LiveBadge } from './liveCardShell'
 
 /**
@@ -56,7 +56,7 @@ export function agentLabel(name: string): string {
 
 /** The picture filling its box: the canvas the live stream paints (mounted always, so a
  *  frame can paint before it shows), else the relayed screenshot, else `empty`. */
-export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, onRelaySize, fit, empty }: {
+export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, onRelaySize, fit, old, empty }: {
   canvasRef: Ref<HTMLCanvasElement>
   canvasTestId: string
   /** The canvas holds the picture to show. */
@@ -66,9 +66,11 @@ export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, on
   onRelaySize?: (size: { w: number; h: number }) => void
   /** `contain` letterboxes inside the box; `cover` fills a thumbnail from the top. */
   fit: 'contain' | 'cover'
+  /** Nothing new can come until a person acts, so the picture is dimmed. */
+  old: boolean
   empty: ReactNode
 }) {
-  const fill = `absolute inset-0 h-full w-full ${fit === 'cover' ? 'object-cover object-top' : 'object-contain'}`
+  const fill = `absolute inset-0 h-full w-full ${fit === 'cover' ? 'object-cover object-top' : 'object-contain'} ${old ? 'opacity-50' : ''}`
   const label = i18nT('components.computerUseLiveView.live_desktop_view')
   return (
     <>
@@ -91,23 +93,31 @@ export function DesktopPicture({ canvasRef, canvasTestId, canvas, relayFrame, on
  *  was taken while it is not live, and, for a view that is off or stopped because a
  *  switch went off, a link to that switch in Settings, flashed as a search hit is. The link
  *  names Computer Use when that is the switch, since it allows more than a live view, and
- *  screenshots when it is that one, which only the desktop agent's Mac app shows. The chat
- *  never turns the setting on itself. In a narrow card the row wraps, so the line keeps
+ *  screenshots when it is that one, which only the desktop agent's Mac app shows: anywhere
+ *  else the line names that app. The lines for Screen Recording and Run check say what to
+ *  do, so each is the link. The chat never turns the setting on itself. In a narrow card the
+ *  row wraps, so the line keeps
  *  its words and the link and the time move under it. */
 export function CaptionLine({ caption }: { caption: CardCaption }) {
+  const { link } = caption
   const routed = useInRouterContext()
   const desktopAgent = useDesktopAgentOffered()
+  const linked = link !== null && routed && (link !== SCREENSHOTS_SETTING_ID || desktopAgent)
+  const step = linked && link === SETUP_STATUS_ID
   return (
     <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-1.5 border-t border-border text-[12px] text-muted">
-      {caption.line !== null && <span className="min-w-0" data-testid="cu-live-status">{caption.line}</span>}
-      {caption.link !== null && routed && (caption.link !== SCREENSHOTS_SETTING_ID || desktopAgent) && (
-        <SettingsLink tab="computer-use" highlight={caption.link} data-testid="cu-live-settings" className="min-w-0 underline underline-offset-2 hover:text-text focus-visible:text-text">
-          {caption.link === COMPUTER_USE_SETTING_ID
+      {caption.line !== null && !step && <span className="min-w-0" data-testid="cu-live-status">{caption.line}</span>}
+      {linked && (
+        <SettingsLink tab="computer-use" highlight={link} data-testid="cu-live-settings" className="min-w-0 underline underline-offset-2 hover:text-text focus-visible:text-text">
+          {step ? caption.line : link === COMPUTER_USE_SETTING_ID
             ? i18nT('components.computerUseLive.turn_on_computer_use_in_settings')
-            : caption.link === SCREENSHOTS_SETTING_ID
+            : link === SCREENSHOTS_SETTING_ID
               ? i18nT('components.computerUseLive.allow_screenshots_in_settings')
               : i18nT('components.computerUseLive.turn_on_in_settings')}
         </SettingsLink>
+      )}
+      {caption.link === SCREENSHOTS_SETTING_ID && !desktopAgent && (
+        <span className="min-w-0" data-testid="cu-live-where">{i18nT('components.computerUseLive.allow_screenshots_in_mac_app')}</span>
       )}
       {caption.taken !== null && (
         <span className={caption.line === null ? undefined : 'ml-auto shrink-0 whitespace-nowrap'} data-testid="cu-live-time">
@@ -123,7 +133,7 @@ export function CaptionLine({ caption }: { caption: CardCaption }) {
  *  own canvas takes the last frame back when it closes. A Radix dialog: it owns the
  *  focus trap and Escape. Its focus restore would aim at the button that opened it,
  *  which left the card meanwhile, so the sheet hands focus to `returnFocus`. */
-export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine, agent }: {
+export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption, relayFrame, live, oneLine, emptyLine, agent }: {
   onClose: () => void
   /** The card's button that takes keyboard focus once the sheet is closed. */
   returnFocus: RefObject<HTMLButtonElement>
@@ -132,8 +142,10 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
   relayFrame: string | null
   live: boolean
   /** No picture yet and the caption's line says all there is: it takes the
-   *  picture's place and the caption line goes (`EmptyPicture`'s `line`). */
+   *  picture's place and the caption line goes. */
   oneLine: boolean
+  /** What the empty picture says instead of its own words (`EmptyPicture`'s `line`). */
+  emptyLine?: string
   /** The sub-agent that drives the window, for a card of one. */
   agent?: string
 }) {
@@ -172,9 +184,10 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
             canvasRef={canvasRef}
             canvasTestId="cu-live-sheet-canvas"
             canvas={caption.canvas}
+            old={caption.link === SETUP_STATUS_ID}
             relayFrame={relayFrame}
             fit="contain"
-            empty={<EmptyPicture line={oneLine ? caption.line ?? undefined : undefined} />}
+            empty={<EmptyPicture line={emptyLine} />}
           />
         </div>
         {!oneLine && <CaptionLine caption={caption} />}
@@ -186,7 +199,7 @@ export function ComputerUseLiveSheet({ onClose, returnFocus, canvasRef, caption,
 /** No picture yet: say so, with an info tip beside it that a window with a password
  *  field is never shown, so the line reads as waiting and not as blocked. `line` says
  *  something else in its place, with no tip, such as when a stream another chat holds
- *  lets this one start. */
+ *  lets this one start, or that no picture can come. */
 export function EmptyPicture({ line }: { line?: string } = {}) {
   return (
     <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 px-4 text-center text-[13px] text-muted" data-testid="cu-live-empty">

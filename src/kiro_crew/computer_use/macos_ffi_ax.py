@@ -7,7 +7,8 @@ the one timeout classifier (:func:`ax_timed_out`), the read scope that stops a c
 reads at its first timeout (:func:`ax_read_scope`), and the action or write sent under
 its element's own timeout (:func:`ax_perform_bounded`, :func:`ax_set_true_bounded`);
 settable writes; process trust; the AX-to-CoreGraphics window id; and the system-wide
-hit test the real-pointer guard asks (:func:`ax_system_wide`, :func:`ax_element_at`).
+hit tests: the real-pointer guard's (:func:`ax_system_wide`, :func:`ax_element_at`) and an
+app's own (:func:`ax_app_element_at`).
 
 **No accessibility request leaves this process while its grant read says it does not
 hold the Accessibility grant**, except from the setup step's Run check
@@ -31,6 +32,8 @@ every name defined here. :func:`ax_perform_bounded` times its action on this mod
 from __future__ import annotations
 
 import ctypes
+import itertools
+import threading
 import time
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -62,6 +65,7 @@ from kiro_crew.computer_use.macos_ffi_cf import (
     cf_bool_value,
     cf_false,
     cf_is,
+    cf_number_double,
     cf_number_int,
     cf_string,
     cf_string_value,
@@ -373,6 +377,16 @@ def ax_str(elem: Any, name: str) -> str:
         return cf_string_value(value)
 
 
+def ax_text_or_number(elem: Any, name: str) -> "tuple[str, float | None]":
+    """An AX attribute as text, ``""`` as in :func:`ax_str`, and the number it is instead."""
+    with ax_owned_attr(elem, name) as (value, err):
+        if err != AX_ERR_SUCCESS or value is None:
+            return "", None
+        if cf_is(value, type_ids().string):
+            return cf_string_value(value), None
+        return "", cf_number_double(value)
+
+
 def ax_url(elem: Any, name: str) -> str:
     """Read an AX attribute that is a ``CFURL`` (``AXURL``) as its text, or ``""``."""
     with ax_owned_attr(elem, name) as (value, err):
@@ -523,6 +537,33 @@ def same_element(a: Any, b: Any) -> bool:
     if not a or not b or a is AX_NOT_GRANTED or b is AX_NOT_GRANTED:
         return False
     return bool(_frameworks().cf.CFEqual(a, b))
+
+
+#: How many elements have a number at one time. One that falls out gets another the next time.
+MAX_NUMBERED = 64
+_numbers = itertools.count(1)
+_numbering = threading.Lock()
+
+
+def element_number(elem: Any) -> "int | None":
+    """The number that stands for *elem* on the driver seam, which carries data only.
+
+    The same one each time for the same element (:func:`same_element`). Another one that took its
+    place has another, however alike it is. The app is not asked.
+    """
+    if not elem or elem is AX_NOT_GRANTED:
+        return None
+    libs = _frameworks()
+    with _numbering:
+        kept = libs.numbered
+        number = next((at for at, one in kept.items() if same_element(one, elem)), None)
+        if number is None:
+            number = next(_numbers)
+            kept[number] = libs.cf.CFRetain(elem)
+        kept.move_to_end(number)
+        if len(kept) > MAX_NUMBERED:
+            libs.cf.CFRelease(kept.popitem(last=False)[1])
+    return number
 
 
 def ax_frame(elem: Any) -> "tuple[float, float, float, float] | None":
@@ -1080,18 +1121,10 @@ def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | No
     ``None`` with no AX call for :data:`AX_NOT_GRANTED`, the answer to the
     ``kAXErrorAPIDisabled`` macOS gives a process without the grant.
     """
-    if not system_wide or system_wide is AX_NOT_GRANTED:
+    element = _copied_at(system_wide, x, y)
+    if element is None:
         return None
     libs = _frameworks()
-    out = c_void_p()
-    err = int(
-        libs.ax.AXUIElementCopyElementAtPosition(
-            system_wide, c_float(float(x)), c_float(float(y)), ctypes.byref(out)
-        )
-    )
-    if err != AX_ERR_SUCCESS or not out.value:
-        return None
-    element = out.value
     try:
         owner = c_int32(0)
         if int(libs.ax.AXUIElementGetPid(element, ctypes.byref(owner))) != AX_ERR_SUCCESS:
@@ -1104,8 +1137,41 @@ def ax_element_at(system_wide: Any, x: float, y: float, pid: int) -> "AXHit | No
         libs.cf.CFRelease(element)
 
 
+def ax_app_element_at(elem: Any, x: float, y: float, window_id: int) -> Any:
+    """The element of *elem*'s app at screen point ``(x, y)`` as a RETAINED reference.
+
+    ``AXUIElement.h`` restricts a hit test asked of an application element to that
+    application, so a window of another app over the point does not answer for it.
+    ``None`` when nothing answers, or when the element is not in the window *window_id*:
+    the app's own topmost window at the point can be another one.
+    """
+    element = _copied_at(elem, x, y)
+    if element is None:
+        return None
+    if not window_id or _hit_window_id(element) != window_id:
+        release_all([element])
+        return None
+    return element
+
+
+def _copied_at(root: Any, x: float, y: float) -> Any:
+    """``AXUIElementCopyElementAtPosition`` on *root*: the element, +1 and bound before anything
+    is read of it (:func:`ax_bound`), or ``None``."""
+    if not root or root is AX_NOT_GRANTED:
+        return None
+    out = c_void_p()
+    # Not through ``_timed_call``, which sets a timeout: on the system-wide element that
+    # would be every client's default (:func:`ax_system_wide`).
+    err = int(
+        _frameworks().ax.AXUIElementCopyElementAtPosition(
+            root, c_float(float(x)), c_float(float(y)), ctypes.byref(out)
+        )
+    )
+    return ax_bound(out.value) if err == AX_ERR_SUCCESS and out.value else None
+
+
 def _hit_window_id(element: Any) -> int:
-    """The CoreGraphics window id of a hit-tested *element*, or ``0``.
+    """The CoreGraphics id of the window *element* is in, or ``0``.
 
     Its ``AXWindow`` when it has one, type-checked as an element before it is used; a
     value of any other type answers ``0`` rather than being handed to
@@ -1115,5 +1181,5 @@ def _hit_window_id(element: Any) -> int:
         if err == AX_ERR_SUCCESS and window:
             if not cf_is(window, type_ids().ax_element):
                 return 0
-            return ax_window_id(window)
+            return ax_window_id(ax_bound(window))
     return ax_window_id(element)

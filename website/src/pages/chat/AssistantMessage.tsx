@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect, memo, useRef, useId, type ReactNode } fro
 import { offlineProps } from '../../utils/offline'
 import { usePaneOnline } from '../../lib/offlineReading'
 import { motion } from 'framer-motion'
-import { Copy, ClipboardType, Check, Code, Eye, ClipboardList, CheckCircle, RefreshCw, ChevronLeft, ChevronRight, Split, GitFork, GitBranch, EyeOff, VenetianMask, Loader2, Link2, Compass, Clock, MessageSquare, Pin, PinOff, Circle, MoreHorizontal, Share2, X, Quote } from 'lucide-react'
+import { Copy, ClipboardType, Check, Code, Eye, ClipboardList, CheckCircle, RefreshCw, ChevronLeft, ChevronRight, Split, GitFork, GitBranch, EyeOff, VenetianMask, Loader2, Link2, Compass, MessageSquare, Pin, PinOff, Circle, MoreHorizontal, Share2, X, Quote } from 'lucide-react'
 import { useDoneFlash } from '../../hooks/useDoneFlash'
 import QuotedMark, { QUOTED_BTN_CLS } from './QuotedMark'
 import PinnedMark from './PinnedMark'
@@ -22,7 +22,6 @@ import { isTouchDevice } from '../../utils/isTouchDevice'
 import { stricterForkMemoryModes, type PrivateForkMemoryMode } from '../../utils/forkMemoryModes'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import MessageErrorBoundary from '../../components/MessageErrorBoundary'
-import InfoTip from '../../components/InfoTip'
 import { lazyRetry } from '../../components/lazyRetry'
 import SelectionToolbar, { selectionTextFrom, useSelectionActions } from '../../components/SelectionToolbar'
 import { useAppSelectionActions } from '../../selectionActions/useAppSelectionActions'
@@ -37,47 +36,25 @@ import SpeakMenuItem from './SpeakMenuItem'
 import ForkWorktreeChangedLine from './ForkWorktreeChangedLine'
 import ThinkingBlock from './ThinkingBlock'
 import { SpeakerHeadingText } from './shared-crew/MessageByline'
-import { extractInlineThinking } from '../../app-sdk/protocol/inlineThinking'
 import type { FileChipStyle } from './ChatSettings'
 import { loadChatConfig } from './ChatSettings'
 import { useSmoothStream } from '../../hooks/useSmoothStream'
 import { usePagerFocus } from '../../hooks/usePagerFocus'
 import type { PlanStepInput } from '../../api/client'
-import { extractSteeringAcks, parseOptions, stripPartialOptionMarker } from '../../app-sdk/protocol'
-import { grillKey, parseGrill, stripPartialGrillMarker } from '../../app-sdk/protocol/grillMarker'
+import { readReply } from '../../app-sdk/protocol/readReply'
+import { grillKey } from '../../app-sdk/protocol/grillMarker'
 import GrillCard from '../../components/chat/GrillCard'
 import { i18nT } from '../../i18n/t'
-import { ROUTING_PREFIX_RE } from '../../providers/modelRegistry'
-import { fmtCredits, fmtCurrency, fmtElapsed } from '../../i18n/format'
-import { formatCost } from '../../utils/formatCost'
 import { shownRedactions } from '../../utils/shownRedactions'
+import { TurnStatsLine, type TurnStats } from './TurnStatsLine'
 import ErrorNotice from '../../components/ErrorNotice'
 import { useLanguageGeneration } from '../../i18n/useLanguageGeneration'
 import { useChatSetting } from '../../hooks/useChatSetting'
 import EngineSubagentRecord, { engineRecordOf } from './EngineSubagentRecord'
 import type { ParsedSubagentCompletion } from '../../lib/subagentCompletion'
 
-/** Per-turn stats attached by the backend to the last assistant message of a
- *  completed turn (chat_runner._attach_turn_stats). Parity with the end-of-turn
- *  line kiro-cli prints natively: elapsed wall clock + credits (kiro) or
- *  API cost (claude_code). Zero fields are omitted by the backend. */
-export interface TurnStats { elapsed_ms: number; credits?: number; cost_usd?: number; model?: string; cache?: 'rewrite' | 'likely' }
-
-/** Trim a served model id to a compact footer label: drop region/vendor
- *  routing prefixes ("global.anthropic.claude-opus-4-8[1m]" → "claude-opus-4-8[1m]").
- *  The full untrimmed id stays available in the footer tooltip, so this only
- *  affects the inline label. Unknown shapes pass through unchanged. Shares the
- *  one routing-prefix pattern with the registry fold (providers/modelRegistry.ts). */
-export function fmtTurnModel(id: string): string {
-  return id.replace(ROUTING_PREFIX_RE, '')
-}
-
-/** "8.4s" under 10s, "42s" under a minute, "2m 34s" under an hour, "1h 7m 11s"
- *  beyond. The shared `fmtElapsed`, so a turn and a subagent run of the same
- *  length read the same. */
-export function fmtTurnElapsed(ms: number): string {
-  return fmtElapsed(ms)
-}
+export { fmtTurnElapsed, fmtTurnModel } from './TurnStatsLine'
+export type { TurnStats } from './TurnStatsLine'
 
 // A compact "Steered" chip rendered in place of the raw [STEERING …] marker.
 // The marker's text after the colon is how the turn responded to the steer
@@ -143,30 +120,6 @@ const LazyShareMessageModal = lazyRetry(() => import('./share/ShareMessageModal'
 /** The footer's hover-reveal + touch-target contract, shared by the action row and the
     unavailable fork affordance that sits outside it. */
 const ACTIONS_REVEAL_CLS = `flex items-center gap-y-1 mt-1 opacity-0 transition-opacity duration-300 delay-100 group-hover/msg:opacity-100 group-hover/msg:delay-300 group-focus-within/msg:opacity-100 group-focus-within/msg:delay-300 ${ICON_ACTION_ROW_CLS}`
-
-/** A reply as the bubble reads it: the prose, and what leaves it for a row, card or chip. */
-function readReply(content: string, isStreaming: boolean) {
-  // An inline `<thinking>` block (a model with no separate reasoning stream)
-  // leaves the prose for the same collapsed row the streamed kind uses. It runs
-  // first, so nothing downstream (options, Copy, Quote, Speak) reads the
-  // scratchpad as the answer.
-  const { cleaned: thinkingCleaned, thinking } = extractInlineThinking(content, { hidePartial: isStreaming })
-  // A `[GRILL:]` discussion card leaves the prose before the options do, so
-  // nothing downstream (Copy, Quote, Speak) reads its JSON as the answer.
-  const { text: grillCleaned, grill } = parseGrill(thinkingCleaned)
-  const { text: parsedText } = parseOptions(grillCleaned)
-  // While the marker line is still arriving it has no closing `]`, so
-  // OPTION_MARKER_RE can't match it yet and the raw `[OPTIONS: …` would type
-  // itself out as prose before flipping to pills at turn end. Suppress the
-  // growing tail while streaming only, so a finished message still renders an
-  // unterminated marker (prose about the syntax, or a truncated turn) as written.
-  const text = isStreaming ? stripPartialOptionMarker(stripPartialGrillMarker(parsedText)) : parsedText
-  // Pull kiro-cli's [STEERING …] acknowledgments out of the prose; render them as
-  // chips instead of raw markers. Feed the cleaned text (marker removed) to the
-  // stream so the raw tag never renders, nor the part of one still arriving.
-  const { cleaned, acks } = extractSteeringAcks(text, { hidePartial: isStreaming })
-  return { thinking, grill, text, cleaned, acks }
-}
 
 const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, onFileOpen, onFolderOpen, onArtifactOpen, onSessionOpen, sessions, activeSession, planTaskId, onApplyPlan, slotRunning, onSpeak, timestamp: timestampProp, timestampTitle, showFooter = true, revealActions = false, onRegenerate, variants, variantIdx, onSwitchVariant, isRegenerating, onFork, onForkWithModel, onForkWithMemoryMode, onForkInWorktree, forkWorktreeName, forkWorktreeParent, forkWorktreeProject, forkSourceMemoryMode, forkIndex, forkMessageId, forkDirectionChoice, forkHasLaterMessages, onLoadEarlier, loadingOlder, earlierRemaining, onQuote, onAsk, quoteHint, messageTs, slotKey, slotTitle, mode, fileChanges, fileChangesOmittedFiles, onOpenDiff, fileChipStyle: fileChipStyleProp, artifactPaths, turnStats: turnStatsProp, decisionsStrip, linkPreviews, pinned, onTogglePin, onShowPins, markedUnread, onToggleUnread, suppressSteerAck, prevUserText, shareEnabled = false, bubbleClassName, onReplyInThread, blockedLinks, redactions, showRedactionCoach = false, onQuoteMessage, body, copyOnSelect = false, redactionSlot, grillRowId, grillMid, grillSent, engineSubagents, onOpenSubagentPanel, speakerName, actionsBeside = false }: { content: string; isStreaming: boolean; onFileOpen?: (path: string, opts?: { line?: number; endLine?: number }) => void; onFolderOpen?: (path: string) => void; onArtifactOpen?: (slug: string) => void; onSessionOpen?: (key: string) => void; sessions?: ReadonlyMap<string, string>; activeSession?: string; planTaskId?: string; onApplyPlan?: (steps: PlanStepInput[]) => Promise<boolean>; slotRunning?: boolean; onSpeak?: (content: string) => void; timestamp?: string; timestampTitle?: string; showFooter?: boolean; revealActions?: boolean; onRegenerate?: () => void; variants?: { content: string; ts?: string; mid?: string; link_blocks?: unknown; redactions?: unknown; engine_subagents?: unknown }[]; variantIdx?: number; onSwitchVariant?: (index: number) => void; isRegenerating?: boolean; onFork?: (index: number, messageId?: string, direction?: 'head') => void | Promise<unknown>; /** Offer "Fork with another model" beside the fork entries in More: a fork with the earlier messages that then opens the new chat's model picker. Absent: the menu is unchanged. */ onForkWithModel?: (index: number, messageId?: string) => void | Promise<void>; /** Offer "Fork as incognito" and "Fork as temporary" after the fork entries in More: a fork with the earlier messages whose new chat has that more private mode. Only modes stricter than `forkSourceMemoryMode` are listed, because the gateway refuses a looser one. Absent: the menu is unchanged. */ onForkWithMemoryMode?: (index: number, messageId: string | undefined, memoryMode: PrivateForkMemoryMode) => void | Promise<unknown>; /** Offer "Fork into a new folder" after the other fork entries in More: a fork with the earlier messages whose new chat opens in its own git worktree of this chat's project, on a new branch from the last commit. The host passes it only for a project that is a repository's root. Absent: the menu is unchanged. */ onForkInWorktree?: (index: number, messageId?: string) => void | Promise<unknown>; /** The project folder's name, which that entry's line names. */ forkWorktreeName?: string; /** The folder that holds the project, where its copy goes; that line names it too. */ forkWorktreeParent?: string; /** The project folder itself. A line under that one counts its changed files, which the copy leaves out. Absent: no count. */ forkWorktreeProject?: string; /** This chat's memory mode, which decides the private fork entries offered. */ forkSourceMemoryMode?: string; forkIndex?: number; forkMessageId?: string; /** Offer "Fork with earlier messages" beside the plain fork entry. It forks with history whatever the Tail-only Fork setting says. While that setting is on the plain entry forks the tail, so the host passes true exactly then; with it off the plain entry already forks with history. Absent: the menu is unchanged. */ forkDirectionChoice?: boolean; /** Whether a user or assistant message follows the one at this fork index. Beside "Fork with earlier messages" the plain entry forks only the later messages, which the server refuses when there are none, so the entry is held with that reason. Read when the menu renders and again on select, so a stable function stays current as messages arrive. */ forkHasLaterMessages?: (forkIndex: number) => boolean; onLoadEarlier?: () => void; loadingOlder?: boolean; earlierRemaining?: number; onQuote?: (text: string, rect: DOMRect) => void; onAsk?: (text: string, rect: DOMRect) => void; /** The selection toolbar's Quote hint, for a host whose composer is not the main chat's (the Side Chat). Absent: the main-chat hint. */ quoteHint?: string; messageTs?: string; slotKey?: string; slotTitle?: string; mode?: string; fileChanges?: FileChangeEntry[]; /** Raw `meta.file_changes_omitted_files`: files the turn's snapshot limits left out of `fileChanges`. Rendered only beside a non-empty `fileChanges`, which is the only way the gateway sends it. */ fileChangesOmittedFiles?: unknown; onOpenDiff?: (path: string, modified: string, original: string) => void; fileChipStyle?: FileChipStyle; artifactPaths?: Set<string>; turnStats?: TurnStats; /** Raw `decisions_strip` record off the message, validated here. Absent renders nothing. */ decisionsStrip?: unknown; linkPreviews?: boolean; pinned?: boolean; onTogglePin?: () => void; /** Open the session's Pins tab from the reply's pinned mark. Absent: the mark is a plain label. */ onShowPins?: () => void; /** This reply is the one its chat's Mark as unread points at: draws the Unread mark and turns the menu entry into Mark as read. */ markedUnread?: boolean; /** Mark this reply as unread, or as read when it is the marked one. Listed after Pin in More and in the right-click menu. Absent: neither menu has the entry, so a host that cannot land on the reply again fails closed. */ onToggleUnread?: () => void; /** Drop the steer chip: this turn's steer was a system policy notice, not the user's. */ suppressSteerAck?: boolean; /** The user question this reply answered (it enables the share card's Q&A pairing). */ prevUserText?: string; /** Governance answer from `/api/dashboard/config` (`social_share_enabled`). The host passes it explicitly; an absent prop hides Share, so a forgotten wire fails closed. */ shareEnabled?: boolean; /** Extra classes on the `.message-bubble` element: a host that draws the reply as its own framed bubble (a crewmate's chat, filled gray) passes its surface and corners here; the stable theming hook itself is untouched. */ bubbleClassName?: string; /** Open (or start) the reply thread on this message. Only a crewmate's chat offers it. */ onReplyInThread?: () => void; /** Raw `meta.link_blocks` off this message: the links the server decided are not rendered live, which the Blocked link chip renders from. Handed straight to `MarkdownRenderer`, which validates the shape. */ blockedLinks?: unknown; /** Raw `meta.redactions`: one record per credential placeholder, validated by `MarkdownRenderer`. */ redactions?: unknown; /** This is the first reply in the session with a removed credential: show the one-time coach after it. */ showRedactionCoach?: boolean; /** Stage this whole reply as the quote of the next send. Offered: the row reads seat + Copy + More, where the seat is Quote unless Reply in thread, Regenerate or Fork holds it (the raw toggle, Copy link and Pin move into More); it also arms the bubble's right-click / long-press menu (Quote first). Absent: row and bubble unchanged. Receives the text this bubble is SHOWING (the locally browsed variant when there is one), so the quote is what the reader sees. */ onQuoteMessage?: (shownContent: string) => void; /** A fixed host-drawn body shown INSTEAD of the rendered markdown (a structured warm brief). The bubble, footer and every row action are unchanged, and Copy / Quote still take `content`; the raw-markdown toggle is withdrawn because there is no markdown on screen to flip. */ body?: ReactNode; /** Copy a mouse selection in the reply as the drag ends (the chat `copyOnSelect` setting); the selection row still opens. */ copyOnSelect?: boolean; /** The local slot whose removed credentials the lock-tag card may offer the owner to reveal, for a host that does not pass `slotKey`. Handed to `MarkdownRenderer`. */ redactionSlot?: string; /** This row's stable identity (`grillRowId`), so a `[GRILL:]` card keeps its edits when a refresh adds the row's `ts`. Absent: `messageTs`. */ grillRowId?: string; /** This row's server `mid`, which keys its `[GRILL:]` card's sends while the row has one version (a version in `variants` is keyed by its own `mid`). Absent: the card sends no key. */ grillMid?: string; /** The keys of this row's cards that a stored user message sent, newline-joined (`grillKeysSentAfter`). */ grillSent?: string; /** Raw `meta.engine_subagents`: the KAS engine sub-agents this reply's turn ran, validated by `engineRecordOf`. Absent or malformed: nothing is drawn. */ engineSubagents?: unknown; /** Opens the Subagents side panel from that record's card. Absent (a host with no side panel): the card has no Panel control. */ onOpenSubagentPanel?: (parsed: ParsedSubagentCompletion) => void; /** Who the offscreen speaker heading names. A host whose replies come from a named peer (a crewmate's chat) passes that name; absent, the heading names the product. */ speakerName?: string; /** Put the action row to the right of the bubble from the `sm` width up (a Bot's chat); narrower, it stays under the bubble. Absent: under the bubble everywhere. */ actionsBeside?: boolean }) {
   const paneOnline = usePaneOnline()
@@ -457,12 +410,6 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
     return () => { disposed = true; observer.disconnect(); cancelScroll?.(); withdraw() }
   }, [term, caseSensitive, currentOcc, effectiveContent, rawMode, revealMatch])
 
-  // Four whole-sentence keys, one per combination of the two optional clauses,
-  // rather than a base sentence with ` and used …` / ` (… API cost)` appended.
-  // A translator handed those two fragments cannot place them: the credit clause
-  // and the cost parenthetical bind to different parts of the sentence in other
-  // languages, and several put the duration last. Interpolated values are
-  // already locale-formatted by the `format.ts` seam.
   // Validated here rather than at the host, so the strip mounts only for a row
   // that really carries one and the hosts stay a one-property read.
   // Every decision this reply carries, not just the first: a turn can be decided
@@ -472,24 +419,6 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
   // from it: it is drawn by its own component, so the strip reader above declines
   // it and at most one of the two claims any given record.
   const memoryRecord = useMemo(() => readMemoryRecallInStrip(decisionsStrip), [decisionsStrip])
-  const turnStatsTitle = (() => {
-    if (!turnStats) return undefined
-    const elapsed = fmtTurnElapsed(turnStats.elapsed_ms)
-    const hasCredits = (turnStats.credits ?? 0) > 0
-    const hasCost = (turnStats.cost_usd ?? 0) > 0
-    const credits = hasCredits ? fmtCredits(turnStats.credits!) : ''
-    const cost = hasCost
-      ? fmtCurrency(turnStats.cost_usd!, 'USD', { maximumFractionDigits: 4, minimumFractionDigits: 4 })
-      : ''
-    const base = hasCredits && hasCost ? i18nT('pages.chat.assistantMessage.turn_took_credits_cost', { elapsed, credits, cost })
-      : hasCredits ? i18nT('pages.chat.assistantMessage.turn_took_credits', { elapsed, credits })
-      : hasCost ? i18nT('pages.chat.assistantMessage.turn_took_cost', { elapsed, cost })
-      : i18nT('pages.chat.assistantMessage.turn_took', { elapsed })
-    // The tooltip carries the FULL untrimmed model id (the inline label is
-    // shortened by fmtTurnModel), so the profile/region routing detail stays
-    // one hover away instead of widening the footer line.
-    return turnStats.model ? `${base} · ${i18nT('pages.chat.assistantMessage.turn_model', { model: turnStats.model })}` : base
-  })()
 
   // The overflow menu lives IN the footer action row, in EVERY state. Upstream
   // placed it below the row to keep the row from growing, but the below-row
@@ -1049,52 +978,7 @@ const AssistantMessage = memo(function AssistantMessage({ content, isStreaming, 
         (by identity) the reply's path chips get, so a click opens the file the
         way a path-chip click does. Showing a chip opens nothing. */}
     {!isStreaming && <OpenFileChips content={steerCleaned} onFileOpen={onFileOpen} />}
-    {!isStreaming && showFooter && turnStats && turnStats.elapsed_ms > 0 && (
-      /* No `font-mono`: "1.98 credits · 59s" is a labelled measurement, not
-         code, and Tailwind's `font-mono` pins `var(--mono)` — a token the Font
-         Family setting never writes, so this line ignored the user's choice.
-         `tabular-nums` stays: fixed-width digits are what the mono was earning
-         here, and it works in a proportional face too. Full `text-muted`, no
-         `/60`: at 60% the line read 2.3:1 on the card, under the 4.5:1 text
-         floor (mutedTextContrast.test.ts). The smaller size keeps it below the
-         timestamp. */
-      <div className="flex items-center gap-1 mt-1 text-[11px] leading-4 text-muted tabular-nums" data-testid="turn-stats" title={turnStatsTitle}>
-        {/* Cost leads, elapsed trails: credits are the scarce resource users
-            actually budget, so they read first. The clock icon travels WITH the
-            elapsed value (never leads the line) so it never appears to label
-            the credit figure. */}
-        {(() => {
-          const credits = turnStats.credits ?? 0
-          const cost = turnStats.cost_usd ?? 0
-          const billed = credits > 0
-            ? i18nT('pages.chat.assistantMessage.turn_credits', { credits: fmtCredits(credits) })
-            : cost > 0 ? formatCost(cost) : ''
-          return <>
-            {/* Model leads (what served), then cost (what it took), then time.
-                Trimmed for width; the untrimmed id is in the footer tooltip. */}
-            {turnStats.model && <span className="font-mono" data-testid="turn-model">{fmtTurnModel(turnStats.model)} ·</span>}
-            {billed && <span>{billed} ·</span>}
-            <Clock size={11} aria-hidden="true" />
-            <span>{fmtTurnElapsed(turnStats.elapsed_ms)}</span>
-            {/* Only a turn the gateway marked as one that rebuilt the prompt cache;
-                the hint says why it cost more than its neighbours. */}
-            {(turnStats.cache === 'rewrite' || turnStats.cache === 'likely') && (<>
-              <span aria-hidden="true">·</span>
-              {/* Plain footer text, then the app's one help-tip pattern: the
-                  glyph shows the reason on hover, on keyboard focus and on a
-                  tap, and gives it to a screen reader as a description. The
-                  empty `title` stops the footer's own title from applying
-                  here: an open tip drops its glyph's title, and the browser
-                  would otherwise show the footer summary as a second tooltip. */}
-              <span className="inline-flex shrink-0 items-center gap-0.5" data-testid={turnStats.cache === 'likely' ? 'turn-cache-likely' : 'turn-cache-rewrite'} title="">
-                {turnStats.cache === 'likely' ? i18nT('pages.chat.assistantMessage.turn_cache_likely') : i18nT('pages.chat.assistantMessage.turn_cache_rewritten')}
-                <InfoTip text={turnStats.cache === 'likely' ? i18nT('pages.chat.assistantMessage.turn_cache_likely_hint') : i18nT('pages.chat.assistantMessage.turn_cache_rewritten_hint')} />
-              </span>
-            </>)}
-          </>
-        })()}
-      </div>
-    )}
+    {!isStreaming && showFooter && turnStats && <TurnStatsLine turnStats={turnStats} />}
     {pinned && <PinnedMark onShowPins={onShowPins} />}
     {markedUnread && <UnreadMark />}
     {/* Under the bubble, unless `actionsBeside` drew it beside the bubble. */}

@@ -1228,8 +1228,8 @@ async def _close_slot(
                 # A refusal is not a commit, and this one is neither a takeover
                 # (the watch did not move) nor a verified deletion — the
                 # stale-queue guard, for one, refuses when another writer
-                # committed a newer queued-prompt value while this save held an
-                # older snapshot. The state is retryable and the popped slot
+                # committed a newer queued-prompt value and the queue moves at
+                # every read since. The state is retryable and the popped slot
                 # holds the only copy of its unsaved tail, so this is the same
                 # outcome as a save that raised: restore the tab when the key
                 # is still free, otherwise drain the tail, and report the close

@@ -48,6 +48,10 @@ export const AGENT_SANDBOX_HIGHLIGHT_ANCHOR = 'agent.sandbox'
  *  Settings → Computer Use (`DesktopAgentCard`). Settings search leaves that card
  *  out, so it has no registry id. The chat's live card links here. */
 export const DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR = 'desktop-agent-screenshots'
+/** `data-setting-key` of the setup status on Settings → Computer Use
+ *  (`ComputerUseSetupStatus`): what is missing, and the step for it. The chat's live
+ *  card links here while Kiro Crew may not record the screen. */
+export const COMPUTER_USE_STATUS_HIGHLIGHT_ANCHOR = 'computer-use-status'
 
 /**
  * Legacy highlight-id migrations. Registry ids are `<tab>.<kebab-label>`, so
@@ -72,6 +76,8 @@ export const DESKTOP_AGENT_SCREENSHOTS_HIGHLIGHT_ANCHOR = 'desktop-agent-screens
 export const LEGACY_ID_EXACT: Record<string, string> = {
   // The preview switch became the one switch for every webhook on Settings > Webhooks.
   'developer.webhooks': 'webhooks.accept-webhooks',
+  // The loops switch is named as the Loop popover names loops.
+  'developer.keep-a-chat-s-loop-check-ins-running-through-a-restart': 'developer.keep-a-chat-s-loops-running-through-a-restart',
   'voice.aws-profile': 'voice.aws-profile-transcribe',
   'voice.aws-region': 'voice.aws-region-transcribe',
   'voice.aws-profile-2': 'voice.aws-profile-amazon-polly',
@@ -120,6 +126,8 @@ export const LEGACY_ID_EXACT: Record<string, string> = {
   'developer.decisions-jev': 'developer.decisions',
   // The banner switch is labelled by when it fires.
   'notifications.show-a-banner-for-new-notifications': 'notifications.show-a-banner-while-this-window-is-open',
+  // The notification feedback switch is labelled by the choices it offers.
+  'notifications.learn-when-to-ping-from-my-answers': 'notifications.let-me-choose-how-bots-notify-me',
   // The engine-memory switch is labelled by the product name, Kiro Memory.
   'agent.orchestrator-memory': 'agent.kiro-memory',
   // The Kiro sign-in card left the Agent Harness tab for a Kiro account tab.

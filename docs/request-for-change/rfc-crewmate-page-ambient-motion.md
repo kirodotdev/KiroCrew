@@ -1,5 +1,6 @@
 ---
 title: Crewmate page ambient motion -- a crewmate's own Dashboard page may run subtle, constant ambient motion by default, held still only for a reader who set reduced motion
+summary: "Shipped in [#22533](https://github.com/kirodotdev/KiroCrew/pull/22533): `PAGE_LOOK` in `src/kiro_crew/dashboard_templates/page_look.py` and the \"Make it feel alive\" and reduced-motion rules in `builtin_skills/dashboard/SKILL.md`. Re-audited 2026-11-14 against `1d08e941b3`."
 status: implemented
 author: rayrayxu, with kirocrew-worker
 created: 2026-10-21

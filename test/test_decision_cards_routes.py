@@ -23,6 +23,7 @@ from decision_cards_helpers import (  # noqa: F401 - ``env`` and ``bot_session``
 )
 
 from kiro_crew.dashboard import decision_card_picture, decision_cards
+from kiro_crew.dashboard.handlers import command_pictures
 from kiro_crew.dashboard.handlers import decision_cards as routes
 from kiro_crew.dashboard_page_image import PageImage
 from kiro_crew.testing.wait import await_until
@@ -337,20 +338,26 @@ def test_gateway_boot_binds_the_routes_without_importing_their_handlers():
         r.resource.canonical: r.handler
         for r in app.router.routes()
         if r.resource is not None
-        and r.resource.canonical.startswith(("/api/decision-cards", "/api/agent-decision"))
+        and r.resource.canonical.startswith(
+            ("/api/decision-cards", "/api/agent-decision", "/api/command-cards")
+        )
     }
     assert set(ours) == {
         "/api/decision-cards",
+        "/api/decision-cards/recent",
         "/api/decision-cards/{card_id}/frame",
         "/api/decision-cards/{card_id}/picture/{name}",
         "/api/agent-decision/open",
         "/api/agent-decision/{card_id}/withdraw",
         "/api/agent-decision/list",
+        "/api/agent-decision/command-picture",
+        "/api/command-cards/{slot}/face",
     }
     for handler in ours.values():
         # The deferred binder's closure, named after the handler it imports on first use.
-        assert handler is not getattr(routes, handler.__name__)
-        assert handler.__module__ != routes.__name__
+        home = command_pictures if hasattr(command_pictures, handler.__name__) else routes
+        assert handler is not getattr(home, handler.__name__)
+        assert handler.__module__ != home.__name__
 
 
 def test_the_machine_routes_are_strict_and_the_reads_are_not():
@@ -364,6 +371,7 @@ def test_the_machine_routes_are_strict_and_the_reads_are_not():
     "path",
     [
         "/api/decision-cards",
+        "/api/decision-cards/recent",
         "/api/decision-cards/" + "0" * 32 + "/frame",
         "/api/agent-decision/open",
         "/api/agent-decision/" + "0" * 32 + "/withdraw",

@@ -19,6 +19,7 @@ import { iconMark, orbRing, orbSlot, trayFace, type OrbState } from './orbRuling
 import { AWAY_ATTR } from '../../components/pressArm'
 import { actAs } from './desktopAgentActs'
 import { OrbButton, SurfaceGhost, type GhostLife } from './DesktopAgentGhost'
+import { IconGrip } from './DesktopAgentIconGrip'
 import { StopButton } from './DesktopAgentSlot'
 import { FIELD_FACE_GRANTS, FieldRow } from './DesktopAgentFieldRow'
 import { ContextChips } from './DesktopAgentContextChips'
@@ -35,6 +36,7 @@ import { besideIcon, useClearCorners, useIslandDocument, useIslandFit, useRoomBe
 import { islandEnding, useIslandView } from './useIslandView'
 import { useDesktopAgentOpen } from './useDesktopAgentOpen'
 import { useAttention } from './useAttention'
+import { useKeysBack } from './useKeysBack'
 import { useAppRelaunch } from '../../hooks/useAppRelaunch'
 import type { KeptGrantAnswers } from '../settings/ComputerUseSetupStatus'
 import { useFocusCarry } from './useFocusCarry'
@@ -54,8 +56,7 @@ const UNAVAILABLE_KEYS = new Set(['desktopAgent.panel.computer_use_off', 'deskto
 const UNPLACED: CSSProperties = { opacity: 0, pointerEvents: 'none' }
 
 /** Marks every click and key down in this window as the panel's own, so the
- *  run's takeover check does not read it as the person taking the target app
- *  back. So is the press that activated the window, of which only the app has an
+ *  run does not wait for it as for the person's hands in its app. So is the press that activated the window, of which only the app has an
  *  event. A mark that fails is dropped: the next input sends another. */
 function usePanelInputMarks() {
   useEffect(() => {
@@ -75,9 +76,9 @@ function usePanelInputMarks() {
  * The desktop agent's panel (`/desktop-agent`): one chat, no dashboard chrome,
  * on the panel's transparent window, which takes the size of what it shows.
  * It is a round icon, and beside it a pill that comes and goes and changes its
- * shape (`DesktopAgentSurface`; `useIslandView` names its faces). The icon has a
- * fixed size and stands at the window's top left, so it never moves, and the pill
- * is centered on it, and grows right and down once it is taller than the icon. On
+ * shape (`DesktopAgentSurface`; `useIslandView` names its faces). The icon has the
+ * size the person gave it by its grip (`IconGrip`) and stands at the window's top left,
+ * so it never moves, and the pill is centered on it, and grows right and down once it is taller than the icon. On
  * an older app whose window keeps its center on a new size (no `pinsPanelOrigin`),
  * the two keep the window's center instead.
  *
@@ -115,6 +116,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // corner; on an older one, whose window keeps its center, icon and pill grow
   // from the center too.
   const pinned = bridge?.pinsPanelOrigin === true
+  const [iconSizes] = useState(() => bridge?.iconSize?.() ?? null)
   const report = useMemo(() => {
     const set = bridge?.setPanelSize
     return set ? (size: IslandSize) => besideIcon(size, set) : undefined
@@ -188,7 +190,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const relaunch = useAppRelaunch()
 
   const hasFeed = feed.steps.length > 0 || !!feed.reply
-  const look = live && (panel.stopping || panel.run === 'paused') ? null : talkLook(talk, panel.handsFree.hearing, live)
+  const look = live && (panel.stopping || panel.run === 'paused' || state?.run.waits_in) ? null : talkLook(talk, panel.handsFree.hearing, live, panel.handsFree.connecting)
   const settledKey = look?.status ?? panelStatusKey(state, live, listening, hasFeed, panel.stopping, panel.speaking, panel.sessionStarting)
   const unavailable = !live && settledKey !== null && UNAVAILABLE_KEYS.has(settledKey)
   // Words the shortcut sent read as sent from the press on, not as how the run before ended,
@@ -209,12 +211,13 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // still shows how it ended (`ran`).
   const runKey = panelStatusKey(state, live, false, hasFeed, panel.stopping)
   const reason = feed.ending ?? state?.run.reason ?? ''
+  const runApp = state?.run.waits_in ?? state?.run.target_app ?? ''
   const ran = state && !live && hasFeed && !(runKey !== null && UNAVAILABLE_KEYS.has(runKey)) ? islandEnding(reason, feed.steps, failure) : null
   const endedAs = listening || waits ? null : ran
   const mood = markMood(ghostMood(statusKey, live), endedAs)
   const status = endedAs
     ? i18nT(endingWordKey(endedAs))
-    : statusKey ? i18nT(statusKey, { app: state?.run.target_app ?? '' }) : ''
+    : statusKey ? i18nT(statusKey, { app: runApp }) : ''
   // The voice failed with nothing typed: the face says so in two words, and
   // the reason is the error line under them, as on every face. A summons
   // that asked for the field shows the field, with the reason under it.
@@ -233,6 +236,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // The turn of a request that waited begins by itself, so it closes nothing the person has open.
   const attention = useAttention({ inView, summons: panel.summons, typing: panel.mode === 'typing' || panel.fieldAsked || voiceNeeds, live: stoppable, hovers: pinned })
   const { attended, hold } = attention
+  const { keysStillHere, lendKeys } = useKeysBack({ works: stoppable && !panel.sending && inView, cardUp, words: Boolean(panel.text), sent: panel.sent, attention, giveKeys: bridge?.giveKeys })
   // What a summon found selected or open waits for words only while the panel is open for
   // them. It has a moment, which a start of listening takes too.
   const { context, forgetContext, refreshContext } = panel
@@ -327,6 +331,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     live,
     sending: panel.sending,
     paused: panel.run === 'paused',
+    waiting: Boolean(state?.run.waits_in),
     stopping,
     card: icon ? calls : cardUp,
     listening,
@@ -342,8 +347,9 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   // written down go by themselves, so they are on their way.
   if (look) ghost = look.ghost
   const ring = look ? look.ring : (icon || (waits && !cardUp)) && panel.sendsHeard && !live && !listening ? 'sending' : orbRing(icon && listening ? { ...orb, ending: null } : orb)
-  const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' && !panel.wordsWait }) : 'none'
-  const life: GhostLife = !inView || stopping || orb.paused ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
+  // The hourglass stays on an open panel: its words alone do not say that the run is still waiting.
+  const mark = icon ? iconMark(orb, { warning, draft: panel.text !== '' && !panel.wordsWait }) : ring === 'waiting' ? ring : 'none'
+  const life: GhostLife = !inView || stopping || orb.paused || ring === 'waiting' ? 'none' : ghost === 'working' ? 'work' : ghost === 'listening' || ghost === 'speaking' ? 'voice' : ghost === 'done' ? 'joy' : ghost === 'idle' && icon ? 'rest' : 'none'
   // The menu bar item's face, taken in the render that rules it, so the
   // state report that carries it goes with the live state it belongs to. A
   // badge comes only once the surface shows the face it is of, so an ending
@@ -363,9 +369,11 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
   const cardSaid = useSaidAfterVoice(cardFace === 'approval' ? { of: approval.approvalKey, text: approvalSaid(approval) } : { of: asked, text: cardFace ? questionSaid.text : '' }, voiceSpeaks)
   const statusSaid = useSaidAfterVoice(status, voiceSpeaks)
   // What the icon's warning is about, or an answer that did not land, for a
-  // screen reader: on a face the notice says itself.
+  // screen reader: on a face the notice says itself. After those that a voice
+  // connects, on the icon and on a face, while the status line is the run's.
   const unanswered = (approvalNotice !== noticeSeen && (answerFailed || approvalNotice)) || question && questionRequest.failure?.id === questionKeyOf(question) && questionRequest.failure.message
-  const noteSaid = useSaidAfterVoice(icon ? unanswered || alert || panel.liveVoiceStopped || panel.voiceRefused?.words || noticeShows || idleNote : '', voiceSpeaks)
+  const connects = live && panel.handsFree.connecting ? i18nT('pages.settings.instancesPanel.state_connecting') : ''
+  const noteSaid = useSaidAfterVoice((icon && (unanswered || alert || panel.liveVoiceStopped || panel.voiceRefused?.words || noticeShows || idleNote)) || connects, voiceSpeaks)
   const slotHolds = orbSlot(orb)
   // While the microphone is on the status line says that, so how a run ended comes with its words.
   const endSays = [(listening || (waits && view.ending !== 'stopped')) && view.ending ? i18nT(endingWordKey(view.ending)) : '', view.caption].filter(Boolean).join(' · ')
@@ -438,14 +446,19 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
           (`panel.text`), and the hand-off would load the chat page over this
           window and its Stop. */}
       <div className={`${notesWidth} flex shrink-0 flex-col gap-1 pr-3.5 pb-2.25 pl-3.5 text-[12px] leading-4 empty:hidden`} data-testid="desktop-agent-notes">
+        {/* A line for a screen reader says it aloud. A line of its own: beside the stop it has no room in every language. */}
+        {panel.handsFree.connecting && <div aria-hidden="true" className="text-muted" data-testid="desktop-agent-connecting">{i18nT('pages.settings.instancesPanel.state_connecting')}</div>}
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.error || (panel.helpersLost ? i18nT('desktopAgent.panel.activity_read_failed_open') : '')} testId="desktop-agent-error" />
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={stateFailed || null} testId="desktop-agent-state-error" />
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.chatFailure} testId="desktop-agent-chat-error" />
-        <div className="flex items-center gap-2 empty:hidden">
-          <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.voiceError} testId="desktop-agent-voice-error" className="min-w-0 flex-1" />
-          {/* The run's row has no place for it, and the shortcut stops the run. */}
-          {live && panel.mode === 'voice' && panel.handsFree.error && <VoiceWayOut panel={panel} />}
-        </div>
+        {/* Only with an error: an element in here keeps the padding, even one that is not drawn. */}
+        {panel.voiceError && (
+          <div className="flex items-center gap-2 empty:hidden">
+            <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.voiceError} testId="desktop-agent-voice-error" className="min-w-0 flex-1" />
+            {/* The run's row has no place for it, and the shortcut stops the run. */}
+            {live && panel.mode === 'voice' && panel.handsFree.error && <VoiceWayOut panel={panel} />}
+          </div>
+        )}
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={notTaken} onDismiss={() => setNotTaken('')} testId="desktop-agent-step-gone" />
         <ErrorNotice variant="inline" announce={!voiceSpeaks} message={panel.listeningEnded || null} testId="desktop-agent-listening-ended" />
         {panel.liveVoiceStopped && (
@@ -499,7 +512,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
         {taskAsks && ownStop && (
           <div className="flex h-(--da-row) shrink-0 items-center gap-2 border-t border-border pr-4 pl-(--da-slot)" data-testid="desktop-agent-own-run">
             {ownStop}
-            {runKey && <span className="min-w-0 truncate text-[14px] text-text-strong">{i18nT(runKey, { app: state?.run.target_app ?? '' })}</span>}
+            {runKey && <span className="min-w-0 truncate text-[14px] text-text-strong">{i18nT(runKey, { app: runApp })}</span>}
           </div>
         )}
         {/* The voice goes on under a card: its stop. */}
@@ -517,7 +530,7 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
     const words = ran && !(waits && ran === 'stopped') ? [i18nT(endingWordKey(ran)), answer || ran === 'stopped' ? '' : view.caption].filter(Boolean).join(' · ') : status
     content = (
       <div className="flex max-h-[min(360px,var(--da-room-h,360px))] w-max max-w-[min(352px,var(--da-room-w,352px))] min-w-[min(272px,var(--da-room-w,272px))] flex-col" data-testid="desktop-agent-island">
-        <RunHead panel={panel} answer={answer} glyph={slotHolds} words={words} said={!listening && words === status} stopping={stopping} />
+        <RunHead panel={panel} answer={answer} glyph={slotHolds} words={words} said={!listening && words === status} waits={ring === 'waiting'} stopping={stopping} />
         {feed.routine && !view.stale && <p className="m-0 shrink-0 truncate px-(--da-words) pb-1 text-[12px] leading-4 text-muted" data-testid="desktop-agent-routine">{i18nT('desktopAgent.panel.routine', { name: feed.routine })}</p>}
         {extras}
         <HideTipLine panel={panel} />
@@ -563,16 +576,19 @@ export default function DesktopAgentPage({ onLive, shown: shownAtFirst = true }:
       {/* What the run that ended says, whatever is on screen: the icon has no words. */}
       <div className="sr-only" aria-live="polite" data-testid="desktop-agent-step-said">{endSaid && <span>{endSaid}</span>}</div>
       <div className="sr-only" aria-live="polite" data-testid="desktop-agent-note-said">{noteSaid}</div>
-      <div ref={frame} className={`pointer-events-none absolute top-0 flex items-start ${pinned ? 'left-0' : 'left-1/2 -translate-x-1/2'}`} style={{ ...roomBeside, ...(fit.placed ? undefined : UNPLACED) }} data-testid="desktop-agent-frame" data-placed={fit.placed ? 'true' : 'false'} data-pointed={attention.over ? 'true' : 'false'} {...attention.handlers} {...keys}>
-        <div className={`${pressable} relative size-(--da-orb) shrink-0 rounded-full bg-bg-elevated`} data-desktop-agent-icon="" data-testid="desktop-agent-icon">
+      {/* A window with room for a larger icon and the widest pill, as while the icon's size
+          changes (`besideIcon`), has the icon in the middle of the largest one's place. */}
+      <div ref={frame} className={`pointer-events-none absolute top-0 flex items-start ${pinned ? 'left-0 ml-[max(0px,calc((100vw-8px-var(--da-room-w,352px)-var(--da-orb))/2))]' : 'left-1/2 -translate-x-1/2'}`} style={{ ...roomBeside, ...(fit.placed ? undefined : UNPLACED) }} data-testid="desktop-agent-frame" data-placed={fit.placed ? 'true' : 'false'} data-pointed={attention.over ? 'true' : 'false'} {...attention.handlers} {...keys}>
+        <div className={`${pressable} relative mt-[max(0px,calc((var(--da-row)-var(--da-orb))/2))] size-(--da-orb) shrink-0 rounded-full bg-bg-elevated`} data-desktop-agent-icon="" data-testid="desktop-agent-icon">
           <OrbButton label={i18nT('desktopAgent.ask')} note={listening ? i18nT('desktopAgent.panel.status_listening') : undefined} act={runs ? 'open' : 'ask'} onPress={openIcon} orbRef={orbRef} testId="desktop-agent-orb" />
           <SurfaceGhost mood={ghost} still={still || !inView} life={life} mark={mark} pulse={pulse} ring={ring} level={ring === 'speaking' && !voiceSpeaks ? 0 : panel.handsFree.level} summons={panel.summons} />
           <span aria-hidden="true" className="pointer-events-none absolute inset-0 rounded-[inherit] border border-border-strong" data-desktop-agent-edge="" />
+          {pinned && iconSizes && <IconGrip sizes={iconSizes} retell={fit.retell} inView={inView} lendKeys={lendKeys} onSize={hideTip.center} />}
         </div>
         {/* The way to the pill takes no click; the time the panel keeps after the pointer left covers it.
             A frame that keeps the window's center has no room for a pill that has drawn back. */}
         <div className={`ml-2 flex min-h-(--da-orb) items-center ${!pinned && face === 'orb' ? 'absolute left-full' : ''}`} style={hideTip.top === null ? undefined : { alignItems: 'flex-start', paddingTop: hideTip.top }} data-desktop-agent-beside="">
-          <DesktopAgentSurface face={face} fit={fit} still={still || !inView} onOpen={openIcon} onWrite={write} onShow={view.show}>
+          <DesktopAgentSurface face={face} fit={fit} still={still || !inView} onOpen={openIcon} onWrite={write} keysStillHere={keysStillHere} onShow={view.show}>
             <HideTipContext.Provider value={hideTip}>{content}</HideTipContext.Provider>
           </DesktopAgentSurface>
         </div>

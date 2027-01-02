@@ -1,5 +1,6 @@
 # A planned restart keeps a session's yeses
 
+Summary: A planned restart (a restart card's press, the overnight update) keeps a session's in-memory yeses (Trust's once-a-session answers, a mode's AWS confirm for its session) in the gateway's signed record, while a person's AWS account and role yes still ends at every restart as its card says; a crash, `kill -9`, reboot or a user's stop still drops them (supersedes two entries in part).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-28
 Supersedes: 2026-12-21-trust-asks-once-a-session-and-yolo-asks-only-for-the-held-class-in-every-session.md (in part: "after a gateway restart the card shows once more" no longer holds for a planned restart)

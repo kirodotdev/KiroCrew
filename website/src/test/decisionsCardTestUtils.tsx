@@ -5,7 +5,7 @@
  * to draw, and the stub for the gateway reads every case starts from.
  */
 import { vi } from 'vitest'
-import { fireEvent, render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { api, type DecisionsConsentData } from '../api/client'
@@ -86,6 +86,7 @@ export const pointsOf = (
     { id: 'browser.step', needs_scope: 'browser', status: status('browser') },
     // Its fast runs, on a strict scope of their own.
     { id: 'computer.task', needs_scope: 'desktop_app_text', status: status('desktop_app_text') },
+    { id: 'work.size', needs_scope: null, status: status(null) },
   ]
 }
 
@@ -135,6 +136,10 @@ export const pointRow = (name: string) =>
 
 /** Open a point's own panel. Highlighting is not selection: nothing else moves. */
 export const openPoint = (name: string) => fireEvent.click(pointRow(name))
+
+/** The point whose panel is drawn, by its heading; empty while the panel still loads. */
+export const openPanel = () =>
+  within(screen.getByRole('tabpanel')).queryAllByTitle(/./)[0]?.getAttribute('title') ?? ''
 
 /**
  * Ceiling for the point panel to draw, behind the React.lazy DecisionsPointPanel boundary.

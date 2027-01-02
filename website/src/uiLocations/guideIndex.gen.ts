@@ -2,7 +2,7 @@
 // Regenerate with `npm run gen:ui`; the plans themselves are in guidePlans.gen.ts.
 
 /** The `build_digest` of the packaged index this bundle was built with (see `guideBuildDigest`). */
-export const GUIDE_BUILD_DIGEST = "sha256:b4b73e86e5f923f29c13213af0c0e9172d37f44439071397796a7efc34776dd4"
+export const GUIDE_BUILD_DIGEST = "sha256:8247a52396b3a0bdd98e71e78f025c00f7717db56cf120597f4b33cdc6fab1d9"
 
 /** Curated location ids: the only ids a live observation may name. */
 export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
@@ -100,9 +100,6 @@ export const GUIDE_OBSERVABLE_IDS: readonly string[] = [
   "members.sessions-tab",
   "members.settings",
   "members.switcher",
-  "members.switcher.import",
-  "members.switcher.new",
-  "members.switcher.show-roster",
   "members.switcher.unread",
   "members.switcher.unread-more",
   "memory.audit-tab",
@@ -210,7 +207,7 @@ export const GUIDE_REVEAL_SCOPES = {
   },
   "members.roster": {
     "kind": "state",
-    "revealer": "members.switcher.show-roster",
+    "revealer": "members.switcher",
     "state": "crewmate_roster_folded"
   },
   "members.roster-phone": {
@@ -251,10 +248,6 @@ export const GUIDE_REVEAL_SCOPES = {
   "menu:members.add-menu": {
     "kind": "menu",
     "revealer": "members.add-menu"
-  },
-  "menu:members.switcher": {
-    "kind": "menu",
-    "revealer": "members.switcher"
   },
   "menu:memory.more-actions": {
     "kind": "menu",

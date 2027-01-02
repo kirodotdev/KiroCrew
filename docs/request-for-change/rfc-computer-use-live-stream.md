@@ -1,5 +1,6 @@
 ---
 title: Computer Use streams the window it drives to its owner (read-only, each frame under the screenshot floor, off by default)
+summary: "Accepted 2026-12-08 by maintainer bolichen97 in [the sign-off on #49357](https://github.com/kirodotdev/KiroCrew/pull/49357#issuecomment-7534515139). Answers [#49336](https://github.com/kirodotdev/KiroCrew/issues/49336). Part C is on main (`config/sections_computer_use.py`). The stream pull request builds part L (the shared frame codec `live_frames.py` and `website/src/live/`) and part M: `computer_use/live_source.py`, `dashboard/computer_use_live_hub.py`, the two owner-only routes in `dashboard/handlers/computer_use_live.py`, the card (`website/src/hooks/useComputerUseLive.ts`), the `computer_use.live` setting (off) and the macOS source `computer_use/live_capture_macos.py`, and part W, the Windows source `computer_use/live_capture_windows.py`. Each frame is a fresh walk then an in-memory capture under the model's screenshot floor, sent as binary frames only to owner sockets no teammate opened. Part C shipped in #49706 and parts L, M and W in #51883. Amended 2026-12-20 at the maintainer's request: the live view is a card in the chat on macOS, Windows and Linux in place of the floating panel, up to 3 sessions stream at once under one shared duty budget with `busy` past the cap, and part X adds the Linux X11 source with Wayland reported `unsupported` once; signed off in [the sign-off on #56767](https://github.com/kirodotdev/KiroCrew/pull/56767#issuecomment-7929522533) and shipped in #56767, setting off. Part O (on by default) waits for the defaults pull request. Re-audited 2026-12-22 against `b3e283b9c8`."
 status: partial
 author: bolichen97
 created: 2026-12-07
@@ -321,7 +322,9 @@ least once a second.
 - **The reasons are a closed set:** `secure_field`, `walk_incomplete`, `window_unavailable`,
   `minimized`, `blank`, `denied_app`, `observation_withheld`, `not_driving`, `not_watched`,
   `consent_pending`, `stalled`, `not_responding` (Windows, from part W's pre-check), `busy`,
-  `disabled`, `live_off`, `unsupported`, `no_desktop_session` and `screen_locked`.
+  `disabled`, `live_off`, `unsupported`, `no_desktop_session` and `screen_locked`. As built,
+  2026-12-30: `no_screen_recording` too, when macOS does not let Kiro Crew record the screen, and
+  `check_pending`, while the desktop agent's pictures wait for the owner's Run check.
 
 ### Rate and encoding
 

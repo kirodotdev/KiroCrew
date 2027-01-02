@@ -67,9 +67,14 @@ async def api_chat_slot_queue_cancel(request: web.Request) -> web.Response:
 
     from kiro_crew.dashboard.session_deliver import DELIVERY_ID_META_KEY as _INBOX_ID
 
-    _inbox = _loaded.get("kiro_crew.dashboard.webhook_inbox")
     _inbox_id = ((_entry or {}).get("meta") or {}).get(_INBOX_ID)
-    if _inbox is not None and isinstance(_inbox_id, str) and _inbox_id:
+    # And in the chat's wake inbox (``channel_servers.webhook_wake_inbox``) the same way.
+    for _inbox in (
+        _loaded.get("kiro_crew.dashboard.webhook_inbox"),
+        _loaded.get("kiro_crew.dashboard.webhook_wake_inbox"),
+    ):
+        if _inbox is None or not isinstance(_inbox_id, str) or not _inbox_id:
+            continue
         if not await _inbox.drop_card(slot.key, _inbox_id):
             return web.json_response(
                 {

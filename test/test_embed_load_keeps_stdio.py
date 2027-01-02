@@ -380,6 +380,11 @@ _ALLOWED_REDIRECTS: dict[str, tuple[int, str]] = {
     "crew_log/slot_backfill_child.py": (2, "first statements of a child's entry point"),
     "desktop_stdio.py": (1, "first call of an entry point, when the desktop shell names a log"),
     "embeddings_child.py": (4, "first statements of a child's entry point"),
+    "pinned_fs.py": (
+        2,
+        "never a standard stream: both re-point the caller's own descriptor on a directory"
+        " under removal, to the null device and back, so nothing written is discarded",
+    ),
     "pod/cli.py": (1, "`pod prune --json`, a one-shot command; the lines are re-printed"),
     "pod/detached.py": (
         2,

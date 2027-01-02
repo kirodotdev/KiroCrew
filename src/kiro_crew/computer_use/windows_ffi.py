@@ -75,8 +75,14 @@ from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use import windows_desktop
-from kiro_crew.computer_use.types import ComputerUseUnsupported, PartialPointerGesture
+from kiro_crew.computer_use import backend, served_call, types, windows_desktop
+from kiro_crew.computer_use.types import (
+    ERR_CLICKS_SENT,
+    ERR_PARTLY_SENT,
+    ComputerUseError,
+    ComputerUseUnsupported,
+    PartialPointerGesture,
+)
 from kiro_crew.computer_use.windows_ffi_com import (
     GA_ROOT,
     GA_ROOTOWNER,
@@ -101,6 +107,10 @@ from kiro_crew.computer_use.windows_ffi_window import quantize_point
 # * a keystroke is never a fallback for a failed focus. If focus did not land where
 #   the model aimed, the keystrokes would go to whatever the application had
 #   focused — which can be the password field the secure check just refused.
+#
+# Each send asks ``served_call.check`` right before its keys: a person can press Stop while
+# the focus is read, which the callers do last. That question waits for nothing on Windows
+# (only the desktop agent's can, and that is macOS only), so the focus read still holds.
 
 
 def _vk_table() -> "dict[str, int]":
@@ -504,6 +514,7 @@ def send_key_chord(key: str, modifiers: "Sequence[str]") -> None:
         _key_event(m, 0, KEYEVENTF_KEYUP) for m in reversed(mod_vks)
     ]
     held = [f"key {key!r}"] + [f"{name} key" for name in reversed(modifiers)]
+    served_call.check()
     try:
         accepted, error = _send(down)
     except Exception:
@@ -567,6 +578,7 @@ def send_text(text: str) -> int:
         for code in _utf16_units(char):
             records.append(_key_event(0, code, KEYEVENTF_UNICODE))
             records.append(_key_event(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    served_call.check()
     accepted = _send(records)[0]
     if accepted == 0:
         raise ComputerUseUnsupported(
@@ -743,14 +755,27 @@ _ERR_CLICK_NOT_PRESSED = (
     "records, error {error}): the pointer moved to the point, but the {button} mouse "
     "button was not pressed, so nothing was clicked"
 )
+_CLICK_TOO_LATE = "the next click would have come too late to be part of a double click"
+
+
+def _double_click_secs() -> float:
+    """How far apart two presses may be to count as a double click, as the user set it."""
+    return _libraries()["user32"].GetDoubleClickTime() / 1000
 
 
 def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     """Move the REAL cursor to the point and click it *count* times.
 
-    The move and the button events go in ONE ``SendInput`` batch so no other
+    The move and the button events of a click go in ONE ``SendInput`` batch so no other
     thread's input can interleave between them; without that, a click can land at
-    wherever the pointer was moved to next rather than where it was aimed.
+    wherever the pointer was moved to next rather than where it was aimed. Each click is
+    a batch of its own, since right before each press a call that has the question is asked
+    whether it may still go to its point (``served_call.ServedCall.press``): the first of
+    two can have brought another control or another app's window there. The app gets
+    ``types.NEXT_CLICK_SETTLE_SECS`` for a click before that is asked for the next one. Windows
+    tells a double click by the time and the distance between the presses, not by the
+    batch, so a click that would come after the user's double-click time is not sent: it
+    would be a click by itself.
 
     Raises for an unknown button rather than defaulting to left: substituting a
     button performs a different gesture (a left click activates where a right click
@@ -768,45 +793,62 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     that ends on the move or on an up holds nothing, so no up is sent: an up for a press
     that never went out would release the operator's own hold of that button.
 
-    * Nothing inserted raises :class:`ComputerUseUnsupported` saying nothing was sent,
-      the pointer did not move and why Windows refused it.
-    * Anything else short raises :class:`PartialPointerGesture` with ``pointer_moved``
-      True, because the move is record 0; a rejected release raises it with the
-      release's own held-button message.
+    * Nothing inserted at all raises :class:`ComputerUseUnsupported` saying nothing was
+      sent, the pointer did not move and why Windows refused it.
+    * Anything else short, and whatever stops a further click, raises
+      :class:`PartialPointerGesture` with ``pointer_moved`` True, because the move is
+      record 0; a rejected release raises it with the release's own held-button message.
 
     A raise from the batch leaves the count unknown, so the button is released as if it
-    went down.
+    went down. What stops the first click with nothing sent is raised as it is.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
         raise ComputerUseUnsupported(f"unknown mouse button {button!r}")
     down, up = flags
     held = (f"{button} mouse button",)
-    records = [_move_to(x, y)]
-    for _ in range(max(1, count)):
-        records.append(_mouse_event(down))
-        records.append(_mouse_event(up))
-    try:
-        accepted, error = _send(records)
-    except Exception:
-        _send_release([_mouse_event(up)], controls=held, gesture="click")
-        raise
-    if accepted >= len(records):
-        return
-    if accepted == 0:
-        raise ComputerUseUnsupported(_nothing_sent("click", len(records), error))
-    # A press is at an ODD index (0 is the move) and its release at the next even one,
-    # so an even count ends on a press whose up did not go out: that button is held.
-    if accepted % 2 == 0:
+    count = max(1, count)
+    asked = served_call.current().press
+    pressed = 0.0
+    for sent in range(count):
+        if sent:
+            time.sleep(types.NEXT_CLICK_SETTLE_SECS)
         try:
-            _send_release([_mouse_event(up)], controls=held, gesture="click")
-        except ComputerUseUnsupported as exc:
-            raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
-    text = _ERR_CLICK_PRESSED if accepted >= 2 else _ERR_CLICK_NOT_PRESSED
-    raise PartialPointerGesture(
-        text.format(accepted=accepted, total=len(records), error=error, button=button),
-        pointer_moved=True,
-    )
+            why = asked() if asked else None
+            if sent and not why and time.monotonic() - pressed > _double_click_secs():
+                why = _CLICK_TOO_LATE
+            if why:
+                raise ComputerUseError(why)
+            click = [_move_to(x, y), _mouse_event(down), _mouse_event(up)]
+            pressed = time.monotonic()
+            try:
+                accepted, error = _send(click)
+            except Exception:
+                _send_release([_mouse_event(up)], controls=held, gesture="click")
+                raise
+        except Exception as exc:
+            if not sent:
+                raise
+            why = backend.failure_words("click", exc).rstrip(".")
+            text = ERR_CLICKS_SENT.format(why=why, sent=sent, count=count)
+            raise PartialPointerGesture(text, pointer_moved=True) from exc
+        if accepted >= len(click):
+            continue
+        total = count * len(click)
+        if accepted == sent == 0:
+            raise ComputerUseUnsupported(_nothing_sent("click", total, error))
+        # The press went out and its release did not: that button is held.
+        if accepted == 2:
+            try:
+                _send_release([_mouse_event(up)], controls=held, gesture="click")
+            except ComputerUseUnsupported as exc:
+                raise PartialPointerGesture(str(exc), pointer_moved=True) from exc
+        text = _ERR_CLICK_PRESSED if sent or accepted == 2 else _ERR_CLICK_NOT_PRESSED
+        accepted += sent * len(click)
+        raise PartialPointerGesture(
+            text.format(accepted=accepted, total=total, error=error, button=button),
+            pointer_moved=True,
+        )
 
 
 #: A drag whose first batch went out up to its move only: the button never went down.
@@ -878,14 +920,20 @@ def post_mouse_drag(
       :class:`PartialPointerGesture` says the button was never pressed;
     * the press went out: the travel stops at the first move Windows refuses, the
       release runs in a ``finally`` aimed at the last point that went out, and a short
-      travel raises :class:`PartialPointerGesture` naming that point. A travel point or
-      a release that refuses raises it too, carrying that refusal's message.
+      travel raises :class:`PartialPointerGesture` naming that point. A travel point that
+      raises is one too, saying that a part was sent, and so is a release that refuses,
+      carrying that refusal's message.
 
     Every :class:`PartialPointerGesture` here has ``pointer_moved`` True: the press
     batch's move went out. A raise from the press batch leaves its count unknown, so the
     button is released as if it went down. The press's move is built BEFORE anything is
     sent, and the release reuses a move record already sent, so building the release
     cannot fail once a press went out.
+
+    Whether the call may still act is asked right before the press (``served_call.check``):
+    one that asked nobody has looked at the control there first, which waits for the app.
+    Right before that it looks once more, at both ends, as :func:`post_mouse_click` does at
+    its point (``served_call.ServedCall.press``).
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -907,6 +955,10 @@ def post_mouse_drag(
     # The aim and the press in one batch (see _send: nothing may interleave between
     # them), then one call per remaining point, then the aimed release.
     press = [aim, _mouse_event(down)]
+    asked = served_call.current().press
+    if asked and (why := asked()):
+        raise ComputerUseError(why)
+    served_call.check()
     try:
         accepted, error = _send(press)
     except Exception:
@@ -930,6 +982,10 @@ def post_mouse_drag(
                 if sent < 1:
                     break
                 aim, reached = move, index
+        except Exception as exc:
+            why = backend.failure_words("drag", exc).rstrip(".")
+            text = ERR_PARTLY_SENT.format(why=why, gesture="drag")
+            raise PartialPointerGesture(text, pointer_moved=True) from exc
         finally:
             # A failed release raising from ``finally`` replaces whatever the travel
             # raised, and that precedence is deliberate: a held button is worse than a
@@ -1090,6 +1146,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         UIA_TRANSACTION_TIMEOUT_MS,
         VARIANT,
         VT_ARRAY,
+        VT_ARRAY_I4,
         VT_ARRAY_R8,
         VT_BOOL,
         VT_BSTR,
@@ -1124,7 +1181,9 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         UIA_ControlTypePropertyId,
         UIA_ExpandCollapseExpandCollapseStatePropertyId,
         UIA_ExpandCollapsePatternId,
+        UIA_FullDescriptionPropertyId,
         UIA_HasKeyboardFocusPropertyId,
+        UIA_HelpTextPropertyId,
         UIA_InvokePatternId,
         UIA_IsControlElementPropertyId,
         UIA_IsEnabledPropertyId,
@@ -1137,6 +1196,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         UIA_LegacyIAccessiblePatternId,
         UIA_NamePropertyId,
         UIA_NativeWindowHandlePropertyId,
+        UIA_RuntimeIdPropertyId,
         UIA_ScrollPatternId,
         UIA_ScrollPatternNoScroll,
         UIA_SelectionItemIsSelectedPropertyId,
@@ -1181,6 +1241,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.computer_use.windows_ffi_uia import (  # noqa: F401
         _VIEW_SCAN_SECS,
         CACHED_WALK_PROPERTIES,
+        MAX_NUMBERS,
         MAX_WALK_SECS,
         UiaTimedOut,
         WalkResult,
@@ -1188,7 +1249,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _any_has_children,
         _cached_children,
         _overlaps,
-        _safearray_doubles,
+        _safearray_numbers,
         _variant,
         _with_children_in_view,
         bstr_value,
@@ -1205,6 +1266,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         pattern,
         pattern_action,
         prop_value_ex,
+        runtime_id,
         scroll_element,
         scroll_percent,
         select_element,

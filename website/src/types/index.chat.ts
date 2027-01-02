@@ -410,6 +410,9 @@ export interface ChatSlot extends TurnIdentityFields {
   /** The installed app that owns this session, or null/absent for a person's own
    *  chat. Lets the model chip ask for that app's own model setting. */
   app?: string | null
+  /** The name of the App that opened this chat through the Crew API (`app` is
+   *  `local-grant:<id>`), once the gateway read it; the App's own text. */
+  app_label?: string
   /** Slot key of the session that asked for this one via the session-control
    * create verb; "" / absent for a person's own tab, a fork, a restore. Durable
    * (written at birth, rehydrated), so it is the one link from a crew member's
@@ -423,6 +426,9 @@ export interface ChatSlot extends TurnIdentityFields {
   participants?: PublicPrincipal[]
   /** How many people the gateway's capped `participants` list dropped. */
   participants_dropped?: number
+  /** A person has an open draft in the session. Only the rows of
+   *  `GET /api/chat/slots` say so: a draft lapses with no event to push. */
+  owner_drafting?: boolean
   /** True on a Crew Mode root: a root session running a conductor template
    *  (`crew_mode.stamp_rows`). The session list styles and filters on it. */
   crew_mode_root?: boolean
@@ -501,7 +507,7 @@ export interface ChatSlot extends TurnIdentityFields {
   /** Metadata for kind="webapp" artifacts (deploy state, architecture, costs). */
   webapp_metadata?: WebAppMetadata
   // Board fields
-  has_options?: boolean; options_ts?: string; options?: string[]; pending_approval_info?: PendingApproval | null; last_activity_ts?: string; last_agent_ts?: string; unread_ts?: string; unread_failed?: boolean; waiting_for_input?: boolean; prompt_preview?: string; subagents_running?: boolean
+  has_options?: boolean; options_ts?: string; options?: string[]; pending_approval_info?: PendingApproval | null; run_yourself?: { commands: { code: string; picture?: string }[]; reply: string; ts: string } | null; last_activity_ts?: string; last_agent_ts?: string; unread_ts?: string; unread_failed?: boolean; waiting_for_input?: boolean; prompt_preview?: string; subagents_running?: boolean
   /** `subagents_running`, or a running child the Subagents panel draws on this
    * tab (a cron run's, a nested one). Read only where the row SHOWS work: the
    * Resume all count and every gate read `subagents_running`, the exact-key
@@ -524,6 +530,10 @@ export interface ChatSlot extends TurnIdentityFields {
    * `waiting_for_input` (true of every finished turn, and therefore no signal)
    * and separate from `pending_approval` (a tool gate). */
   needs_input?: boolean
+  /** The session's own question card only: `needs_input` without a workflow run
+   * that waits on a person. The worker rows read it (`lib/crewWorkers.ts`
+   * `workerAsks`). Absent from an older gateway. */
+  own_needs_input?: boolean
   /** The session waits on the person through something only the full chat draws:
    * a change card that can still be applied, a live guide offer, or a browser
    * `ask` parked on the live card. `ChatEmbed` cannot show or answer these, so a
@@ -1034,6 +1044,10 @@ export interface Notification {
   /** Server-stamped on a keyed note that replaced an earlier note under the
    *  same source and key; the feed marks the row as edited. */
   replaced?: boolean
+  /** How often an app said this unread note, counted by the gateway, and when last.
+   *  The note keeps the `ts` it was first heard at. */
+  repeats?: number
+  repeated_at?: string
   /** The crewmate that published the note, stamped by the gateway from the
    *  publishing session. Persisted rows are untrusted: read it through
    *  `noteMember`, which checks the shape. */
@@ -1170,6 +1184,17 @@ export interface PendingApproval {
   soft_confirm_why?: string
   /** "1" when Kiro's own safety check flagged the call (`SafetyFlagLine`). */
   safety_flagged?: string
+  /** With the decision cards preview on: when the request was made, by the gateway's clock,
+   *  "1" when one of the chat's own is a shell call, and the tool's trusted name and MCP
+   *  server, which its title is not. */
+  asked_at?: string
+  is_shell?: string
+  tool_name?: string
+  mcp_server?: string
+  /** "1" when `tool_input` is known to be all the call was made with: nothing hidden, nothing left out. */
+  input_whole?: string
+  /** The picture the Bot drew for this very command, by its id (`commandFaceQuery`). */
+  picture?: string
   /** Set when a yes covers more than this call: the CLI and service it covers for the
    *  session (`aws ec2`), or "1" for a kind with no short name. */
   session_allow?: string

@@ -1,5 +1,6 @@
 ---
 title: Knowledge Library extraction on an OpenAI-compatible server the owner runs, with no harness
+summary: "Nothing built; it changes no code. Answers [#44580](https://github.com/kirodotdev/KiroCrew/issues/44580); acceptance requested from a maintainer. Verified at `3384beb2fe`, and again at `827b35bd22` for what `knowledge.extraction_backend` changed: every extraction chunk is a turn on an agent harness (`LLMPool._create_worker` in `knowledge/llm_pool.py` builds an `AcpWorker`, a `SessionWorker` or a `RuntimeWorker`), and no `knowledge.extraction_provider` key exists. Proposes that key: `\"openai_compatible\"` sends each chunk as one stateless request with a JSON-schema reply format to a server the owner runs, with the address in owner-written vault entries, loopback by default, `https` plus an opt-in for any other host, and no harness fallback. An implementation exists on the author's fork, with no pull request."
 status: draft
 author: Sergii Pogorielov
 created: 2026-11-29

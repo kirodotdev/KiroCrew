@@ -1,5 +1,6 @@
 # A skill name too long for the filesystem is a 404 where Python reports it absent
 
+Summary: `/api/skills/{name}` with a name too long for the filesystem answers the coded 400 `name_too_long` where Python's existence check raises for it (as on 3.12 and 3.13 on Linux and macOS) and 404 where the check reports it absent (as from 3.14); there is no length check of Kiro Crew's own.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-01
 

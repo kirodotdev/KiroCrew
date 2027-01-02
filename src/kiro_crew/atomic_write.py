@@ -1958,7 +1958,10 @@ def rewrite_in_place(
                 "its other hard links (a hard-link backup, or a leftover temp file beside it)"
             )
         named = os.lstat(path)
-        if (named.st_dev, named.st_ino) != (st.st_dev, st.st_ino):
+        # A by-name id can differ from the handle's on Windows (FSLogix): ask the handles.
+        if (named.st_dev, named.st_ino) != (st.st_dev, st.st_ino) and not (
+            platform_compat.opened_path_identity_matches(fd, path)
+        ):
             raise OSError(f"refusing to rewrite {path.name}: it changed while opening")
         if platform_compat.IS_POSIX:
             os.fchmod(fd, OWNER_ONLY_FILE_MODE)  # fail-loud, and on the open inode

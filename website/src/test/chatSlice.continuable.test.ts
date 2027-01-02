@@ -217,6 +217,24 @@ describe('selectContinuable', () => {
       msg('tool', '🔧 gh pr view', { tool_call_id: 'c' }),
     ] })
     expect(selectTurnInterrupted(laterWork)).toBe(true)
+    // The turn settled after that work: the gateway marks its newest tool row.
+    const settled = [
+      msg('user', 'patrol'),
+      msg('tool', '🔧 @kirocrew-core/nothing_to_do', quietMeta),
+      msg('tool', '🔧 gh run list', { tool_call_id: 'b' }),
+      msg('tool', '🔧 gh pr view', { tool_call_id: 'c', quiet_end_settled: true, turn_end: true }),
+    ]
+    expect(selectTurnInterrupted(state({ messages: settled }))).toBe(false)
+    // It hides no newer turn that was cut, and closing the chat mid-work (`turn_end`
+    // alone) is still a cut.
+    for (const newer of [
+      msg('tool', '🔧 edit', { tool_call_id: 'c' }),
+      msg('error', 'The model failed to generate a response'),
+      msg('subagent', 'sub-agent finished'),
+      msg('nudge', 'patrol'),
+    ]) expect(selectTurnInterrupted(state({ messages: [...settled, newer] }))).toBe(true)
+    const closed = [...settled.slice(0, 3), msg('tool', '🔧 gh pr view', { tool_call_id: 'c', turn_end: true })]
+    expect(selectTurnInterrupted(state({ messages: closed }))).toBe(true)
     const titleOnly = state({ messages: [
       msg('user', 'patrol'),
       msg('tool', '🔧 echo nothing_to_do', { tool_call_id: 'a' }),
@@ -642,6 +660,28 @@ describe('slotIsRemoteBound', () => {
     // The server refuses this same half-open shape; the predicate must agree by
     // reading `executor` alone, never the presence of an `instance_id`.
     expect(slotIsRemoteBound({ instance_id: 'nobita' } as { executor?: string })).toBe(false)
+  })
+})
+
+describe('selectTurnInterrupted after a workflow turn with no reply', () => {
+  // Mirrors `is_workflow_no_reply_row` in `state_parts/transcript_rows.py`.
+  const noReply = msg('notice', 'Kiro Agent did not reply to the workflow in this chat.', { kind: 'empty_turn_notice', notice: 'workflow_no_reply' })
+
+  it('reads the row as the end of that turn', () => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user', 'Observe workflow'), noReply] }))).toBe(false)
+  })
+
+  it.each([
+    ['a later unanswered message', [msg('user', 'again')], true],
+    ['a later sub-agent completion', [msg('subagent', '[sub-agent completion]')], true],
+    ['an error after it', [msg('error', 'Connection lost')], true],
+    ['a later answered message', [msg('user', 'again'), msg('assistant', 'ok')], false],
+  ])('%s decides for itself', (_name, later, want) => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user', 'Observe workflow'), noReply, ...later] }))).toBe(want)
+  })
+
+  it('another notice does not end a turn', () => {
+    expect(selectTurnInterrupted(state({ messages: [msg('user'), msg('notice', 'Throttling cleared', { notice: 'throttle_cleared' })] }))).toBe(true)
   })
 })
 

@@ -1,5 +1,6 @@
 ---
 title: Let an operator grant session_send without the power to steer a running turn
+summary: "Nothing built; it changes no code. Acceptance requested from a maintainer. Verified at `b6868b211a`: `session_send` carries `steer` as a boolean argument (`mcp_dashboard_session_tools.py`) and `session_broadcast` as `mode: steer`, both delivered through `session_messaging.send_to_target`, and no policy layer (`disabledTools`, `excludedTools`, `managedToolPolicy`) reads tool arguments. The document recommends a per-agent `managedToolPolicy.peerSteer: false` checked in the gateway, over a separate `session_steer` tool (which would widen existing `session_send` exclusions) and a generic per-argument key. Tracks [#21572](https://github.com/kirodotdev/KiroCrew/issues/21572)."
 status: draft
 author: JLargent42
 created: 2026-12-01

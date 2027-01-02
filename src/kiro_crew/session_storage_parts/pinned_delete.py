@@ -17,6 +17,7 @@ import errno
 import os
 import stat
 import uuid
+from collections.abc import Callable
 from contextlib import suppress
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
@@ -228,7 +229,7 @@ def _remove_scanned_dirs(
             # directory's parent IS the batch, so verifying only the parent verified
             # nothing about it, and `rmdir` addresses a NAME: an empty directory swapped
             # into that name would have been removed on the approval of another one.
-            _open_chain(batch_fd, key, cache=cache, dirs=dirs, device=device)
+            victim = _open_chain(batch_fd, key, cache=cache, dirs=dirs, device=device)
             parent = _open_chain(batch_fd, key[:-1], cache=cache, dirs=dirs, device=device)
         except OSError as exc:
             logger.warning("could not reach staged directory %r: %s", key[-1], exc)
@@ -237,6 +238,7 @@ def _remove_scanned_dirs(
             parent,
             key[-1],
             expect=(device, dirs[key]),
+            held_fd=victim,
         )
         if outcome.removed:
             continue
@@ -326,6 +328,7 @@ def _remove_pinned_batch(parent_fd: int, batch_fd: int, name: str) -> None:
         parent_fd,
         name,
         expect=(expected.st_dev, expected.st_ino),
+        held_fd=batch_fd,
     )
     if outcome.removed:
         return
@@ -418,7 +421,12 @@ def _rename_back(staging: Path, batch: Path) -> None:
         )
 
 
-def _sweep_staged(target: Path) -> None:
+def _sweep_staged(
+    target: Path,
+    *,
+    last: str = MANIFEST_NAME,
+    approve: Callable[[platform_compat.PinnedDirectory], bool] | None = None,
+) -> bool:
     """Remove *target* and everything under it, anchored to pinned directories.
 
     The coarse removal, for platforms with no ``openat``. A path-based walker screens a
@@ -432,8 +440,10 @@ def _sweep_staged(target: Path) -> None:
     Each entry that will not go - a locked file, the normal Windows failure - is logged
     and the sweep continues. The batch's own manifest goes last, and only once
     everything else went: a batch that keeps a survivor keeps its manifest, so
-    ``list_trash`` still shows it. Raises ``OSError`` when *target* itself is not
-    removed, so the caller decides what a survivor means.
+    ``list_trash`` still shows it. A tree without a manifest passes ``last=""``: there
+    the name may be a session's folder. *approve* is asked of the pinned *target* before
+    anything goes: False removes nothing and returns False. Raises ``OSError`` when
+    *target* itself is not removed, so the caller decides what a survivor means.
     """
 
     def _empty(pinned: platform_compat.PinnedDirectory, *, keep: str = "") -> bool:
@@ -465,11 +475,14 @@ def _sweep_staged(target: Path) -> None:
     # other name, so it is swept as the directory it is; a link or junction is still refused.
     with platform_compat.pinned_directory(target.parent, links_only=True) as parent:
         with parent.child(target.name) as root:
-            if not _empty(root, keep=MANIFEST_NAME):
+            if approve is not None and not approve(root):
+                return False
+            if not _empty(root, keep=last):
                 raise OSError(errno.ENOTEMPTY, "entries survived the sweep", str(target))
-            if MANIFEST_NAME in root.names():
-                root.unlink(MANIFEST_NAME)
+            if last in root.names():
+                root.unlink(last)
         parent.rmdir(target.name)
+    return True
 
 
 def _coarse_remove(

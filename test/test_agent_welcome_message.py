@@ -25,12 +25,15 @@ import asyncio
 import json
 import os
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from chat_test_helpers import _make_state
 from redaction_structured_cases import github_classic
 
+from kiro_crew import agent as agent_mod
+from kiro_crew import agent_discovery, agent_spec_names
 from kiro_crew.agent_discovery import (
     SCOPE_PROJECT,
     WELCOME_MESSAGE_MAX_CHARS,
@@ -165,6 +168,33 @@ class TestAgentWelcomeMessageResolution:
         (_project_agents_dir(proj) / "other.json").write_text(json.dumps({"name": "other"}))
         clear_list_agents_cache()
         assert agent_welcome_message("helper", project=str(proj), agents_dir=d) == _HINT
+
+    def test_a_new_chat_opens_its_own_agents_file_and_reads_what_it_says_now(
+        self, fake_home, monkeypatch
+    ) -> None:
+        """Every new chat asks. A package manager may give every version of a file one time."""
+        d = _agents_dir(fake_home)
+        (d / "other.json").write_text(json.dumps({"name": "other", "welcomeMessage": "No."}))
+        late = SimpleNamespace(time=lambda: 4_000_000_000.0)
+        monkeypatch.setattr(agent_spec_names, "time", late)
+        clear_list_agents_cache()
+        read, opened = agent_discovery._read_agent_spec, []
+        for greeting in ({}, {"welcomeMessage": _HINT}, {"welcomeMessage": "Another."}):
+            (d / "helper.json").write_text(json.dumps({"name": "helper", **greeting}))
+            os.utime(d / "helper.json", ns=(1, 1))
+            list_agents(agents_dir=d)
+            agent_mod.claimed_agent_names(d)  # what a session start remembers
+            agent_welcome_message("other", agents_dir=d)  # another agent's chat came first
+            with monkeypatch.context() as patch:
+                # Through the facade, which hands the patch to every module that reads a file.
+                patch.setattr(
+                    agent_discovery,
+                    "_read_agent_spec",
+                    lambda path, **kw: opened.append(path.name) or read(path, **kw),
+                )
+                shown = agent_welcome_message("helper", agents_dir=d)
+            assert shown == greeting.get("welcomeMessage", "")
+        assert set(opened) == {"helper.json"}
 
     def test_the_hint_is_read_from_the_file_the_roster_names(self, fake_home, tmp_path) -> None:
         """The law the reader now holds BY CONSTRUCTION, over a mixed directory.

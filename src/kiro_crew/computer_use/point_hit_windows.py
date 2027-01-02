@@ -17,8 +17,9 @@ press:
 
 * **``ElementFromPointBuildCache`` at the physical point**, inside the DPI scope the
   snapshot and the ownership check read their coordinates in. One element-scope cache
-  request carries what the climb and the match read (:data:`HIT_PROPERTIES`), so no
-  live property read crosses the process boundary.
+  request carries what the climb and the match read (:data:`HIT_PROPERTIES`), so neither
+  makes a live property read across the process boundary. Read live, and of the control
+  that was found alone, are its id, once, and what an icon says of itself.
 * **A climb up the control view** (``get_ControlViewWalker`` and
   ``GetParentElementBuildCache``), the view the snapshot walk numbers, to the nearest
   control of a role in ``point_click_windows.POINT_CLICK_ROLES``. The element at the
@@ -61,6 +62,7 @@ import time
 from typing import Any
 
 from kiro_crew.computer_use import point_click, windows_ffi
+from kiro_crew.computer_use.point_click import ERR_POINT_NOW_ANOTHER
 from kiro_crew.computer_use.point_click_windows import POINT_CLICK_ROLES
 from kiro_crew.computer_use.snapshot_windows import _answering, _local_frame, _role_for, _text
 from kiro_crew.computer_use.types import (
@@ -73,15 +75,28 @@ from kiro_crew.computer_use.types import (
 #: control, or on one around it, reproduces the click.
 STOP_ROLES: frozenset[str] = frozenset({"Slider", "ScrollBar", "Thumb", "Spinner", "Document"})
 
+#: Roles where a person writes, which the climb passes.
+_FIELDS = frozenset({"Edit", "ComboBox"})
+
 #: What the hit test caches on each element it reads: the climb decides on the control
 #: type and ``IsControlElement``, and the match compares the name and the rectangle. The
-#: enabled state picks the disabled refusal.
+#: enabled state picks the disabled refusal, and the focus tells a name that is being
+#: written from one that is only shown.
 HIT_PROPERTIES: tuple[int, ...] = (
     windows_ffi.UIA_ControlTypePropertyId,
     windows_ffi.UIA_NamePropertyId,
     windows_ffi.UIA_IsEnabledPropertyId,
     windows_ffi.UIA_BoundingRectanglePropertyId,
     windows_ffi.UIA_IsControlElementPropertyId,
+    windows_ffi.UIA_HasKeyboardFocusPropertyId,
+)
+
+#: What says what a control with no word in its name does, as an icon has none: the first of them
+#: with a word. Read live, of the control found alone: a system that does not know one of them gives
+#: no answer, where a cache request that names it would fail.
+SAYS_PROPERTIES: tuple[int, ...] = (
+    windows_ffi.UIA_HelpTextPropertyId,
+    windows_ffi.UIA_FullDescriptionPropertyId,
 )
 
 ERR_POINT_POSITIONAL = (
@@ -89,17 +104,6 @@ ERR_POINT_POSITIONAL = (
     "(a value, a scroll position or a place in the text), so pressing a control cannot "
     "reproduce the click and nothing was sent. Address the control by element_index, or "
     "name click_method 'global' to move the real cursor"
-)
-#: At the press, the control on top is not the element the point matched when it was
-#: resolved. Either the window changed in between, or the app's hit test answered
-#: another control the first time: on a fresh Edge window the first point click at an
-#: overlay button was refused here on 10 of 10 windows, and the same click again pressed
-#: the button.
-ERR_POINT_NOW_ANOTHER = (
-    "the control under ({x}, {y}) in '{app}' is now {control}, not element {index} "
-    "({record}) that the point matched a moment ago: the window changed, or the app's "
-    "hit test first answered another control, so nothing was sent. Click the same point "
-    "again, or address the control by element_index"
 )
 ERR_POINT_HIT_FAILED = (
     "could not tell which control of '{app}' is under ({x}, {y}): {why}, so nothing was "
@@ -119,31 +123,52 @@ def hit(
     *origin* is the window rect the snapshot's frames are relative to. Raises the not-responding refusal when the
     window does not answer (see the module docstring).
     """
+    writes: "list[bool | None]" = []
     with windows_ffi.dpi_awareness_scope(), _answering(app):
-        found = _climb(app, point)
+        found = _climb(app, point, writes)
         if isinstance(found, str):
             return found
         element, role = found
         with windows_ffi.owned(element):
-            name = windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId)
+            name = _text(windows_ffi.cached_prop(element, windows_ffi.UIA_NamePropertyId))
             rect = windows_ffi.cached_prop(element, windows_ffi.UIA_BoundingRectanglePropertyId)
             enabled = windows_ffi.cached_prop(element, windows_ffi.UIA_IsEnabledPropertyId)
+            # Beside a word for it the next one tells of more than the press: "Look at it before
+            # you send it".
+            says = name
+            for one in SAYS_PROPERTIES:
+                if any(map(str.isalnum, says)):
+                    break
+                says = _text(windows_ffi.prop_value_ex(element, one)[2])
+            try:
+                itself = windows_ffi.runtime_id(element)
+            except windows_ffi.UiaTimedOut:
+                itself = None  # what it is called is known, and decides whether a person is asked
     return point_click.PointHit(
         role=role,
-        title=_text(name),
+        title=name,
         frame=_local_frame(rect, origin),
         enabled=enabled is not False,
+        texts=(says,) if says and says != name else (),
+        itself=itself,
+        writes=True in writes or (None if None in writes else False),
     )
 
 
 def confirm(
-    app: AppRef, point: "tuple[float, float]", element: Any, rec: ElementRec
+    app: AppRef,
+    point: "tuple[float, float]",
+    element: Any,
+    rec: ElementRec,
+    itself: "int | tuple[int, ...] | None" = None,
 ) -> "str | None":
     """``None`` when the control on top at *point* is *element*, else the refusal.
 
     *element* is the live element the driver resolved for *rec*, the record about to be
     pressed. The climb runs again, because the window may have changed since the point
-    was resolved, and ``CompareElements`` decides whether the two are one control. A
+    was resolved, and ``CompareElements`` decides whether the two are one control. It also has
+    to be *itself*, the one the point was resolved to (``PointHit.itself``): one just like it
+    can have taken its place and its number. A
     different control refuses with :data:`ERR_POINT_NOW_ANOTHER`, which names its role
     (``point_click.describe`` says why not its title) and *rec*; no retry turns that into a press, so a
     control hidden under the one on top is never pressed for a hit test that answered
@@ -166,10 +191,11 @@ def confirm(
                 ),
                 "comparing the control under the point",
             )
+            moved = same.value and itself is not None and windows_ffi.runtime_id(top) != itself
     if hr != windows_ffi.S_OK:
         why = f"comparing it with the control about to be pressed answered {_code(hr)}"
         return ERR_POINT_HIT_FAILED.format(app=label, x=int(x), y=int(y), why=why)
-    if not same.value:
+    if moved or not same.value:
         return ERR_POINT_NOW_ANOTHER.format(
             x=int(x),
             y=int(y),
@@ -181,8 +207,12 @@ def confirm(
     return None
 
 
-def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str":
-    """The nearest control of a point-click role at *point* and its role, or the refusal.
+def _climb(
+    app: AppRef, point: "tuple[float, float]", writes: "list[bool | None] | None" = None
+) -> "tuple[Any, str] | str":
+    """The nearest control of a point-click role at *point* and its role, or the refusal. In
+    *writes*, of each field on the way to it whether a drag stays in it, as
+    ``point_click.PointHit`` has it.
 
     The element is AddRef'd for the caller, who releases it. Runs inside the caller's
     DPI scope. A call that times out raises ``windows_ffi.UiaTimedOut``, with every
@@ -236,6 +266,11 @@ def _climb(app: AppRef, point: "tuple[float, float]") -> "tuple[Any, str] | str"
                         if role in POINT_CLICK_ROLES:
                             found, current = current, ctypes.c_void_p()
                             return found, role
+                        if writes is not None and role in _FIELDS:
+                            focus = windows_ffi.UIA_HasKeyboardFocusPropertyId
+                            writes.append(
+                                role == "ComboBox" or windows_ffi.cached_prop(current, focus)
+                            )
                     if time.monotonic() >= deadline:
                         return failed(
                             "the controls around it did not answer within "
@@ -273,6 +308,7 @@ __all__ = [
     "ERR_POINT_NOW_ANOTHER",
     "ERR_POINT_POSITIONAL",
     "HIT_PROPERTIES",
+    "SAYS_PROPERTIES",
     "STOP_ROLES",
     "confirm",
     "hit",

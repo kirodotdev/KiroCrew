@@ -272,8 +272,10 @@ describe('Conductor mode on ChatPage', () => {
     expect(crumb).toHaveTextContent('Sample goal')
     expect(crumb).toHaveTextContent('Worker B')
     expect(screen.getByTestId('crew-steer-composer')).toBeInTheDocument()
-    // The root crumb is the header's only control; there is no Back button beside it.
-    expect(within(crumb).getAllByRole('button')).toEqual([within(crumb).getByRole('button', { name: 'Back to Sample goal' })])
+    // The root crumb is the header's only navigation control; there is no Back button beside it.
+    // The session menu trigger after the worker's name is the one other button.
+    expect(within(crumb).getAllByRole('button').filter(b => b.getAttribute('aria-haspopup') !== 'menu')).toEqual([within(crumb).getByRole('button', { name: 'Back to Sample goal' })])
+    expect(within(crumb).getByRole('button', { name: 'Session options' })).toBeInTheDocument()
     expect(screen.queryByTestId('crew-back-to-conductor')).toBeNull()
     expect(screen.queryByText(/Back to conductor/)).toBeNull()
     await act(async () => { fireEvent.click(within(crumb).getByRole('button', { name: 'Back to Sample goal' })) })
@@ -536,7 +538,9 @@ describe('Conductor mode on ChatPage', () => {
   })
 
   it('Y1: a plain chat with the same pending approval still offers its own controls', async () => {
-    await renderWith({ messages: [{ role: 'user', content: 'hello' }, permission()], pendingApproval: true })
+    // A turn that waits for an approval still runs: a chat read that says otherwise retires the request.
+    detail.running = true
+    await renderWith({ messages: [{ role: 'user', content: 'hello' }, permission()], pendingApproval: true, slotRunning: true, listedRunning: true })
     expect(await screen.findByText('Allow once')).toBeInTheDocument()
     expect(screen.queryByTestId('crew-worker-approval-waiting')).toBeNull()
   })

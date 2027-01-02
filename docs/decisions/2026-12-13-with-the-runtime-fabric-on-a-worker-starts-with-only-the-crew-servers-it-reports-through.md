@@ -1,5 +1,6 @@
 # With the Runtime Fabric on, a worker starts with only the Crew servers it reports through
 
+Summary: With the Runtime Fabric on, a `kirocrew-worker` session any agent opens and a Bot's own worker start on KAS, Claude Code, Codex and pi with only `kirocrew-core` and `kirocrew-work` (a Bot's worker mounted with session control also keeps `kirocrew-dashboard`) when nothing is named; other servers reach it by name in its dispatch or by a later grant; with the preview off it starts with every MCP server (supersedes, for MCP servers and while the preview is on, one Why line of the 2026-11-04 conductors entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 Supersedes: 2026-11-04-conductors-stay-simple-and-new-abilities-go-to-workers.md (in part: "Ultra Mode wants general ability, so its worker gets every MCP server and skill from the start", for MCP servers only, and only while the Runtime Fabric feature preview is on)

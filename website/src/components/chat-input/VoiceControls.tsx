@@ -289,8 +289,9 @@ export function MicButton({ voiceHoldMode, voiceRecording, micIsModeSwitch, tran
          when its target unmounts (`useTouchPushToTalk.abandon`), so the
          switch cancels the capture and hands the keyboard back — the
          greyed control beside an identical enabled one in a sibling pane
-         read as "no idea why it's off" (UX review on #9787). */
-      disabled={disabled || optimizing || (micIsModeSwitch ? false : micBlocked)}
+         read as "no idea why it's off" (UX review on #9787). A box that locks
+         mid-capture keeps it too: it is the only way to end the recording. */
+      disabled={(disabled && !voiceRecording) || optimizing || (micIsModeSwitch ? false : micBlocked)}
       aria-label={micLabel}
       aria-keyshortcuts={micKeyShortcuts}
       title={micLabel}

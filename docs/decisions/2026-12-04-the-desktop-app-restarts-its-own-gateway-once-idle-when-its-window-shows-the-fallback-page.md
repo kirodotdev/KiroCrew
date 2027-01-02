@@ -1,5 +1,6 @@
 # The desktop app restarts the gateway it started, once idle, when its window shows the fallback page
 
+Summary: When the desktop app's main window shows the gateway's "Dashboard HTML not found" page, the app restarts that gateway only if it started it and nothing is running (the gateway's idle check, then its commit, never forced), asks again on a capped backoff while work runs, and restarts at most once per incident (supersedes, in part, the 2026-11-10 updates entry for this one case).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-04
 Supersedes: 2026-11-10-updates-never-restart-a-running-gateway.md (in part, for its rule that no unattended path restarts a running gateway, and only for the restart below; every other rule of that entry stands, and no update path restarts a running gateway)

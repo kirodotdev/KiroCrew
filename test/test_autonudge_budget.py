@@ -385,12 +385,12 @@ async def test_a_released_hold_hands_back_the_time_it_really_held(
     20 min run of a 40 min budget, 30 min held, released: 20 min left, spent 20 min
     later. Wall-clock steps before or during the hold must not change that.
     """
-    from kiro_crew.autonudge_service import firing, model, timers
+    from kiro_crew.autonudge_service import firing, model, tick_bounds, timers
 
     loop = await svc.add("s1", "check the PR", idle_secs=600, max_runtime_secs=2400)
     try:
         clock = _HoldClock()
-        for module in (model, timers, firing):
+        for module in (model, timers, firing, tick_bounds):
             monkeypatch.setattr(module, "time", clock)
         monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
         loop.created_ts = clock.time()
@@ -400,12 +400,12 @@ async def test_a_released_hold_hands_back_the_time_it_really_held(
             await timers._record_approval_hold(svc, loop.slot_key)
             assert loop.approval_stalled is True
         else:
-            assert await firing._commit_person_wait(svc, loop, held=True)
+            assert await tick_bounds._commit_person_wait(svc, loop, held=True)
         clock.advance(1800.0, step=during)
         if hold == "approval":
             assert await svc.release_approval_hold(loop.slot_key, why="test", arm=False)
         else:
-            assert await firing._commit_person_wait(svc, loop, held=False)
+            assert await tick_bounds._commit_person_wait(svc, loop, held=False)
 
         assert runtime_budget_exceeded(loop) is False, "the release left the budget spent"
         clock.advance(1201.0)

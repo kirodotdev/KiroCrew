@@ -2,7 +2,8 @@
 
 :func:`_settle_live_session` holds those steps in the turn's order: a model pick the
 chat owes is committed, a session started on another model than the one the chat
-inherits, on another harness or on another agent gets the session reset, a model
+inherits, on another harness or on another agent gets the session reset, a live Kiro
+Agent session whose workflows value disagrees with the switch is sent it again, a model
 pick deferred from a running turn lands, the owed reset is consumed, a session on a
 previous Kiro account is retired, the chat of a goal agent or dispatched worker over
 its context mark is trimmed, a session whose agent batch auto-approves what a
@@ -36,6 +37,7 @@ if TYPE_CHECKING:
         _switch_background_compaction,
     )
     from kiro_crew.dashboard.chat_turn.context_cap import _cap_conductor_context
+    from kiro_crew.dashboard.chat_turn.kas_workflow_turn import _follow_workflows_switch
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _inherited_default_model,
         _live_session_off_slot_agent,
@@ -72,21 +74,24 @@ async def _settle_live_session(
     person_projection: bool,
     require_binding: Callable[[], None],
     switch_background: bool = True,
+    reads_agent_turn: bool = False,
 ) -> _LiveSessionSettle:
     """Settle *slot*'s live session before a claim of *session_key*, as the chat's turn does.
 
     The caller holds ``slot_switch_session_lock(session_key)``. *kiro_agent*,
     *crew_alias* and *agent_model* are the resolved bindings' agent, canonical crew
     identity and default model, *cfg* the loaded config (None when unreadable),
-    *is_slash* whether the message is a slash command, and *person_projection*
-    whether to reset a scheduled run's batch for a person here
+    *is_slash* whether the message is a slash command, and
+    *person_projection* whether to reset a scheduled run's batch for a person here
     (:func:`_person_projection`): only the Kiro Workflows launch route asks, since a
     turn's claim re-projects the batch itself (``reproject_person_turn``).
     *require_binding* raises when the chat's bindings changed during the awaits; it
     runs after the Kiro account check, before the context cap. *switch_background*
     False skips the background compaction switch: a KAS workflow launch settles the
     chat's session to run on it, so a switch there would discard the session it is
-    about to claim.
+    about to claim. *reads_agent_turn* True is a turn the agent started in this session
+    (a background job's end): the model, project, context cap and compaction resets wait
+    for the next turn.
     """
     slot.model = _normalize_model(slot.model or "") or ""
     # The default a slot that pins nothing inherits, kept OUT of `slot.model`:
@@ -104,34 +109,46 @@ async def _settle_live_session(
         crew_alias=crew_alias,
         agent_model=agent_model,
     )
+    # The agent's turn lives in this session: a reset that can wait would lose it, and
+    # nothing starts it again. Each owed one stays owed for the next turn. A session on
+    # another harness or agent cannot wait, as this turn's hooks are the chat's agent's;
+    # nor can an account that is gone or a batch a hook now covers, below.
+    keeps_session = (
+        reads_agent_turn
+        and not _live_session_off_slot_backend(state, slot)
+        and not _live_session_off_slot_agent(state, slot, kiro_agent or slot.agent)
+    )
     # Commit a pending session_set_model pick before get_or_create reads
     # slot.model. The pick's authorization is re-checked in the same
     # synchronous step as the write; when the model changed, queue a reset
-    # so the consume below cold-starts this turn on the new model.
+    # so the consume below cold-starts this turn on the new model, or, for a
+    # background job's sake, the switch in place below.
     # circular import: session_control imports this package's modules at module level.
     from kiro_crew.dashboard.session_control import (
         apply_deferred_model_switch,
         apply_pending_model_pick,
         arm_model_switch_reset,
+        owe_model_switch,
         prewarm_enabled_check,
     )
 
-    if slot._pending_model_pick is not None:
-        # Warms the config the pick's fence re-check reads, so the
-        # synchronous gate below does no file IO on the loop.
-        await prewarm_enabled_check()
-    if apply_pending_model_pick(state, slot):
-        arm_model_switch_reset(state, slot)
-        # The commit above is memory-only; persist it before the provider is
-        # acquired, so a gateway exit mid-turn does not restore the old pin.
-        # Awaiting here is safe: the gate and the write already happened in
-        # one synchronous step. A refused save leaves the slot dirty for the
-        # periodic flush.
-        _pick_history_key = slot_history_key(slot)
-        if not await save_slot_off_loop(
-            state, slot, force=True, expected_history_key=_pick_history_key
-        ):
-            slot._dirty = True
+    if not keeps_session:
+        if slot._pending_model_pick is not None:
+            # Warms the config the pick's fence re-check reads, so the
+            # synchronous gate below does no file IO on the loop.
+            await prewarm_enabled_check()
+        if apply_pending_model_pick(state, slot):
+            owe_model_switch(state, slot)
+            # The commit above is memory-only; persist it before the provider is
+            # acquired, so a gateway exit mid-turn does not restore the old pin.
+            # Awaiting here is safe: the gate and the write already happened in
+            # one synchronous step. A refused save leaves the slot dirty for the
+            # periodic flush.
+            _pick_history_key = slot_history_key(slot)
+            if not await save_slot_off_loop(
+                state, slot, force=True, expected_history_key=_pick_history_key
+            ):
+                slot._dirty = True
     # A slot with no pick of its own follows a change to what it inherits: the
     # Bot's model when its Bot pins one, else the default (``default_model``,
     # non-empty only then). A settings write rebuilds the factory but leaves
@@ -151,10 +168,14 @@ async def _settle_live_session(
     # another harness takes the same reset, and the claim after this starts it on
     # the chat's own. So does a slot whose live session runs another agent than
     # the turn resolved, so the chat runs on the agent it is set to.
-    if _live_session_off_chat(
+    if not keeps_session and _live_session_off_chat(
         state, slot, default_model=default_model, agent_model=agent_model, kiro_agent=kiro_agent
     ):
         arm_model_switch_reset(state, slot)
+    # A live Kiro Agent session whose workflows value disagrees with the switch, because
+    # the call at the flip failed, is sent it again, so this turn runs with the switch's
+    # value on the same session (or, when this call fails too, with the old one).
+    await _follow_workflows_switch(state, session_key)
     # A model pick the picker took while a turn ran on this session, not yet
     # landed: normally the end of that turn lands it (``_end_turn_tail``), and
     # this is the backstop for a turn that ended without its tail or ran on a
@@ -163,13 +184,15 @@ async def _settle_live_session(
     # holds ``slot_switch_session_lock(session_key)`` for its cold start, so the
     # helper must take only ``_model_pick_lock`` -- that lock is not reentrant,
     # and re-acquiring it here would hang the turn at session creation.
-    await apply_deferred_model_switch(state, slot, session_lock_held=True)
+    if not keeps_session:
+        await apply_deferred_model_switch(state, slot, session_lock_held=True)
     # Consume a deferred project-change reset queued while idle, before
     # get_or_create or we'd reuse the stale session for one turn. Safe even
     # though the dispatch lock (slot_switch_session_lock) is held here: reset()
     # does not take that lock, and driven from the gateway rather than from
     # inside the session's own process group it cannot self-kill its caller.
-    await _consume_pending_reset(state, slot)
+    if not keeps_session:
+        await _consume_pending_reset(state, slot)
     # Same "before get_or_create or we reuse a stale session for one turn"
     # reasoning as the reset above, for a staleness the session map cannot
     # see: the child is alive and healthy, but the account it authenticated
@@ -182,14 +205,16 @@ async def _settle_live_session(
     # goal conductor's or a Bot's KAS chat over its marks is trimmed, and the turn
     # starts a new session seeded from the transcript instead of re-sending it all.
     # *kiro_agent* names a Bot's chat whose session expired or a restart lost.
-    capped = await _cap_conductor_context(
-        state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent
-    )
+    capped = ""
+    if not keeps_session:
+        capped = await _cap_conductor_context(
+            state, slot, session_key, cfg, is_slash=is_slash, kiro_agent=kiro_agent
+        )
     # Background compaction, after the cap and for the same reason: a KAS chat whose
     # summary is ready and whose reading is past its switch line starts a new session
     # seeded with that summary. A chat the cap just trimmed has no session left to
     # switch; its summary is dropped at the next check, as it names another session.
-    if switch_background and capped != "trimmed":
+    if switch_background and not keeps_session and capped != "trimmed":
         await _switch_background_compaction(state, slot, session_key, is_slash=is_slash)
     # A live KAS session whose registered agent batch auto-approves a capability a
     # PreToolUse hook now covers is reset: that batch withheld auto-approval only

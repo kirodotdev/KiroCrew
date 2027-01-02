@@ -473,8 +473,9 @@ async def _start_channel_transports(
         # signed in to that same one.
         # Or the owner id the Bot's own entry holds (*entry_owner*, written by the
         # owner on the Bot's card), matched in the workspace this entry's server
-        # proved with its own token (*workspace*, "" when it proved none). Words for
-        # the model only: the answer picks a label, never a grant.
+        # proved with its own token (*workspace*, "" when it proved none). The answer
+        # picks the model's label and whom an edition's message gate may answer as the
+        # owner, never a grant.
         from kiro_crew.config.sections_slack import is_slack_user_id
         from kiro_crew.slack import handler as slack_handler
         from kiro_crew.slack import shared_access
@@ -516,6 +517,11 @@ async def _start_channel_transports(
         from kiro_crew.dashboard.webhook_inbox import start_webhook_inbox
 
         await start_webhook_inbox(self)
+    # Webhook messages through the chat's wake inbox (``channel_servers.webhook_wake_inbox``,
+    # off by default). Its reader side also starts while a message kept before waits.
+    from kiro_crew.dashboard import webhook_wake_inbox_boot
+
+    await webhook_wake_inbox_boot.start(self, self._cfg)
     # Tell the sender of whatever the SHUTDOWN GATE refused on the way down
     # that it was never processed. Ordered AFTER the transports
     # because the notice is sent through the channel that received the

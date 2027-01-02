@@ -1,5 +1,6 @@
 # A private lesson that nearly copies an older inferred rule is kept, and the rule block shows the newer one
 
+Summary: In a private memory store, a new consolidation lesson at cosine 0.95 or more to a stored rule is retired only when that rule was taught by a person or is newer; a match with an older inferred rule keeps both, and the rule block shows the newer one.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-16
 

@@ -1,5 +1,6 @@
 # The desktop app replaces an older idle gateway of its own home without asking
 
+Summary: At launch the desktop app stops and replaces a gateway with no dialog when it is older than the app's bundled version, local, of the same home and idle (no running turn, workflow or cron); when it is not idle the app shows one two-button dialog (supersedes, in part, the 2026-11-10 entry and the 2026-12-08 entry).
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-13
 Supersedes: 2026-11-10-updates-never-restart-a-running-gateway.md (in part), 2026-12-08-updates-install-overnight-and-never-pop-up.md (in part)

@@ -6,7 +6,7 @@ whatever approval that chat's own mode asks for; no further card is shown.
 
 When it is due the scheduler hands it over (:func:`fire`). It works in a chat of the panel that
 is its own, the same one each time (:func:`_its_chat`), and is a run of the one hold there, so
-Stop, the takeover pause, sub-agents and cards are those of a request the person made. While a
+Stop, Pause, sub-agents and cards are those of a request the person made. While a
 request goes on, or the screen is locked, it waits for up to :data:`WAIT_SECS`, before the
 job's own time limit counts (:func:`wait_to_start`). A run that an open card alone keeps holds
 back no other routine: it is set aside (``Hold.is_aside``), and its card stays. With nothing on
@@ -366,8 +366,7 @@ async def fire(
     slot = its or _new_chat(agent, job)
     own = its is None or run_mode.is_own(slot.key)
     seen, no_app = (now.stops, now.pauses), desk.PromptFront()
-    shots = facts.screenshots
-    run = agent.start(slot, seen, no_app, screenshots=shots, routine=True, past=past)
+    run = agent.start(slot, seen, no_app, screen=facts.screen, routine=True, past=past)
     if run is None:
         return ends(SKIPPED, "Kiro Crew was stopping")
     agent.go_to(slot, left)
@@ -415,16 +414,17 @@ def _mode(state: Any, agent: Any, run: Any, job: Any) -> Callable[[], str]:
     Normal once the run is stopped or over, or the job is no routine any more."""
     from kiro_crew.computer_use.desktop_agent.hold import RUN_PAUSED, RUN_RUNNING
     from kiro_crew.cron_service.approval_modes import NORMAL
-    from kiro_crew.cron_service.fields import current_job, effective_job_approval_mode
+    from kiro_crew.cron_service.fields import effective_job_approval_mode
+    from kiro_crew.cron_service.run_mode import JobMode
 
-    def mode() -> str:
-        now, record = agent.hold.snapshot(), current_job(state.crons, job)
+    def mode(record: Any) -> str:
+        now = agent.hold.snapshot()
         ours = now.run_id == run.run_id and now.state in (RUN_RUNNING, RUN_PAUSED)
         if not ours or record is None or not record.works_in_apps:
             return NORMAL
         return effective_job_approval_mode(record.approval_mode)
 
-    return mode
+    return JobMode(state.crons, job, mode)
 
 
 async def _missing(agent: Any, facts: Any, its: Any) -> str:
@@ -608,7 +608,7 @@ def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | 
         return STOPPED, "Stopped: Computer Use was turned off" if off else _STOPPED
     if now.run_id != run.run_id and agent.stopped_run == run.run_id:
         return STOPPED, _STOPPED  # and the request that is going now came right after
-    if now.run_id == run.run_id and now.reason == hold_mod.REASON_UNREADABLE:
+    if agent.hold.was_lost(run.run_id):
         return FAILED, _LOST
     # The next request in this chat can have been answered already.
     last = agent.last_rows.get(run.run_id)
@@ -626,7 +626,9 @@ def _outcome(agent: Any, slot: Any, run: Any, began: Any) -> "tuple[str, str] | 
             # of the row, and the chat keeps why, for the owner.
             said = str(host_refusal.for_non_owner(row).get("content") or "")
             said = said.removeprefix(f"{host_refusal.HOST_SANDBOX_UNAVAILABLE}: ")
-            return (DONE, said or "Done") if row["role"] == "assistant" else (FAILED, said)
+            # A line of Kiro Crew's own that says it is not done is an assistant's row, too.
+            done = row["role"] == "assistant" and not (row.get("meta") or {}).get("ending")
+            return (DONE, said or "Done") if done else (FAILED, said)
     return None
 
 
@@ -669,6 +671,8 @@ async def _goes_on_later(
     status = {DONE: "success", STOPPED: "stopped"}.get(how, "failure")
     ended_at = time.time()  # not when a full disk lets the line be written
     while not await state.crons.file_later_end(claim, _shown(said), ended_at, status):
+        await asyncio.sleep(_RETRY_SECS)
+    while how == DONE and not await state.crons.take_later_success(claim, _shown(said), ended_at):
         await asyncio.sleep(_RETRY_SECS)
 
 

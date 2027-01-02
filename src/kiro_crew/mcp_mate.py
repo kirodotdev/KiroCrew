@@ -212,7 +212,9 @@ def _validate_args(name: str, args: dict[str, Any]) -> dict[str, Any]:
 _TOOL_NAMES = frozenset(MCP_MATE_SCHEMAS)
 #: The decision card tools: their module is imported only for one of these names
 #: (``test_decision_cards_bot_tools.py`` pins them equal to its ``NAMES``).
-_DECISION_CARD_TOOLS = frozenset({"decision_card", "decision_card_withdraw", "decision_card_list"})
+_DECISION_CARD_TOOLS = frozenset(
+    {"decision_card", "decision_card_withdraw", "decision_card_list", "command_picture"}
+)
 
 #: Tool -> the gateway's request name for a card-backed ask.
 _PROPOSALS = {

@@ -61,6 +61,12 @@ ANSWER_COMMITTED_KEY = "kirocrew_decision_answer_committed"
 ANSWER_OPEN_KEY = "kirocrew_decision_answer_open"
 #: Request key: the reserved answer is the owner's own typed words.
 ANSWER_TYPED_KEY = "kirocrew_decision_answer_typed"
+#: Request key: the person was not asked once more, so an answer marked ``final`` is refused.
+ANSWER_UNCONFIRMED_KEY = "kirocrew_decision_answer_unconfirmed"
+CODE_FINAL_UNCONFIRMED = "decision_final_unconfirmed"
+FINAL_UNCONFIRMED = (
+    "this answer cannot be taken back: ask the person once more, then send it with confirm_final"
+)
 #: Request key: the answered card as its row keeps it (``decision_cards.answered_face``).
 ANSWER_FACE_KEY = "kirocrew_decision_answer_face"
 #: Request key: the transcript the answered card belongs to (``""`` when it names none).

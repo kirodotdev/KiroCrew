@@ -1,5 +1,6 @@
 ---
 title: Let an app start the desktop agent for a person's request
+summary: "Accepted 2026-12-18 by maintainer bolichen97 in [the sign-off on #54337](https://github.com/kirodotdev/KiroCrew/pull/54337#issuecomment-7844555491): the new app caller in section 6 is accepted; a ticket is enough for Plan mode and is revisited before Realtime or Auto reach apps; app-started runs use the one desktop chat; it stays its own document. Nothing built; it changes no code. Answers [#54329](https://github.com/kirodotdev/KiroCrew/issues/54329). Verified at `710818dfd8`: every desktop-agent route refuses an app token (`dashboard/handlers/computer_use_desktop_agent.py`), the ask route reads no request text, an app page reaches host routes only through declared `permissions.api` paths or a raw `fetch` (app-kit-platform \"Scoped frontend HTTP transport\" and §18), and `dispatch_structured` is not on main yet."
 status: accepted
 author: epatel2925
 created: 2026-12-16
@@ -231,7 +232,8 @@ The run is a desktop agent run in every respect:
 
 - it runs in the desktop chat (a slot of origin `desktop_agent`), so desktop-session
   identity (§6), the hold and the screenshot withhold apply;
-- the person's input to the target app pauses it (§10);
+- the person's input to the target app pauses it (§10; as built since 2026-12-30 it makes the run wait, and
+  it goes on by itself);
 - the same budgets, closed move set and records apply (§8.3 to §8.7).
 
 The app's backend follows the run through its app-token WebSocket stream. The

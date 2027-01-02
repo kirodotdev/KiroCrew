@@ -8,12 +8,13 @@
 import { useSyncExternalStore } from 'react'
 import { registerModuleStateReset } from './moduleStateReset'
 import type { ChatMessage } from '../types'
+import { clearScrollAnchor } from '../hooks/virtualizer/ScrollAnchorCache'
 import { answersDecisionCard } from '../utils/decisionCardAnswer'
 
 export interface MessageJumpTarget {
   /** The slot key the resume returned, which the chat page compares with its active slot. */
   slotKey: string
-  /** The message's transcript `ts`. */
+  /** The message's transcript `ts`; `''` for a Bot's chat's end, where a message that waits will stand. */
   ts: string
   /** The message's `meta.mid`, which tells apart two messages of one tick. */
   mid?: string
@@ -30,6 +31,8 @@ function emit() {
 }
 
 export function requestMessageJump(target: MessageJumpTarget): void {
+  // A chat that opens where its reader left it takes no scroll to its end until it is there.
+  if (!target.ts) clearScrollAnchor(`pane:${target.slotKey}`)
   current = { ...target }
   emit()
 }

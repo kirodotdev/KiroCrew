@@ -156,6 +156,7 @@ class TestRestoreIsAllOrNothing:
         assert session_storage.restore(batch.batch_id) == 1
         assert transcript.is_file()
 
+    @pytest.mark.usefixtures("no_disk_sync")
     def test_waiting_canonical_append_re_resolves_after_bare_restore(
         self,
         stores: tuple[Path, Path],

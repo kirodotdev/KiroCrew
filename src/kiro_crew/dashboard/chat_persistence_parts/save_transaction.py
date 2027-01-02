@@ -124,6 +124,13 @@ def save_all_slots_to_history(state: DashboardState) -> None:
                 "occupant's window is restored from disk state at next startup",
                 key,
             )
+    # A chat started ahead of its use, and never used, is no conversation to come back to.
+    from kiro_crew.dashboard import ready_worker
+
+    try:
+        ready_worker.forget_unused(state)
+    except Exception:
+        logger.debug("Shutdown: an unused chat's record was kept", exc_info=True)
     # Snapshot the open-tab set so the next startup restores them. This is
     # belt-and-braces vs the periodic flush snapshot — it ensures graceful
     # shutdown captures the very latest state, including tabs whose
@@ -363,12 +370,17 @@ def _save_slot_to_history(
         # reader asking whether this key's ordering is pending counts this
         # save from now on.
         SlotRegistry.mark_basis_truncating(state, takeover_basis)
-    # The committed-queue witness as it stands BEFORE this save reads the queue,
-    # so the guard inside the lock can tell "another writer committed since" from
+    # Read first of all: an edit's save counts itself last, after the marks that are read
+    # below, so none of its marks can move one of them while this count stays.
+    edits_basis = slot._disk_edits
+    # The count of the committed queue values as it stands BEFORE this save reads the
+    # queue, so the guard inside the lock can tell "another writer committed since" from
     # "the queue moved since". Taken first, which is the conservative order: a
     # writer that commits between here and the read costs a refused pass, never a
     # committed value this save could not prove.
-    queue_write_basis = slot._queue_persisted_sig
+    queue_write_basis = slot._queue_commits
+    # Likewise first: a save that commits between here and the copy costs one more copy.
+    commits_basis = slot._disk_commits
     # Read before the copy, so the check under the lock can tell a window
     # copied before a Regenerate swap committed (see ``snapshot_predates_swap``).
     swap_basis = _write_guards.swap_basis(slot)
@@ -575,32 +587,64 @@ def _save_slot_to_history(
                     )
                     _keep_owed_after_refusal(slot)
                     return False
-                # Captured before the copy, not re-read after it (see
-                # ``apply_committed_swap``).
-                applying = slot._window_swap_applying
-                retaken = _write_guards.paired_window_snapshot(slot, None, None)
+                retaken = _write_guards.snapshot_under_lock(state, slot, note_auth_key)
                 if retaken is None:
-                    _keep_owed_after_refusal(slot)
                     return False
                 window, queue_snapshot, queue_candidates, disk_older = retaken
-                window = _write_guards.drop_notes_authorized_elsewhere(slot, window, note_auth_key)
-                window = _write_guards.apply_committed_swap(window, applying)
+                # ``queue_write_basis`` stays the first copy's: an edit may have followed
+                # the swap, and only the overtaken-copy guard below asks for one.
             existing_meta, _meta_readable, _line_corrupt = _write_guards.read_line_for_save(
                 state.conversation_log, slot, history_key
             )
 
-            # ── Stale-queue guard ───────────────────────────────────────────
-            # Refuse rather than put an older queue back: nothing is written, the
-            # queue stays owed by the drift check, and the next pass re-decides
-            # against the state that exists.
-            refusal = _stale_queue_refusal(existing_meta)
-            if refusal is not None:
-                logger.warning("Slot %s save refused: %s", slot.key, refusal)
-                _keep_owed_after_refusal(slot)
-                return False
+            # ── Closed-chat guard ───────────────────────────────────────────
+            # The turn of a closed chat can save after the chat was opened again. The file is
+            # the opened slot's then: the queue, pin and name on its line, and the rows that an
+            # edit left. This save only adds the rows that it has not saved yet. A close and a
+            # save that an edit of the line forces write the line themselves, and a caller that
+            # asked for rows only goes by the id on the line.
+            path = state.conversation_log._path(history_key)
+            only_adds = (
+                messages is None
+                and not (closed or force or rows_only)
+                and _write_guards.went_on_without(state, slot, path)
+            )
+
+            # ── Overtaken-copy guard ────────────────────────────────────────
+            # Never put an older copy back. When another save of the slot committed since
+            # this one copied the chat, a save that took its copy itself takes it again
+            # here and goes on: refused, it would leave a finished answer out of the file,
+            # or tell the person "no" for a pin, folder or tag that the other save may have
+            # written. Its own count tells, not the queue alone: a save with the same queue
+            # can have newer rows.
+            #
+            # A caller's own copy cannot be taken again. Nor does a new copy help when the
+            # slot does not show what is in the file: an edit was saved since, which is in
+            # the file before memory shows it, or the slot was bound to another transcript
+            # (asked after the copy, because that can happen while it is made). Such a save
+            # is refused when its queue is the older one: nothing is written, the queue stays
+            # owed by the drift check, and the next pass decides against what exists then.
+            refusal = None if only_adds else _stale_queue_refusal(existing_meta)
+            if refusal is not None or (not only_adds and slot._disk_commits != commits_basis):
+                if messages is None and slot._disk_edits == edits_basis:
+                    # Before the copy, as for the first one.
+                    generation = slot._disk_older_generation
+                    retaken = _write_guards.snapshot_under_lock(state, slot, note_auth_key)
+                    if retaken is None:
+                        # No flush comes after the last save of a closed chat's turn, and
+                        # the copy it has can be older than what the close wrote.
+                        if closed or force or state._slots.get(slot.key) is slot:
+                            return False
+                        only_adds, refusal = True, None
+                    elif slot_history_key(slot) == history_key:
+                        window, queue_snapshot, queue_candidates, disk_older = retaken
+                        prefix_generation, refusal = generation, None
+                if refusal is not None:
+                    logger.warning("Slot %s save refused: %s", slot.key, refusal)
+                    _keep_owed_after_refusal(slot)
+                    return False
             queue_line_is_ours = _queue_line_is_ours(existing_meta)
 
-            path = state.conversation_log._path(history_key)
             if _write_guards.delete_won(
                 slot,
                 path,
@@ -641,6 +685,14 @@ def _save_slot_to_history(
                 # the other retryable refusals in this function already apply.
                 _keep_owed_after_refusal(slot)
                 return False
+            if only_adds:
+                return _write_guards.add_unsaved_rows(
+                    state.conversation_log,
+                    slot,
+                    history_key,
+                    existing_meta,
+                    live_session=note_auth_key,
+                )
             path.parent.mkdir(parents=True, exist_ok=True)
             # A caller's snapshot that retires no row only adds some (a decision card's
             # answer), so its bytes are an ordinary save's: the new rows appended, or
@@ -850,6 +902,8 @@ def _save_slot_to_history(
             if keeps_turn_state and slot._turn_in_flight_generation <= 0:
                 history_turn_state.ends_with(path, newest_written_row(window))
 
+            # Before the write: one that fails half way has changed the file too.
+            slot._disk_commits += 1
             try:
                 # The rename carries the transcript budget so a Windows reader
                 # holding the file open does not fail the save inside the
@@ -977,6 +1031,7 @@ def _save_slot_to_history(
             # What the next save needs to append instead of rewriting: only when
             # the file holds exactly meta + prefix + this window, so no foreign line.
             _identity = _transcript_merge.file_identity(path)
+            _post_write_left = None if _identity is None else (str(path), _identity, meta_str)
             _post_write_basis = (
                 (
                     str(path),
@@ -995,6 +1050,7 @@ def _save_slot_to_history(
             # delete on the NEXT save.
             _post_write_created_at = str(meta_line.get("created_at") or "")
             _post_write_generation = _write_guards.rotation_generation(meta_line)
+            _post_write_ids = _write_guards.written_row_ids(window)
             if slot_history_key(slot) == history_key:
                 # A rewrite (archive-safe) save succeeded → clear the pending-rewrite
                 # flag so later saves return to the cheap default path.
@@ -1019,6 +1075,7 @@ def _save_slot_to_history(
                 # How many window messages are now on disk, so memory trimming can
                 # safely fold leading window messages into the frozen prefix.
                 slot._disk_window_len = _write_guards.saved_rows_still_held(slot, window)
+                slot._disk_row_ids = _post_write_ids
                 slot._disk_meta_created_at = _post_write_created_at
                 # A committed save is a direct observation of the file this slot
                 # writes — even when the carried-forward metadata is legacy and
@@ -1035,6 +1092,7 @@ def _save_slot_to_history(
                 _restored_rows.note_files(slot, _saved_to)
                 slot._frozen_prefix_cache = _post_write_cache
                 slot._append_basis = _post_write_basis
+                slot._disk_left = _post_write_left
                 if queue_line_is_ours:
                     # The queued prompts are now on disk, so the flush's drift
                     # check stops reporting them as owed until the queue moves
@@ -1051,6 +1109,8 @@ def _save_slot_to_history(
                     slot.key,
                     history_key,
                 )
+            if edits and messages is not None:
+                slot._disk_edits += 1  # the last of this save's marks: see where it is read
             # A dashboard chat grows only through this save, so it is rotated here
             # as an append is: otherwise every later whole-file write (the turn
             # marker, a metadata edit, the index rebuild) costs the chat's whole

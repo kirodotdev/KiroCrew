@@ -55,6 +55,9 @@ export function createBrowserLiveEndpoints({ get, post, j }: ClientTransport) {
       /** One mouse, wheel or key event, in frame pixels. Never logged on either side. */
       browserInputEvent: (sessionKey: string, event: BrowserInputEvent) =>
         post('/api/browser/input/event', { session_key: sessionKey, event }).then(j) as Promise<BrowserLiveOk>,
+      /** What the person selected on the page, for their own clipboard. `cut`: its `id` is for a cut. */
+      browserInputSelection: (sessionKey: string, cut: boolean) =>
+        post('/api/browser/input/selection', { session_key: sessionKey, cut }).then(j) as Promise<{ text: string; id: string }>,
       /** Focus the real browser window, for what the frame cannot carry (autofill, file pickers). */
       browserLiveOpenInBrowser: (sessionKey: string) =>
         post('/api/browser/live/open-in-browser', { session_key: sessionKey }).then(j) as Promise<BrowserLiveOk>,

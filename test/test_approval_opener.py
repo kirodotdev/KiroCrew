@@ -92,6 +92,7 @@ SURFACES = (
     Surface("app_message", {"_turn_actor": "app"}),
     Surface("unattended_app_chat", {"_turn_actor": "app"}, SlotSpec(app="made-up-app")),
     Surface("card_reply", {"_card_origin": True}),
+    Surface("unlisted_chat_sender", {"_card_origin": True, "_outside_sender": True}),
     Surface("untrusted_sender", {"_outside_text": True}),
     Surface("another_person", _PERSON),
     Surface("preview_owner", _OWNER, preview=True),
@@ -219,6 +220,7 @@ async def test_the_turn_that_passes_its_answer_on_opens_with_its_marks(
         "_directive_owner_origin",
         "_directive_channel_origin",
         "_card_origin",
+        "_outside_sender",
         "_mirror_reply_only",
     ):
         assert passed_on.get(mark, False) is surface.opened.get(mark, False), mark
@@ -517,6 +519,7 @@ async def test_an_answer_that_waits_in_the_queue_opens_its_turn_the_same_way(
         channel=opened.get("_directive_channel_origin", False),
         source_channels=opened.get("_directive_source_channels", ()),
         card=opened.get("_card_origin", False),
+        outside_sender=opened.get("_outside_sender", False),
         outside=opener_is_outside(SimpleNamespace(**{**opened, "_crew_log_actor": actor})),
         actor=actor,
         author=author_stamp(_ALICE),
@@ -544,6 +547,7 @@ async def test_an_answer_that_waits_in_the_queue_opens_its_turn_the_same_way(
     assert run["_expansions_off"] is True
     assert run.get("_directive_source_channels", ()) == asked.source_channels
     assert run.get("_card_origin", False) is asked.card
+    assert run.get("_outside_sender", False) is asked.outside_sender
     assert run.get("_mirror_reply_only", False) is asked.reply_only
     assert run.get("_turn_actor", "") == actor
     assert (

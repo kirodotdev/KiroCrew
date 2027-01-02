@@ -107,6 +107,13 @@ class TestQueueEditHelper:
         assert [q["meta"].get(PROMPT_HOOKS_RAN_META) for q in slot._queue] == [True, None]
         assert [q["payload"] for q in slot._queue] == [RecoveryPayload.ORIGINAL] * 2
 
+    def test_an_edit_drops_the_composers_word_that_the_old_text_was_typing(self):
+        slot = _ChatSlot("s1")
+        kept, edited = (slot.queue_append("typed", meta={"typedOnly": True}) for _ in range(2))
+        assert slot.queue_edit_by_id(kept, "typed") is True
+        assert slot.queue_edit_by_id(edited, "other") is True
+        assert [q["meta"].get("typedOnly") for q in slot._queue] == [True, None]
+
 
 class TestEditQueuedMessagesHelper:
     def test_edit_placeholder_content(self):

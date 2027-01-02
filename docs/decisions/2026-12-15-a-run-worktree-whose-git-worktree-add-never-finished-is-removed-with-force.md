@@ -1,5 +1,6 @@
 # A run worktree whose git worktree add never finished is removed with git's forced removal when the run's retention ends
 
+Summary: An isolated run's worktree is recorded as not yet made before `git worktree add` runs; when the run's retention ends, a tree whose record still says so, registered at that run's own place and still locked `initializing` by git, is removed with `git worktree remove --force --force`. A run worktree a worker was given is still removed only while clean, never forced. Supersedes the 2026-11-13 isolated-run entry in part: only for a tree from an add that never finished.
 Decided by: Bolin Chen (bolichen97), maintainer
 Date: 2026-12-15
 Supersedes: 2026-11-13-an-isolated-spawn-run-worker-gets-a-detached-worktree-beside-the-repository.md (in part: its lines that a worktree with changes is never removed and that a clean one is removed never with `--force`, for a tree from a `git worktree add` that never finished only)

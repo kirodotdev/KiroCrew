@@ -88,7 +88,6 @@ async def crew(tmp_path: Any, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setenv("KIROCREW_HOME", str(tmp_path))
     monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     hold = Hold(idle_reader=lambda _t: 3600.0, frontmost=lambda _p: True)
-    monkeypatch.setattr(hold, "_start_poller_locked", lambda: None)
     monkeypatch.setattr(hold_mod, "_HOLD", hold)
     monkeypatch.setattr(panel, "preview_on", lambda _cfg=None: True)
     crew = _Desk(tmp_path)
@@ -936,7 +935,7 @@ async def test_a_session_that_turns_private_is_read_and_told_no_more(crew: _Desk
     assert same["task_id"] == "task 1" and len(crew.book.tasks) == 1, "one chat, one task"
     slot.append("assistant", "private words", "msg msg-a")
     slot.memory_mode = "incognito"
-    assert crew.state_of("task 1") == mod.CLOSED
+    assert crew.state_of("task 1").startswith(mod.CLOSED)
     assert "private words" not in json.dumps(await crew.call("get_task_status", task_id="task 1"))
     assert "error" in await crew.call("send_message", task_id="task 1", message="x")
 
@@ -1001,7 +1000,7 @@ async def test_a_transcript_another_gateway_made_private_is_read_no_more(
     slot.append("assistant", "private words", "msg msg-a")
     monkeypatch.setattr(sessions, "open_files", lambda _log, _keys, _shared: ({}, {}))
     told = [await crew.call("get_task_status", task_id=task_id), await crew.desk.look()]
-    assert crew.state_of(task_id) == mod.CLOSED and "private words" not in str(told)
+    assert crew.state_of(task_id).startswith(mod.CLOSED) and "private words" not in str(told)
 
 
 @pytest.mark.asyncio
@@ -1417,7 +1416,7 @@ async def test_the_conversation_that_took_a_tasks_chat_over_is_listed(crew: _Des
     assert (await crew.call("list_tasks"))["other_sessions"] == [], "a task is no other session"
     crew.book.tasks[task_id].identity = "the conversation that was there before"
     listed = await crew.call("list_tasks")
-    assert crew.state_of(task_id) == mod.CLOSED and len(listed["other_sessions"]) == 1
+    assert crew.state_of(task_id).startswith(mod.CLOSED) and len(listed["other_sessions"]) == 1
 
 
 @pytest.mark.asyncio

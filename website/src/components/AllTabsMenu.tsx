@@ -4,7 +4,7 @@
  */
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { ReactElement, ReactNode } from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, X } from 'lucide-react'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -15,6 +15,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu'
 import { IconButton } from './ui'
+import { hearConfirms } from './ConfirmDialog'
 import { keepRowInMenuView } from '../lib/menuRowReveal'
 import { useMenuOpensDialog } from '../hooks/useMenuOpensDialog'
 import { offlineMenuRow } from '../utils/offline'
@@ -29,6 +30,8 @@ export interface AllTabsRow {
   badge?: ReactNode
   /** Native tooltip with the full text, for a title or path the row truncates. Plain text only. */
   tooltip?: string
+  /** Shows a close control on hover and focus, and lets Delete close the row. Needs the menu's `onCloseRow`. */
+  closable?: boolean
 }
 
 export interface AllTabsGroup {
@@ -36,7 +39,13 @@ export interface AllTabsGroup {
   rows: AllTabsRow[]
 }
 
-export interface AllTabsMenuProps {
+/** Without `onCloseRow` no row shows a close control. */
+export type AllTabsCloseProps =
+  | { onCloseRow?: undefined; closeLabel?: undefined }
+  /** Closes a `closable` row's tab. The menu stays open and focus moves to the next row, unless the close asks the person something: the menu then closes so the dialog holds focus. */
+  | { onCloseRow: (id: string) => void; closeLabel: string }
+
+export type AllTabsMenuProps = AllTabsCloseProps & {
   /** Empty groups are dropped, and separators sit only between surviving groups. */
   groups: AllTabsGroup[]
   currentId: string | null
@@ -66,7 +75,7 @@ export const ALL_TABS_SECONDARY_CLASS = 'truncate text-[11px] leading-4 text-mut
 export const ALL_TABS_MARK_SLOT_CLASS = 'flex w-[13px] shrink-0 items-center justify-center'
 export const ALL_TABS_CURRENT_TITLE_CLASS = 'text-accent'
 
-export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, footer, trigger, children, guideScope, guideProbe, onCloseAutoFocus }: AllTabsMenuProps): JSX.Element {
+export function AllTabsMenu({ groups, currentId, onSelect, label, onCloseRow, closeLabel, offlineVerb, footer, trigger, children, guideScope, guideProbe, onCloseAutoFocus }: AllTabsMenuProps): JSX.Element {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   // In state, not a ref: the portalled content mounts after `open` flips, and its arrival must re-run the scroll effect.
@@ -77,10 +86,42 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, f
 
   const surviving = groups.filter(g => g.rows.length > 0)
 
+  // A close moves focus to the next row; the row the tab switch makes current must not pull the menu back to itself. Each opening starts without the hold.
+  const holdRevealRef = useRef(false)
+
   const handleOpenChange = useCallback((next: boolean) => {
+    holdRevealRef.current = false
     if (!next) focusedIdRef.current = null
     setOpen(next)
   }, [])
+
+  // A close that asks the person something (unsaved edits, a live shell) raises a confirm. A modal menu's focus trap would pull focus back off that dialog, so the menu closes first and focus returns to the trigger once the person has answered, if it fell to the page.
+  const { armSkipRestore } = layer
+  useEffect(() => {
+    if (!open || !onCloseRow) return
+    return hearConfirms((answered) => {
+      armSkipRestore()
+      focusedIdRef.current = null
+      setOpen(false)
+      void answered.finally(() => {
+        // The dialog hands focus back on unmount, to the row that is gone, so wait for it to leave.
+        let tries = 0
+        const timer = setInterval(() => {
+          const active = document.activeElement
+          if (active == null || active === document.body) { triggerRef.current?.focus({ preventScroll: true }); clearInterval(timer) }
+          else if (++tries > 20) clearInterval(timer)
+        }, 100)
+      })
+    })
+  }, [open, onCloseRow, armSkipRestore])
+
+  const closeRow = useCallback((id: string) => {
+    const els = Array.from(contentEl?.querySelectorAll<HTMLElement>('[role="menuitemradio"]') ?? [])
+    els[els.indexOf(rowEls.current.get(id) as HTMLElement) + 1]?.focus()
+    holdRevealRef.current = true
+    setTimeout(() => { holdRevealRef.current = false }, 500)
+    onCloseRow?.(id)
+  }, [contentEl, onCloseRow])
 
   // The focused row's tab is gone: close and return focus to the trigger.
   useEffect(() => {
@@ -97,7 +138,7 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, f
 
   // Keep the current row in view while the menu settles its height after it opens.
   useLayoutEffect(() => {
-    if (!open || !contentEl || currentId == null) return
+    if (!open || !contentEl || currentId == null || holdRevealRef.current) return
     return keepRowInMenuView(contentEl, () => rowEls.current.get(currentId))
   }, [open, currentId, contentEl])
 
@@ -131,6 +172,8 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, f
               separatorBefore={i > 0}
               currentId={currentId}
               onSelect={onSelect}
+              closeRow={onCloseRow ? closeRow : undefined}
+              closeLabel={closeLabel}
               offlineVerb={offlineVerb}
               rowEls={rowEls.current}
               focusedIdRef={focusedIdRef}
@@ -161,11 +204,13 @@ export function AllTabsMenu({ groups, currentId, onSelect, label, offlineVerb, f
   )
 }
 
-function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, rowEls, focusedIdRef, contentEl }: {
+function GroupRows({ group, separatorBefore, currentId, onSelect, closeRow, closeLabel, offlineVerb, rowEls, focusedIdRef, contentEl }: {
   group: AllTabsGroup
   separatorBefore: boolean
   currentId: string | null
   onSelect: (id: string) => void
+  closeRow?: (id: string) => void
+  closeLabel?: string
   offlineVerb?: string
   rowEls: Map<string, HTMLElement>
   focusedIdRef: { current: string | null }
@@ -177,6 +222,7 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, r
       {group.rows.map(row => {
         const current = row.id === currentId
         const refused = offlineVerb != null && !current
+        const closable = row.closable === true && closeRow != null
         return (
           <DropdownMenuRadioItem
             key={row.id}
@@ -188,6 +234,9 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, r
               if (el) rowEls.set(row.id, el)
               else rowEls.delete(row.id)
             }}
+            className={closable ? 'group' : undefined}
+            aria-keyshortcuts={closable ? 'Delete' : undefined}
+            onKeyDown={closable ? (e) => { if (e.key === 'Delete') { e.preventDefault(); if (!e.repeat) closeRow?.(row.id) } } : undefined}
             onFocus={() => { focusedIdRef.current = row.id }}
             onBlur={(e) => {
               // A removed row's blur has no target, and the focus rule above depends on that id surviving.
@@ -203,6 +252,18 @@ function GroupRows({ group, separatorBefore, currentId, onSelect, offlineVerb, r
               {row.secondary && <span className={ALL_TABS_SECONDARY_CLASS}>{row.secondary}</span>}
             </span>
             {row.badge}
+            {closable && (
+              <IconButton
+                tabIndex={-1}
+                data-testid="all-tabs-close-row"
+                aria-label={closeLabel ?? ''}
+                title={closeLabel}
+                onClick={(e) => { e.stopPropagation(); closeRow?.(row.id) }}
+                className="shrink-0 flex items-center justify-center w-6 h-6 rounded-full p-0 text-muted hover:text-text hover:bg-bg-hover opacity-0 group-hover:opacity-70 group-focus:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70 [@media(any-pointer:coarse)]:opacity-70"
+              >
+                <X size={12} aria-hidden="true" />
+              </IconButton>
+            )}
             <span className={ALL_TABS_MARK_SLOT_CLASS}>
               {current ? <Check size={13} className="text-accent" aria-hidden="true" /> : null}
             </span>

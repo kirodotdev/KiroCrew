@@ -144,6 +144,10 @@ Other shared modules:
 - `ResizeHandle.tsx` + `hooks/useColumnResize` (the drag grip between two PANES)
 - `ColumnResizer.tsx` + `hooks/useTableColumnWidths` (the drag grip on a TABLE
   column) — see below
+- `hooks/usePointerDrag.ts` (the pointer drag every grip spreads onto its
+  handle, a divider between two blocks of one pane included: pointer capture, a
+  movement threshold, and an end on a lost capture or, when the capture fails,
+  on a release anywhere; a new grip uses it instead of its own pointer handlers)
 
 ### User-resizable table columns
 
@@ -342,6 +346,115 @@ one thing, so the page shows names, controls and states, and the guide explains.
 Where question 2 above says to move an explanation to `hint`, a Settings page
 moves it to the guide unless the fourth or fifth point applies.
 
+#### How to write UI text
+
+For anyone who writes text that users see on a screen: buttons, settings, tips, empty pages, notifications, confirmations and errors. AI agents follow it too.
+
+The examples come from Kiro Crew. "Before" is the text we started from, and "After" is the better one.
+
+##### Before you write
+
+**Know the situation.** Answer these first. If you can't, look at the product before you write.
+
+- Who sees this text: everyone, or only a few users? What did they just do?
+- In which situations does it show?
+- What can users do next, in each situation?
+
+Then write for the users who really see it. Example: a note that shows only to users who edited a settings file may name that file. Most other texts shouldn't.
+
+**Ask if the text is needed at all.** Removing it is often the best edit.
+
+- Before: "Finish the sign-in in a browser on this computer." on a sign-in form.
+- After: no text.
+- Why: It was noise for most users, and an error already explains the problem to the few it affects.
+
+**Know when words aren't enough.** If you need a long explanation, or a text can't be true in every situation, the product may need to change. Say so, instead of writing around it.
+
+##### Write the text
+
+**1. Use the shortest, clearest wording.** Remove every word that doesn't help users understand or act. Don't say what users will see anyway after the next click.
+
+- Where: a line in the list of chats, when a message ended with an error.
+- Before: "Turn interrupted · Resume"
+- After: "Message failed"
+- Why: Users open the chat to see what happened, and the details are there.
+
+**2. Start with what users already know.** Use familiar words and the names on the screen. Leave out how the product works inside. Introduce a new concept only if users need it here, and explain it in a few words the first time.
+
+- Where: a file that users open and edit.
+- Before: "Only part of this file was loaded (it could not be read as UTF-8 and some characters were replaced). It can't be saved over the file on disk."
+- After: "You can't save changes to this file because some of its characters couldn't be read."
+- Why: Users know files, characters and saving. Most don't know UTF-8.
+
+**If users don't need a name for something, don't give it one.**
+
+- Where: a notification about a reminder that was due while its chat was closed.
+- Before: "Wake-up waiting in 'Team lunch'"
+- After: "Open 'Team lunch' to continue"
+- Why: "Wake-up" is a word from inside the product. Users only need to know what to do.
+
+**3. Make the text fit this place and moment.** For a simple action, say only the result. If something continues on another page, window or app, say what is done and what is left.
+
+- Before: "Sign-in approved. You can close this window and go back to Kiro Crew."
+- After: "Your company account is confirmed. You can close this window and go back to Kiro Crew to finish signing in."
+- Why: "Sign-in approved" sounds finished, but one step is left.
+
+**If a text stays on the screen, it must still be true later.** "Trying once more…" is wrong as soon as the retry is over. Such a text should change or go away.
+
+**4. Say each thing once.** Read the whole screen first. Repeat something only for a reason.
+
+- Before: one settings row explained the Claude Code sign-in in four places.
+- After: once, at the top of the row.
+
+**5. Be exact, and true every time the text shows.** State a cause only if you are sure. Don't use one vague error for many problems.
+
+- Before: "Your organization's security settings are blocking Kiro."
+- After: "Your message failed because your organization's security rules don't allow this connection to Kiro."
+- Why: "Blocking Kiro" doesn't say what is blocked. It sounds as if nothing works.
+
+Also:
+- **Say everything users will lose** when they are about to delete something. "Programs that use this connection won't be able to send messages anymore. Any messages they sent that the agent hasn't read yet will be deleted. This can't be undone."
+- **Don't write "it" or "this" if users can't tell what you mean.** In "It comes when you open the chat", nobody knows what "it" is.
+- **Say whose thing it is** when two products are on one screen: "If Claude Code's Auto mode is on…", not "In Auto mode…".
+
+**6. Give a next step that users can take from here.** Name the step: "try again", not "next steps". Put what users can do alone first. Mention an admin last, and only if they may have one.
+
+- Where: the settings page of a messaging channel that the organization turned off.
+- Before: "Your organization's security policy disables this channel. Its settings are unavailable and any configuration here would not take effect."
+- After: "You can't set up Discord because your organization turned it off. Use a different channel, or ask your admin to turn it on."
+
+**Check that the step really helps.** "Choose another way to sign in" is no help if the other ways don't work for these users. Name the one that does.
+
+**7. Speak to the user who is reading.** Say "you". If only some users can do something, say when it applies to them.
+
+- Before: "The Crew's owner can also do this in the Terminal panel here, if it's turned on."
+- After: "If you have access to this Crew's Terminal panel, you can run it there."
+
+**8. Start an error with what the user was trying to do.** Then say why it failed, if you are sure, and what to do next.
+
+- After: "Your message failed because your Kiro profile is no longer available. Choose another profile, then press Retry."
+
+**9. Make buttons and choices say what will happen.**
+
+- Where: buttons under a bot's notification that decide how later ones arrive.
+- Before: "Next time: Sooner | Later | Not needed"
+- After: "Next time, for notifications like this: Alert me | Show quietly | Hide"
+- Why: "Sooner" and "Later" sound like a time, but the time never changes.
+
+Also:
+- **Use the same word on the button and in the text.** If the button says "Retry", the text says "press Retry".
+- **Use the word the product already uses most.** Most of our buttons say "Retry", so a new one doesn't say "Try again".
+- **Say where a value comes from** if users can't see it: "Default (Kiro Agent)", "Inherited from config.json (Claude Code)".
+
+**10. Change texts that belong together.** A button, the line that confirms it, its setting and its tip use the same words. If you change one, change them all.
+
+##### Check the text
+
+1. **Look at it on the real screen,** in every situation where it shows.
+2. **Ask someone who hasn't seen it before,** and show them only the screen. Can they say what happened and what to do now? If not, rewrite it.
+
+#### Show, don't describe: the layout
+
 The layout follows the same rule:
 
 - **One job, one control.** A surface does not offer two controls for one job.
@@ -382,7 +495,7 @@ and every other concern has one owner under `components/markdown/`.
 | Owner | Holds |
 |---|---|
 | `MarkdownRenderer.tsx` | the ordered remark and rehype chains, and the parser built from them that the source repairs read (`AUTOLINK_PARSER`); `MD_COMPONENTS`, the element-to-renderer map, with the fence `code` override and the link overrides `MdAnchor` / `MdParagraph`; the per-block source passes and their order (`MarkdownBlock`); fence dispatch (`BlockRenderer`); the root component and its providers |
-| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, in that order) that the renderer and the rich-text copy share |
+| `markdown/remarkBase.ts` | the parse-side remark plugins (`REMARK_BASE_PLUGINS`: depth bound, CJK-friendly emphasis, GFM, CJK-friendly strikethrough, GFM alert callouts, in that order) that the renderer and the rich-text copy share; `REMARK_SOURCE_PLUGINS` is the same list without the callout pass, for the processors that write Markdown back out and for `PeerMarkdown`, which keeps a `> [!NOTE]` quote a quote |
 | `markdown/contexts.ts` | every context the pipeline's modules share, each created once; the facade re-exports the six public ones (`MediaApprovedCtx` stays private to `markdown/remoteMedia.tsx`, which both provides and reads it) |
 | `markdown/linkTargets.ts`, `markdown/pathReferences.ts` | what a link or code span points at: artifact routes, unfurl eligibility, open sessions, sidebar folder paths (folder-chip resolution); path candidates, `file:line` suffixes, probe resolution and activation |
 | `markdown/linkAddressTip.tsx` | a link's address bubble: which links show their address (`linkAddress`), the hover pause, and stepping aside for an app's link-preview card |
@@ -1095,6 +1208,13 @@ What a merge has to hold:
   shared `jsonEqual` (`utils/structuralEqual.ts`) rather than writing a second
   comparator — it already holds both properties, and a private copy is a second
   set of guarantees to keep in sync.
+- **Pay for an unchanged row once.** A delta hands on the rows it did not change
+  as the same objects, so remember by that object the row it is shown as: a list
+  with one new row then copies and compares one (`store/dashboard/listRows.ts`).
+  When only one of two writers sends a field, its empty value stays off the row
+  (`owner_drafting: false`), or each writer's list changes every row back. Its
+  other values stay on, because a reader can compare every field of a row
+  (`useLaunchedDraftDiscard`).
 
 `applySlots` in `dashboardSlice.ts` is the reference implementation, driving both
 authoritative writers (`sseSlots` and the `fetchSlots` refetch);
@@ -1109,7 +1229,7 @@ than a counterexample: `sseStatus` replaces `state.status` as a whole object tha
 several panels subscribe to entirely. Converting it is worthwhile but is its own
 change: its consumers need narrowing first, or the merge buys nothing.
 
-Four habits belong to the same concern:
+Five habits belong to the same concern:
 
 - **Subscribe narrowly.** A selector returning a whole map re-renders its
   component on any write to any member; pass `shallowEqual` when the component
@@ -1138,6 +1258,10 @@ Four habits belong to the same concern:
 - **Pass a memoized row only what it reads.** A row behind `memo` re-renders
   whenever any prop changes, so a host value the row ignores is not passed at
   all.
+- **Find a row by its key in the index.** `slotRowByKey` (`src/store/slotIndex.ts`)
+  answers in a selector, and `slotDraftByKey` beside it in a reducer, where a
+  `find` makes a draft of every row it passes. A frame can name every row, and a
+  scan for each is the square of the list.
 
 ## Animations
 

@@ -53,9 +53,11 @@ import { fmtNumber } from '../i18n/format'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { ASK_MAX_ANSWER_LEN, NATIVE_MAX_ANSWER_LEN } from '../utils/askQuestionTool'
 import type { DraftAnswers } from '../utils/questionAnswers'
+import { StepScript } from './chat-input/ExactCommand'
 import { useQuestionCard, type Question } from './useQuestionCard'
 import { ArmFade, COMMITS, usePressArm } from './pressArm'
 import { CARD_BUTTON_SM, CARD_BUTTON_TONE, CARD_FOCUS, CARD_ROOT } from './compactCard'
+import { desktopAgentBridge } from '../hooks/useDesktopAgent'
 
 /** How near the limit, in characters, the count of what is left shows. */
 const CHARS_LEFT_FROM = 20
@@ -87,7 +89,7 @@ export interface CompactQuestionCardProps {
 function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismiss, busy = false, closed = false, onDraftChange, quiet = false, lead, at, onPage }: CompactQuestionCardProps) {
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [turn, setTurn] = useState(0)
-  const press = usePressArm(turn)
+  const press = usePressArm(turn, desktopAgentBridge()?.pointerAt)
   const answerLimit = askId ? ASK_MAX_ANSWER_LEN : NATIVE_MAX_ANSWER_LEN
   const card = useQuestionCard({ questions, onSubmit, draftAnswers, busy, onDraftChange, ready: press.ready, ownsEnter: true, resumes: true, at })
   const { q, page, paged, isLast, selections, questionTextId, selectionRuleId, allAnswered, unansweredCount } = card
@@ -172,12 +174,21 @@ function CompactQuestionCard({ questions, askId, onSubmit, draftAnswers, onDismi
           content has); past that the box around both scrolls. */}
       <div ref={attachBody} data-page-scroll="" className={`min-h-12 overflow-y-auto ${choicesOnly ? 'flex flex-col' : ''} ${edgeMask(bodyEdges)}`} {...edgeAttrs(bodyEdges)} data-testid="compact-question-body">
         <div ref={attachBodyContent} className={choicesOnly ? 'flex min-h-0 flex-col' : undefined}>
+          {choicesOnly ? (
+            // A browser step's own card: the header, then the call as it runs, whole. The
+            // script gives way to the choices; opened, it does not, and the body scrolls to them.
+            <div className={`${head ? '' : 'pt-[calc((var(--da-row)-20px)/2)] '}flex min-h-0 flex-col pr-2.5 pl-(--da-words) has-[[data-cut]]:min-h-28 has-[[data-open]]:shrink-0`} data-testid="compact-question-text">
+              {q.header && <span className="block shrink-0 pb-1 text-[11px] leading-5 font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
+              <StepScript key={page} id={questionTextId} text={q.question} label={q.header} cap="max-h-42" openCap="max-h-42" />
+            </div>
+          ) : (
           <p ref={attachQuestion} data-page-scroll="" className={`${head ? '' : 'pt-[calc((var(--da-row)-20px)/2)] '}max-h-24 min-h-5 overflow-y-auto pr-2.5 pl-(--da-words) text-[14px] leading-5 font-medium break-words text-text-strong ${edgeMask(questionEdges)}`} {...edgeAttrs(questionEdges)} data-testid="compact-question-text">
             <span ref={attachQuestionContent} className="block">
               {q.header && <span className="mr-1.5 text-[11px] font-medium tracking-[.04em] text-muted uppercase" data-testid="compact-question-header">{q.header}</span>}
               <span id={questionTextId}>{q.question}</span>
             </span>
           </p>
+          )}
           {/* Named by the question and described by its selection rule; each
               choice says its state with aria-pressed. The panel's carried keys
               land on the group (`CARD_FOCUS`), outside the Tab order. Boxes stand

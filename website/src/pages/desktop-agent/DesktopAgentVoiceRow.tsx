@@ -4,8 +4,9 @@
  * and on a card in a row of its own (`VoiceBar`).
  * What each row holds is `faceRuling`'s.
  *
- * - Listening: five level bars that follow the microphone, dots in a quiet
- *   room, until words come; the words heard are the field's.
+ * - Listening: the words heard are the field's, and the icon's ring follows
+ *   the microphone. On a card the ring says that the card waits, so five level
+ *   bars follow it there.
  * - Reading aloud: Stop reading, a small waveform and the words Reading
  *   aloud.
  * - Voice failed: a short word, Retry, which listens again as the shortcut
@@ -26,9 +27,9 @@ import { TalkingWords } from './LiveTalkCard'
 import { useVoiceTalks } from '../../lib/liveConversation'
 import { carryAs } from './useFocusCarry'
 
-/** Each bar's height in pt at full voice; every bar is a 3 pt dot in silence. */
+/** Each bar's height in pt at full voice. In silence it is half of it: still a wave, where five
+ *  dots would look like a menu. */
 const BAR_PEAKS = [6, 10, 14, 10, 6] as const
-const BAR_REST = 3
 
 /** The microphone's level as five bars. Decorative: the status line says
  *  Listening. */
@@ -37,7 +38,7 @@ export function LevelBars({ level }: { level: number }) {
   return (
     <span aria-hidden="true" className="inline-flex h-3.5 shrink-0 items-center gap-0.5" data-testid="desktop-agent-bars">
       {BAR_PEAKS.map((peak, i) => (
-        <i key={i} className="block w-0.75 rounded-full bg-accent transition-[height] duration-75" style={{ height: `${BAR_REST + (peak - BAR_REST) * lvl}px` }} />
+        <i key={i} className="block w-0.75 rounded-full bg-accent transition-[height] duration-75" style={{ height: `${(peak * (1 + lvl)) / 2}px` }} />
       ))}
     </span>
   )

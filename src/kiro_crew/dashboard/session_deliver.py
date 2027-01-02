@@ -26,7 +26,11 @@ from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.dashboard.background_tasks import creator_vouches
 from kiro_crew.dashboard.chat_delivery import SOUND_AUTOMATION_META_KEY
-from kiro_crew.dashboard.slot_queue_repository import stamp_channel_replies, stamp_live_sender
+from kiro_crew.dashboard.slot_queue_repository import (
+    stamp_channel_replies,
+    stamp_live_sender,
+    stamp_outside_sender,
+)
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
     from collections.abc import Awaitable, Callable
@@ -137,6 +141,10 @@ class Origin:
     #: Asked at the moment the webhook message would join the queue, with nothing
     #: between: False takes nothing (the webhook inbox's drop rule, ``webhook_inbox``).
     admit: "Callable[[], bool] | None" = field(default=None, compare=False, repr=False)
+    #: An automation wake's steer asks it after the steer's own waits, right before it
+    #: registers and sends: False sends nothing (a handed patrol wake's live check,
+    #: ``channel_host.patrol_wake``). None asks nothing.
+    still_may: "Callable[[], bool] | None" = field(default=None, compare=False, repr=False)
     #: The host owner's own words, verified by the gateway that posted them for the
     #: owner (a Bot's home channel post, ``channel_host.bot_messaging_boot``): the
     #: turn it starts now, or the running turn it steers, carries the owner's
@@ -285,11 +293,17 @@ WAKE_GENERATION = "generation"
 RESOURCE_STEER_IDENTITY = "resource"
 
 
-def automation(cycle: int, loop_id: str, *, generation: int | None = None) -> Origin:
+def automation(
+    cycle: int,
+    loop_id: str,
+    *,
+    generation: int | None = None,
+    still_may: "Callable[[], bool] | None" = None,
+) -> Origin:
     nudge: dict[str, Any] = {"cycle": cycle, "loop_id": loop_id}
     if generation is not None:
         nudge[WAKE_GENERATION] = generation
-    return Origin(ORIGIN_AUTOMATION, nudge=nudge)
+    return Origin(ORIGIN_AUTOMATION, nudge=nudge, still_may=still_may)
 
 
 def origin_row(origin: Origin) -> tuple[str, str, dict[str, Any]]:
@@ -475,6 +489,7 @@ async def _deliver_running(
             user_origin=False,
             admission=admission,
             nudge_meta=dict(origin.nudge or {}),
+            still_may=origin.still_may,
         )
         if outcome == STEER_STEERED:
             return DELIVERED_STEERED
@@ -735,6 +750,8 @@ def _queue_entry(
             # Rides onto the row the drain writes, as every entry meta key does.
             entry_meta[DELIVERY_ID_META_KEY] = origin.delivery_id
         qid = slot.queue_append(text, kind=WEBHOOK_MESSAGE_KIND, meta=entry_meta)
+        if origin.untrusted:
+            stamp_outside_sender(slot, qid)
         slot.append(
             "queued",
             text,
@@ -881,6 +898,7 @@ async def _deliver_peer(
                 prompt,
                 _sound_automation=True,
                 _card_origin=True,
+                _outside_sender=True,
                 _channel_replies=origin.replies_to,
             )
         elif origin.owner:
@@ -937,6 +955,9 @@ async def _deliver_peer(
     if not started and origin.replies_to:
         for queue_id in {item["id"] for item in slot._queue} - ids_before:
             stamp_channel_replies(slot, queue_id, origin.replies_to)
+    if not started and origin.untrusted:
+        for queue_id in {item["id"] for item in slot._queue} - ids_before:
+            stamp_outside_sender(slot, queue_id)
     if not started and not slot.running:
         started = await drain_behind_waiting(state, slot, ids_before)
     return DELIVERED_TURN if started else DELIVERED_QUEUED

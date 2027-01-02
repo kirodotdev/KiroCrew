@@ -321,6 +321,7 @@ async def install_from_registry(
     via: str = "store",
     agent_tools_consent: list[str] | tuple[str, ...] = (),
     grants_consent: object = None,
+    shown_grants: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Clone an app from its git repo and install it.
 
@@ -368,10 +369,13 @@ async def install_from_registry(
             manifest declares the same (``hosts_grant.card_hosts_consent``). Its
             ``ownerActions`` entries approve, on a fresh install, the kinds the fetched
             manifest declares the same way (``owner_actions_manifest.card_consent``).
-            Its ``crewApi``
-            entries approve, on a fresh install, the entries for the app's own Bots the
-            fetched manifest declares too (``crew_api_grant.card_consent``); with none
-            sent, none of those is. The app's own chats' entries are approved as declared.
+            Its ``crewApi`` entries approve, on a fresh install, the entries for the app's
+            own Bots the fetched manifest declares too, and each box it ticked
+            (``crew_api_grant.install_card_decisions``); with none sent, none of those
+            is. The app's own chats' other entries are approved as declared.
+        shown_grants: What a change card listed, for the writer that registers the app to
+            compare with the manifest it reads (``card_install_grants``). ``None``, the
+            App Store's install, passes nothing on.
 
     Steps:
     1. Validate the app exists in the trusted registry JSON
@@ -384,6 +388,8 @@ async def install_from_registry(
 
     Returns a dict with ok, name, message/error, and log output.
     """
+    # Only a card's press passes on what it listed: the store's calls stay as they were.
+    card: dict[str, Any] = {} if shown_grants is None else {"shown_grants": shown_grants}
     # An already-installed app that carries provenance may only be re-installed
     # (updated) from the source it came from; fresh installs and legacy records
     # keep the historical bare-name lookup. Blocking reads → off the loop.
@@ -816,7 +822,7 @@ async def install_from_registry(
     # before its build (``_clone_build_app``), and what the build and what ``onInstall``
     # left is asked below. The check that binds comes last, in ``update_app`` or before a
     # self-managed app is registered.
-    from kiro_crew.apps import update_ask
+    from kiro_crew.apps import card_install_grants, update_ask
     from kiro_crew.apps.manager import UpdateWaits
 
     asks = (
@@ -1668,7 +1674,7 @@ async def install_from_registry(
             def register() -> AppResult:
                 # Function-local, so this facade owner gains no module name.
                 from kiro_crew.apps import owner_actions_manifest  # noqa: PLC0415
-                from kiro_crew.apps.crew_api_grant import card_consent as crew_api_card_consent
+                from kiro_crew.apps.crew_api_grant import install_card_decisions
                 from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
 
                 return register_external_app(
@@ -1689,7 +1695,8 @@ async def install_from_registry(
                     tools=tools,
                     hosts_consent=row_hosts_consent(entry, grants_consent),
                     owner_actions_consent=owner_actions_manifest.card_consent(grants_consent),
-                    crew_api_consent=crew_api_card_consent(grants_consent),
+                    **install_card_decisions(grants_consent),
+                    **card,
                 )
 
             # In a worker, so it can wait for a lock. A cancel is held until it has
@@ -1709,7 +1716,8 @@ async def install_from_registry(
                 # checkout back beside that record, and the caller sees the error
                 # that names the fix.
                 log_lines.append(reg_result.error or "registration failed")
-                await _roll_back_refused()
+                card_refused = bool(card) and reg_result.error_code == card_install_grants.CODE
+                await _roll_back_refused(fresh_too=card_refused)
                 if cancelled:
                     raise asyncio.CancelledError()
                 outcome = {
@@ -1717,6 +1725,7 @@ async def install_from_registry(
                     "name": name,
                     "message": "",
                     "error": reg_result.error or "registration failed",
+                    **({"code": card_install_grants.CODE} if card_refused else {}),
                 }
                 return outcome
 
@@ -1802,7 +1811,7 @@ async def install_from_registry(
             # Function-local, so this facade owner gains no module name.
             from kiro_crew.apps import owner_actions_manifest  # noqa: PLC0415
             from kiro_crew.apps.builtin_owner_held import card_consent  # noqa: PLC0415
-            from kiro_crew.apps.crew_api_grant import card_consent as crew_api_card_consent
+            from kiro_crew.apps.crew_api_grant import install_card_decisions
             from kiro_crew.apps.hosts_grant import row_hosts_consent  # noqa: PLC0415
 
             return install_app(
@@ -1811,7 +1820,8 @@ async def install_from_registry(
                 held_consent=card_consent(name, entry, grants_consent),
                 hosts_consent=row_hosts_consent(entry, grants_consent),
                 owner_actions_consent=owner_actions_manifest.card_consent(grants_consent),
-                crew_api_consent=crew_api_card_consent(grants_consent),
+                **install_card_decisions(grants_consent),
+                **card,
             )
 
         # Off-loop: install_app/update_app do a blocking filesystem copy
@@ -1841,7 +1851,11 @@ async def install_from_registry(
         durable_success = result.ok or result.record_written
         log_lines.append(result.message or result.error or "done")
         if not durable_success:
-            await _roll_back_refused(fresh_too=isinstance(result, UpdateWaits))
+            # A no to a permission, or to one the change card did not list.
+            refused = isinstance(result, UpdateWaits) or (
+                bool(card) and result.error_code == card_install_grants.CODE
+            )
+            await _roll_back_refused(fresh_too=refused)
         if cancelled:
             raise asyncio.CancelledError()
 

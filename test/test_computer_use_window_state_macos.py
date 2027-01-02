@@ -30,6 +30,7 @@ from kiro_crew.computer_use import (
     overlay,
     pointer_toolkit_macos,
     render,
+    scroll_bar_macos,
     served_call,
     set_value_macos,
     snapshot_macos,
@@ -156,7 +157,7 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> _Mac:
         yield (staged.listed(), 0) if not staged.busy else (None, -25204)
 
     @contextmanager
-    def scope():
+    def scope(ends=None):
         yield SimpleNamespace(timed_out=staged.busy)
 
     def flag(element, name):
@@ -226,7 +227,7 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
     found = SimpleNamespace(answer="field")
 
     @contextmanager
-    def addressed(app, rec, budget):
+    def addressed(app, rec, budget, *, known: bool = False):
         yield found.answer
 
     @contextmanager
@@ -244,7 +245,7 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
 
     monkeypatch.setattr(macos_driver, "_addressed", addressed)
     monkeypatch.setattr(macos_driver, "_refuses_while_disabled", lambda *_: False)
-    monkeypatch.setattr(macos_driver, "_scroll_bar_for", lambda *_: None)
+    monkeypatch.setattr(scroll_bar_macos, "bar_for", lambda *_: None)
     monkeypatch.setattr(macos_driver.ax_select_macos, "routes", lambda *_: False)
     monkeypatch.setattr(other_space_macos, "has_keys", lambda app: True)
     monkeypatch.setattr(chromium_page_macos, "is_page_element", lambda *_: False)
@@ -255,7 +256,9 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
     monkeypatch.setattr(type_text_macos, "press", lambda *_: mac.did("key"))
     monkeypatch.setattr(macos_ffi, "ax_perform_bounded", pressed)
     monkeypatch.setattr(macos_ffi, "ax_perform", lambda element, action: -25206)
-    monkeypatch.setattr(set_value_macos, "write", lambda *_: (mac.did("value"), (0, None))[1])
+    monkeypatch.setattr(
+        set_value_macos, "write", lambda *_, **_how: (mac.did("value"), (0, None))[1]
+    )
     return found
 
 
@@ -486,6 +489,7 @@ class TestAnAppWithoutAWindow:
         ("/Applications/Slides.app", {"LSBackgroundOnly": True}, False),
         ("/Applications/Slides.app", {"LSUIElement": False}, True),
         ("/Applications/A.app/Contents/Frameworks/B.app", {"CFBundleName": "B"}, False),
+        ("/tmp/A.app.bundle/Contents/Frameworks/B.app", {"CFBundleName": "B"}, False),
         ("/Applications/Slides.app", {}, False),
         ("", {"CFBundleName": "Slides"}, False),
     ],

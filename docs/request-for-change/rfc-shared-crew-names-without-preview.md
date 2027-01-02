@@ -1,5 +1,6 @@
 ---
 title: A team Crew on the Kiro relay names people without the Shared Crew preview
+summary: "A team Crew on the Kiro relay shows who wrote each message while the Shared Crew preview is off. On main, except that no browser stores the last good mode answer."
 status: partial
 author: buluoray
 created: 2026-12-09

@@ -52,22 +52,12 @@ export default function RunYourselfCard({ code, summary }: { code: string; summa
   return <WithTerminalCopySetting>{willCopy => <RunYourselfCardInner code={code} summary={summary} willCopy={willCopy} />}</WithTerminalCopySetting>
 }
 
-function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summary?: string; willCopy: boolean }) {
-  const terminalEnabled = useTerminalEnabled()
-  // No `lang`: the fence names no shell, so the handler runs it as written.
-  const { status, noAnswer, clearNoAnswer, askToRun, dialog } = useRunInTerminal({ code, willCopy, source: 'run_yourself' })
+/** Copies *code*: says so for a moment, and says when it could not until that is dismissed. */
+export function useCopyCommand(code: string) {
   const [copied, setCopied] = useState(false)
   const [copyFailed, setCopyFailed] = useState(false)
-  // Only a run that got NO answer counts. An explicit refusal (a chat on a
-  // Session Environment, a cwd still loading) is explained by the host's own
-  // notice, often with "use the workspace terminal" or "try again", so the
-  // card must not tell the person to paste into their own computer, and Run
-  // stays. A run with no answer is sticky for this card: the terminal that
-  // did not answer has not come back, so the card drops Run and leaves Copy.
-  const runFailed = noAnswer
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
   useEffect(() => () => clearTimeout(timerRef.current), [])
-
   const copy = useCallback(async () => {
     if (!(await copyCode(code))) {
       setCopyFailed(true)
@@ -78,6 +68,21 @@ function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summa
     clearTimeout(timerRef.current)
     timerRef.current = setTimeout(() => setCopied(false), 1500)
   }, [code])
+  return { copied, copyFailed, copy, clearCopyFailed: useCallback(() => setCopyFailed(false), []) }
+}
+
+function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summary?: string; willCopy: boolean }) {
+  const terminalEnabled = useTerminalEnabled()
+  // No `lang`: the fence names no shell, so the handler runs it as written.
+  const { status, noAnswer, clearNoAnswer, askToRun, dialog } = useRunInTerminal({ code, willCopy, source: 'run_yourself' })
+  const { copied, copyFailed, copy, clearCopyFailed } = useCopyCommand(code)
+  // Only a run that got NO answer counts. An explicit refusal (a chat on a
+  // Session Environment, a cwd still loading) is explained by the host's own
+  // notice, often with "use the workspace terminal" or "try again", so the
+  // card must not tell the person to paste into their own computer, and Run
+  // stays. A run with no answer is sticky for this card: the terminal that
+  // did not answer has not come back, so the card drops Run and leaves Copy.
+  const runFailed = noAnswer
 
   // Copy is the way through whenever the terminal cannot take the command:
   // the dashboard has no terminal, or the host did not answer the run.
@@ -92,7 +97,7 @@ function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summa
       : i18nT('components.runInTerminalBtn.run_in_terminal')
 
   return (
-    <div className="my-2 rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="run-yourself-card">
+    <div className="mc-md-chrome my-2 rounded-xl border border-border bg-bg-elevated overflow-hidden" data-testid="run-yourself-card">
       <div className="flex items-start gap-2 px-3 pt-3">
         <SquareTerminal size={16} className="text-muted shrink-0 mt-0.5" aria-hidden />
         <div className="min-w-0">
@@ -147,7 +152,7 @@ function RunYourselfCardInner({ code, summary, willCopy }: { code: string; summa
           testId="run-yourself-copy-failed"
           message={i18nT('components.runYourselfCard.copy_failed')}
           askAgent
-          onDismiss={() => setCopyFailed(false)}
+          onDismiss={clearCopyFailed}
         />
       )}
       {dialog}

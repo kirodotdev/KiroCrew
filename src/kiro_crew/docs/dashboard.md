@@ -5,7 +5,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 ## Accessing the Dashboard
 
 - **Local**: open the dashboard URL after authenticating through a dashboard link; loopback requests are not exempt from token authentication.
-- **SSH tunnel**: `ssh -NL 5476:localhost:5476 <host>` then open localhost:5476.
+- **SSH tunnel**: `ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:5476:127.0.0.1:5476 -L "[::1]:5476:127.0.0.1:5476" <host>` then open localhost:5476. If ssh says a port is in use, free it before you open any link. On a computer with no IPv6, leave out the `[::1]` part. These commands reach a gateway on `127.0.0.1`. If it holds only `[::1]`, use the command `kirocrew doctor` prints on that host.
 - **Remote**: type `!dashboard` in Slack to get an HMAC-SHA256-signed sign-in link. The link is valid for 5 minutes and establishes a session cookie for up to 20 hours.
 - **Link expiry**: a `?token=` link is accepted for 5 minutes. A browser that already holds a valid session cookie stays signed in when it opens an older link, because the cookie is the current credential. A browser with no session gets the session-expired message instead; run `kirocrew token` for a fresh link.
 - **Custom domain**: after `kirocrew setup`, optionally use `http://kirocrew.localhost:5476`.
@@ -16,7 +16,7 @@ The dashboard is a React SPA at `http://localhost:5476` (or your configured URL)
 If the dashboard doesn't load after setup:
 
 1. Confirm the gateway is running: `kirocrew status`.
-2. Test the API: `curl http://localhost:5476/api/status`.
+2. Test the API at your gateway's own address and port. With the default ones: `curl http://localhost:5476/api/health`.
 3. Check for port conflicts: `lsof -i :5476`.
 4. On remote dev desktops, you must use an SSH tunnel — the dashboard binds to localhost by default.
 5. Run `kirocrew gateway -vv` for debug output.
@@ -490,6 +490,9 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 
 - **Sources**: Mute notification sources or override their priority. Muted notifications stay in
   history but never badge, sound, or banner. Tool approvals cannot be muted.
+  **Don't remind me about this** on a notification mutes its source in one press. When an app says
+  the same thing again before you read it, the notification counts up (3 times) and alerts at most
+  once an hour.
 - **Smart notification**: The bell lists only what waits on you from every chat, such as
   approvals, questions and choices. You can answer most of them there. What a scheduled job
   itself sends to a chat app still arrives. Hides and silences what needs nothing from you and
@@ -542,6 +545,245 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Extra skill paths**: Folders to load extra skills from, one path per line. Spaces around a
   path and blank lines are ignored. Skills found there are read-only, and a skill in your own
   skills folder wins on a duplicate name. Changes apply without a restart.
+
+##### Agent
+
+- **Default harness**: The harness for new chats. A bot without a harness of its own follows it
+  where it can, unless `agent.member_acp_backend` names one for bots.
+- **Bot harnesses**: A bot's own choice covers its own chat and the work it hands off to its own
+  worker. Slack threads, other chats, work it gives to another agent, and scheduled runs of bots
+  on a shared template use the default. A run that names a harness of its own uses that one.
+- **Kiro Memory**: Your personal Kiro Agent chats can read memories saved by other Kiro clients,
+  read-only. Start a new chat after you turn it on. While other people can reach this Crew, an
+  agent that starts gets none of them. After you turn it off, new Kiro Agent chats read none of
+  them, and an open chat stops when its agent next starts. Kiro Crew's own memory stays the same.
+- **Kept Ready**: How many agents to keep started and waiting, so that a new chat can start
+  faster. 0 turns this off. A change is saved when you press Enter or leave the field.
+- **Uses bot**: The waiting agents start with this bot's agent template. Empty uses the default
+  template for new chats.
+- **Retire After**: A waiting agent older than this many seconds is replaced. 0 turns this off.
+- **Max Concurrent Subagents**: The most subagents that run at once. 0 lets Kiro Crew decide, up
+  to Auto-Size Max. A fixed number is 3 or more, up to the saved Auto-Size Max. Press Save. A
+  change applies to subagents that start after it. See [Dynamic subagent
+  sizing](dynamic-subagent-sizing.md).
+- **Auto-Size Max**: The most that 0 allows: 3 to 64, 32 at first. It is also the highest fixed
+  number you can save. The row shows while Max Concurrent Subagents is 0.
+
+##### Security
+
+- **Irreversible cloud commands**: In Normal, Kiro Crew asks before a cloud command that a rule on
+  this page covers, unless you turned the rule off or chose Always allow for it. In Trust, one yes
+  covers that service, such as `aws ec2`, for the session. YOLO, cron jobs, the task runner and
+  workflows do not ask for these commands. See [Cloud commands that ask
+  once](blocked-commands.md#cloud-commands-that-ask-once).
+- **How long auto-approve stays on**: Used when auto-approve is turned on from the dashboard,
+  Slack or the API without a time of its own. Your organization's policy can shorten it.
+- **Trust this machine's tailnet name**: Lets a dashboard reached through `tailscale serve` pass
+  the origin check, if your organization's policy allows it. It doesn't start Tailscale, open a
+  port or share the dashboard. You set up `tailscale serve` separately.
+- **Third-party apps**: A trusted app can run its own code on this computer. A third-party app
+  that you do not trust cannot, unless you trust all of them.
+- **Trust every third-party app**: Off by default. When on, every third-party app you install can
+  run its own code without asking you to trust it first.
+- **Registries trusted with your Git credentials**: If you trust a registry you added, Kiro Crew
+  can use your Git credentials for the repositories it lists. It can then show the pictures of
+  apps in private repositories and install them, where your Git account has access.
+- **Redact credentials**: Hides the keys, tokens and passwords that Kiro Crew recognizes in chats,
+  messaging channels, the chat history sent to the agent, files the dashboard shows, and logs.
+- **Message body fields**: An MCP tool argument over 20,480 characters is normally refused. A
+  field listed here is a message or document body for the exact server and tool its row names. It
+  can hold up to 262,144 characters, and a sensitive path in it is refused. Over 20,480
+  characters, these credentials are refused too, in plain text or in a link: tokens of services
+  such as GitHub, Slack, Stripe or Anthropic, labelled AWS secret keys and private keys. Other
+  findings are only logged as a warning. When you allow a field, the refused message is not sent
+  again.
+- **Let the agent’s browser reach your local network**: When on, any page that Kiro's own browser
+  opens can reach devices and services on your network, with the browser's cookies for them. That
+  includes services on this computer that listen on a network address. It does not open services
+  that listen only on this computer's loopback (such as Kiro Crew itself) or cloud metadata
+  services. Your own Chrome or Edge is not changed. Turn it off if the agent browses sites you
+  don't trust. Internal sites that load data from your network can then stop loading. After you
+  turn it off, a browser that is already running can keep this access until it restarts.
+- **Let sessions use your SSH keys**: New sessions on macOS and Linux can use the keys in this
+  computer's SSH agent to reach GitHub and your own servers. Turn it on if `git push`, `git fetch`
+  over SSH or commit signing fails in a session, then start a new session. It matters where the
+  sandbox hides your SSH keys: in every session at the strict level, and for some harnesses, such
+  as Codex, at the standard level too. The others already get your SSH agent, and this setting
+  does not change that.
+- **Governance Policy**: Shows the limits for this host: your organization's policy combined with
+  the host profile. An app or a task can have a profile of its own. It is read-only here. You set
+  it in `security_policy.json` and the files in `profiles/`, both in the data folder
+  (`~/.kiro/crew` by default). A change to `security_policy.json` takes effect after a restart. A
+  changed profile takes effect without one. If Kiro Crew starts and cannot fetch a policy that
+  your administrator publishes centrally, it uses its saved copy while that copy is still valid.
+  Otherwise your administrator's setting decides: it does not start, or it uses the next policy it
+  has. If a profile turns on a capability this version does not know, the page lists it, and it
+  has no effect.
+
+##### Developer
+
+- **Shared Crew**: Adds the People tab, where you invite people, and shared sessions. Takes effect
+  after a gateway restart.
+- **Chat on a crew**: Connect another machine under Settings → Remote Crew. The create menu then
+  has “New chat on crew”, which starts a chat on that machine. A crew's sessions get their own
+  group in the Sessions list.
+- **Folder conductor**: Moves the chat that started most of a folder's other chats, itself or
+  through the chats it started, to the top of that folder, with a conductor tag.
+- **Worker status under the reply**: One line under a conductor's latest finished reply says
+  whether its workers run, wait or need you. Click it to open Workers. A Bot's chat does not show
+  it.
+- **Artifacts via Crew API**: Loads the Artifacts list, an artifact's list of versions and its
+  comments through the Crew API, and uses it for recent finished replies and tool calls in the
+  open chat. Turn this off if artifacts fail to load.
+- **Automations tab**: Adds an Automations tab to Customize. It lists what starts work on its own,
+  read-only, with links to where you control it.
+- **Three starter cards on a new chat**: A click on a prompt card sends its text at once. Some
+  pages also show a page guide, which says what the page is for.
+- **Decision cards**: A Bot can ask you to choose between up to four answers. The card waits for
+  up to 7 days: in a tray at the bottom of the dashboard, or behind a count near the top on a
+  phone. The tray also shows a tool call that waits for your yes, with the same choices as in
+  its chat; a Crew Mode worker's request is not there, since you answer it on its conductor's
+  card. It also shows a command a chat's last reply hands you to run yourself: that card says it
+  comes from the reply's text, and where the dashboard terminal is on, its **Run in terminal**
+  opens the same confirm dialog as in the chat and the card goes once the command ran. Without
+  the terminal it offers **Copy**; after you run the copy elsewhere, put the card away yourself.
+  Only you see it, not a teammate in a chat you share.
+- **Kiro Managed Environments**: Adds Kiro-managed remote machines to Add Crew in Settings →
+  Remote Crew. While you use their company sign-in, chats on this computer can't use Kiro Agent.
+- **Give each bot its own Slack app and full Slack tools**: Slack under Messaging Channels is one
+  Slack app that all bots share. With this on, you can connect a separate Slack app to each bot.
+- **Give each Bot its own WeCom Bot ID and full WeCom tools**: WeCom under Messaging Channels is
+  one connection all Bots share. With this on, you can enter a separate Bot ID for each Bot.
+- **Bot messaging**: Channels and DMs where your bots and people talk. Restart Kiro Crew after
+  turning it on or off.
+- **Channels tab on a Bot's card**: A Bot's chat app connections move from its Profile tab to a
+  Channels tab, with a page for each one. Nobody can reach a new connection until you add a person.
+- **Explore**: Adds Explore to the top bar: features to try and your progress. A new chat can also
+  show a Try today card. Both also need the Explore switch under Settings → General.
+- **Ask Kiro Crew**: Lets the Mac desktop app open a small panel over the app you are using, where
+  you tell Kiro Crew what to do in it.
+- **Send pending approvals to chat apps**: When a tool needs approval, or a question waits on a
+  card in the dashboard, sends a note to the chat apps your notification bridge is set to use. On
+  Slack, answer with the note's buttons. On Telegram, Discord or Webex, reply to the note with
+  approve, deny or the number of an answer. Answer anything else in the dashboard.
+- **App browser access**: Approve each part on the app's page: showing, reading, or clicking and
+  typing in its own chats' browser tabs. While this is off, no app gets this access, even an app
+  you approved.
+- **Let installed Apps chat with your Bots**: Through the Crew API, an installed App can use only
+  the Bots you tick on its page, and Bots it made if you let it make Bots. Turn this switch off to
+  pause installed Apps' Crew API grants.
+- **Phone widgets**: Bots can save home-screen widgets with their Dashboard. The Kiro Mobile app
+  can't show them yet.
+- **Visual refresh**: A new look for the dashboard. Nothing is restyled yet.
+- **Link peeks**: In a finished reply of a chat on this Crew, a link to a local text file with a
+  line reference shows those lines when the pointer rests on it. Kiro Crew reads them on the
+  gateway host.
+- **MCP events**: Events from MCP servers can wake Bots whose harness cannot listen for events
+  itself. Each event can start a Bot turn, which uses credits.
+- **Agent Harness for worker chats**: A main chat can start a worker chat on a different Agent
+  Harness, such as Claude or Codex.
+- **Session Environments**: Shows the Session Environments settings. To run a chat remotely, pick
+  a profile before its first message. A local chat that already has messages stays on this
+  machine.
+- **ACP runtime sharing**: On a harness that is on in its list, new chats can share one background
+  program to save memory. They can reply at the same time. If the program stops, it interrupts all
+  its chats. On a harness that is off, each new chat runs its own program.
+- **Kiro Agent sub-agents**: In Kiro Agent chats, the agent can run quick sub-agents inside its
+  turn. A sub-agent runs without approval only what its chat runs without approval. A
+  `denyByDefault` list still applies when the shell is pre-approved. In a chat started with this
+  off, sub-agents run as their own sessions in the Subagents panel.
+- **App tools in bot chats**: Apps you allow can add their tools to a bot's chat, and each call
+  follows the bot's approval setting. Untick a bot on the app's page to stop it.
+- **Connected computers**: Chats on this server can work in a folder you approve on another
+  computer that you connect. Turning this off stops sharing and never removes files.
+- **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
+  started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
+  the whole gateway, not for one device. A chat picks up a change with its next message. It has no
+  effect until the agent backend is Kiro Agent. With it on, a chat's live Kiro Agent runs
+  show in a dock above the message box. A run the agent started with its `run_workflow` tool
+  also gets a card in the transcript; one started with `/workflow-run` or the launch form has
+  its controls in the dock only. The dock is not drawn with no live run, or when the only live
+  run's card is already in the transcript. The side panel's Workflows tab lists the chat's runs
+  and opens a run's steps, each with its own chat: you can read it, reply while the step waits
+  for input, and mark it done or failed when the step offers that. The message box offers `/workflow-run`,
+  `/workflow-resume`, `/workflow-status` and `/workflow-cancel`, and shows a run's permission
+  requests.
+- **Artifact Deploy**: Publishes an artifact to a public HTTPS URL in your own AWS account. Off by
+  default: a deploy can cost money in your account, and anyone on the internet can open the page.
+- **MCP sign-in by Kiro Crew**: Chats on a supported harness, such as Kiro Agent, Claude or
+  Codex, can use MCP servers that Kiro Crew signs in to.
+- **Let Dev Fleet test machines use this computer's sign-in**: A Dev Fleet test machine that runs
+  Kiro Agent and has no sign-in of its own can sign in as you. Its chats then use your plan. Your
+  long-term sign-in stays on this computer. Test machines that run the Kiro CLI or have their own
+  sign-in keep signing in on their own. The company sign-in of Kiro Managed Environments is not
+  shared.
+- **Reply threads on bot chat messages**: A message in a bot's chat can carry its own reply
+  thread, opened in the side panel. Off, the Reply in thread control is not offered and existing
+  threads are hidden, not deleted.
+- **Remote dispatch**: Your Conductor chat can run tasks on machines you connected in Settings →
+  Remote Crew.
+- **Automatic cards for all sessions**: Writes the recent work and next steps of your chats for
+  the All Dashboards page, but not of the workers a chat started. Until the next restart, at most
+  one attempt per chat every 2 minutes, and 60 an hour across all chats. This uses model credits.
+- **Agent MCP servers**: With `kirocrew-dashboard`, the default agent can organize sidebar folders
+  and tags, and open, read, send to or stop your other sessions. With `kirocrew-debug`, it can
+  read which code the gateway runs, why a call was refused, and the gateway's process and recorded
+  host state. Adding them approves nothing: each call follows the approval mode of its chat. A
+  change can restart your open chats.
+- **Let agents control your other sessions**: On, an agent with the dashboard tools can open
+  sessions, and read, message, stop or close your other sessions in this workspace. A change
+  applies at once, also to running sessions. Turning it off stops none of your sessions, and your
+  bots and Conductor can normally still drive the sessions they started. See [Session
+  control](session-control.md).
+- **Run a local gateway**: Starts a gateway on this machine when the app opens, if none is
+  running. A change applies the next time the app opens. With this off, the app needs another
+  gateway. For one on another machine, save it first with “Set Remote Host…” in the Connection
+  menu. Then tick “Keep an SSH tunnel to this crew open” there (macOS and Linux), or run your own
+  SSH tunnel. Settings → Remote Crew connections do not count, because they run in the local
+  gateway.
+- **Let tools on this computer message a chat on their own**: A chat's agent can ask a tool to
+  report back to the chat later. The chat then acts on the report with no one watching. Off, tools
+  stop sending new reports, and what chats asked for is kept for when you turn this back on.
+- **Tell a chat when a file or page it follows changes**: A chat's agent can follow a file or a
+  page that a tool server offers, and hear when it changes. The chat then acts on it with no one
+  watching. Off, nothing new is followed and current follows stop. They are kept, and can start
+  again when you turn this back on.
+- **File and page updates wait safely for a busy chat**: On, a file or page update that waits for
+  a busy chat survives a restart. Off, a restart loses it. It needs the switch above, and an inbox
+  set up. The row says when one is missing.
+- **Messages from other programs wait safely for a busy chat**: A webhook message is one another
+  program, such as a build server, sends to Kiro Crew. On, one that waits for a busy chat or Bot
+  survives a restart. Off, a restart loses it. A change takes effect after a restart.
+  - **Keep waiting messages with the chat's scheduled wake-ups** (under it, the owner's only): a
+    choice of where those messages wait. On, with the switch above on too, they wait in the same
+    inbox as the chat's schedules instead of a separate store; a restart keeps the same messages
+    either way. It needs a chat inbox on this computer, and the row says when one is missing.
+    With either switch off, nothing new waits there, and what already does still runs. A change
+    takes effect after a restart.
+- **Keep a chat's loops running through a restart**: A loop is the check-in Start loop in the
+  Loop popover sets: the chat waking itself when quiet. A change takes effect after a restart.
+  Running loops can switch then. Only plain loops switch, not PR, gated, judged, work-ledger,
+  patrol or channel loops. Off, a restart can pause a new loop until you press Resume loop in the
+  Loop popover; loops that already switched keep running.
+- **Recheck scheduled messages that wait**: These are messages a chat scheduled for itself. On,
+  each is checked again when it reaches the chat, also while the chat is closed, and one that is
+  no longer allowed does not run. Off, they are checked only when they are sent. A change takes
+  effect after a restart, for messages sent after it.
+- **Default bot**: Which bot gets the Default badge on the Bots page and can't be deleted. It
+  does not pick what a new chat runs. The agent picker's “Set … as the default for new sessions”
+  does that.
+- **Agents, workspaces and memory stores**: The Config page lists the named bots, which bind an
+  agent, a workspace and a memory store together, the workspace folders and the memory stores.
+  Edit `config.json` to add or change one. A memory setting that a store leaves out comes from the
+  `memory` section.
+- **Sandbox**: `auto` sandboxes the agent and hides some credential files. `strict` also hides
+  cloud, SSH, kube and registry credential files, so tools that need those files stop working
+  inside the agent. Both apply on Linux, and on a Mac except where kiro-cli's own sandbox does it.
+  `off` skips Kiro Crew's sandbox, unless your organization's policy requires one. Some harnesses,
+  such as Codex, do not start with `off`. A harness can have a stricter level of its own in
+  `agent.harness_sandbox`. A looser setting, and a harness's own level, apply to sessions started
+  after the change. A stricter setting restarts an open chat on its next message. See
+  [Sandbox](configuration.md#sandbox).
 
 ### Customize (`/capabilities`)
 

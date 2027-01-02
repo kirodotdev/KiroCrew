@@ -92,6 +92,7 @@ def test_best_effort_downgrades_even_a_genuine_failure(
     assert _levels(caplog) == [logging.WARNING]
 
 
+@pytest.mark.real_disk_sync(reason="shows this platform syncs a real directory descriptor")
 def test_a_clean_sync_leaves_the_descriptor_open(tmp_path: Path) -> None:
     """It syncs the fd the caller owns and does NOT close it -- the caller's finally does."""
     fd = _open_dir(tmp_path)

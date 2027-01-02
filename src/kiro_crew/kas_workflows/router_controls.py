@@ -61,8 +61,7 @@ async def control(
         runtime = await self._reader()
     self._require(runtime, method, _VERBS.get(action, action))
     if method in (wire.METHOD_RESUME, wire.METHOD_RETRY, wire.METHOD_INVOKE):
-        if not owners:
-            _r_gate._note_outside(self, workflow_id)
+        _r_gate._note_directed(self, workflow_id, owners)
         await _redrive(self, runtime, method, params, self._stops_of_run(workflow_id))
     else:
         await self._call(runtime, method, params)
@@ -156,8 +155,7 @@ async def retry(
     except ValueError as exc:
         raise KasWorkflowError(str(exc)) from exc
     self._require(runtime, wire.METHOD_RETRY, "retry")
-    if not owners:
-        _r_gate._note_outside(self, workflow_id)
+    _r_gate._note_directed(self, workflow_id, owners)
     stops = self._stops_of_run(workflow_id)
     response = await _redrive(self, runtime, wire.METHOD_RETRY, params, stops)
     self._redriven(workflow_id, runtime)
@@ -172,8 +170,7 @@ async def restart(self: KasWorkflowRouter, workflow_id: str, *, owners: bool = T
     if runtime is None:
         raise KasWorkflowError(self._NOT_CONNECTED)
     self._require(runtime, wire.METHOD_INVOKE, "running a workflow again")
-    if not owners:
-        _r_gate._note_outside(self, workflow_id)
+    _r_gate._note_directed(self, workflow_id, owners)
     stops = self._stops_of_run(workflow_id)
     await _redrive(self, runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id}, stops)
     self._redriven(workflow_id, runtime)
@@ -199,8 +196,7 @@ async def grant(
         raise KasWorkflowError(str(exc)) from exc
     driver = self._driver(workflow_id)
     self._require(driver, wire.METHOD_RESUME, "granting more passes")
-    if not owners:
-        _r_gate._note_outside(self, workflow_id)
+    _r_gate._note_directed(self, workflow_id, owners)
     await _redrive(self, driver, wire.METHOD_RESUME, params, self._stops_of_run(workflow_id))
     self.revision += 1
 
@@ -274,8 +270,7 @@ async def reply_to_step(
     # KAS as an unrelated chat turn on the step's session.
     if session_id in self._replies_in_flight:
         raise KasWorkflowError("A reply to this step is already being sent.")
-    if not owners:
-        _r_gate._note_outside(self, workflow_id)
+    _r_gate._note_directed(self, workflow_id, owners)
     self._replies_in_flight.add(session_id)
     try:
         await self._send_step_reply(workflow_id, session_id, runtime, body)

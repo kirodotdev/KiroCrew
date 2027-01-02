@@ -88,6 +88,19 @@ def _scanned_name(path: Path) -> tuple[str | None] | None:
     )
 
 
+def _remembered_name(path: Path) -> tuple[str | None] | None:
+    """:func:`_scanned_name`, kept in :mod:`kiro_crew.agent_spec_names` for later scans,
+    which pass over *path* while it declares another agent."""
+    from kiro_crew.agent_spec_names import remember
+    from kiro_crew.build_reuse import file_identity
+
+    before = file_identity(path)
+    scanned = _scanned_name(path)
+    if scanned is not None:
+        remember(path, before, scanned[0])
+    return scanned
+
+
 def _spec_path_is_safe(path: Path, agents_dir: Path) -> bool:
     """True when *path* is a real file inside *agents_dir*, safe to read and rewrite.
 
@@ -220,7 +233,7 @@ def claimed_agent_names(agents_dir: Path) -> frozenset[str]:
         if not _spec_path_is_safe(spec_path, agents_dir):
             continue
         try:
-            scanned = _scanned_name(spec_path)
+            scanned = _remembered_name(spec_path)
         except (OSError, ValueError):
             continue
         if scanned is not None and scanned[0]:
@@ -246,14 +259,18 @@ def _resolve_spec_path(name: str, agents_dir: Path | None, *, follow_pin: bool) 
             # reader, which reads the link behind that consumer's own fence and
             # follows the same pin, and never to the other claimant.
             return pinned if _spec_path_is_safe(pinned, agents_dir) else None
+    from kiro_crew.agent_spec_names import declares_another
+
     direct = set(agent_spec_candidates(agents_dir, name))
     declared_matches: list[Path] = []
     fallbacks: list[Path] = []
     for spec_path in iter_agent_spec_files(agents_dir):
+        if spec_path not in direct and declares_another(spec_path, name):
+            continue
         if not _spec_path_is_safe(spec_path, agents_dir):
             continue
         try:
-            scanned = _scanned_name(spec_path)
+            scanned = _remembered_name(spec_path)
         except (OSError, ValueError):
             continue
         if scanned is None:

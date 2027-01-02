@@ -1,5 +1,6 @@
 ---
 title: "Connection calls for apps: the gateway calls approved Connection tools with the Crew-held sign-in"
+summary: "Accepted 2026-12-07 by maintainer buluoray, who approved and merged [#47197](https://github.com/kirodotdev/KiroCrew/pull/47197) and decided open question 1 there (standing approval, write tools included). Maintainer bolichen97 signed off that design and the security-path change on 2026-12-15 ([#53226 comment](https://github.com/kirodotdev/KiroCrew/pull/53226#issuecomment-7752265657)). Phase 1 is on main: `permissions.connectionCalls` (`apps/connection_call_grants.py`, an explicit-only family in `manager_records._OWNER_APPROVED_FAMILIES`), `POST /api/apps/{name}/connections/{slug}/call` and `ctx.connection_call` (`apps/connection_calls.call_connection_tool`), seam level 127. Each approval is bound to the grant id of the sign-in it was given under (`crew_oauth.Tokens.grant`, `connection_call_grants.connection_consent_bindings`), so a new sign-in or a Disconnect asks the owner again. Not built: unticking one tool on the app's page, Phase 2 (the status call and SDK helpers) and Phase 3 (the App Kit example). Verified at `061182cc6c`."
 status: partial
 author: schleidl
 created: 2026-11-25

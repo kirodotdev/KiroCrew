@@ -608,6 +608,11 @@ class _FakeCG:
         #: The same for the combined session state, where it differs from the HID one.
         self.session_idle_seconds: dict[int, float] = {}
         self.CGEventSourceSecondsSinceLastEventType = _FakeFn(self._seconds_since)
+        #: ``(source state, CGEventType)`` -> what ``CGEventSourceCounterForEventType`` answers.
+        self.event_counts: dict[tuple[int, int], int] = {}
+        self.CGEventSourceCounterForEventType = _FakeFn(
+            lambda state, event_type: self.event_counts.get((_num(state), _num(event_type)), 0)
+        )
         self.CGEventSourceCreate = _FakeFn(self._source_create)
         self.CGEventCreateKeyboardEvent = _FakeFn(self._key_event)
         self.CGEventKeyboardSetUnicodeString = _FakeFn(self._set_unicode)
@@ -875,6 +880,18 @@ class _Fakes:
 
     def calls_named(self, fake, name: str) -> list[tuple]:
         return [args for (called, args) in fake.calls if called == name]
+
+
+def bound_before_read(fakes: _Fakes) -> set[int]:
+    """The elements that were given the messaging timeout, each before its first read."""
+    bound: set[int] = set()
+    for name, args in fakes.ax.calls:
+        if name == "AXUIElementSetMessagingTimeout":
+            assert args[1] == macos_ffi.AX_MESSAGING_TIMEOUT_SECS
+            bound.add(fakes.heap.identity(args[0]))
+        elif name == "AXUIElementCopyAttributeValue":
+            assert args[0] in bound, args
+    return bound
 
 
 @pytest.fixture
@@ -1231,16 +1248,12 @@ def test_release_all_pays_back_every_retain(fakes: _Fakes):
 
 
 def test_keep_index_walk_leaks_zero_cf_objects(fakes: _Fakes):
-    """**The ``keep_index`` break path is leak-free too.** Same create/release
-    arithmetic as the 200-node walk above, applied to the ONE path the walk's
-    ``finally`` drain cannot cover.
-
-    ``_walk`` reads (and therefore retains, +1 each) the addressed node's children
-    BEFORE the elidable check, and on a ``keep_index`` match it breaks without ever
-    pushing them onto the stack — so the drain never sees them. Before the fix every
-    child CF ref of the addressed element leaked, on EVERY mutating action, because
-    each action runs an addressing re-walk through this exact path
+    """**A walk that ends at ``keep_index`` is leak-free too.** Same create/release
+    arithmetic as the 200-node walk above, for the lookup that every action by number makes
     (``resolve_element`` -> ``_walk(..., keep_index=...)``).
+
+    The addressed node's children are read (and therefore retained, +1 each) before the walk
+    ends, and they are never visited, so only the ``finally`` drain releases them.
 
     The delta asserted is the walk's own, so the fixture handles staged below (which
     stand in for references the target application owns) do not confuse the balance.

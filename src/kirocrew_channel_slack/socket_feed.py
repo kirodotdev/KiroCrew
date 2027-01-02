@@ -240,6 +240,9 @@ def message_update(ev: dict[str, Any], bot_user: str) -> tuple[str, dict[str, An
         "mentions_bot": bool(bot_user) and f"<@{bot_user}>" in text,
         "ts": float(ts),
         "files": file_rows(ev.get("files")),
+        # Slack's own kind of conversation (im, mpim, channel, group). An
+        # ``app_mention`` names none; ``take`` fills it from what this feed learned.
+        "channel_type": str(ev.get("channel_type") or ""),
     }
     # A person's message carries its author's profile, and a bot's its bot profile:
     # the name needs no lookup (and no users:read scope) then.
@@ -590,6 +593,14 @@ class SocketFeed:
                 self._rollback_size = None
             if key in self._keys:
                 return False
+            if not message.get("channel_type"):
+                # Every row kind: a button, a Stop, a reaction and an ``app_mention``
+                # name no kind. Known from an earlier message event or the channel
+                # list; "" when not, and listening rules then do not hear it (a group
+                # DM is told only so).
+                known = self.conv_types.get(str(message.get("conversation") or ""), "")
+                if known:
+                    message = {**message, "channel_type": known}
             row = {"update_id": self.seq + 1, "key": key, "via": via, "message": message}
             if self.journal:
                 from kiro_crew.atomic_write import fsync_dir

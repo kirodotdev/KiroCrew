@@ -538,6 +538,11 @@ says why): run `python -m pytest -n0 test/test_flake_pattern_ratchet.py` before 
     change. A row on screen is not that barrier: the socket snapshot renders it
     first. When you add this wait to one test, add it to every test with the same shape,
     in the file and its sibling specs (same section of the testing spec).
+  - A phone spec that taps or clicks the top bar's left group (the sessions toggle, the
+    chat title) after `goto` first awaits `phoneTopBarSettled` from
+    `playwright/helpers/phoneTopBar.ts` together with `goto` in `Promise.all`. The crew
+    switcher can still mount at the bar's left end then and move the toggle under the
+    tap (same section of the testing spec).
   - A spec cleans up only the ids it created. A global reset races every other spec
     sharing the gateway.
 

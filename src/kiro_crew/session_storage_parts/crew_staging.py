@@ -7,7 +7,8 @@ A session's crew-log units are staged inside the crew-log tree, never in the
 agent-writable batch directory (see :func:`_stage_crew_logs`). This owner stages and
 returns them, records and releases the holds a failed restore leaves, finds the staged
 units no manifest lists (so nothing that removes the batch removes them), and discards a
-batch's crew-log staging once an empty has removed the batch.
+batch's crew-log staging once an empty has removed the batch, trying again at the next
+empty where a held file made it stay.
 """
 
 from __future__ import annotations
@@ -26,15 +27,21 @@ from kiro_crew.session_storage_parts.batch_manifest import (
     _read_manifest,
     _sync_batch,
 )
+from kiro_crew.session_storage_parts.pinned_delete import _FD_SAFE_DELETE, _sweep_staged
 from kiro_crew.session_storage_parts.store_layout import (
     _UNIT_ID_RE,
     SessionStorageError,
     _tree_bytes,
     logger,
+    trash_root,
 )
 
 #: Lists, one per line, the units a failed restore left live and held for a session.
 _CREW_HOLDS_FILE = "held"
+
+#: In a batch's crew-log staging: the user approved deleting this batch for good. A
+#: unit id never starts with a dot, so no session's folder has this name.
+_CREW_DISCARD_MARK = ".deletion-approved"
 
 
 def _crew_staging(batch_id: str, uid: str = "") -> Path:
@@ -200,6 +207,13 @@ def _restore_crew_logs(batch_id: str, uid: str) -> list[tuple[str, Path]] | None
         return restored
     try:
         staged_units = _staged_crew_dirs(batch_id, uid)
+        base = _crew_staging(batch_id)
+        if staged_units and not _FD_SAFE_DELETE and os.path.lexists(base / _CREW_DISCARD_MARK):
+            # Restoring a batch put back by hand revokes its approval.
+            with platform_compat.pinned_directory(base.parent, links_only=True) as trash:
+                with trash.child(batch_id) as staging:
+                    if _has_discard_mark(staging):
+                        staging.unlink(_CREW_DISCARD_MARK)
     except OSError:
         # Not knowing what is staged is not "nothing is staged": committing the rest
         # of the session would leave its crew logs behind, unlisted and unrestorable.
@@ -305,13 +319,19 @@ def _record_crew_holds(batch_id: str, uid: str, unit_ids: list[str]) -> None:
 
 
 def _release_crew_holds(batch_id: str, uid: str) -> None:
-    """Release every hold recorded for *uid* in *batch_id*: its session is whole or gone."""
+    """Release every hold recorded for *uid* in *batch_id*: its session is whole or gone.
+
+    A link in place of the session's folder holds no list this module wrote, so nothing
+    is read or removed through it.
+    """
     from kiro_crew.crew_log import store as crew_store
     from kiro_crew.crew_log.schema import KIND_SESSION
 
     if not _UNIT_ID_RE.fullmatch(uid):
         return
     path = _crew_holds_path(batch_id, uid)
+    if any(map(platform_compat.is_link_or_junction, (path.parent, path.parent.parent))):
+        return
     for unit_id in _read_crew_holds(path):
         crew_store.release_unit_hold(KIND_SESSION, unit_id)
     with suppress(OSError):
@@ -335,27 +355,128 @@ def _unlisted_crew_staging(batch: Path) -> list[str]:
         if platform_compat.is_link_or_junction(base) or not base.is_dir():
             return []
         staged = sorted(child.name for child in base.iterdir())
+        if _CREW_DISCARD_MARK in staged and not _FD_SAFE_DELETE:
+            with platform_compat.pinned_directory(base, links_only=True) as staging:
+                if _has_discard_mark(staging):
+                    staged.remove(_CREW_DISCARD_MARK)
     except OSError:
         return [base.name]
-    return [uid for uid in staged if uid not in listed]
+    return [uid for uid in staged if uid == _CREW_DISCARD_MARK or uid not in listed]
 
 
 def _discard_crew_staging(batch_id: str) -> int:
-    """Remove a batch's crew-log staging for good; the bytes it held.
+    """Remove a batch's crew-log staging for good; the bytes that went.
 
     Called only for a batch the user selected and that was emptied without a skip.
-    Nothing else removes crew-log staging: the batch directory is agent-writable, so
-    its absence is no evidence the user approved deleting what it staged.
+    Nothing else approves removing crew-log staging: the batch directory is
+    agent-writable, so its absence is no evidence the user approved deleting what it
+    staged. On Windows a file another process holds open will not go, so there the
+    approval is written down first, beside the crew logs, and
+    :func:`_retry_crew_discards` finishes the removal when the trash is next emptied.
     """
     base = _crew_staging(batch_id)
     try:
         if platform_compat.is_link_or_junction(base) or not base.is_dir():
             return 0
-        uids = [child.name for child in base.iterdir()]
+        names = [child.name for child in base.iterdir()]
     except OSError:
         return 0
     size = _tree_bytes(base)
-    for uid in uids:
+    for uid in names:
         _release_crew_holds(batch_id, uid)
-    shutil.rmtree(base, ignore_errors=True)
-    return 0 if base.exists() else size
+    if _FD_SAFE_DELETE:
+        shutil.rmtree(base, ignore_errors=True)
+        return 0 if base.exists() else size
+    # Marked after the holds are released, because a retry releases none. Releasing them
+    # can have removed the whole staging.
+    if base.is_dir():
+        try:
+            atomic_write(base / _CREW_DISCARD_MARK, _crew_discard_text(batch_id), fsync=True)
+        except OSError:
+            logger.warning(
+                "could not record that %s may be deleted; what stays there is not retried",
+                base,
+                exc_info=True,
+            )
+    if _sweep_crew_staging(base):
+        return size
+    left = sum(_tree_bytes(base / uid) for uid in names)
+    if _CREW_DISCARD_MARK in names:  # an earlier empty's, so it is part of the size
+        left += len(_crew_discard_text(batch_id))
+    return max(0, size - left)
+
+
+def _crew_discard_text(batch_id: str) -> str:
+    """The one content a discard mark may have: it names the batch it was written for."""
+    return batch_id
+
+
+def _sweep_crew_staging(base: Path) -> bool:
+    """Sweep the crew-log staging *base*, its discard mark last; whether it is gone."""
+    try:
+        # Only explicit removal supports a trash root linked to another drive.
+        _sweep_staged(base.parent.resolve() / base.name, last=_CREW_DISCARD_MARK)
+    except FileNotFoundError:
+        pass  # Releasing the holds already removed the last of it.
+    except OSError:
+        logger.warning(
+            "crew logs of emptied trash batch %r could not all be removed; the rest is in %s",
+            base.name,
+            base,
+        )
+        return False
+    return True
+
+
+def _has_discard_mark(staging: platform_compat.PinnedDirectory) -> bool:
+    """Whether the pinned *staging* holds the mark :func:`_discard_crew_staging` writes.
+
+    Read through the pin: a link, a folder, an unreadable file or any other text is a no.
+    """
+    try:
+        expected = _crew_discard_text(os.path.basename(staging.path))
+        return staging.read_text(_CREW_DISCARD_MARK, max_bytes=len(expected)) == expected
+    except (OSError, ValueError):
+        return False
+
+
+def _crew_discard_approved(staging: platform_compat.PinnedDirectory) -> bool:
+    """Whether the pinned *staging* is marked and its batch is gone from the trash.
+
+    A batch of this name that is in the trash, or may be, is a no: its files stay. The
+    caller holds the mutation lock.
+    """
+    try:
+        (trash_root() / os.path.basename(staging.path)).lstat()
+        return False
+    except FileNotFoundError:
+        return _has_discard_mark(staging)
+    except OSError:
+        return False
+
+
+def _retry_crew_discards() -> None:
+    """Remove what earlier empties had to leave, for approved batches only.
+
+    The approval is read from the same pinned directory that is then swept, and a trash
+    folder that is a link is left alone, as :func:`kiro_crew.crew_log.store.stage_unit`
+    leaves it. Their bytes are not in the empty's total: that describes the batches it was
+    given. Holds are not touched, because a unit named in a leftover ``held`` list may
+    since be held for another batch.
+    """
+    if _FD_SAFE_DELETE:
+        return
+    from kiro_crew.crew_log.store import crew_log_trash_root
+
+    root = crew_log_trash_root()
+    try:
+        with platform_compat.pinned_directory(root, links_only=True) as trash:
+            bases = sorted(root / name for name in trash.names())
+    except OSError:
+        return
+    for base in bases:
+        try:
+            if _sweep_staged(base, last=_CREW_DISCARD_MARK, approve=_crew_discard_approved):
+                logger.info("removed what was left of the crew logs of trash batch %r", base.name)
+        except OSError:
+            logger.warning("could not finish removing the crew logs in %s", base)

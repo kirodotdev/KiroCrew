@@ -212,10 +212,27 @@ async def retire_stale_member_slot(state: DashboardState | None, cfg, store: str
     # running, would otherwise wake the new Bot with its work. Handed over once its
     # thread is closed, so no worker it starts escapes the fence, and a thread that
     # stays open keeps its reports.
+    from kiro_crew import crew_pause
+    from kiro_crew.dashboard import remote_woken
     from kiro_crew.dashboard.mate_thread_wakes import hand_over_thread
 
     state._slots_under_construction.add(key)
     try:
+        # A remote credential that woke the deleted Bot has no say over the new one.
+        try:
+            retired, unknown = await remote_woken.retire(state, key), None
+            if retired:  # nor has the pause that its end left on that one
+                await asyncio.to_thread(crew_pause.forget_root, key)
+        except Exception as exc:  # noqa: BLE001
+            retired, unknown = False, exc
+        if not retired:
+            logger.warning(
+                "what a remote credential started on kept store %r may still run; "
+                "the adopt is refused",
+                store,
+                exc_info=unknown,
+            )
+            return False
         handed_over = await hand_over_thread(state, key)
     finally:
         state._slots_under_construction.discard(key)
@@ -297,7 +314,10 @@ def _bind_thread(slug: str, member: str, previous: dict | None, slot_key: str, s
     the thread the pause stands on and the next open retries the move.
     """
     from kiro_crew import crew_pause
+    from kiro_crew.dashboard import remote_woken
 
+    if previous is not None:
+        remote_woken.moved(previous["slot_key"], slot_key)  # first: it may refuse the move
     members_mod.write_dm_binding(slug, member=member, slot_key=slot_key, memory_store=store)
     if previous is None:
         return

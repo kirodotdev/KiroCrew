@@ -1,5 +1,6 @@
 # Under Approve for me, a call the engine finds unsafe asks the person
 
+Summary: In every chat on Approve for me, a call that Kiro Agent's own safety check finds unsafe shows an approval card each time, terminal commands and file edits included, and is no longer refused outright; no rule of Kiro Crew's approves it in the person's place.
 Decided by: Bolin Chen (maintainer, @bolichen97)
 Date: 2026-12-30
 

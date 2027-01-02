@@ -92,6 +92,8 @@ def register_external_app(
     hosts_consent: list[str] | tuple[str, ...] = (),
     owner_actions_consent: list[str] | tuple[str, ...] = (),
     crew_api_consent: list[str] | tuple[str, ...] = (),
+    crew_api_declined: list[str] | tuple[str, ...] = (),
+    shown_grants: dict[str, Any] | None = None,
 ) -> AppResult:
     """Register a self-managed app with Kiro Crew's app system.
 
@@ -138,9 +140,16 @@ def register_external_app(
             (``owner_actions_manifest.card_consent``). A fresh registration approves
             only those its manifest declares.
         crew_api_consent: The ``crewApi`` entries that card listed
-            (``crew_api_grant.card_consent``). A fresh registration approves an entry
-            for the app's own Bots only where it is listed; the rest waits on the app's
-            page. The app's own chats' entries are approved as declared.
+            (``crew_api_grant.install_card_consent``). A fresh registration approves an
+            entry for the app's own Bots or a ``TICKED_ONLY_SCOPES`` scope only where it
+            is listed; the rest waits on the app's page. The app's own chats' other
+            entries are approved as declared.
+        crew_api_declined: The ``TICKED_ONLY_SCOPES`` that card showed a box for and
+            the owner left unticked (``crew_api_grant.install_card_declined``). A fresh
+            registration records them as not given; a re-registration keeps the record.
+        shown_grants: What a change card listed (``card_install_grants``): a manifest
+            whose permissions ask for more is refused before any write, and a fresh
+            registration approves only what the card showed. ``None`` compares nothing.
 
     Returns:
         AppResult indicating success or failure. Its ``record_written`` says whether the
@@ -200,6 +209,12 @@ def register_external_app(
         setup_errors = admission_manifest.setup.validate()
         if setup_errors:
             return AppResult(ok=False, name=name, error="; ".join(setup_errors))
+    # Function-local, so this facade owner gains no module name (``_facade_mirror``).
+    from kiro_crew.apps import card_install_grants
+
+    asked = admission_manifest.permissions if admission_manifest else Permissions()
+    if refused := card_install_grants.refusal(name, shown_grants, asked):
+        return AppResult(ok=False, name=name, error=refused, error_code=card_install_grants.CODE)
     denied = app_admission_denied(
         name,
         manifest=admission_manifest,
@@ -411,8 +426,10 @@ def register_external_app(
             new_permissions=new_permissions,
         )
     else:
-        approved_grants = _consented_grant_entries(
-            new_permissions, {"crewApi": list(crew_api_consent)}
+        approved_grants = card_install_grants.within_shown(
+            name,
+            shown_grants,
+            _consented_grant_entries(new_permissions, {"crewApi": list(crew_api_consent)}),
         )
         approved_grants["agentTools"] = _card_approved_agent_tools(
             name, new_permissions, agent_tools_consent, tools=tools
@@ -557,8 +574,12 @@ def register_external_app(
         # changes: a write below that fails puts back the approvals and undoes only the
         # writes that landed (as ``install_app`` does).
         meta_path = dest / INSTALLED_META_FILENAME
+        # Function-local, so the MCP helper's start-up never loads the decline record.
+        from kiro_crew.apps import protected_app_declines  # noqa: PLC0415
+
         try:
             prior_held_text = protected_app_state.owner_held_snapshot(name)
+            prior_declined_text = protected_app_declines.declined_snapshot(name)
             prior_set_text = _approved_grants_snapshot(name)
             prior_secret = protected_app_state.read_secret(name)
         except (OSError, UnicodeError, ValueError) as exc:
@@ -665,6 +686,15 @@ def register_external_app(
                         replace=True,
                     )
                 _write_approved_grants(name, approved_grants)
+                if manifest_data:
+                    # Function-local, so this facade owner gains no module name.
+                    from kiro_crew.apps.crew_api_grant import declined_on_card  # noqa: PLC0415
+
+                    # The card's decision, as an install writes it; an earlier install's
+                    # record under this name goes.
+                    protected_app_declines.write_declined(
+                        name, declined_on_card(new_permissions, crew_api_declined)
+                    )
             else:
                 # Nothing declared yet: the first manifest this route sends is approved
                 # as declared; one written into the app's folder approves nothing.
@@ -689,6 +719,7 @@ def register_external_app(
             # approvals and the disable mark the record's write may set before it writes.
             undos = [
                 lambda: protected_app_state.restore_owner_held(name, prior_held_text),
+                lambda: protected_app_declines.write_declined(name, prior_declined_text),
                 lambda: _restore_approved_grants(name, prior_set_text),
                 lambda: protected_app_state.set_owner_disabled(name, prior_owner_disabled),
                 # The secret this call wrote first goes back to the one it replaced.

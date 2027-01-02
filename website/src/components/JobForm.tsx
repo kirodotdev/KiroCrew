@@ -364,6 +364,8 @@ interface Props {
   defaultAgent: string
   /** The roster fetch failed — see AgentSelector's prop of the same name. */
   rosterFailure?: { reloading: boolean; onReload: () => void }
+  /** The name of the Bot `job.member_id` names. */
+  botName?: string
   /** Pin the job to ONE crew: the agent field renders as a fixed value instead
    *  of a selector, and a new job's body always carries this name (an edit,
    *  only when the stored agent differs). For hosts
@@ -426,7 +428,7 @@ interface Props {
   onDirtyChange?: (dirty: boolean) => void
 }
 
-export default function JobForm({ job, prefill, agents, defaultAgent, rosterFailure, lockedAgent, memberId, memberStore, memberNoun, lockedAgentHint, providerAgent, onSaved, layout = 'horizontal', externalSubmit, submitRef, onSavingChange, onSubmitError, onDirtyChange }: Props) {
+export default function JobForm({ job, prefill, agents, defaultAgent, rosterFailure, botName, lockedAgent, memberId, memberStore, memberNoun, lockedAgentHint, providerAgent, onSaved, layout = 'horizontal', externalSubmit, submitRef, onSavingChange, onSubmitError, onDirtyChange }: Props) {
   // "" and undefined both mean unlocked, so render and submit share one truth.
   const boundMember = job?.member_id || memberId
   const privateMember = !!boundMember && boundMember !== 'default'
@@ -1111,7 +1113,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           />
           <Input aria-label={i18nT('components.jobForm.channel_id')} placeholder={i18nT('components.jobForm.channel_id_optional')} style={{ flex: '0 0 170px' }} value={channel} onChange={e => pickChannel(e.target.value)} />
           <TelegramDestinationSelect value={telegramTarget} onChange={pickTelegram} />
-          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} botTrust={job ? job.bot_trust : false} botName={botName} />
           </>)}
           <label htmlFor="jobform-silent" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-silent" aria-label={i18nT('components.jobForm.silent')} type="checkbox" checked={silent} onChange={e => setSilent(e.target.checked)} /> {i18nT('components.jobForm.silent')}</label>
           <label htmlFor="jobform-strict-schedule" className="flex items-center gap-1.5 text-muted text-[13px] cursor-pointer"><input id="jobform-strict-schedule" aria-label={i18nT('components.jobForm.strict_schedule')} type="checkbox" checked={strictSchedule} onChange={e => setStrictSchedule(e.target.checked)} /> {i18nT('components.jobForm.strict_schedule')}</label>
@@ -1278,7 +1280,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.approval')}</span>
           <span className="text-[11px] text-muted">{i18nT('components.jobForm.how_tool_calls_are_approved_during_execution')}</span>
-          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} />
+          <JobApprovalSelect value={approvalMode} onChange={setApprovalMode} routine={job?.works_in_apps} botTrust={job ? job.bot_trust : false} botName={botName} />
         </div>
         )}
         <SettingsToggle

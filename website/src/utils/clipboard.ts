@@ -77,6 +77,30 @@ export async function copyToClipboard(text: string): Promise<boolean> {
   return (await copyWithOutcome(text)).ok
 }
 
+/** Copy text that is still being fetched. Same contract as `copyToClipboard`, and
+ *  `false` for text that turns out empty, which leaves the clipboard as it was.
+ *
+ *  Safari lets a page write only inside the press itself, so the write starts now
+ *  and is handed the promise; waiting for the text first would be too late there. */
+export async function copyTextWhenReady(text: Promise<string>): Promise<boolean> {
+  if (typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined' && !clipboardWriteBlockedByPolicy()) {
+    const blob = text.then(t => {
+      if (!t) throw new Error('nothing to copy')
+      return new Blob([t], { type: 'text/plain' })
+    })
+    // A `write()` that refuses at once leaves the promise with no reader.
+    void blob.catch(() => {})
+    try {
+      await navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+      return true
+    } catch {
+      // Refused, or no promise support: try once the text is here.
+    }
+  }
+  const ready = await text.catch(() => '')
+  return ready ? copyToClipboard(ready) : false
+}
+
 /** Re-encode `blob` as PNG, because PNG is the one image type the async
  *  Clipboard API accepts everywhere. Chromium writes only the types on its own
  *  allowlist and rejects the rest, so a JPEG or WebP handed over with its own

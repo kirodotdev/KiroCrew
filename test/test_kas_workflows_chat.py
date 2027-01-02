@@ -73,17 +73,40 @@ def test_only_update_workflow_is_a_plan_handoff():
     assert not chat.is_plan_handoff("")
 
 
-def test_a_chat_start_records_whether_its_session_has_workflows(monkeypatch):
+def _live(session_id: str, backend: str = ACP_BACKEND_KAS):
+    """A chat's live session provider on *backend*, as ``session_binding`` reads one."""
+    runtime = SimpleNamespace(acp_backend=backend)
+    return SimpleNamespace(client=SimpleNamespace(runtime=runtime, session_id=session_id))
+
+
+def test_a_chat_has_the_workflow_tools_only_on_the_session_started_with_them(monkeypatch):
+    # Given: chat-1 recorded as loaded on Kiro Agent session s1 with workflows on
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
-    chat.record_session_workflows("dashboard:chat-1", True)
-    # Both spellings of one chat are the same chat.
-    assert chat.has_kas_workflows("chat-1") and chat.has_kas_workflows("dashboard:chat-1")
-    chat.record_session_workflows("chat-1", False)
-    assert not chat.has_kas_workflows("chat-1")
-    # A worker or channel session is never recorded.
-    chat.record_session_workflows("worker:abc", True)
-    assert not chat.has_kas_workflows("worker:abc")
-    assert not chat.has_kas_workflows("")
+    chat.note_workflow_chat("dashboard:chat-1", "s1")
+
+    # When / Then: only that live session has them, under either spelling of the chat
+    assert chat.has_kas_workflows("chat-1", _live("s1"))
+    assert chat.has_kas_workflows("dashboard:chat-1", _live("s1"))
+    assert not chat.has_kas_workflows("chat-1", _live("s2"))
+    assert not chat.has_kas_workflows("chat-1", _live("s1", backend="kiro"))
+    assert not chat.has_kas_workflows("chat-1", None)
+    assert not chat.has_kas_workflows("", _live("s1"))
+
+
+@pytest.mark.asyncio
+async def test_asking_with_the_switch_off_keeps_the_running_session_on_record(monkeypatch):
+    # Given: chat-1 recorded on s1 with workflows on, then the switch off
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    chat.note_workflow_chat("chat-1", "s1")
+    monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
+
+    # When: the chat's next session start asks
+    assert await chat.wants_workflows("dashboard:chat-1") is False
+
+    # Then: s1 still has the tools until KAS accepts a session without them;
+    # a worker or channel session never asks
+    assert chat.has_kas_workflows("chat-1", _live("s1"))
+    assert await chat.wants_workflows("worker:abc") is False
 
 
 @pytest.mark.asyncio
@@ -97,16 +120,87 @@ async def test_asking_whether_a_chat_wants_workflows_records_nothing(monkeypatch
 
     # Then: it wants them, and only the start's own record names the chat
     assert wants is True
-    assert not chat.has_kas_workflows("chat-1")
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
     assert await chat.wants_workflows("worker:abc") is False
+
+
+@pytest.mark.parametrize("accepted", [("s-left", "s-live"), ("s-live", "s-left")])
+def test_a_start_the_chat_did_not_keep_leaves_the_live_session_on_record(monkeypatch, accepted):
+    # Given: a chat whose project was picked while its first session was still starting, so
+    # KAS accepts two starts for it with workflows on, in either order
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    monkeypatch.setattr(chat, "_UNSETTLED_CHATS", {})
+    for session_id in accepted:
+        chat.note_accepted_start("dashboard:chat-1", session_id, chat.WorkflowStart(True, True))
+
+    # Then: the session the chat runs on has the tools and takes the switch
+    assert chat.has_kas_workflows("chat-1", _live("s-live"))
+    assert chat.takes_workflow_switch("chat-1", _live("s-live"))
+
+    # When: a set on the live session gets no answer, then the other one is recorded again
+    chat.note_unsettled_switch("chat-1", "s-live")
+    chat.note_accepted_start("chat-1", "s-left", chat.WorkflowStart(False, False))
+
+    # Then: the live one is still owed the switch, and no other chat reads its record
+    assert chat.switch_unsettled("chat-1", _live("s-live"))
+    assert chat.takes_workflow_switch("chat-1", _live("s-live"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s-left"))
+    assert not chat.takes_workflow_switch("chat-2", _live("s-live"))
 
 
 def test_the_record_of_chats_with_workflows_is_bounded(monkeypatch):
     monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
     monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
     for n in range(3):
-        chat.record_session_workflows(f"chat-{n}", True)
-    assert list(chat._ENABLED_CHATS) == ["chat-1", "chat-2"]
+        chat.note_workflow_chat(f"chat-{n}", f"s{n}")
+    assert list(chat._ENABLED_CHATS.values()) == ["chat-1", "chat-2"]
+    assert all(len(digest) == 64 for digest in chat._ENABLED_CHATS), "ids kept by digest"
+
+
+def test_a_chat_switched_off_keeps_its_session_switchable_but_without_the_tools(monkeypatch):
+    # Given: chat-1 recorded on Kiro Agent session s1 with workflows on
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    chat.note_workflow_chat("dashboard:chat-1", "s1")
+    assert chat.takes_workflow_switch("chat-1", _live("s1"))
+
+    # When: KAS accepted workflows off for s1
+    chat.note_switchable_chat("chat-1", "s1")
+
+    # Then: s1 has no workflow tools for its next turn, and the switch still reaches it
+    # and no other session; turning it on again gives the tools back
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    assert chat.takes_workflow_switch("dashboard:chat-1", _live("s1"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s2"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s1", backend="kiro"))
+    chat.note_workflow_chat("chat-1", "s1")
+    assert chat.has_kas_workflows("chat-1", _live("s1"))
+
+
+def test_forgetting_a_chat_takes_it_out_of_both_records(monkeypatch):
+    # Given: chat-1 on s1 with workflows on, and chat-2 on s2 switchable
+    monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    chat.note_workflow_chat("chat-1", "s1")
+    chat.note_switchable_chat("chat-2", "s2")
+
+    # When: both are forgotten
+    chat.forget_workflow_chat("chat-1", "s1")
+    chat.forget_workflow_chat("dashboard:chat-2", "s2")
+
+    # Then: neither has the tools nor takes the switch
+    assert not chat.has_kas_workflows("chat-1", _live("s1"))
+    assert not chat.takes_workflow_switch("chat-1", _live("s1"))
+    assert not chat.takes_workflow_switch("chat-2", _live("s2"))
+
+
+def test_the_record_of_switchable_chats_is_bounded(monkeypatch):
+    monkeypatch.setattr(chat, "_SWITCHABLE_CHATS", {})
+    monkeypatch.setattr(chat, "_MAX_ENABLED_CHATS", 2)
+    for n in range(3):
+        chat.note_switchable_chat(f"chat-{n}", f"s{n}")
+    assert list(chat._SWITCHABLE_CHATS.values()) == ["chat-1", "chat-2"]
 
 
 @pytest.mark.asyncio

@@ -45,6 +45,15 @@ def _bounded_cookie_jar(aiohttp: Any) -> Any:
             else:
                 super().update_cookies(cookies, response_url)
 
+        def update_cookies_from_headers(self, headers: Any, response_url: Any) -> None:
+            # aiohttp 3.12+ stores a response's Set-Cookie fields through this method,
+            # which in CookieJar skips update_cookies. The abstract jar's version parses
+            # them and calls update_cookies, so they meet the same bound; only an aiohttp
+            # that has this method calls it.
+            from aiohttp.abc import AbstractCookieJar
+
+            AbstractCookieJar.update_cookies_from_headers(self, headers, response_url)
+
         def update_cookies(self, cookies: Any, response_url: Any = None) -> None:
             items = list(cookies.items()) if hasattr(cookies, "items") else list(cookies)
             dropped = 0

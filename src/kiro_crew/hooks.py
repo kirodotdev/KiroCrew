@@ -69,6 +69,7 @@ from kiro_crew.config.fields import _coerce_bool  # noqa: F401
 # of their functions on these globals. See :mod:`kiro_crew.hook_runtime`.
 from kiro_crew.hook_runtime import denied_commands as _owner_denied_commands
 from kiro_crew.hook_runtime import descriptor_identity as _owner_descriptor_identity
+from kiro_crew.hook_runtime import fire_gates as _owner_fire_gates
 from kiro_crew.hook_runtime import gate_spec_tiers as _owner_gate_spec_tiers
 from kiro_crew.hook_runtime import gate_table as _owner_gate_table
 from kiro_crew.hook_runtime import gate_tiers as _owner_gate_tiers
@@ -106,6 +107,7 @@ from kiro_crew.hook_runtime.descriptor_identity import (  # noqa: F401
     _opened_path_within_root,
     _validated_name_holds,
 )
+from kiro_crew.hook_runtime.fire_gates import _fire_gates, _shell_deny_reason  # noqa: F401
 from kiro_crew.hook_runtime.gate_spec_tiers import (  # noqa: F401
     _command_is_read_only,
     _command_matches_any,
@@ -1409,6 +1411,10 @@ _HOOK_BASE_ENV_KEYS: frozenset[str] = frozenset(
         "PATHEXT",
         "COMSPEC",
         "SYSTEMROOT",
+        # The user's own NoDefaultCurrentDirectoryInExePath, which stops cmd.exe
+        # running a same-named file from the hook's working folder in place of a
+        # bare program name. Upper case: on Windows ``os.environ`` names are.
+        "NODEFAULTCURRENTDIRECTORYINEXEPATH",
         # Home / user profile — a hook command that reads or writes under ``~``.
         "HOME",
         "HOMEDRIVE",
@@ -1640,6 +1646,7 @@ _facade_compose(
     (
         _owner_denied_commands,
         _owner_descriptor_identity,
+        _owner_fire_gates,
         _owner_gate_spec_tiers,
         _owner_gate_table,
         _owner_gate_tiers,

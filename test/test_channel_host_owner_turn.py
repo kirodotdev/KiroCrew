@@ -543,22 +543,18 @@ async def test_while_kiro_workflows_is_switched_on_only_an_untrusted_message_wai
     untrusted turn may not start one under a grant, so its message waits; a listed
     sender's turn follows the grant itself and is delivered. The same holds with
     the switch off in a chat whose session was started with the workflow tools."""
-    from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.kas_workflows import chat as kas_chat
-
     state, client = _runner_state(tmp_path)
     slot = _granting(state, "trust")
     _set_stream(client, [_permission(tool_input=_LS), _complete()])
-    key = effective_session_key(slot)
-    kas_chat.record_session_workflows(key, not switch_on)
-    try:
-        async with _host_delivery(
-            monkeypatch, tmp_path, state, slot, workflows=switch_on
-        ) as host_deliver:
-            assert await host_deliver(_message(sender)) is delivered
-            await _turn_ended(slot)
-    finally:
-        kas_chat.record_session_workflows(key, False)
+    # With the switch off, the chat's live session is one started with the workflow
+    # tools; reading that record for the live session is pinned in
+    # test_channel_host_trust_delivery.py.
+    monkeypatch.setattr(deliver, "_session_has_workflows", lambda _state, _slot: not switch_on)
+    async with _host_delivery(
+        monkeypatch, tmp_path, state, slot, workflows=switch_on
+    ) as host_deliver:
+        assert await host_deliver(_message(sender)) is delivered
+        await _turn_ended(slot)
 
     assert len([m for m in slot.messages if m.get("role") == "user"]) == (1 if delivered else 0)
     assert client.approve_tool.await_count == (1 if delivered else 0)
@@ -1235,7 +1231,12 @@ class TestQueuedBehindWaitingWork:
 
         monkeypatch.setattr(deliver, "_resolve_slot", resolve)
         monkeypatch.setattr(session_deliver, "drain_behind_waiting", no_drain)
-        state = SimpleNamespace(flush_slot_now=lambda slot: True, is_yolo_active=lambda: False)
+        # No live session: the workflow tools record is asked for the live one.
+        state = SimpleNamespace(
+            flush_slot_now=lambda slot: True,
+            is_yolo_active=lambda: False,
+            sessions=SimpleNamespace(get_provider=lambda key: None),
+        )
         assert await deliver.deliver_to_session(
             lambda: state, "dashboard:chat-cov-1", "hi", trusted=trusted
         )
@@ -1347,6 +1348,67 @@ async def test_a_listed_wecom_sender_s_live_message_asks_on_normal_and_under_the
         assert await host_deliver(_wecom()) is True
         await _turn_ended(slot)
     assert _asked(slot, client)
+
+
+#: A WeCom group's chat id, as WeCom names it.
+WECOM_GROUP = "wrGroupA"
+
+
+def _wecom_group(user: str = WECOM_USER, group: str = WECOM_GROUP, **data: str) -> dict[str, Any]:
+    """A group message as the WeCom server queues it: in the Bot's own chat, naming
+    its sender and its group."""
+    return _message(
+        user, **{"channel_type": "wecom", "conversation_id": group, "workspace": "", **data}
+    )
+
+
+_LISTED_GROUP: dict[str, Any] = {**_WECOM, "allow_conversations": (WECOM_GROUP,)}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("senders", "user"),
+    [((WECOM_USER,), WECOM_USER), (("*",), "li.si")],
+    ids=["listed sender", "anyone under * in a listed group"],
+)
+async def test_a_listed_wecom_group_s_message_follows_trust_as_a_slack_channel_s(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, senders: tuple[str, ...], user: str
+) -> None:
+    connection = {**_LISTED_GROUP, "allow_senders": senders}
+    slot, client = await _delivered(tmp_path, monkeypatch, _wecom_group(user), **connection)
+    assert _ran_with_no_card(slot, client)
+    assert _header(slot) == "[Channel message, allowed sender]"
+    # The line names its group and its sender, so the Bot can answer there itself.
+    row = next(m for m in slot.messages if m.get("role") == "user")
+    assert f":{WECOM_GROUP}] " in row["content"] and f"] {user} " in row["content"]
+
+
+@pytest.mark.asyncio
+async def test_a_stranger_in_a_listed_wecom_group_still_asks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot, client = await _delivered(tmp_path, monkeypatch, _wecom_group("li.si"), **_LISTED_GROUP)
+    assert _asked(slot, client)
+    assert _header(slot) == "[Channel message, untrusted]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "connection",
+    [_WECOM, {**_WECOM, "allow_conversations": ("wrGroupB",)}],
+    ids=["no group listed", "another group listed"],
+)
+async def test_a_wecom_group_the_bot_does_not_list_starts_no_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, connection: dict[str, Any]
+) -> None:
+    from kiro_crew.channel_host.host import DROPPED
+
+    state, client = _runner_state(tmp_path)
+    slot = _granting(state, "trust")
+    async with _host_delivery(monkeypatch, tmp_path, state, slot, **connection) as host_deliver:
+        # Asked again at delivery: a group delisted since the server queued it.
+        assert await host_deliver(_wecom_group()) == DROPPED
+    assert not [m for m in slot.messages if m.get("role") == "user"]
 
 
 async def _wake(state: Any, slot: Any) -> None:

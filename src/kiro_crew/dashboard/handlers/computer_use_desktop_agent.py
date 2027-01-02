@@ -10,7 +10,8 @@ permission guide reads one more:
   during the read. The panel posts an ask only once its newest summon answered. It also
   starts the session of the chat a follow-up would use (:func:`_start_ahead`), so that
   start overlaps with the person's words; ``{"new": true}`` says that New is chosen, and
-  then nothing is started. With the app comes what "this" can mean there
+  then, as with no chat yet, the next chat is made and started
+  (:mod:`kiro_crew.dashboard.desktop_next_chat`). With the app comes what "this" can mean there
   (:class:`FrontContext`), which the panel names to the person; ``{"forget": read}`` drops
   that and reads nothing;
 * ``POST .../ask`` (``desktop_agent.ask``): ensure the desktop chat (a slot of origin
@@ -33,8 +34,8 @@ permission guide reads one more:
   the ``State`` says ``helpers`` while that still goes on. It ends every request that waits
   too, and says how many (``cleared``);
 * ``POST .../panel-input`` (``desktop_agent.panel_input``): a click or key down on the
-  panel, so the hold's takeover check does not read it as the person taking the
-  target app back. It takes no body and answers ``{"ok": true}``;
+  panel, so the hold does not read it as the person's hands on the
+  target app. It takes no body and answers ``{"ok": true}``;
 * ``GET .../settings-window`` (``desktop_agent.settings_window``): System Settings'
   window frame for the permission guide, in
   :mod:`kiro_crew.dashboard.handlers.computer_use_settings_window`;
@@ -202,7 +203,12 @@ DOCUMENT_MAX_CHARS = 1024
 CONTEXT_READ_SECS = 0.25
 #: The shortest run of a script written without spaces, such as Japanese, that is a phrase.
 PHRASE_CHARS = 8
+#: What the ``Screen:`` line says. The second is for a switch that waits for the Run check.
 SCREEN_TEXT_ONLY = "on-screen text only"
+SCREEN_NOT_CHECKED = (
+    f"{SCREEN_TEXT_ONLY}, until the person runs the check in Settings > Computer Use once; "
+    "tell them at most once in this chat"
+)
 SCREEN_SCREENSHOTS_ON = "screenshots on"
 
 #: How long the session of the chat that New left stays idle before the sweep ends it.
@@ -299,7 +305,10 @@ class Facts:
     """What the ``State`` reads: the keystone, ``computer_use.desktop_agent``, the preview."""
 
     computer_use_on: bool = False
+    #: The owner's switch, as Settings shows it.
     screenshots: bool = False
+    #: What a request says of it: the switch can be on and wait for the Run check.
+    screen: str = SCREEN_TEXT_ONLY
     speak_replies: bool = False
     preview: bool = False
     #: The duplex voice provider the owner picked, by name, while this edition registers it.
@@ -368,12 +377,17 @@ def read_facts() -> Facts:
     read.
     """
     on = shots = False
+    screen = SCREEN_TEXT_ONLY
     try:
-        from kiro_crew.computer_use import enable_state
+        from kiro_crew.computer_use import desktop_agent, enable_state
 
         state = enable_state.load_state()
         on = enable_state.is_enabled(state)
-        shots = enable_state.desktop_agent_screenshots(state)
+        choice = enable_state.desktop_agent_screenshots_choice()
+        shots = choice is not False
+        if shots:
+            waits = desktop_agent.screenshots_need_check(choice)
+            screen = SCREEN_NOT_CHECKED if waits else SCREEN_SCREENSHOTS_ON
     except Exception:
         logger.debug("desktop agent keystone read failed", exc_info=True)
     heard = voice_input(_live_config())
@@ -387,6 +401,7 @@ def read_facts() -> Facts:
     return Facts(
         computer_use_on=on,
         screenshots=shots,
+        screen=screen,
         speak_replies=_speak_replies(),
         preview=preview_on(),
         duplex_voice=duplex,
@@ -436,6 +451,8 @@ class DesktopAgent:
         #: When what goes on was first asked for, by this computer's clock: its run starts later,
         #: and an ask that joins a run is no other.
         self.asked_at = -math.inf
+        #: How many asks were taken, those that wait and those that join a run included.
+        self.asks = 0
         self._pushes: set[asyncio.Task[Any]] = set()
         #: Presses of the duplex voice choice so far: one that waited, for its provider's status
         #: here or for AWS in the page, writes nothing once a later one came. One writes and ends
@@ -448,6 +465,10 @@ class DesktopAgent:
         #: Another number each time the AWS confirmation of core's own voice changes. A start
         #: carries the one seen at the press. At the clock too: never one of an earlier run.
         self.voice_consent = self.voice_forgotten
+        #: The chat made and started ahead for the next new one (``desktop_next_chat``). One is
+        #: made or closed at a time.
+        self.next_chat: Any = None
+        self.next_chat_lock = asyncio.Lock()
 
     @functools.cached_property
     def line(self) -> Any:
@@ -465,12 +486,17 @@ class DesktopAgent:
     # ── the current chat ──
 
     def current_slot(self) -> Any:
-        """The current desktop chat: the one the last ask used, else the newest one."""
+        """The current desktop chat: the one the last ask used, else the newest one. Not the
+        one kept for the next new chat."""
+        from kiro_crew.dashboard.ready_worker import unlisted
+
         slots = getattr(self.state, "_slots", None) or {}
         named = slots.get(self.slot_name) if self.slot_name else None
         if named is not None and _is_desktop_slot(named):
             return named
-        return max(self.desktop_slots(), key=_created_at, default=None)
+        kept = unlisted(self.state)
+        listed = [slot for slot in self.desktop_slots() if slot.key not in kept]
+        return max(listed, key=_created_at, default=None)
 
     def desktop_slots(self) -> list[Any]:
         """The open desktop chats, oldest first as the directory keeps them."""
@@ -497,6 +523,7 @@ class DesktopAgent:
 
     def payload_from(self, facts: Facts) -> dict[str, Any]:
         """The ``State`` for *facts*. Never raises."""
+        from kiro_crew import speech_providers
         from kiro_crew.dashboard.desktop_routine import due_soon  # not at each start
 
         available, reason = True, ""
@@ -514,7 +541,10 @@ class DesktopAgent:
             "duplex_voice": facts.duplex_voice,
             "voice_converses": facts.voice_converses,
             "voice_forgotten": self.voice_forgotten,
-            "voice_consent": self.voice_consent,
+            # No voice but core's own runs on that confirmation, and dictation does not either.
+            "voice_consent": (
+                self.voice_consent if facts.duplex_voice == speech_providers.DUPLEX_BUILTIN else 0
+            ),
             "voice_input": facts.voice_input,
             "routine_due": available
             and facts.preview
@@ -550,7 +580,7 @@ class DesktopAgent:
         try:
             facts = await asyncio.to_thread(self.read_facts)
             if facts.computer_use_on and await _preview_admits():
-                return self.start(slot, ask.seen, ask.front, screenshots=facts.screenshots)
+                return self.start(slot, ask.seen, ask.front, screen=facts.screen)
         except Exception:
             logger.warning("the desktop agent's run did not start", exc_info=True)
         return None
@@ -561,7 +591,7 @@ class DesktopAgent:
         seen: "tuple[int, int]",
         front: PromptFront,
         *,
-        screenshots: bool,
+        screen: str,
         older_panel: bool = False,
         routine: bool = False,
         past: int = 0,
@@ -586,7 +616,7 @@ class DesktopAgent:
         self.slot_name = str(slot.key)
         if routine:
             self.asked_at = time.time()
-        if not _seat_request(slot, front, screenshots=screenshots, routine=routine):
+        if not _seat_request(slot, front, screen=screen, routine=routine):
             logger.info("desktop agent request context was not seated")
         return run
 
@@ -895,10 +925,16 @@ async def _gate(
 
 async def api_desktop_agent_read(request: web.Request) -> web.Response:
     """GET /api/computer-use/desktop-agent: the ``State``. With ``?open=<id>`` the shell also
-    asks whether that ``open_in_app`` may show now (``open``)."""
+    asks whether that ``open_in_app`` may show now (``open``). With ``?presses=1`` the panel
+    asks only how often anything was pressed until now (``presses``, null when unknown): a
+    click waits for that answer, so no ``State`` is read for it."""
     agent, refused = await _gate(request, OP_READ)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
+    if "presses" in request.query:
+        from kiro_crew.computer_use.desktop_agent.hold import presses_so_far
+
+        return web.json_response({"presses": await asyncio.to_thread(presses_so_far)})
     payload = await agent.payload()
     if open_id := request.query.get("open", ""):
         from kiro_crew.dashboard.handlers.desktop_agent_sessions_routes import may_still_open
@@ -930,7 +966,11 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     mine = agent.summons
     agent.front = None
     agent.warm_decisions()
-    if not fresh:
+    if fresh or agent.current_slot() is None:
+        from kiro_crew.dashboard import desktop_next_chat
+
+        agent.in_background(desktop_next_chat.prepare(agent, request, mine))
+    else:
         agent.in_background(_start_ahead(agent, request, mine))
     front = await _read_front_app()
     if not await _preview_admits():
@@ -969,7 +1009,7 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
         return _error("invalid_new", 400)
     if not isinstance(body.get("waits", False), bool):
         return _error("invalid_waits", 400)
-    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_next_chat, desktop_run
     from kiro_crew.dashboard.chat_delivery import normalize_send_id
 
     send_id = normalize_send_id(body.get("send_id")) or ""
@@ -981,6 +1021,12 @@ async def api_desktop_agent_ask(request: web.Request) -> web.Response:
     if not facts.computer_use_on:
         return _error(ERR_COMPUTER_USE_OFF, 409)
     if fresh or agent.current_slot() is None:
+        if desktop_next_chat.usable(agent):  # it has its defaults: nothing to read or save
+            answer = await _take_ask(
+                request, agent, body, send_id, before, made, named, facts, ahead=True
+            )
+            if answer is not None:
+                return answer
         for _ in range(2):  # once more when what the chat rests on changed meanwhile
             async with desktop_chat_defaults.opening(agent.state, request) as start:
                 facts = await asyncio.to_thread(agent.read_facts)
@@ -1006,11 +1052,13 @@ async def _take_ask(
     named: PromptFront,
     facts: Facts,
     start: Any = None,
+    ahead: bool = False,
 ) -> web.Response | None:
     """:func:`api_desktop_agent_ask` once all it reads is there. *start* is what a new chat
-    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. ``None``, with
-    nothing made, when what *start* rests on has changed."""
-    from kiro_crew.dashboard import desktop_chat_defaults, desktop_run
+    starts with (``desktop_chat_defaults.Start``), ``None`` for today's defaults. The chat made
+    ahead for it goes first, and is the only one with *ahead*. ``None``, with nothing made, when
+    what *start* rests on has changed, or with *ahead* that chat is gone."""
+    from kiro_crew.dashboard import desktop_chat_defaults, desktop_next_chat, desktop_run
 
     fresh = body.get("new", False)
     older = not send_id.startswith(desktop_run.REQUEST_ID_PREFIX)
@@ -1058,12 +1106,14 @@ async def _take_ask(
     slot = current
     created = False
     if slot is None or fresh:
-        if start is not None and not desktop_chat_defaults.still_holds(start):
-            return None
-        try:
-            slot = _new_desktop_slot(request, start)
-        except ValueError:
-            return _error(ERR_BUSY, 409)
+        slot = desktop_next_chat.take(agent)
+        if slot is None:
+            if ahead or (start is not None and not desktop_chat_defaults.still_holds(start)):
+                return None
+            try:
+                slot = _new_desktop_slot(request, start)
+            except ValueError:
+                return _error(ERR_BUSY, 409)
         created = True
     # A request that waits leaves the panel with the run that goes on.
     agent.go_to(current if waits and current is not None else slot, current)
@@ -1072,6 +1122,7 @@ async def _take_ask(
     front = _shown_front(agent.front, body.get("context"))
     if agent.front is not None:  # its context is this ask's alone
         agent.front = replace(agent.front, context=None)
+    agent.asks += 1
     agent.line.asked_anew()
     if not waits:
         slot._desktop_ask = None
@@ -1094,7 +1145,7 @@ async def _take_ask(
             agent.line.add(slot, ask)
         else:
             slot._desktop_ask = ask
-    elif not agent.start(slot, seen, named, screenshots=facts.screenshots, older_panel=True):
+    elif not agent.start(slot, seen, named, screen=facts.screen, older_panel=True):
         return _error(ERR_STOPPED, 409)
     _audit(request, OP_ASK, "ok")
     return _taken(slot, waits, stops)
@@ -1232,7 +1283,8 @@ async def api_desktop_agent_panel_input(request: web.Request) -> web.Response:
     agent, refused = await _gate(request, OP_PANEL_INPUT)
     if refused is not None or agent is None:
         return refused if refused is not None else _error("not_found", 404)
-    agent.hold.note_panel_input()
+    # It asks macOS when each kind of input was, so not on the loop.
+    await asyncio.to_thread(agent.hold.note_panel_input, agent.hold.now())
     return web.json_response({"ok": True})
 
 
@@ -1265,6 +1317,7 @@ def _new_desktop_slot(request: web.Request, start: Any = None) -> Any:
             reasoning_effort=start.effort,
             origin=SlotOrigin.DESKTOP_AGENT,
         )
+        slot._panel_mode = ""  # the panel's own chat (``chat_trust_restart``)
         if start.mode:
             seed_panel_chat(state, request, slot, start.mode, order=start.order)
         try:
@@ -1421,7 +1474,7 @@ def prompt_front(front: "FrontApp | None") -> PromptFront:
     )
 
 
-def request_entry_text(front: PromptFront, *, screenshots: bool, routine: bool = False) -> str:
+def request_entry_text(front: PromptFront, *, screen: str, routine: bool = False) -> str:
     """The ``[Desktop agent request]`` entry: the route line, the front app, its window,
     what "this" can mean there, the screen mode, the routing line for Kiro Crew's own
     sessions and places, and the drawing line. A *routine* has a route line of its own and
@@ -1434,7 +1487,7 @@ def request_entry_text(front: PromptFront, *, screenshots: bool, routine: bool =
         DESKTOP_AGENT_ROUTINE_ROUTES if routine else DESKTOP_AGENT_ROUTES,
         DESKTOP_AGENT_QUESTIONS,
         *([] if routine else app),
-        f"Screen: {SCREEN_SCREENSHOTS_ON if screenshots else SCREEN_TEXT_ONLY}",
+        f"Screen: {screen}",
         DESKTOP_AGENT_SESSIONS_ROUTING,
         DESKTOP_AGENT_DRAWING,
         DESKTOP_AGENT_HELPERS,
@@ -1475,9 +1528,7 @@ def _one_line(text: str) -> str:
     return " ".join(str(text or "").split())
 
 
-def _seat_request(
-    slot: Any, front: PromptFront, *, screenshots: bool, routine: bool = False
-) -> bool:
+def _seat_request(slot: Any, front: PromptFront, *, screen: str, routine: bool = False) -> bool:
     """Seat the request entry on *slot*; ``False`` when it was not seated."""
     try:
         from kiro_crew.dashboard.chat_handlers import _build_pending_context_entry
@@ -1485,7 +1536,7 @@ def _seat_request(
         # An earlier ask's entry the person never sent names an app that may no
         # longer be in front; the newest ask's entry is the one that counts.
         drop_request(slot)
-        text = request_entry_text(front, screenshots=screenshots, routine=routine)
+        text = request_entry_text(front, screen=screen, routine=routine)
         entry, refused = _build_pending_context_entry(
             slot, text, CONTEXT_SOURCE, True, CONTEXT_MAX_AGE_SECS
         )
@@ -1495,7 +1546,7 @@ def _seat_request(
             bare = PromptFront().lines if front.carries else front.lines
             text = request_entry_text(
                 replace(front, title="unknown", lines=bare),
-                screenshots=screenshots,
+                screen=screen,
                 routine=routine,
             )
             entry, refused = _build_pending_context_entry(

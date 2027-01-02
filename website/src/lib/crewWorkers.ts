@@ -54,12 +54,23 @@ export interface CrewWorkerRowLike {
   /** Work still owned by this session after its own turn ended. */
   subagents_running?: boolean
   pending_approval?: boolean
+  /** The session's own question, or a workflow run of it that waits on a person. */
   needs_input?: boolean
+  /** The session's own question only. Absent from an older gateway. */
+  own_needs_input?: boolean
   /** The last turn ended with no reply, by the server's `is_turn_interrupted`: no reply
    *  after its opener, or an error row after its reply (a Stop, a quiet end or a
    *  refused-model card settles it). */
   interrupted?: boolean
   messages?: number
+}
+
+/** Whether a live worker row waits on its own question, as the worker list's
+ *  status reads it (`crew_worker_status._status`): a workflow run of it that
+ *  waits on a person leaves its turn running. A row from an older gateway has
+ *  only `needs_input`. The sidebar reads `needs_input`, which counts the run. */
+export function workerAsks(row: Pick<CrewWorkerRowLike, 'needs_input' | 'own_needs_input'>): boolean {
+  return !!(row.own_needs_input ?? row.needs_input)
 }
 
 /** One live worker row's group, before the worker list has answered: a slot row
@@ -69,7 +80,7 @@ export interface CrewWorkerRowLike {
  *  on the answer, not moving. */
 export function crewWorkerGroupOfRow(row: CrewWorkerRowLike): CrewWorkerGroup {
   if (row.pending_approval) return 'approval'
-  if (row.needs_input) return 'with_conductor'
+  if (workerAsks(row)) return 'with_conductor'
   if (row.running || row.subagents_running) return 'working'
   if (row.interrupted) return 'interrupted'
   return 'waiting'
@@ -113,7 +124,7 @@ function liveWorkerRow(s: LiveCrewWorkerRow, root: string): CrewWorker {
     key: s.key,
     title: s.title || '',
     agent: s.agent || '',
-    status: s.pending_approval ? 'needs_approval' : s.needs_input ? 'asking' : s.running || s.subagents_running ? 'working' : 'idle',
+    status: s.pending_approval ? 'needs_approval' : workerAsks(s) ? 'asking' : s.running || s.subagents_running ? 'working' : 'idle',
     group: crewWorkerGroupOfRow(s),
     // The settled turn stamp, not `last_ts`: a row's `last_ts` can be a whole
     // turn old (mid-turn bumps live in the store's overlay).

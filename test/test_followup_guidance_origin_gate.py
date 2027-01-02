@@ -36,7 +36,8 @@ from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 from kiro_crew.skills import SkillsLoader
 from kiro_crew.testing.wait import finished
 
-pytestmark = pytest.mark.usefixtures("close_skills_loaders")
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("close_skills_loaders", "no_disk_sync")
 
 #: Ceiling for a wait that only fails on a hang, so a regression fails by name.
 _HANG_CEILING_S = 30

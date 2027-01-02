@@ -31,6 +31,7 @@ from test_acp_harness_wire_parity import (  # noqa: F401 - the fixture is used b
 )
 
 from kiro_crew.acp import runtime as runtime_mod
+from kiro_crew.acp.kas_engine_features import KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -41,18 +42,31 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.kas_workflows import chat as kas_chat
 
+#: An engine at Kiro Crew's minimum for workflows (``KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION``).
+_AT_FLOOR = ".".join(map(str, KAS_WORKFLOWS_SWITCH_MIN_ENGINE_VERSION)) + "-node22.23.4"
+
 
 async def _session_new(backend: str, monkeypatch: pytest.MonkeyPatch) -> dict:
     return (await _frames(backend, monkeypatch))[0]
 
 
-async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, dict]:
-    """A switched-off dashboard chat's ``session/new``, then a ``session/load``."""
+async def _frames(
+    backend: str,
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    roster: list[dict] = _MCP_ROSTER,
+    extra_env: dict[str, str] | None = None,
+) -> tuple[dict, dict]:
+    """A switched-off dashboard chat's ``session/new``, then a ``session/load``, with the
+    MCP servers *roster* on a process whose own env is *extra_env*."""
     from pathlib import PurePosixPath
 
     from kiro_crew.acp.harness import SessionExtras
 
     rt = _runtime(backend)
+    # An engine at Kiro Crew's minimum for workflows.
+    rt._harness.bundle_engine_version = _AT_FLOOR
+    rt._extra_env = dict(extra_env or {})
     sent: list[dict] = []
 
     async def _fake_send(method, params, timeout=None):
@@ -64,7 +78,7 @@ async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, 
         if method == METHOD_SET_MODE and backend == ACP_BACKEND_KAS:
             # KAS reports its servers ready after the mode switch, as in the wire gate.
             sid = params["sessionId"]
-            names = [entry["name"] for entry in _MCP_ROSTER]
+            names = [entry["name"] for entry in roster]
             origin = {"kiro": {"resource": {"source": {"origin": "client"}}}}
             status = [{"name": n, "status": "connected", "_meta": origin} for n in names]
             tags = [{"source": "mcp", "tag": f"@{n}/tool"} for n in names]
@@ -97,14 +111,12 @@ async def _frames(backend: str, monkeypatch: pytest.MonkeyPatch) -> tuple[dict, 
     monkeypatch.setattr(runtime_mod, "mint_stub_session_token", lambda: "pinned-token")
     monkeypatch.setattr(runtime_mod, "publish_session_token", lambda token, key: None)
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
-    monkeypatch.setattr(
-        runtime_mod, "pooled_session_servers", lambda overlay, agent, **_kw: _MCP_ROSTER
-    )
+    monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda overlay, agent, **_kw: roster)
     # The golden's own token, so the frames compare whole.
     monkeypatch.setattr(runtime_mod, "mint_stub_session_token", lambda: _SESSION_TOKEN)
 
     handle = await rt.create_session(
-        cwd=_CWD, agent=_AGENT, mcp_servers=_MCP_ROSTER, session_key="dashboard:chat-7"
+        cwd=_CWD, agent=_AGENT, mcp_servers=roster, session_key="dashboard:chat-7"
     )
     await handle.destroy()
     loaded = await rt.load_session(
@@ -171,7 +183,14 @@ async def test_a_kiro_cli_chat_with_the_switch_off_is_sent_no_kas_setting(monkey
 # load_session: with no dashboard wiring no turn starter is installed, so a switched-on KAS
 # chat is sent workflows.enabled:false and no workflow tools, exactly as switched off.
 
-_TOOLED_AGENTS = [{"id": _AGENT, "name": _AGENT, "prompt": "pinned", "tools": ["fs_read"]}]
+_TOOLED_AGENTS = [
+    {
+        "id": _AGENT,
+        "name": _AGENT,
+        "prompt": "pinned",
+        "tools": ["execute_bash", "fs_read", "fs_write"],
+    }
+]
 
 
 def _break_router(monkeypatch: pytest.MonkeyPatch, how: str) -> Callable[[], None]:
@@ -210,7 +229,8 @@ async def _new_and_load(
     ``get_router()`` call elsewhere, such as a chat turn's, fails that way before the
     runtime starts when *failed_before_start*, else after it started. The failure lasts
     through the chat's session start and load unless *router_recovers*. *recorded*
-    gets ``chat.has_kas_workflows`` for the chat as each of the two requests is sent.
+    gets whether the chat is recorded with the workflow tools on each of the two
+    sessions (``chat.started_with_workflows``) once its start or load returned.
     """
     from pathlib import PurePosixPath
 
@@ -241,12 +261,11 @@ async def _new_and_load(
     if router_fails and failed_before_start:
         _fail_elsewhere()
     rt = _runtime(ACP_BACKEND_KAS)
+    rt._harness.bundle_engine_version = _AT_FLOOR
     sent: list[dict] = []
 
     async def _fake_send(method, params, timeout=None):
         sent.append({"method": method, "params": params})
-        if recorded is not None and method in (METHOD_SESSION_NEW, METHOD_SESSION_LOAD):
-            recorded.append(kas_chat.has_kas_workflows("dashboard:chat-7"))
         if method == METHOD_SESSION_NEW:
             return {"sessionId": "pinned-new-sid", "modes": _MODES}
         if method == METHOD_SESSION_LOAD:
@@ -297,6 +316,8 @@ async def _new_and_load(
     handle = await rt.create_session(
         cwd=_CWD, agent=_AGENT, mcp_servers=_MCP_ROSTER, session_key="dashboard:chat-7"
     )
+    if recorded is not None:
+        recorded.append(kas_chat.started_with_workflows("dashboard:chat-7", "pinned-new-sid"))
     await handle.destroy()
     loaded = await rt.load_session(
         session_file="/tmp/pinned-session.json",
@@ -305,6 +326,8 @@ async def _new_and_load(
         agent=_AGENT,
         session_key="dashboard:chat-7",
     )
+    if recorded is not None:
+        recorded.append(kas_chat.started_with_workflows("dashboard:chat-7", "pinned-resume-sid"))
     await loaded.destroy()
     (new,) = [r["params"] for r in sent if r["method"] == METHOD_SESSION_NEW]
     (load,) = [r["params"] for r in sent if r["method"] == METHOD_SESSION_LOAD]
@@ -322,8 +345,10 @@ async def test_a_switched_on_chat_with_no_dashboard_wiring_is_sent_workflows_off
 
     for params in await _new_and_load(monkeypatch, starter=False):
         assert _workflow_key(params) == {"enabled": False}
-        assert "run_workflow" not in _tools(params)
-    # A session start that offers no workflow tools builds no router.
+        # The names, which Kiro Agent places only while workflows are on, so the
+        # switch can turn them on from a later turn.
+        assert "run_workflow" in _tools(params)
+    # A session start that states workflows off builds no router.
     assert router_mod.built_router() is None
 
 
@@ -359,7 +384,7 @@ async def test_a_chat_whose_router_could_not_be_built_is_not_recorded_as_having_
     await _new_and_load(monkeypatch, starter=True, router_fails=router_fails, recorded=recorded)
     monkeypatch.setattr(router_mod, "get_router", real_get_router, raising=False)
     monkeypatch.setattr(router_mod, "KasWorkflowRouter", real_router_class)
-    refused = _kas_chat_redirect(
+    refused = await _kas_chat_redirect(
         make_mocked_request(
             "POST", "/api/workflows/run_intent", headers={"X-Session-Key": "dashboard:chat-7"}
         )
@@ -401,10 +426,11 @@ async def test_a_router_that_cannot_be_built_leaves_the_chats_session_without_wo
         router_fails=router_fails,
         failed_before_start=failed_before_start,
     )
-    # Then: each is sent workflows off and no workflow tools, as with no sink at all
+    # Then: each is sent workflows off, as with no sink at all, with the tool names
+    # Kiro Agent places only while workflows are on
     for params in frames:
         assert _workflow_key(params) == {"enabled": False}
-        assert "run_workflow" not in _tools(params)
+        assert "run_workflow" in _tools(params)
 
 
 @pytest.mark.asyncio
@@ -424,6 +450,21 @@ async def test_a_router_that_builds_after_an_earlier_failure_offers_the_workflow
         assert _settings(params)["workflows"]["enabled"] is True
         assert "run_workflow" in _tools(params)
     assert router_mod.built_router() is not None
+
+
+@pytest.mark.asyncio
+async def test_on_then_off_then_a_gateway_restart_then_a_load_says_off(monkeypatch):
+    from kiro_crew.kas_workflows import router as router_mod
+
+    for params in await _new_and_load(monkeypatch, starter=True):
+        assert _workflow_key(params) == {"enabled": True}
+    # What a gateway restart leaves: no process state and no router, Kiro Agent's saved true.
+    monkeypatch.setattr(kas_chat, "_ENABLED_CHATS", {})
+    monkeypatch.setattr(router_mod, "_ROUTER", None)
+    for _ in range(2):
+        new, load = await _new_and_load(monkeypatch, starter=False)
+        assert _workflow_key(new) == {"enabled": False}
+        assert _workflow_key(load) == {"enabled": False}, "said on every load"
 
 
 @pytest.mark.asyncio
