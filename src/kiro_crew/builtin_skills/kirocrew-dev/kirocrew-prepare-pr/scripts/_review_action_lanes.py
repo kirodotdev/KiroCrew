@@ -635,9 +635,10 @@ def stage_data(
             )
             continue
         if kind == "diff":
-            with open(diff_path, encoding="utf-8") as handle:
-                body = handle.read()
-        elif kind == "intent":
+            with open(diff_path, "rb") as patch:
+                host._write_staged(host._staged_target(stage_dir, name), patch.read())
+            continue
+        if kind == "intent":
             body = intent_text
         elif kind == "shots":
             body = "".join(p + "\n" for p, _ in media.shots)
