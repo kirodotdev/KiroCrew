@@ -72,6 +72,7 @@ BEHIND_READY = (
     "kiro_crew.dashboard.handlers.remote_puller",
     "kiro_crew.dashboard.cloud_app_hosts_sweep",
     "kiro_crew.dashboard.page_refresh",
+    "kiro_crew.channel_host.bot_id",
     "kiro_crew.channel_host.inbox_worker",
     "kiro_crew.scheduling.chat_wakes",
     "kiro_crew.channel_host.wake_receiver",

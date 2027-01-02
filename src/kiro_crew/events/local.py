@@ -160,6 +160,28 @@ def addresses_in(path: Path) -> set[str]:
     return found
 
 
+def rows_in(path: Path) -> list[dict[str, Any]]:
+    """Every row of the store at *path*, read with no source running; none only when there
+    is no store file. Raises ``sqlite3.Error`` or ``OSError`` when it cannot be read, and
+    :class:`Refused` (``store_newer``) for a newer build's file, as :class:`LocalEvents`
+    refuses it: its rows may mean more than this build can tell."""
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return []
+    db = sqlite3.connect(read_only_uri(path), uri=True, timeout=10.0)
+    db.row_factory = sqlite3.Row
+    try:
+        found = db.execute("PRAGMA user_version").fetchone()[0]
+        if found > _VERSION:
+            raise Refused("store_newer", f"events store version {found}")
+        made = db.execute("PRAGMA table_info(subscription)").fetchall()
+        raws = db.execute("SELECT * FROM subscription").fetchall() if made else []
+    finally:
+        db.close()
+    return [_row(raw) for raw in raws]
+
+
 class LocalEvents:
     """The rows of one data home, and the sends they owe."""
 

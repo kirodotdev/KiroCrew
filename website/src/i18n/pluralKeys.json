@@ -1,4 +1,5 @@
 [
+  "components.notifications.muteKind.repeated",
   "components.notifications.systemNote.bots_missing_body",
   "pages.settings.securityPanel.botsMissing.keep",
   "pages.settings.securityPanel.botsMissing.restored",

@@ -4754,6 +4754,21 @@
       "notificationCard": {
         "from_app": "Von {{name}}"
       },
+      "muteKind": {
+        "button": "Nicht mehr daran erinnern",
+        "covers": "Schaltet alle „{{kind}}“-Benachrichtigungen aus.",
+        "covers_crew": "Schaltet alle „{{kind}}“-Benachrichtigungen auf {{crew}} aus.",
+        "covers_like": "Schaltet alle Benachrichtigungen dieser Art aus, wie „{{title}}“. In den Einstellungen heißt sie {{kind}}.",
+        "covers_like_crew": "Schaltet auf {{crew}} alle Benachrichtigungen dieser Art aus, wie „{{title}}“. In den Einstellungen dort heißt sie {{kind}}.",
+        "done": "Du wirst nicht mehr an „{{kind}}“ erinnert. Wieder einschalten kannst du das unter Einstellungen > Benachrichtigungen.",
+        "done_crew": "Du wirst nicht mehr an „{{kind}}“ von {{crew}} erinnert. Wieder einschalten kannst du das auf {{crew}} unter Einstellungen > Benachrichtigungen.",
+        "done_like": "Du bekommst keine Benachrichtigungen wie „{{title}}“ mehr. Wieder einschalten kannst du sie unter Einstellungen > Benachrichtigungen bei {{kind}}.",
+        "done_like_crew": "Du bekommst keine Benachrichtigungen wie „{{title}}“ von {{crew}} mehr. Wieder einschalten kannst du sie auf {{crew}} unter Einstellungen > Benachrichtigungen bei {{kind}}.",
+        "failed": "Diese Art von Erinnerung konnte nicht ausgeschaltet werden. Versuche es erneut.",
+        "crew_old": "{{crew}} braucht ein Update, bevor du das von hier aus ausschalten kannst.",
+        "repeated_one": "{{n}}-mal · {{time}}",
+        "repeated_other": "{{n}}-mal · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Einmal genehmigen: Dieser eine Aufruf läuft jetzt. Der nächste Aufruf, der eine Freigabe braucht, fragt erneut.",
         "approve_request_leads_to": "Genehmigen: Die Anfrage oben läuft jetzt. Eine spätere Anfrage, die eine Genehmigung braucht, fragt erneut.",

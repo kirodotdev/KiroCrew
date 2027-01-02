@@ -4840,6 +4840,22 @@
       "notificationCard": {
         "from_app": "De {{name}}"
       },
+      "muteKind": {
+        "button": "No recordarme esto más",
+        "covers": "Desactiva todas las notificaciones de «{{kind}}».",
+        "covers_crew": "Desactiva todas las notificaciones de «{{kind}}» en {{crew}}.",
+        "covers_like": "Desactiva todas las notificaciones de este tipo, como «{{title}}». En Configuración aparece como {{kind}}.",
+        "covers_like_crew": "Desactiva en {{crew}} todas las notificaciones de este tipo, como «{{title}}». En su Configuración aparece como {{kind}}.",
+        "done": "No volverás a recibir recordatorios de «{{kind}}». Puedes reactivarlos en Configuración > Notificaciones.",
+        "done_crew": "No volverás a recibir recordatorios de «{{kind}}» de {{crew}}. Puedes reactivarlos en {{crew}}, en Configuración > Notificaciones.",
+        "done_like": "No volverás a recibir notificaciones como «{{title}}». Puedes reactivarlas en Configuración > Notificaciones, en {{kind}}.",
+        "done_like_crew": "No volverás a recibir notificaciones como «{{title}}» de {{crew}}. Puedes reactivarlas en {{crew}}, en Configuración > Notificaciones, en {{kind}}.",
+        "failed": "No se pudo desactivar este tipo de recordatorio. Inténtalo de nuevo.",
+        "crew_old": "{{crew}} necesita una actualización para que puedas desactivar esto desde aquí.",
+        "repeated_one": "{{n}} vez · {{time}}",
+        "repeated_many": "{{n}} veces · {{time}}",
+        "repeated_other": "{{n}} veces · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Aprobar una vez: esta llamada se ejecuta ahora. La próxima llamada que necesite aprobación volverá a preguntar.",
         "approve_request_leads_to": "Aprobar: la solicitud de arriba se ejecuta ahora. Una solicitud posterior que necesite aprobación volverá a preguntar.",

@@ -1,4 +1,5 @@
 import { test, expect, Page, APIRequestContext } from '@playwright/test'
+import { phoneTopBarSettled } from './helpers/phoneTopBar'
 
 /**
  * On a phone, a session row's text stops before its ⋮ menu button and that
@@ -170,7 +171,8 @@ test.describe('Phone session rows keep their menu clear', () => {
 
       // Open the long session from the list, then come back to the list with
       // it still selected: the path the report describes.
-      await page.goto('/chat')
+      // The crew switcher can mount beside the toggle after the load and move it.
+      await Promise.all([phoneTopBarSettled(page), page.goto('/chat')])
       await expect(page.locator('html')).toHaveAttribute('data-theme', `kiro-${theme}`)
       const toggle = page.getByTestId('mobile-topbar-sessions-toggle')
       await expect(toggle).toBeVisible({ timeout: 15000 })

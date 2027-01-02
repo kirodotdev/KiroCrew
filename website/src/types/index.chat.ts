@@ -1037,6 +1037,10 @@ export interface Notification {
   /** Server-stamped on a keyed note that replaced an earlier note under the
    *  same source and key; the feed marks the row as edited. */
   replaced?: boolean
+  /** How often an app said this unread note, counted by the gateway, and when last.
+   *  The note keeps the `ts` it was first heard at. */
+  repeats?: number
+  repeated_at?: string
   /** The crewmate that published the note, stamped by the gateway from the
    *  publishing session. Persisted rows are untrusted: read it through
    *  `noteMember`, which checks the shape. */

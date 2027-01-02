@@ -2156,7 +2156,40 @@ half is the drill-down.
 
 `usage.cost_breakdown(days)` is the second reader, same cache contract, serving
 the `cost` block of the same endpoint. It answers "where did the credits go"
-from fields the row store already carries — no new instrumentation:
+from fields the row store already carries — no new instrumentation.
+
+**A closed day is reduced once.** A shard named for a usage day before today never
+grows again, so `usage_cost._shard_tables` reduces it once to `DayTable` chunks
+(`telemetry_spend_day_table.py`): one entry per turn that counts in some unit, in file
+order, as columns (stamp, amount per unit, context, flags) and small ids into per-table
+name lists (session, model, channel, category, purpose, app, transcript), at most
+`CHUNK_ROWS` rows to a chunk. The chunks are kept in
+`<data home>/usage/tokens-derived/<day>.bin` (`telemetry_spend_day_cache.py`): a fixed
+header, then one compressed frame per chunk, so the writer appends a frame and the reader
+holds one, and no step holds a day. Every open adds the chunks' columns up
+(`telemetry_spend_day_table.replay`) instead of parsing the shard. The pass adds row by
+row in shard order and file order, as the raw pass did, so the totals are equal to the
+last bit, and it serves the credits view and the dollar view beside it from the same
+rows. The dollar mode that also counts turns no unit billed is added to only until a row
+of the window bills credits, because only a window with no credits reads it. The open
+day's shard, and any shard not named for a day, is parsed on every open, chunk by chunk,
+and never kept. The file is derived and never the source of a number: it is used only
+while its header parses and carries `SCHEMA_VERSION` and this build's `build_id`
+(release, `HIGH_CONTEXT_TOKENS`, a digest of what the channel, category, purpose and model
+classifiers answer for fixed probe keys and of the code that reduces a row, the process
+zone), the shard still has the size and modification time it recorded, and the body has
+the length and CRC-32 it recorded. Anything else is rebuilt from that one shard, never by
+a scan wider than the window. A frame that fails after those checks (`CacheFault`: it does
+not decode within `MAX_FRAME_BYTES`, or its table does not validate) drops the file and
+repeats the pass, that day now from its shard; a failed write leaves the answer as before.
+A nested dollar view handed the credits view's sums is neither looked up in nor kept in the
+answer memo. A window of `days` reads the shards of `2 * days`, so the first open after an
+upgrade, or of a wider range, builds the missing days once. Delete the directory at any
+time. Bump `SCHEMA_VERSION` when a change alters a file's layout or what a row adds; an
+edit to a classifier rule the probe keys do not reach needs the directory deleted. Tests:
+`test/metrics/test_cost_day_partials.py` holds the answer equal to
+`test/metrics/cost_breakdown_reference.py` (a frozen copy of the raw pass) over varied
+stores, cold and warm, in small chunks, and through the startup route.
 
 | sub-block | derivation |
 |-----------|-----------|
@@ -2799,7 +2832,7 @@ There are now **five independent** telemetry paths. Keep them straight:
 | Path | Purpose | Data | Egress | Switch |
 |------|---------|------|--------|--------|
 | OTEL metrics (`metrics/`) | Ops observability and product usage | DELTA histograms / counters / gauges | Local JSONL always; the `PRODUCT_METRICS` subset to the built-in `kiro-telemetry` destination (not in an LTS build or on CI); an operator's own OTLP collector only after an explicit opt-in | `telemetry.enabled` (**on**) |
-| Token row store (`usage/tokens/`) | Cost + context analytics | One row per model-spending turn | **Never** | always on |
+| Token row store (`usage/tokens/`; derived per-day tables in `usage/tokens-derived/`) | Cost + context analytics | One row per model-spending turn | **Never** | always on |
 | Injection receipts (`usage/injections/`) | Lesson precision scoring | One line per admitted turn that rendered a lesson tier: memory keys and counts, no text | **Never** | always on; skipped for incognito and temporary sessions |
 | **Beacon (`beacon.py`)** | **Product analytics** | One anonymous ping per install per day | **Yes — to the Kiro Crew endpoint** | `telemetry.beacon_enabled` (**on**) |
 | **Install receipt (`apps/install_receipt.py`)** | **Official app adoption** | One anonymous receipt after a successful official-catalog install/update | **Yes — to the same endpoint** | `telemetry.beacon_enabled` (**on**) |

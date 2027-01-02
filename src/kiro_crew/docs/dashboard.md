@@ -490,6 +490,9 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 
 - **Sources**: Mute notification sources or override their priority. Muted notifications stay in
   history but never badge, sound, or banner. Tool approvals cannot be muted.
+  **Don't remind me about this** on a notification mutes its source in one press. When an app says
+  the same thing again before you read it, the notification counts up (3 times) and alerts at most
+  once an hour.
 - **Smart notification**: The bell lists only what waits on you from every chat, such as
   approvals, questions and choices. You can answer most of them there. What a scheduled job
   itself sends to a chat app still arrives. Hides and silences what needs nothing from you and

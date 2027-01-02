@@ -6068,6 +6068,21 @@
       "notificationCard": {
         "from_app": "{{name}} tarafından"
       },
+      "muteKind": {
+        "button": "Bunu bir daha hatırlatma",
+        "covers": "Tüm “{{kind}}” bildirimlerini kapatır.",
+        "covers_crew": "{{crew}} üzerindeki tüm “{{kind}}” bildirimlerini kapatır.",
+        "covers_like": "“{{title}}” gibi bu türdeki tüm bildirimleri kapatır. Ayarlar'da adı {{kind}}.",
+        "covers_like_crew": "{{crew}} üzerinde “{{title}}” gibi bu türdeki tüm bildirimleri kapatır. Oradaki Ayarlar'da adı {{kind}}.",
+        "done": "“{{kind}}” bir daha hatırlatılmayacak. Ayarlar > Bildirimler bölümünden yeniden açabilirsin.",
+        "done_crew": "{{crew}} üzerindeki “{{kind}}” bir daha hatırlatılmayacak. {{crew}} üzerinde Ayarlar > Bildirimler bölümünden yeniden açabilirsin.",
+        "done_like": "“{{title}}” gibi bildirimler bir daha gelmeyecek. Ayarlar > Bildirimler bölümünde {{kind}} altından yeniden açabilirsin.",
+        "done_like_crew": "{{crew}} üzerinden “{{title}}” gibi bildirimler bir daha gelmeyecek. {{crew}} üzerinde Ayarlar > Bildirimler bölümünde {{kind}} altından yeniden açabilirsin.",
+        "failed": "Bu tür hatırlatma kapatılamadı. Tekrar dene.",
+        "crew_old": "Bunu buradan kapatabilmen için {{crew}} güncellenmeli.",
+        "repeated_one": "{{n}} kez · {{time}}",
+        "repeated_other": "{{n}} kez · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Bir kez onayla: bu tek çağrı şimdi çalışır. Onay gerektiren bir sonraki çağrı yeniden sorar.",
         "approve_request_leads_to": "Onayla: yukarıdaki istek şimdi çalışır. Onay gerektiren sonraki bir istek yeniden sorar.",
