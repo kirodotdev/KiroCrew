@@ -754,7 +754,8 @@ def ssh_auth_sock_consent_path() -> Path:
     the keystone read-only for the agent's shell, so the consent is
     un-flippable from inside the sandbox.
 
-    Holds ``{"enabled": bool, "mcp_gateway_backends": [str]}``; every read fails
+    Holds ``{"enabled": bool, "mcp_gateway_backends": [str], "coder_agent_env":
+    bool}``; every read fails
     soft to DISABLED (see ``ssh_auth_sock_consent``). The owner-gated dashboard
     handler (``dashboard/handlers/ssh_auth_sock_consent.py``) is the only in-tree
     writer; a hand edit from outside the agent sandbox still works. There is

@@ -21074,6 +21074,13 @@
           "remove_allow_label": "“{{command}}” için izni kaldır"
         },
         "sort_patterns_a_z": "A'dan Z'ye sırala",
+        "coder_token_title": "Oturumların Coder çalışma alanı belirtecinizi kullanmasına izin verin",
+        "coder_token_when": "Bunu yalnızca bir oturumda git push veya git pull “CODER_AGENT_URL must be set” hatasıyla başarısız olursa açın.",
+        "coder_token_risk": "Bir oturumun çalıştırdığı her şey belirteci ve Coder'ın Git hesabınız için kullandığı ayrı SSH anahtarını kopyalayabilir.",
+        "coder_token_row_label": "Coder çalışma alanı belirteciniz",
+        "coder_token_allow": "Coder belirtecine izin ver",
+        "coder_token_revoke": "Coder belirtecine izin vermeyi durdur",
+        "coder_token_save_failed": "Coder belirteci ayarı kaydedilemedi.",
         "ssh_agent_allow": "SSH aracısına izin ver",
         "ssh_agent_allowed_by_file": "{{productName}} ayar dosyasında izin verilmiş. Buradan da kaldırabilirsiniz.",
         "ssh_agent_applies_new_sessions": "Yeni oturumlar için geçerlidir.",
