@@ -561,6 +561,15 @@ exactly this reason, and when it cannot fetch or verify the signed wheel it
 reports that and points at the channel's artifact directory rather than fall
 back to a name-resolving pip command. Form 1 tracks a channel hands-free.
 
+A package install whose files are damaged (the gateway logs `Dashboard dist/
+not found` and the dashboard shows its "not built" page) is repaired by
+`kirocrew update --reinstall`, which installs the feed's version even when it
+matches the installed one and never an older one. On a pipx install it re-runs
+the installer; on a plain-pip install it prints the form-2 command with
+`--force-reinstall --no-deps` to run in that environment. The installer's own
+managed venv refuses it for now and repairs on its next version update. A git checkout
+ignores the option and rebuilds with `npm run build` instead.
+
 Installed console script:
 
 | Command | Entry point |

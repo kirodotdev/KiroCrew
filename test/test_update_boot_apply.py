@@ -560,7 +560,8 @@ def test_a_manual_update_that_finishes_clears_a_stale_boot_apply_error(
     update_next_start.finish(error="the update command failed")
     ran: list[bool] = []
     monkeypatch.setattr(
-        "kiro_crew.cli_server._update", lambda force=False, release=None: ran.append(force)
+        "kiro_crew.cli_server._update",
+        lambda force=False, release=None, reinstall=False: ran.append(force),
     )
     monkeypatch.setattr(sys, "argv", ["kirocrew", "update"])
 
