@@ -204,10 +204,13 @@ def _lands(base: dict[str, Any], mate_file: dict[str, Any], piece: dict[str, Any
     return not dropped_restrictions(base, piece, merged)
 
 
-def _phrases(base: dict[str, Any], piece: dict[str, Any]) -> list[str]:
+def _phrases(piece: dict[str, Any]) -> list[str]:
+    """What *piece* restricts, one phrase each. *piece* is already only what the
+    worker base does not run on the Bot's backend (``carried_policy``), so it is
+    phrased whole: a limit the base holds but that backend never runs is named too."""
     from kiro_crew.mate_config_migration import dropped_restrictions
 
-    return dropped_restrictions(base, piece, base) or ["one of its limits"]
+    return dropped_restrictions({}, piece, {}) or ["one of its limits"]
 
 
 def _without_allows(doc: dict[str, Any], caps: set[str]) -> dict[str, Any]:
@@ -284,7 +287,7 @@ def split_policy(
             if applies and trial is not None and _lands(base, trial, piece):
                 out = trial
                 continue
-            held.extend(_held_rule(t, capability, paths) for t in _phrases(base, piece))
+            held.extend(_held_rule(t, capability, paths) for t in _phrases(piece))
         if not applies:
             return out, held
         held_caps = {h["capability"] for h in held}
@@ -307,7 +310,7 @@ def _ask(capability: str) -> dict[str, str]:
     return {"capability": capability, "effect": "ask"}
 
 
-def held_scopes(base: dict[str, Any], policy: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
+def held_scopes(policy: dict[str, Any]) -> dict[str, dict[str, Any] | None]:
     """Each restriction text of *policy* -> the held rule :func:`split_policy` records for it.
 
     A text two restrictions of different reach share maps to ``None``: which one a
@@ -315,7 +318,7 @@ def held_scopes(base: dict[str, Any], policy: dict[str, Any]) -> dict[str, dict[
     """
     out: dict[str, dict[str, Any] | None] = {}
     for capability, piece, paths in _pieces(policy):
-        for text in _phrases(base, piece):
+        for text in _phrases(piece):
             rule = _held_rule(text, capability, paths)
             out[text] = rule if out.get(text, rule) == rule else None
     return out

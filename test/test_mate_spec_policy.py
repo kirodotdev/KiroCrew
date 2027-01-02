@@ -368,6 +368,56 @@ def test_a_crewmate_off_kas_is_refused_a_template_with_a_policy(home, monkeypatc
     assert _file(mates) == before
 
 
+def _pinned_claude(member, held):
+    return "claude"
+
+
+def _follows_claude(member, held):
+    """An unpinned Bot following claude moves to KAS once its file holds policy."""
+    return ACP_BACKEND_KAS if held else "claude"
+
+
+def _on_kas(member, held):
+    return ACP_BACKEND_KAS
+
+
+@pytest.mark.parametrize(
+    "hooks, backend, written",
+    [
+        ({"preToolUse": [HOOK]}, _pinned_claude, None),
+        ({"preToolUse": [HOOK]}, _follows_claude, {"preToolUse": [HOOK]}),
+        ({"preToolUse": [HOOK]}, _on_kas, {}),
+        ({"stop": [BASE_HOOK]}, _pinned_claude, {}),
+    ],
+)
+def test_a_template_hook_the_base_holds_is_judged_on_what_the_backend_runs(
+    home, monkeypatch, hooks, backend, written
+):
+    """A check the base holds but claude never fires is the template's own limit
+    there: refused on a Bot pinned to claude, carried onto one that follows claude
+    (which then runs on KAS). One Crew fires on claude, or any on KAS, is not carried.
+    *written* ``None`` is a refusal."""
+    user, mates = home
+    base = {**WORKER_BASE, "hooks": {"stop": [BASE_HOOK], "preToolUse": [HOOK]}}
+    (mates / "kirocrew-mate-worker.json").write_text(json.dumps(base), encoding="utf-8")
+    _use(user, {"name": "release-bot", "prompt": "", "tools": ["*"], "hooks": hooks})
+    monkeypatch.setattr(mate_worker_kit, "_crewmate_backend", backend)
+    before = _file(mates)
+
+    if written is None:
+        with pytest.raises(WorkerKitError) as caught:
+            mate_worker_kit.preview("pixel", {"template": "release-bot"})
+        assert (caught.value.code, caught.value.detail) == (
+            "template_policy_backend_unsupported",
+            "hooks",
+        )
+        assert _file(mates) == before
+        return
+    preview = mate_worker_kit.preview("pixel", {"template": "release-bot"})
+    mate_worker_kit.apply("pixel", {"template": "release-bot", "revision": preview["revision"]})
+    assert _file(mates).get("hooks", {}) == written
+
+
 def test_a_bot_following_claude_takes_a_template_with_a_policy_on_kas(home, monkeypatch):
     """Judged on the spec being written: an unpinned Bot that follows claude and gains
     hooks runs on KAS (``crewmate_harness.worker_backend_for_spec``), so the add

@@ -7625,9 +7625,11 @@ unscoped built-in allow, whose tool name lands in the worker's list; a `deny` or
 (`_plan_revision`, binding the file and the result shown) or answers `stale_revision`. Each approval row an apply writes is recorded as granted again (see *A revoked approval stays revoked*); when the worker base cannot be read at that moment, a `permissions` allow re-grants nothing, since the preview leaves out the ones the base already grants. The template's
 `excludedTools` join the file's, and its `hooks`, `permissions` and
 `toolsSettings` are layered into the file (`mate_worker_kit._carry_policy`), less
-every hook, rule and tool setting the worker base already holds
-(`mate_spec_policy.without_held`: Crew's own and the user's hooks reach the
-worker through its base), and
+every hook, rule and tool setting the worker base already holds and the backend
+the Bot runs on now fires (`mate_spec_policy.unheld_policy`: Crew's own and the
+user's hooks reach the worker through its base; off KAS only a held hook on an
+event Crew fires there, so a held `preToolUse` check is refused on a Bot pinned
+to claude, and carried onto one that follows claude, which then runs on KAS), and
 listed as `hooks` / `permissions` / `toolsSettings` preview rows, one per hook,
 rule or tool entry; they run on the Bot's worker only. Before either gate, a
 grant-only `toolsSettings` key the Bot's worker already grants is left out of
@@ -7880,8 +7882,22 @@ switched-off server it would start. A `hooks` entry, `permissions` rule (not
 allow-only) or `toolsSettings` entry the source adds to the base (except an entry made
 only of keys that grant, such as `allowedPaths` and `allowedCommands`, which is no limit;
 an entry that also limits, such as `denyByDefault`, keeps its grants as its exceptions) is never a reason
-to stay and is never dropped (`mate_restriction_carry.carry_restrictions`, `mate_held_rules.split_policy`):
-each one the worker keeps exactly is written into the Bot's file and runs on KAS
+to stay and is never dropped (`mate_restriction_carry.carry_restrictions`, `mate_held_rules.split_policy`).
+The base counts only for what the Bot's worker backend runs of it
+(`mate_spec_policy.held_where_run`): off KAS a `preToolUse` check or a permission
+rule the old agent repeats from the base is its own limit, so it is held and
+named like any other, and the one-time narrowing of held limits
+(`mate_held_rescope.rescope_held_limits`) reads them the same way. The repair
+counts them as missing (`mate_base_held_backfill.unrun_base_entries`, each entry
+compared whole), and reads each Bot an earlier release already checked once more
+for them, after any recheck of that start (`mate_base_held_backfill.backfill_one`,
+ledger key `base_held_limits_rechecked`): only those entries are held, beside the
+hold it recorded, so a limit its owner released stays released; a hold whose non-empty
+rules the gate cannot read is left as it is and read again next start; an old agent that
+cannot be read now, or is gone, is read again next start; and the owner is told of the
+limits whichever repair records them, even when an earlier notice was already delivered
+(`mate_upgrade_notice.owe_another_policy_notice`). A Bot on KAS is only marked read.
+Each one the worker keeps exactly is written into the Bot's file and runs on KAS
 (`mate_spec_policy.layer_policy`). A hook written as a hook document (the array
 form) is written as the object-form entry Crew fires the same way, with its
 `timeout` in seconds as `timeout_ms`, and one switched off (`enabled: false`) is

@@ -178,12 +178,19 @@ def applies_restrictions(cfg: KiroCrewConfig, name: str) -> bool:
     that would stop its worker; every restriction is then held.
     """
     from kiro_crew.mate_spec_policy import applies_spec_policy
+
+    backend = worker_backend(cfg, name)
+    return backend is not None and applies_spec_policy(backend)
+
+
+def worker_backend(cfg: KiroCrewConfig, name: str) -> str | None:
+    """Crewmate *name*'s worker backend; ``None`` when it cannot be resolved."""
     from kiro_crew.mate_worker import crewmate_worker_backend
 
     try:
-        return applies_spec_policy(crewmate_worker_backend(cfg, name))
+        return crewmate_worker_backend(cfg, name)
     except Exception:  # noqa: BLE001 - unknown backend: hold, never refuse to start
-        return False
+        return None
 
 
 def worker_on_kiro_cli(cfg: KiroCrewConfig, name: str) -> bool:
@@ -221,7 +228,7 @@ def carry_restrictions(
     from kiro_crew.mate_held_rules import split_policy
     from kiro_crew.mate_spec_policy import hook_names
 
-    policy = carried_policy(base, source)
+    policy = carried_policy(base, source, worker_backend(cfg, name))
     hooks = policy.get("hooks")
     names = hook_names(agent, hooks)
     out, held = split_policy(
@@ -276,21 +283,32 @@ def _limiting_settings(settings: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def carried_policy(base: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
-    """The ``hooks``, ``permissions`` and ``toolsSettings`` *source* adds to the worker *base*.
+def carried_policy(
+    base: dict[str, Any], source: dict[str, Any], backend: str | None
+) -> dict[str, Any]:
+    """The ``hooks``, ``permissions`` and ``toolsSettings`` *source* adds to what the
+    worker *base* runs on *backend* (``mate_spec_policy.held_where_run``).
 
     Every restriction is carried, so the worker runs under it as the old agent
-    did (``mate_spec_policy.layer_policy``). A ``permissions`` rule that only
+    did (``mate_spec_policy.layer_policy``). One the base holds but *backend* never
+    runs (a ``preToolUse`` check or a permission rule on claude) is the old agent's
+    own, so it is carried or held like any other; a *backend* of ``None`` (unknown)
+    runs none of the base's. A ``permissions`` rule that only
     allows is a grant and is left out, as every other grant the move compares
     (``mate_config_migration._restrictions``). So is a ``toolsSettings`` entry made only of
     grant keys (:data:`_GRANT_ONLY_SETTINGS`): it limits nothing.
     """
-    from kiro_crew.mate_spec_policy import fold_shell_settings, policy_of, without_held
+    from kiro_crew.mate_spec_policy import (
+        fold_shell_settings,
+        held_where_run,
+        policy_of,
+        without_held,
+    )
 
     policy = policy_of(source)
     if "toolsSettings" in policy:
         policy["toolsSettings"] = fold_shell_settings(policy["toolsSettings"])
-    policy = without_held(policy, base)
+    policy = without_held(policy, held_where_run(base, backend) if backend else {})
     settings = policy.get("toolsSettings")
     if isinstance(settings, dict):
         kept_settings = _limiting_settings(settings)

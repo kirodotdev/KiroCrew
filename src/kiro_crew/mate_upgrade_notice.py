@@ -67,6 +67,51 @@ def mark_policy_owed(name: str, change: str, *, held: bool = False, fresh: bool 
         logger.warning("could not record the policy notice owed by %r", name, exc_info=True)
 
 
+def owe_another_policy_notice(name: str, change: str, *, held: bool = False) -> None:
+    """:func:`mark_policy_owed` for a crewmate that may have been told once already.
+
+    A notice already claimed is owed again, with only *change*; one still pending keeps
+    its own change beside *change*, so neither is lost. Never raises.
+    """
+    try:
+        with open_member_folder(members_mod.member_slug(name)) as folder:
+            try:
+                os.stat(folder.leaf(POLICY_CLAIMED_FILENAME), dir_fd=folder.fd)
+                claimed = True
+            except FileNotFoundError:
+                claimed = False
+            pending: dict[str, object] = {}
+            if not claimed:
+                try:
+                    with open(
+                        folder.leaf(POLICY_OWED_FILENAME),
+                        encoding="utf-8",
+                        opener=lambda p, f: os.open(p, f, dir_fd=folder.fd),
+                    ) as fh:
+                        read = json.load(fh)
+                except FileNotFoundError:
+                    read = None
+                except (OSError, ValueError):
+                    logger.warning(
+                        "could not read the pending policy notice for %r", name, exc_info=True
+                    )
+                    return
+                if isinstance(read, dict) and read.get("member") == name:
+                    pending = read
+            earlier = pending.get("change")
+            record: dict[str, object] = {
+                "member": name,
+                "change": f"{earlier}; and {change}" if isinstance(earlier, str) else change,
+            }
+            if held or pending.get("held") is True:
+                record["held"] = True
+            folder.write(POLICY_OWED_FILENAME, json.dumps(record) + "\n")
+            if claimed:
+                os.unlink(folder.leaf(POLICY_CLAIMED_FILENAME), dir_fd=folder.fd)
+    except Exception:  # noqa: BLE001 - no notice is the safe direction
+        logger.warning("could not record another policy notice for %r", name, exc_info=True)
+
+
 def claim_policy_notice(slug: str, member: str) -> tuple[str, bool]:
     """Claim *member*'s restored-restrictions notice once: its prompt (``""`` when none
     is owed) and whether a limit is held for a person."""

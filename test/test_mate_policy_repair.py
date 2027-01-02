@@ -10,6 +10,8 @@ left as it is.
 from __future__ import annotations
 
 import json
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -1162,3 +1164,239 @@ def test_a_bot_never_held_on_every_call_keeps_a_full_set_of_asks(layout, persist
     assert restore_dropped_policy(cfg) == []
 
     assert (mates / "zxc.json").read_bytes() == before
+
+
+_BASE_CHECK = {"matcher": "execute_bash", "command": "crew-check.sh"}
+_BASE_DENY = {"capability": "web_fetch", "effect": "deny"}
+_BASE_POLICY = {"hooks": {"preToolUse": [_BASE_CHECK]}, "permissions": {"rules": [_BASE_DENY]}}
+
+
+@pytest.mark.parametrize("checked", [False, True])
+@pytest.mark.parametrize("backend, held", [("claude", True), ("codex", True), ("kas", False)])
+def test_a_limit_the_base_holds_but_the_backend_never_runs_is_held_once(
+    layout, persisted, monkeypatch, checked, backend, held
+):
+    """Off KAS the base's ``preToolUse`` check and deny rule never run, so a Bot whose
+    old agent repeats them gets both held, named, on its first repair and, when an
+    earlier release already checked it, on one more read; a later start reads nothing."""
+    from kiro_crew.mate_policy_repair import BASE_HELD_KEY
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: backend)
+    user, mates = layout
+    _write(mates, "kirocrew-mate-worker", {**BASE, **_BASE_POLICY})
+    cfg = _moved_before(user, mates, _old(**_BASE_POLICY), _MOVED_FILE)
+    if checked:
+        ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+        (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == (["zxc"] if held else [])
+
+    ledger = _ledger(mates)
+    texts = [r["text"] for r in ledger.get(HELD_KEY, {}).get("zxc", {}).get("rules", [])]
+    expected = ["its preToolUse hook on execute_bash", "its permissions rule to deny web_fetch"]
+    assert texts == (expected if held else [])
+    assert ledger[BASE_HELD_KEY] == ["zxc"]
+    prompt, _ = _owed("zxc")
+    assert ("preToolUse hook on execute_bash" in prompt) is held
+    assert restore_dropped_policy(cfg) == []
+    assert _ledger(mates) == ledger
+
+
+def test_a_backfill_holds_only_what_the_base_left_out_and_tells_the_owner_again(
+    layout, persisted, monkeypatch
+):
+    """A checked claude Bot whose owner released its own shell check's hold: the
+    backfill holds the base-held check beside what is recorded, never the released
+    one again, even though both read the same; the notice already claimed is owed again."""
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+    from kiro_crew.mate_upgrade_notice import mark_policy_owed
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    own = {"matcher": "execute_bash", "command": "bot-check.sh"}
+    _write(mates, "kirocrew-mate-worker", {**BASE, "hooks": {"preToolUse": [_BASE_CHECK]}})
+    old = _old(hooks={"preToolUse": [_BASE_CHECK, own]})
+    cfg = _moved_before(user, mates, old, _MOVED_FILE)
+    ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+    mark_policy_owed("zxc", "an earlier change", held=True)
+    assert "an earlier change" in _owed("zxc")[0]
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    after = _ledger(mates)
+    assert after[HELD_KEY]["zxc"]["rules"] == [
+        {"text": "its preToolUse hook on execute_bash", "capability": "shell"}
+    ]
+    assert after[BASE_HELD_KEY] == ["zxc"]
+    prompt, held = _owed("zxc")
+    assert "preToolUse hook on execute_bash" in prompt and "an earlier change" not in prompt
+    assert held is True
+
+
+def test_a_backfill_keeps_a_recorded_hold_and_adds_beside_it(layout, persisted, monkeypatch):
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    _write(mates, "kirocrew-mate-worker", {**BASE, **_BASE_POLICY})
+    cfg = _moved_before(user, mates, _old(**_BASE_POLICY), _MOVED_FILE)
+    recorded = [{"text": "its toolsSettings for fs_read", "capability": "fs_read"}]
+    ledger = {
+        **_ledger(mates),
+        CHECKED_KEY: ["zxc"],
+        HELD_KEY: {"zxc": {"member_id": "zxc", "rules": recorded}},
+    }
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    rules = _ledger(mates)[HELD_KEY]["zxc"]["rules"]
+    assert rules[0] == recorded[0] and len(rules) == 3
+    assert _ledger(mates)[BASE_HELD_KEY] == ["zxc"]
+
+
+def test_a_checked_kas_bot_whose_old_agent_is_gone_is_read_once(layout, persisted, caplog):
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+
+    user, mates = layout
+    cfg = _moved_before(user, mates, _old(), _MOVED_FILE)
+    (user / "crew-zxc.json").unlink()
+    ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    with caplog.at_level("WARNING"):
+        assert restore_dropped_policy(cfg) == []
+    assert _ledger(mates)[BASE_HELD_KEY] == ["zxc"]
+    assert "not read for base-held limits" not in caplog.text
+
+
+def test_a_checked_off_kas_bot_whose_old_agent_is_gone_keeps_the_backfill_pending(
+    layout, persisted, monkeypatch, caplog
+):
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    cfg = _moved_before(user, mates, _old(), _MOVED_FILE)
+    (user / "crew-zxc.json").unlink()
+    ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    with caplog.at_level("WARNING"):
+        assert restore_dropped_policy(cfg) == []
+    assert "zxc" not in (_ledger(mates).get(BASE_HELD_KEY) or [])
+    assert "not read for base-held limits" not in caplog.text
+
+
+def test_an_unreadable_old_agent_keeps_the_base_hold_backfill_pending(
+    layout, persisted, monkeypatch
+):
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    _write(mates, "kirocrew-mate-worker", {**BASE, **_BASE_POLICY})
+    cfg = _moved_before(user, mates, _old(**_BASE_POLICY), _MOVED_FILE)
+    ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    (user / "crew-zxc.json").write_text("{not json", encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == []
+    assert "zxc" not in (_ledger(mates).get(BASE_HELD_KEY) or [])
+
+    _write(user, "crew-zxc", _old(**_BASE_POLICY))
+    assert restore_dropped_policy(cfg) == ["zxc"]
+    assert _ledger(mates)[BASE_HELD_KEY] == ["zxc"]
+    assert [r["capability"] for r in _ledger(mates)[HELD_KEY]["zxc"]["rules"]] == [
+        "shell",
+        "web_fetch",
+    ]
+
+
+def test_a_recheck_that_records_a_base_held_deny_reopens_its_claimed_notice(
+    layout, persisted, monkeypatch
+):
+    from kiro_crew.mate_upgrade_notice import mark_policy_owed
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    _write(mates, "kirocrew-mate-worker", {**BASE, **_BASE_POLICY})
+    old = _old(permissions=_BASE_POLICY["permissions"], hooks=[_ARRAY_HOOK])
+    cfg = _moved_before(user, mates, old, _MOVED_FILE)
+    persisted(cfg)
+    _held_on_every_call(mates, checked=["zxc"])
+    mark_policy_owed("zxc", "an earlier change", held=True)
+    assert "an earlier change" in _owed("zxc")[0]
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+
+    rules = _ledger(mates)[HELD_KEY]["zxc"]["rules"]
+    assert "web_fetch" in {r["capability"] for r in rules}
+    prompt, held = _owed("zxc")
+    assert "permissions rule to deny web_fetch" in prompt
+    assert "an earlier change" not in prompt
+    assert held is True
+
+
+def test_a_differently_named_unreadable_old_agent_keeps_the_base_hold_backfill_pending(
+    layout, persisted, monkeypatch
+):
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    _write(mates, "kirocrew-mate-worker", {**BASE, **_BASE_POLICY})
+    cfg = _moved_before(user, mates, _old(**_BASE_POLICY), _MOVED_FILE)
+    (user / "crew-zxc.json").unlink()
+    _write(user, "package-agent", _old(**_BASE_POLICY))
+    _write(user, "other-package-agent", _old(**_BASE_POLICY, description="other"))
+    ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    assert restore_dropped_policy(cfg) == []
+    assert "zxc" not in (_ledger(mates).get(BASE_HELD_KEY) or [])
+
+    (user / "other-package-agent.json").unlink()
+    assert restore_dropped_policy(cfg) == ["zxc"]
+    assert _ledger(mates)[BASE_HELD_KEY] == ["zxc"]
+    assert [r["capability"] for r in _ledger(mates)[HELD_KEY]["zxc"]["rules"]] == [
+        "shell",
+        "web_fetch",
+    ]
+
+
+@pytest.mark.skipif(sys.platform == "win32" or os.geteuid() == 0, reason="POSIX permission bits")
+def test_a_differently_named_unreadable_old_agent_file_keeps_the_base_hold_backfill_pending(
+    layout, persisted, monkeypatch
+):
+    from kiro_crew.mate_base_held_backfill import BASE_HELD_KEY
+
+    monkeypatch.setattr(mate_worker, "crewmate_worker_backend", lambda c, n=None: "claude")
+    user, mates = layout
+    _write(mates, "kirocrew-mate-worker", {**BASE, **_BASE_POLICY})
+    cfg = _moved_before(user, mates, _old(**_BASE_POLICY), _MOVED_FILE)
+    (user / "crew-zxc.json").unlink()
+    _write(user, "package-agent", _old(**_BASE_POLICY))
+    old_agent = user / "package-agent.json"
+    old_agent_mode = old_agent.stat().st_mode & 0o777
+    ledger = {**_ledger(mates), CHECKED_KEY: ["zxc"]}
+    (mates.parent / "migrated.json").write_text(json.dumps(ledger), encoding="utf-8")
+    persisted(cfg)
+
+    old_agent.chmod(0o000)
+    try:
+        assert restore_dropped_policy(cfg) == []
+        assert "zxc" not in (_ledger(mates).get(BASE_HELD_KEY) or [])
+    finally:
+        old_agent.chmod(old_agent_mode)
+
+    assert restore_dropped_policy(cfg) == ["zxc"]
+    assert _ledger(mates)[BASE_HELD_KEY] == ["zxc"]
