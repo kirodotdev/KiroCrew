@@ -28,15 +28,20 @@ wrong: `Iceberg` arrives as `Aceberg`, `isberg` or `iceberg`, and `catalog` as
 `Catapult`. The person already spells the same terms correctly every day, in the
 messages they type.
 
-This RFC proposes a per-person **dictation vocabulary**: a short list of the
-second-language terms a person types, collected from their own typed messages, that
-every finished transcript is spelled against before it reaches the message box. It
-works for every speech provider, because it runs on the transcript, not in the
-recogniser. Nothing leaves the machine.
+This RFC proposes a per-person **dictation vocabulary**: a short list of
+second-language terms, added by hand or, when the person turns learning on,
+collected from their own typed messages, that every finished transcript is spelled
+against before it reaches the message box. It works for every speech provider,
+because it runs on the transcript, not in the recogniser. Nothing leaves the
+machine.
 
-Learning alone fixes the misspellings that are close to the typed term. A term the
-recogniser hears as something unrelated (`Catapult` for `catalog`) needs an alias
-the person adds by hand; section 5.3 maps each measured error to what fixes it.
+Learning fixes less than the hand-made list does. It never stores a common English
+word (section 5.1), so `catalog` and `commit` would not be learned however often
+they are typed. Of the errors measured in section 2, learning fixes only the
+spellings of `Iceberg`; each of the others needs an alias the person adds by hand,
+or is not fixed here. Section 5.3 maps each measured error to what fixes it. The
+hand-made list (Phases 1 and 2) is useful without learning, which is off by default
+and never reads an Incognito or Temporary chat.
 
 ## 2. Motivation
 
@@ -89,17 +94,26 @@ threads.
 | `large-v3-turbo` | 15 s to 41 s | `Aceberg` (4 times), `Catapult-Fanway` for "catalog 返回", `SPECT` for "spec" |
 
 The model that spells best is slower than real time on a CPU-only host, and it
-still misses the terms that matter most to this speaker. Every wrong term above is
-a word the same person had typed correctly in earlier chat messages: `Iceberg`
-appeared in 11 of their 254 typed mixed-language messages, `catalog` in 18,
-`commit` in 16.
+still misses the terms that matter most to this speaker. The same person had typed
+these terms correctly in earlier chat messages: `Iceberg` appeared in 11 of their
+254 typed mixed-language messages, `catalog` in 18, `commit` in 16.
+
+A term the person types is not always a term learning would store. Section 5.1
+leaves out common English words, and `catalog` and `commit` are common English
+words. In one public list of the 10,000 most frequent English words
+(`google-10000-english`, read only to check this argument; Phase 2 chooses its own
+list), `catalog` is at rank 1,426, `commit` at 4,105 and `spec` at 6,331, and
+`iceberg` is absent. So of the terms counted above, learning would store only
+`Iceberg`. This RFC has no usage data beyond this one speaker's messages, so it
+does not claim how many of a person's terms fall outside the common-word list.
 
 ## 3. Goals
 
 - A term the person types often is spelled their way in a transcript, before the
   text reaches the message box, on every speech provider.
-- The list builds itself. A person who never opens Settings still benefits once
-  they turn the feature on.
+- With learning on, the list gains the terms the person types that are not common
+  English words, without the person entering them. Every other term is added by
+  hand.
 - The person can see the list, remove a term for good, and add one by hand, with
   what the recogniser hears instead when a term never comes out close.
 - A project can share its terms with everyone who dictates in it.
@@ -123,14 +137,42 @@ appeared in 11 of their 254 typed mixed-language messages, `catalog` in 18,
 | Rule | Detail |
 |---|---|
 | Source | Messages a person sends from the dashboard. Never agent text, tool output, relayed or injected messages. |
+| Private chats | Nothing is learned from an Incognito or Temporary chat. See "Private chats" below. |
 | Typed only | A message that holds dictated words is skipped. `dictationProvenance.ts` (`website/src/chat-core/composer/`) already records that per composer in the browser (`isDictated`); every send route (composer send, pane send, steer, and a queued or restored send) would carry it to the gateway, which is new. The gateway trusts the flag as sent: a wrong flag can only add terms to the sender's own list. Without the flag, a mistranscribed term would be counted and then enforced. |
 | Second language | A term is a run of Latin letters and digits (with inner `-`, `+`, `#`, `.`), in a message whose letters are mostly another script. A message written in Latin script contributes nothing. |
 | Left out | Code spans and fenced code, URLs, paths, pasted blocks, option-chip sends, terms of one character, terms over 40 characters, and terms that are a common English word in any case (the filter in section 5.3). |
-| Never a secret | The text passes `redact_credentials` first, and a term that looks like a key (long hex or base64) is dropped. |
+| Never a secret | The collector runs the full credential scan on the message before it reads a term, whatever the credential-redaction setting is, and a term that looks like a key (long hex or base64) is dropped. See "Credential scan" below. |
 | Counting | A term's `score` gains 1 for each message it appears in, and is halved every 30 days. |
 | Active | A term is used for correction while its `score` is 3 or more. A learned term whose `score` falls below 0.5 is deleted. |
 | Size | The 200 highest-scoring terms are kept. |
 | Spelling | The form the person typed most often (`Iceberg`, `PR`, `iceberg-rust`). |
+
+**Private chats.** Nothing is learned from an Incognito or Temporary chat: a
+message typed there adds no term and changes no `score` or `last_seen`. A dashboard
+chat carries a `memory_mode` of `persistent`, `incognito` or `temporary`
+(`MEMORY_MODES` in `src/kiro_crew/execution_context.py`), and the gateway already
+reads it from the chat's slot when it builds a turn (`_apply_incognito_prefix` in
+`src/kiro_crew/dashboard/chat_utils_slots.py`). The two private modes already
+withhold learning from the chat: no memory consolidation, no lesson and no summary
+(`src/kiro_crew/docs/memory-and-learning.md`). The collector follows the same rule
+and fails closed: it reads a message only when the chat's mode is `persistent`, so
+a mode it cannot read counts as private. Correction is not learning. It still runs
+on dictation into a private chat, where it reads the list and stores nothing.
+
+**Credential scan.** The collector calls `redact_credentials`
+(`src/kiro_crew/security/redaction.py`) inside `always_scan()`
+(`src/kiro_crew/security/redaction_switch.py`) and reads terms only from the
+redacted text. It does not follow the owner's credential-redaction setting. That
+setting is off by default (`DEFAULT_REDACTION_ENABLED = False` in the same module),
+and while it is off `redact_credentials` can return its input unchanged inside the
+output seams that `src/kiro_crew/redaction_seams.py` lists. The chat turn is one of
+them (the guard around `_run_chat` in `src/kiro_crew/dashboard/chat_runner.py`
+opens the `chat` seam for the whole turn), so a collector called from the send path
+could otherwise store part of a credential as a term. `always_scan` is the existing
+scope that runs the pass in full inside a seam. The collector's module joins
+`ALWAYS_REDACTED_SITES` in `redaction_seams.py`, which
+`test/test_redaction_one_setting.py` checks against the source. Section 6 lists the
+test, run with redaction off.
 
 ### 5.2 Where it is stored
 
@@ -212,11 +254,16 @@ What fixes each error measured in section 2:
 | `SPECT` | `spec` | An alias added by hand |
 | A whole sentence returned as English | | Nothing here; it is a recogniser error |
 
+Learning is in two rows of this table, both for `Iceberg`, and a person can get the
+same result by adding `Iceberg` by hand in Phase 1. `commit`, `catalog` and `spec`
+are common English words, so they are never learned (section 5.1), and each of
+their errors is fixed by an alias, which is always added by hand.
+
 ### 5.4 Settings
 
 | Key | Default | Meaning |
 |---|---|---|
-| `stt.vocabulary_learning` | `false` | Collect terms from the person's typed messages. |
+| `stt.vocabulary_learning` | `false` | Collect terms from the person's typed messages. Off by default; that is settled (section 10, question 2). |
 | `stt.vocabulary_correction` | `true` | Spell transcripts with the vocabulary. With an empty list it does nothing. |
 
 Settings, Voice gains a Vocabulary section: the two switches, the list (term, its
@@ -244,11 +291,17 @@ alias if it has one, and how often it was seen), Remove, Add, and Clear all.
 | 1. Store and settings | The file, its read and write routes (the person only), the Settings section with Add (term and optional alias), Remove and Clear all. The `stt-vocabulary` leaf joins `_CREW_SECRET_LEAVES` in `src/kiro_crew/security/paths_lists.py`, which expands into `_SENSITIVE_HOME_DIRS` under each data-home prefix (read and write blocked at the tool gate), `_CREW_HIDDEN_LEAVES` in `src/kiro_crew/sandbox_leaves.py` (masked from every sandboxed process, whatever the harness), and `_CREW_PRECREATE_HIDDEN_DIR_LEAVES` in `src/kiro_crew/sandbox_precreate.py` (the directory is created lazily, and a mask can only bind a path that exists). It is a top-level leaf because a mask covers the leaf and not its ancestors. No collection, no correction. | A term added in Settings survives a restart; a removed term is in the blocked list as a hash; a second person in a Shared Crew cannot read the first person's list through the routes; an agent `fs_write` and a sandboxed shell write to the file are both refused, and so is an agent read. |
 | 2. Tier A and alias correction | `correct` at the four sites, the common-word filter, `stt.vocabulary_correction`, and the matching update to `docs/system-specs/modules/stt-streaming.md`. | With `Iceberg` in the list, a final `iceberg` from each of the `local`, `apple`, `transcribe`, `codex` and a registered provider reaches the client as `Iceberg`; with `Go` added, `let's go` is unchanged and `用 go 写` becomes `用 Go 写`; with `靠面` as an alias of `commit`, `靠面之后` reaches it as `commit之后`; with the switch off or the list empty, every transcript is byte-identical to main. |
 | 3. Tier B correction | Near-miss replacement, behind its own switch, off by default. Blocked on open question 1. | On the recorded set, `Aceberg` and `isberg` become `Iceberg`, and no token that was already right is changed; on a held-out set of at least 500 ordinary mixed-language sentences, no word is changed. |
-| 4. Learning | Collection at send time, `stt.vocabulary_learning`, and the dictated flag on every send route. Does not depend on Phase 3 and can ship before it. | A typed mixed-script message adds its terms; the same message with dictated words adds none, on each of composer send, pane send, steer, and a queued or restored send; a credential-shaped token is never stored; a common English word is never stored; a removed term does not return. |
+| 4. Learning | Collection at send time, `stt.vocabulary_learning`, and the dictated flag on every send route. Does not depend on Phase 3 and can ship before it. | A typed mixed-script message adds its terms; the same message with dictated words adds none, on each of composer send, pane send, steer, and a queued or restored send; a message typed in an Incognito chat or a Temporary chat adds no term and changes no score; a credential-shaped token is never stored, and a test proves it with credential redaction off (the default, published as off) for a message collected inside the `chat` seam, and again with it on; a common English word is never stored; a removed term does not return. |
 | 5. Project terms | The project file, merged under the personal list, and the session id on both STT routes. Blocked on open question 5. | A term in the project's file is used in a session of that project and in no other; a line that is not a plain term is ignored; a personal entry for the same term wins. |
 
 Each phase is one pull request and can be abandoned without undoing the ones
 before it.
+
+Phases 1 and 2 do not need Phase 4. The case for Phase 4 is weaker than the first
+version of this RFC said: on the measured set it would learn one term, `Iceberg`,
+which a person can add by hand in Phase 1. Phase 4 is worth building only if use of
+Phases 1 and 2 shows that people dictate terms that are not common English words
+and do not add them to the list. This RFC has no such data.
 
 ## 7. Backward compatibility
 
@@ -266,12 +319,20 @@ meaning.
   learn terms from the person's other sessions, and on a Shared Crew host from other
   people's files. The file is therefore withheld from agent tools and from the
   sandbox (Phase 1). Writing it would let an agent change what a person's dictation
-  says, which the same rule refuses.
+  says, which the same rule refuses. AGENTS.md says never to add a sandbox mask
+  that a task did not ask for, so accepting this RFC means accepting this one new
+  mask, on the `stt-vocabulary` directory only, because without it an agent in any
+  session could read or rewrite a list built from all of a person's sessions.
 - **People in a Shared Crew.** The routes serve only the person the file belongs
   to. The owner runs the host and can read any file in the data home, as for every
   other per-person file; the routes add no access beyond that.
-- **Learning is off until the person turns it on** (section 10 asks whether that is
-  right).
+- **Learning is off until the person turns it on.** The default is settled
+  (section 10, question 2).
+- **Nothing is learned from an Incognito or Temporary chat** (section 5.1).
+- **The collector always runs the full credential scan.** Credential redaction is
+  off by default and is skipped inside the chat output paths, so the collector does
+  not rely on it: it scans inside `always_scan()` whatever the setting is (section
+  5.1), and Phase 4 tests that with redaction off.
 - **Correction changes the text a person sends.** It runs before the text is shown,
   the person sees the corrected text in the message box before sending, Tier A only
   re-spells a term the person typed or added that way, and a common English word is
@@ -287,7 +348,7 @@ meaning.
 
 | Alternative | Why not |
 |---|---|
-| A hand-written list only | It works (it is Phase 1 and 2), but the people who need it most are the ones who will not maintain a list. |
+| A hand-written list only | It works, and it is Phases 1 and 2. Learning adds to it only the terms that are not common English words; in the measured set that is one term. That people will not maintain a list is an assumption here, not a measurement, so this may be where the work stops (section 6). |
 | A provider-side vocabulary for every provider | Each provider has its own mechanism or none. `transcribe` has one; the local model has a decoder prompt; a registered provider may have nothing. |
 | A decoder prompt for the local model | Measured at `bf58b1ff7d` on a branch: it fixes spelling for the local provider, but the model that benefits most is slower than real time on a CPU-only host, and it does nothing for the other providers. It can read this vocabulary later. |
 | Let AI Cleanup change words | It sends the transcript to a model, and its rule that no word may change is what makes it safe to leave on. |
@@ -299,9 +360,9 @@ meaning.
    products rely on, but its rate on mixed-language text is unmeasured here. Phase 3
    needs a labelled set of at least 500 sentences, not four recordings, before it
    ships. Who supplies it, and is 500 enough?
-2. **Default for `stt.vocabulary_learning`.** Off is proposed because it reads
-   chat messages. A maintainer may prefer on, since nothing leaves the machine and
-   the feature is invisible while it is off.
+2. **Default for `stt.vocabulary_learning`.** Settled in review: off, because it
+   reads chat messages. What stays open is whether learning (Phase 4) is built at
+   all; section 6 says what evidence that needs.
 3. **Default for `stt.vocabulary_correction`.** On is proposed, because it acts
    only on terms the person added or allowed to be learned.
 4. **Should agents ever read the list?** Withheld is proposed in section 8. A
