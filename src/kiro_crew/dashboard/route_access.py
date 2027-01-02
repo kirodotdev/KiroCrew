@@ -1283,6 +1283,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/notifications/inbox/dismiss"): RouteAccess(
         "notifications.inbox.dismiss", UNSTABLE
     ),
+    # Mutes the kind of the note it names, as the channel settings do: the owner or a
+    # teammate. A note that asks for an answer is refused.
+    ("POST", "/api/notifications/mute"): RouteAccess("notifications.mute", UNSTABLE),
     # A Bot's note (messaging_api/notifications.py): the owner gate admits the owner or
     # an admitted teammate and refuses app tokens, internal callers and other dashboard
     # sessions. A relayed pane is also refused for the answer and Undo.

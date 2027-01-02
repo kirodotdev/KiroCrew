@@ -650,9 +650,11 @@ class DashboardState:
             subjects=lambda note, publisher: _dashboard_services.bridge_subjects(
                 self, note, publisher
             ),
-            # A keyed note's replacement is written and committed asynchronously,
-            # and the write can fail: the bridge waits for that commit.
-            committed=lambda note: self.last_notification_persist if note.get("key") else None,
+            # A keyed note's replacement and a note said again are written and committed
+            # asynchronously, and the write can fail: the bridge waits for that commit.
+            committed=lambda note: (
+                self.last_notification_persist if note.get("key") or note.get("repeats") else None
+            ),
         )
         # Lazy: the sink pulls in the Slack formatter, which a state import skips.
         from kiro_crew.notifications.bridge_slack import SlackBridgeSink

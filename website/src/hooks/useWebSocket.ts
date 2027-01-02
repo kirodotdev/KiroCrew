@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, noteRepeated, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
 import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
 import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { dispatchLiveNotification } from './notificationEvent'
@@ -590,6 +590,9 @@ export function useWebSocket() {
           case 'notification_feedback':
             // The machine owner's or an admitted teammate's answer was stored: {ts, feedback}.
             dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_repeat':
+            dispatch(noteRepeated({ ts: data?.ts, repeats: data?.repeats, repeated_at: data?.repeated_at }))
             break
           case 'notification_bot_rules':
             // A learned rule was made, replaced or undone; the frame is empty.

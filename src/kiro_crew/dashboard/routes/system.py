@@ -115,6 +115,7 @@ def register(app: web.Application) -> None:
     # path, so it needs no place before a pattern.
     app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
     app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
+    app.router.add_post("/api/notifications/mute", handlers.api_notification_mute)
     # A Bot's note: an answer, and the rules those answers made.
     app.router.add_post("/api/notifications/feedback", handlers.api_notification_feedback)
     app.router.add_get("/api/notifications/bot-rules", handlers.api_notification_bot_rules_get)
