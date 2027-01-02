@@ -12,9 +12,7 @@ What it does, in order (:func:`main`):
    cannot be labelled;
 2. builds the harness's token (:func:`build_token`): the launcher's own token as a
    standard user, at LOW integrity;
-3. starts the harness with that token and the launcher's own stdio, and writes
-   :data:`STARTED_LINE` on stderr, so the gateway can time the harness from its start
-   rather than from the labelling in step 1;
+3. starts the harness with that token and the launcher's own stdio, and writes :data:`STARTED_LINE`;
 4. waits, hiding the plan's paths again on every tick (:meth:`Mask.keep`): a file
    another program replaces, or moves into a hidden folder, is a new object there and
    carries no label until the next tick.
@@ -56,9 +54,7 @@ import time  # noqa: E402
 REFUSAL_PREFIX = "kirocrew-sandbox(windows): "
 #: Exit code for a refusal: the harness was not started, or the keeper stopped it.
 EXIT_REFUSED = 126
-#: Written once the harness exists, after every path was labelled.
-HARNESS_STARTED = "the harness started"
-STARTED_LINE = REFUSAL_PREFIX + HARNESS_STARTED
+STARTED_LINE = REFUSAL_PREFIX + "the harness started"
 
 PLAN_VERSION = 1
 #: How the gateway names a plan in its run folder (``sandbox_windows.mask_argv``).
@@ -1827,9 +1823,7 @@ def start_harness(advapi32, kernel32, token, user, argv, env):  # pragma: no cov
         kernel32.CloseHandle(info.hThread)
         kernel32.CloseHandle(info.hProcess)
         raise
-    # Written while the harness is still suspended: once it runs it shares this
-    # stderr, and its output could otherwise run into the line.
-    _say(HARNESS_STARTED)
+    _say(STARTED_LINE.removeprefix(REFUSAL_PREFIX))
     kernel32.ResumeThread(info.hThread)
     kernel32.CloseHandle(info.hThread)
     return info.hProcess, job
