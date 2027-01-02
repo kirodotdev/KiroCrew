@@ -639,6 +639,8 @@ placement:
   `<body>`. A start row outside the mounted window is
   pointed at first (`mountIndex`) and landed on the commit that mounts it, within a
   bounded number of frames; a start the list holds no row for is not landed on.
+  **A link that opens the chat outranks the landing** (a pending message jump for the
+  slot at entry): the reader goes where the link goes.
   **The reader's own position outranks the landing**: a saved reading anchor for the
   same transcript (they left mid-history) is restored by the virtualizer as always, the
   landing stands down, and the divider still marks the run.

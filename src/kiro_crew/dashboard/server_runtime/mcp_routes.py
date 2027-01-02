@@ -1020,6 +1020,9 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/decision-cards", _deferred("decision_cards", "api_decision_cards_list")
     )
     app.router.add_get(
+        "/api/decision-cards/recent", _deferred("decision_cards", "api_decision_cards_recent")
+    )
+    app.router.add_get(
         "/api/decision-cards/{card_id}/frame",
         _deferred("decision_cards", "api_decision_card_frame"),
     )

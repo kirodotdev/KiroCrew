@@ -6781,6 +6781,33 @@ when the store starts), so a gateway that starts again counts from a higher epoc
 Tests: `test_the_read_and_the_frame_name_their_list_with_one_rising_version`, and the
 interleaving test checks after every step that two reads at one `view` show one list.
 
+**The cards answered last.** `GET /api/decision-cards/recent` (`decision_cards_recent.py`) returns up to five
+answers from every Bot's own chat: `{answers: [{slot, owner_name, title, how, answer, ts, mid, waiting}]}`, `how`
+being `picked`, `typed` or `declined`, the newest answer first. Nothing is stored for it: each call takes an answer
+from the one place that has it. One a turn has read comes from its row in the chat's file, read off the event loop. One
+no turn has read yet (`waiting`, no `ts` or `mid`) comes from the open chat's memory, its queue or its steers, and
+stands at the time its card's record says it was given; one whose card's record does not have it stands first. So a
+chat that was deleted or rewound leaves no line, an answer that waits in a chat that is not open is not in the list
+until it is, and a deleted Bot's chat or one whose memory mode is not `persistent` is never in it. The mode and the
+rows are read from one open file. An open chat can be private before its file says so (`private_chats`: its own mode, or
+the stricter one a save has found): such a chat is left out before the five are chosen, and when a listed chat turned
+private during the read, the list is read once more without it. An answer that was typed is only said to be typed: its
+words are not returned, nor is the card's page or a picture. What is returned is redacted again, and a message id that redaction changes is left out.
+A row with a bad shape, no date or a pick that names none of its answers is skipped, and the rest are still listed. The
+owner check and the preview check are those of the list, and run before any chat is read.
+
+The chat written last is read first, from its end, and the read stops once five answers are found and no chat left can
+hold a newer one. The file's time alone does not say that: after the clock was set back a chat's rows are newer than
+its file, so the last 64 KiB of such a chat are looked at for its newest row. One call reads at most 4 MiB of one chat
+(`CHAT_READ_MAX`) and 32 MiB of all (`ALL_READ_MAX`), the first line and every such look counted, so the list can be
+shorter than five, or empty, while an older answer exists. The tray does not say so; its empty list says "No recent
+answers.". An answer that moved to the chat's archive is not in the list.
+
+A press on a line opens its Bot's chat at the answer, or at the chat's end while the answer waits (a message jump with
+an empty `ts`, which also drops the place the reader left that chat at). A jump to one message reads nothing on its way:
+the chat's caught-up marker waits until the jump is over, and then moves only if the reader stands at the chat's end
+(`useUnreadLanding`, `jumping`). A page with unsaved work is asked first, and staying there changes nothing.
+
 **Answering.** The answer is `POST /api/chat` with `origin: "decision_card"` and
 `decision: {card_id, answer_id}`. The caller is checked first, at the top of the send
 (`decision_cards_gate.caller_refusal`), before the send names, loads or reads the body's
@@ -7099,7 +7126,7 @@ holds the owner's open cards from every Bot and chat, the newest first or last
 (`cardOrder.ts`); a chat has no card list of its own. The layout and the motion follow a mock the maintainer approved, and
 every number they use lives in `tray/constants.ts`. The files split three ways: the data
 read (`useDecisionCards.ts`, the whole list, unfiltered), the tray (`DecisionTray`,
-`TrayCount`, `TrayCard`, `DoneFace`, and `DecisionCardBody.tsx` for what an open card says),
+`TrayCount`, `TrayCard`, `DoneFace`, `TrayPanel` for a button and the panel it opens, and `DecisionCardBody.tsx` for what an open card says),
 and the motion (`trayMotion.ts`, `openFit.ts`, `useLeaving.ts`, `flightPath.ts`,
 `flightLayer.ts`, `palette.ts`).
 
@@ -7160,7 +7187,15 @@ read is its default):
 - New cards first (default) or last. While a card is open or leaving the row keeps its order, and
   a card that comes then waits at the far end.
 - Auto-open new cards. It is stored only once the owner sets it; until then it is on for a computer or a
-  tablet and off for a phone.
+  tablet and off for a phone. An info mark beside it says what opens: the tray, or on a phone the card.
+
+A clock under the settings button opens the cards answered last (`RecentAnswers`), read at each opening; the last
+list stays up until the new one is in, and goes with the tray. The open card's bin stands under the clock. On a page 991 px wide or narrower an open card has
+a clock of its own, left of the card's other buttons and apart from them; on a phone that is the only one in reach. A line shows the Bot's picture and name, the
+question, the answer and how long ago, or that it waits for the Bot's turn. The list only shows: a press on a line
+minimizes the tray and opens that Bot's chat at the answer, or at its end for an answer that waits. A page with
+unsaved work is asked first (`useGuardedLeave`); when the person stays, nothing changes. The clock goes
+with the tray, so with no card waiting the list cannot be opened.
 
 A card with two answers has them as its two buttons, in the Bot's own order (`CardActions`); the
 recommended one is the filled one, wherever it stands.
@@ -7170,7 +7205,8 @@ of the tray. The icon (`TrayBarIcon`), the same pill with up to three Bots' face
 buttons are there only while the tray is minimized and a card waits. The tray flies to
 it and back as one plate over the page (`iconFlight.ts`, 380 ms), the row and the icon crossing
 over on the way. On a wide page the search box gives up the icon's room, and takes it back, on that
-same motion (`barRoom.ts`). A press opens the row, never a card.
+same motion (`barRoom.ts`). A press opens the row, never a card. The pill grows a little and settles once
+(`NUDGE_SCALE`) as the tray lands in it, so the eye finds where the cards went; with reduced motion it stays still.
 
 With no slot on screen (the wide layout on a touch screen, which has no Focus mode button; focus mode; an app
 that fills the window) the pill stands in the tray's own slot (`data-place="page"`), over the page and under its drawers and
@@ -7359,7 +7395,8 @@ before cards were kept shows its line of text. A card with one answer has nothin
 choose, so that answer is picked from the start. With two or more, nothing is picked for the
 person unless the card marks an answer `recommended`; that answer is picked first and says
 "Recommended" in words on its own line under the answer's name, so the badge never takes
-the name's room. The name keeps the chip's full width and wraps to two lines before it is
+the name's room. On an answer with a picture it stands beside the name, or under it when there is no room, and
+never on the picture. The name keeps the chip's full width and wraps to two lines before it is
 cut; a screen reader reads the whole name. A stored card longer than
 the limits still draws and can be answered. An open card grows to at most
 680px, its share of the window (`openShare`) and the room above the row, and scrolls inside

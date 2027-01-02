@@ -71,6 +71,8 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
   // into every user row, and a new identity per frame would redraw them all.
   const live = useRef({ messages, getDisplayItems, land, fold, scrollerEl, claimScroll })
   live.current = { messages, getDisplayItems, land, fold, scrollerEl, claimScroll }
+  // True from a fold opened for the row until the row is drawn and lands.
+  const [unfolding, setUnfolding] = useState(false)
   const pending = useRef<{ quote: Pick<MessageQuote, 'ts' | 'mid'>; quoted: string | null } | null>(null)
   const ringTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearRing = useCallback(() => {
@@ -78,7 +80,7 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
     ringTimer.current = null
   }, [])
   useEffect(() => clearRing, [clearRing])
-  useEffect(() => { clearRing(); setTarget(null); setNotice(null); pending.current = null }, [resetKey, clearRing])
+  useEffect(() => { clearRing(); setTarget(null); setNotice(null); pending.current = null; setUnfolding(false) }, [resetKey, clearRing])
   useEffect(() => {
     if (!notice) return
     const timeout = setTimeout(() => setNotice(null), QUOTE_NOTICE_MS)
@@ -88,11 +90,13 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
   const resolve = useCallback((quote: Pick<MessageQuote, 'ts' | 'mid'>, mayUnfold: boolean, quoted: string | null) => {
     const { messages: msgs, getDisplayItems: items, land: landRow, fold: held } = live.current
     pending.current = null
+    setUnfolding(false)
     const idx = quotedMessageIndex(msgs, quote)
     const di = idx < 0 ? undefined : buildMessageToDisplayIdx([...items()]).get(idx)
     if (di === undefined) {
       if (mayUnfold && idx < 0 && held && quotedMessageIndex(held.messages, quote) >= 0) {
         pending.current = { quote, quoted }
+        setUnfolding(true)
         held.open()
         return
       }
@@ -136,5 +140,5 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
     [target, seq, revealClaimScroll, revealScrollerEl],
   )
 
-  return { onJumpToQuote, jumpToMessage, quoteJumpFor, reveal, notice, say, dismissNotice }
+  return { onJumpToQuote, jumpToMessage, quoteJumpFor, unfolding, reveal, notice, say, dismissNotice }
 }

@@ -41,6 +41,12 @@ describe('the tray\u2019s settings', () => {
     fireEvent.click(screen.getByTestId(onCard ? 'decision-card-settings' : 'decision-tray-settings'))
     const auto = screen.getByRole('switch', { name: 'Auto-open new cards' }), stored = () => JSON.parse(localStorage.getItem(TRAY_SETTINGS_KEY)!)
     expect(auto).toHaveAttribute('aria-checked', String(by))
+    // The tip says what opens: the tray, or on a phone, which has none, the card. Opening it sets nothing.
+    const tip = screen.getByRole('button', { name: 'More information' })
+    fireEvent.click(tip)
+    expect(tip).toHaveAccessibleDescription(onCard ? 'A new card opens on the screen by itself.' : 'The tray at the bottom of the page pops up when a new card comes in.')
+    expect(auto).toHaveAttribute('aria-checked', String(by))
+    expect(panel()).not.toBeNull()
     fireEvent.click(screen.getByRole('radio', { name: 'First' }))
     expect(stored()).toEqual({ newCards: 'first' })
     fireEvent.click(auto)

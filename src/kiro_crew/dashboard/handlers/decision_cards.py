@@ -9,6 +9,10 @@
     The open cards of every Bot, for the owner's dashboard. Also pushed as
     ``decision_cards_changed`` over the owner sockets whenever the list changes.
 
+``GET /api/decision-cards/recent``
+    The cards answered last, from every Bot's own chat: the question, the answer and where
+    it stands. Read from the chats at each call; nothing is kept for it.
+
 ``GET /api/decision-cards/{card_id}/frame``
     What the card's Bot drew, as checked and redacted at open: ``{html, art, pictures}``,
     each only when the card has it. The dashboard draws a plain page itself, a drawn one in
@@ -438,6 +442,27 @@ async def api_decision_cards_list(request: web.Request) -> web.Response:
     except decision_cards.CardError as exc:
         return exc.response()
     return web.json_response(decision_cards.listing(state))
+
+
+async def api_decision_cards_recent(request: web.Request) -> web.Response:
+    """GET /api/decision-cards/recent — the cards answered last, newest first."""
+    refused = _owner_refusal(request, "decision_cards_recent")
+    if refused is not None:
+        return refused
+    off = await _preview_off()
+    if off is not None:
+        return off
+    from kiro_crew.dashboard import decision_cards_recent as recent
+
+    state = request.app["state"]
+    log = state.conversation_log
+    folder = log._dir if log else None
+    while True:
+        waiting, private = recent.waiting_answers(state), recent.private_chats(state)
+        answers = await asyncio.to_thread(recent.recent_answers, waiting, folder, private)
+        # A listed chat that turned private during the read: once more, without that chat.
+        if not recent.private_chats(state) & {a["slot"] for a in answers}:
+            return web.json_response({"answers": answers})
 
 
 async def api_decision_card_frame(request: web.Request) -> web.Response:

@@ -84,6 +84,7 @@ import { boxOf, flyIcon, partsIn, still, type Box, type FlightParts, type IconFl
 import { realCard } from './realCard'
 import { keepView, RowQuiet, rowView } from './rowKeep'
 import { RowShift } from './rowShift'
+import { RecentAnswers } from './RecentAnswers'
 import { TrayBarIcon } from './TrayBarIcon'
 import { TraySettingsMenu } from './TraySettingsMenu'
 import { opensNewCards, useTraySettings } from './traySettings'
@@ -1675,7 +1676,8 @@ export default function DecisionTray() {
                       <Minus size={14} aria-hidden />
                     </Btn>
                     <TraySettingsMenu settings={settings} reduced={reduced} />
-                    {/* Last, so neither of the two moves as a card opens. As wide as a key at all times: the bin's words grow out of it and push nothing. */}
+                    <RecentAnswers reduced={reduced} onGo={() => minimize(true)} />
+                    {/* Last, so none of the three moves as a card opens. As wide as a key at all times: the bin's words grow out of it and push nothing. */}
                     <AnimatePresence>{!narrow && openCardData && <motion.div {...withCard} className="flex w-[26px]">{bin('tray')}</motion.div>}</AnimatePresence>
                   </div>
                 </div>
@@ -1693,6 +1695,11 @@ export default function DecisionTray() {
                     style={{ bottom: CARD_LINE_BOTTOM - below, right: `calc(50% - ${viewW / 2 - phoneSide(viewW)}px)` }}
                     {...withCard}
                   >
+                    {/* Left of the others and apart from them (`max-two-buttons-per-row`): the bin's words widen those and move only this. */}
+                    <span className={`absolute right-full flex ${phone ? 'mr-2 rounded-full bg-bg-elevated shadow-[0_0_0_1px_var(--border-strong)]' : ''}`}>
+                      <RecentAnswers reduced={reduced} onCard={phone ? 'phone' : 'card'} onGo={() => minimize(true)} />
+                      {!phone && <span aria-hidden="true" data-decision-divider="" className="shrink-0 self-center w-px h-4 mx-1.5 bg-border" />}
+                    </span>
                     {bin(phone ? 'phone' : 'card')}
                     {/* The bin is for the card and the two after it for the tray: a line sets it apart (`max-two-buttons-per-row`). */}
                     {phone && <span aria-hidden="true" data-decision-divider="" className="shrink-0 self-center w-px h-4 bg-border" />}

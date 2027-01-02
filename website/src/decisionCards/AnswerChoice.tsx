@@ -34,10 +34,9 @@ export function PictureFace({ src, name, hint, tag }: { src?: string; name: Reac
       <span className="relative block w-full aspect-[4/3] bg-bg-hover">
         {src && <img src={src} alt="" draggable={false} className="absolute inset-0 w-full h-full object-contain select-none" />}
       </span>
-      {/* On the card's ground, not on the picture: the tag's own tint is see-through. */}
-      {tag && <span className="absolute top-1.5 left-1.5 flex max-w-[calc(100%-12px)] rounded-[4px] bg-card">{tag}</span>}
       <span className="flex flex-col px-2 py-1.5 min-w-0 whitespace-normal">
-        {name}
+        {/* Beside the name, or under it when there is no room, and never on the picture. */}
+        {tag ? <span className="flex flex-wrap items-center gap-x-2 max-w-full min-w-0">{name}{tag}</span> : name}
         {hint && <span data-testid="decision-answer-effect" className={`${effectInk} text-[12px] break-words`}>{hint}</span>}
       </span>
     </>

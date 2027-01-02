@@ -41,17 +41,26 @@ const NO_ADMISSION = admissionFields(undefined)
  *  with `fill` (Put in composer) also puts the message's full text in the
  *  draft once its row is loaded, which can take a page of older history. The
  *  fill ends with that walk (`walking`): a walk that fails or runs out drops
- *  it, so a later load never adds the text to the draft. */
-export function useCrewmateMessageJump(slotKey: string | undefined, show: (hit: { ts: string; mid?: string }) => void, walking: boolean, messages: Messages) {
+ *  it, so a later load never adds the text to the draft. A jump that names no
+ *  message goes to the chat's end (`toEnd`), once the chat has rows to scroll.
+ *  Returns whether a jump to a message waits for its walk to start. */
+export function useCrewmateMessageJump(slotKey: string | undefined, show: (hit: { ts: string; mid?: string }) => void, walking: boolean, messages: Messages, toEnd: () => void): boolean {
+  const hasRows = messages.length > 0
   const jump = usePendingMessageJump()
   const dispatch = useAppDispatch()
   const [fill, setFill] = useState<{ slot: string; ts: string; mid?: string; walked: boolean } | null>(null)
+  // The chat a jump was taken for, until its walk shows: the store's change is drawn first, alone.
+  const taken = useRef<string | null>(null)
+  useEffect(() => { if (walking) taken.current = null })
   useEffect(() => {
     if (!slotKey || !jump || jump.slotKey !== slotKey) return
+    if (!jump.ts && !hasRows) return
     clearMessageJump(jump)
+    if (!jump.ts) { setFill(null); toEnd(); return }
+    taken.current = slotKey
     setFill(jump.fill ? { slot: slotKey, ts: jump.ts, mid: jump.mid, walked: false } : null)
     show({ ts: jump.ts, mid: jump.mid })
-  }, [slotKey, jump, show])
+  }, [slotKey, jump, show, hasRows, toEnd])
   useEffect(() => {
     if (!fill) return
     if (fill.slot !== slotKey) { setFill(null); return }
@@ -64,6 +73,7 @@ export function useCrewmateMessageJump(slotKey: string | undefined, show: (hit: 
     if (walking && !fill.walked) setFill({ ...fill, walked: true })
     else if (!walking && fill.walked) setFill(null)
   }, [fill, slotKey, messages, walking, dispatch])
+  return (!!jump?.ts && jump.slotKey === slotKey) || (!!slotKey && taken.current === slotKey)
 }
 
 /** Copy link, Pin and Mark unread for a Bot's chat (`slot`), through the same

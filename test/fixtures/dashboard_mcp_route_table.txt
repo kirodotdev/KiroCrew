@@ -343,6 +343,8 @@ POST /api/agent-ask/{ask_id}/wait api_agent_ask_wait
 POST /api/agent-ask/{ask_id}/withdraw api_agent_ask_withdraw
 HEAD /api/decision-cards api_decision_cards_list
 GET /api/decision-cards api_decision_cards_list
+HEAD /api/decision-cards/recent api_decision_cards_recent
+GET /api/decision-cards/recent api_decision_cards_recent
 HEAD /api/decision-cards/{card_id}/frame api_decision_card_frame
 GET /api/decision-cards/{card_id}/frame api_decision_card_frame
 HEAD /api/decision-cards/{card_id}/picture/{name} api_decision_card_picture
