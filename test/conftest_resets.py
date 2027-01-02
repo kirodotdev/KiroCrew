@@ -976,12 +976,12 @@ def _forget_app_turn_approver():
 
 @per_test_guard
 def _no_restart_ready_timeout_override(_floor_monkeypatch):
-    """Keep a developer's ``KIROCREW_RESTART_READY_TIMEOUT`` out of every test.
+    """Keep a developer's restart environment overrides out of every test.
 
-    ``kirocrew restart`` reads it on every call, and several test files drive
-    ``cli_server._restart`` directly.
+    ``kirocrew restart`` and ``_spawn_detached_gateway`` read them; tests drive both.
     """
     _floor_monkeypatch.delenv("KIROCREW_RESTART_READY_TIMEOUT", raising=False)
+    _floor_monkeypatch.delenv("KIROCREW_RESTART_VIA_PYTHON", raising=False)
 
 
 @per_test_guard

@@ -1571,6 +1571,61 @@ class TestRestart:
         assert argv[0] == "/app/python"
         assert argv[-6:] == ["-m", "kiro_crew", "gateway", "--port", "7000", "--no-open"]
 
+    def test_spawn_detached_gateway_via_python_skips_every_launcher(self, tmp_path, monkeypatch):
+        from kiro_crew.cli_server import _spawn_detached_gateway
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        own = tmp_path / "kirocrew"
+        own.write_text("#!/bin/sh\n")
+        own.chmod(0o755)
+        monkeypatch.setattr(sys, "argv", [str(own), "restart"])
+        monkeypatch.setenv("KIROCREW_RESTART_VIA_PYTHON", "1")
+        proc = MagicMock(pid=UNALLOCATABLE_PID)
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=proc) as mock_popen,
+        ):
+            spawned = _spawn_detached_gateway(5555, flags=("--headless",))
+        assert spawned is proc
+        argv = mock_popen.call_args.args[0]
+        assert argv[0] == sys.executable
+        assert argv[-7:] == ["-P", "-m", "kiro_crew", "gateway", "--port", "5555", "--headless"]
+        env = mock_popen.call_args.kwargs["env"]
+        assert "KIROCREW_RESTART_VIA_PYTHON" not in env
+        assert env.get("PATH") == os.environ.get("PATH")
+
+    def test_spawn_detached_gateway_via_python_skips_the_module_respawn(
+        self, tmp_path, monkeypatch
+    ):
+        import kiro_crew
+        from kiro_crew.cli_server import _spawn_detached_gateway
+        from kiro_crew.platform import wheel_engine
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        respawn = MagicMock(return_value="/app/python")
+        monkeypatch.setattr(wheel_engine, "respawn_executable", respawn)
+        main = os.path.join(os.path.dirname(kiro_crew.__file__), "__main__.py")
+        monkeypatch.setattr(sys, "argv", [main, "restart"])
+        monkeypatch.setenv("KIROCREW_RESTART_VIA_PYTHON", "1")
+        with patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen:
+            _spawn_detached_gateway()
+        assert mock_popen.call_args.args[0][0] == sys.executable
+        respawn.assert_not_called()
+
+    def test_spawn_detached_gateway_ignores_via_python_other_than_1(self, tmp_path, monkeypatch):
+        from kiro_crew.cli_server import _spawn_detached_gateway
+
+        monkeypatch.setattr("kiro_crew.cli_server.config_dir", lambda: tmp_path)
+        monkeypatch.setattr(sys, "argv", [str(tmp_path / "pytest"), "restart"])
+        monkeypatch.setenv("KIROCREW_RESTART_VIA_PYTHON", "true")
+        with (
+            patch("shutil.which", return_value="/usr/local/bin/kirocrew"),
+            patch("kiro_crew.cli_server.subprocess.Popen", return_value=MagicMock()) as mock_popen,
+        ):
+            _spawn_detached_gateway()
+        assert mock_popen.call_args.args[0] == ["/usr/local/bin/kirocrew", "gateway"]
+        assert "KIROCREW_RESTART_VIA_PYTHON" not in mock_popen.call_args.kwargs["env"]
+
     def test_spawn_detached_gateway_ignores_missing_argv0_path(self, tmp_path, monkeypatch):
         # Fails closed on a correctly-named but non-existent argv[0] (frozen
         # bundles and some launchers rewrite it), rather than handing Popen a
