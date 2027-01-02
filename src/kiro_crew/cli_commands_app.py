@@ -1085,7 +1085,12 @@ def _handle_app(args: argparse.Namespace) -> None:
         # from the app's recorded source: where it was installed from, or the
         # last --source an update used.
         payload: dict[str, object] | None = None
-        if source is not None:
+        if getattr(args, "in_place", False):
+            if source is not None:
+                print("❌ --in-place reads the app's own folder; drop --source", file=sys.stderr)
+                sys.exit(1)
+            payload = {"inPlace": True}
+        elif source is not None:
             payload = {"source": str(Path(source).expanduser().resolve())}
         # Gateway only, with no file-only fallback. An update stops the app's
         # backend, swaps its tree and restarts it, and re-registers its crons

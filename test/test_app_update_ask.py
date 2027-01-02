@@ -494,7 +494,7 @@ class TestALocalFolder:
 
         _install(tmp_path)
         self._publish(tmp_path, version="1.1.0", permissions={"network": True})
-        monkeypatch.setattr(update_ask, "folder_question", lambda name, source: None)
+        monkeypatch.setattr(update_ask, "folder_question", lambda name, source, **_: None)
         status, body = await apply_app_update(APP)
         assert (status, body["code"]) == (409, update_ask.ASK_CODE)
         assert body["consent"] and _installed_version() == "1.0.0"

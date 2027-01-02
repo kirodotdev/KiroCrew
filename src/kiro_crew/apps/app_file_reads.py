@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -20,6 +21,12 @@ from kiro_crew.build_reuse import APP_MANIFEST, APP_RECORD, file_identity, reuse
 
 if TYPE_CHECKING:
     from kiro_crew.apps.manifest import AppManifest
+
+
+def activating_manifest(path: Path) -> AppManifest | None:
+    """The manifest an in-place update checked for *path* (``checkout_activation``)."""
+    mod = sys.modules.get("kiro_crew.apps.checkout_activation")
+    return mod.activating_manifest(path) if mod else None
 
 
 def record_json(path: Path) -> Any:
@@ -34,6 +41,8 @@ def record_json(path: Path) -> Any:
 
 def manifest_at(path: Path) -> AppManifest:
     """The manifest at *path*, for a reader that changes nothing in it."""
+    if (checked := activating_manifest(path)) is not None:
+        return checked
     # Deferred: each MCP helper loads this module, and most parse no manifest.
     from kiro_crew.apps.manifest import AppManifest  # noqa: PLC0415
 
@@ -55,8 +64,11 @@ def may_declare(app_name: str, key: str) -> bool:
     from kiro_crew.apps.manager_records import APP_MANIFEST_FILENAME, app_dir
     from kiro_crew.atomic_write import read_bytes_with_retry
 
+    path = app_dir(app_name) / APP_MANIFEST_FILENAME
+    if activating_manifest(path) is not None:
+        return True
     try:
-        raw = read_bytes_with_retry(app_dir(app_name) / APP_MANIFEST_FILENAME)
+        raw = read_bytes_with_retry(path)
     except (OSError, ValueError):
         return True
     return key.encode("ascii") in raw or b"\\u00" in raw

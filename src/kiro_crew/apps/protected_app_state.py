@@ -215,7 +215,7 @@ def read_grants_text(app_name: str) -> str | None:
         return None
 
 
-def write_startup_text(app_name: str, text: str | None) -> None:
+def write_startup_text(app_name: str, text: str | None, *, synced: bool = False) -> None:
     """Store *app_name*'s startup-module approval as *text*; ``None`` removes it."""
     path = _record_path(APP_STARTUP_KIND, app_name, ".json")
     if text is None:
@@ -225,7 +225,9 @@ def write_startup_text(app_name: str, text: str | None) -> None:
             fsync_dir(path.parent)
         return
     mkdirs_owner_only(path.parent)
-    atomic_write(path, text)
+    atomic_write(path, text, fsync=synced)
+    if synced:
+        fsync_dir(path.parent)
 
 
 def write_update_stem(

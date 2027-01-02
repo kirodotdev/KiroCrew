@@ -1187,6 +1187,9 @@ def _freeze_declared(
     recorded = {family: list(base.get(family, ())) for family in STAGED_GRANT_FAMILIES}
     if member_records._inside_sandbox() or _tree_swap_state(name)[0]:
         return recorded
+    # A checkout may already contain a pull the owner has never approved.
+    if os.path.lexists(app_dir(name) / ".git"):
+        return recorded
     manifest = get_app_manifest(name)
     if manifest is None:
         return recorded
@@ -1880,6 +1883,8 @@ class AppResult:
     warnings: tuple[str, ...] = ()
     #: The record this install, update or registration wrote is on disk, also when it failed later.
     record_written: bool = False
+    #: The manifest the in-place transaction checked, for activation only.
+    checked_manifest: AppManifest | None = None
 
     def to_dict(self) -> dict[str, Any]:
         d: dict[str, Any] = {"ok": self.ok, "name": self.name}
@@ -1906,7 +1911,7 @@ def get_app_manifest(name: str) -> AppManifest | None:
     from kiro_crew.apps import app_file_reads  # noqa: PLC0415 - not a facade name
 
     manifest_path = app_dir(name) / APP_MANIFEST_FILENAME
-    if not manifest_path.is_file():
+    if not manifest_path.is_file() and app_file_reads.activating_manifest(manifest_path) is None:
         return None
     try:
         return app_file_reads.manifest_at(manifest_path)

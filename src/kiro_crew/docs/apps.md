@@ -270,12 +270,19 @@ kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or G
 kirocrew app update my-app             # re-copy it from that directory, keeping its data
 kirocrew app update my-app --source /path/to/my-app-v2   # ...or from another directory
 kirocrew app update my-app --approve-permissions         # allow what the new version adds without being asked
+kirocrew app update my-app --in-place   # its folder is a git checkout you pulled: record the new version, move no file
 kirocrew app uninstall my-app          # keeps app data
 kirocrew app uninstall my-app --purge-data   # deletes it permanently
 ```
 
 When a new version of an app can do more than the one you have, **Update** and **Sync** first
 list what is new and ask once. The command lists it too and waits for your answer.
+
+An app folder that is a git checkout is never replaced by an update, which would lose
+its `.git`. After you `git pull` in it, `--in-place` brings the install record up to the
+version the folder now holds and restarts the app. No file is moved, copied or deleted.
+The folder no longer holds the version you approved, so the command lists everything
+the pulled version can do at once and asks; a new grant still waits on the app's page.
 
 `app list` has a PERMISSIONS column: `waiting` when the app's detail page asks you to
 approve permissions, `-` when nothing waits, and `?` when the command cannot tell (in

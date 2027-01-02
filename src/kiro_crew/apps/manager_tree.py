@@ -299,14 +299,22 @@ def git_checkout_obstruction(root: Path) -> str:
     if not os.path.lexists(root / ".git"):
         return ""
     # Function-local: a module-level name here is served by the manager facade.
+    import socket
+
     from kiro_crew.shell_quoting import shell_quoted
 
-    return (
+    refusal = (
         f"The app's folder {root} is a git checkout, and updating the app would replace "
         "its files. Nothing was changed. To keep the folder's version, copy the folder "
         f"outside {root.parent}, remove the .git entry here, then run `kirocrew app update "
         f"{shell_quoted(root.name)} --source <the copy>`. To replace it, remove the .git "
         "entry and update again."
+    )
+    if not hasattr(socket, "AF_UNIX"):
+        return refusal  # Native Windows: the CLI that sends an in-place update cannot run.
+    return (
+        f"{refusal} To keep the checkout and bring the install record up to its files, "
+        f"run `kirocrew app update {shell_quoted(root.name)} --in-place`."
     )
 
 

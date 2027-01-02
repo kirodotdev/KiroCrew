@@ -9065,7 +9065,9 @@ files it tracks. An update refuses it with code `app_update_git_checkout`, not
 retryable, and a sentence that names the folder, says nothing was changed and gives
 both ways on: keep the folder's version (copy it elsewhere, remove the `.git` entry,
 `kirocrew app update <name> --source <the copy>`) or replace it (remove the `.git`
-entry, update again) (`git_checkout_obstruction`). Each update entry asks before it
+entry, update again), or keep the checkout and update in place
+(`kirocrew app update <name> --in-place`; left out on native Windows, where that CLI
+cannot send the request) (`git_checkout_obstruction`). Each update entry asks before it
 changes anything: the update route in `_locked_preflight` (`409`), so Sync from the
 recorded folder, Update All and the automatic updater refuse before a startup hook, the
 backend or a registration is stopped; `install_from_registry` beside its
@@ -9073,6 +9075,31 @@ marketplace refusal, before any clone or take-down, for the detail page's Update
 Discover over an installed app. `update_app` asks again before its transaction opens,
 for every caller that reaches the swap; a caller that passes its result through
 answers `400`.
+
+**Updating a git checkout in place.** The update route's `inPlace: true` (CLI
+`--in-place`, refused with a `source`: `400 invalid_in_place`) is the update of such a
+folder to the files already in it, after the owner pulled a new version. It needs the
+`.git` entry (`400 app_update_not_a_checkout` before anything stops, and
+`update_app(in_place=True)` also refuses a linked app directory or one with set-aside
+data awaiting recovery). An app that registers from its shipped copy cannot activate
+a checkout in place. Under the lifecycle lock, the manager checks the pulled
+manifest and commits the record before the route stops the backend or deregisters
+anything. A pressed update asks for everything the manifest makes work at once,
+with consent bound to the checked bytes. Automatic updates require a known baseline.
+Only explicitly stored grants carry forward from a checkout. Session control turns
+the app off for re-consent.
+
+The manager durably disables the app while publishing the approved set, startup
+approval, UI scripts copy and record. The record keeps the source and registry
+selection and clears attestations to the previous commit. Registration, scheduler
+reconciliation and backend startup use the same manifest the manager checked.
+The checkout keeps its cron file byte for byte. If its persisted definitions would
+need changing, the update names the file and refuses before teardown. The checkout's
+`.git`, `data/` and `.app_secret` also keep their identity. Writers:
+`apps/update_in_place.py::refusal`, `write_record`; `apps/manager_install.py::update_app`
+(`in_place`); `apps/routes_install.py::apply_app_update`, `_update_from_path`,
+`_locked_preflight`; `apps/update_ask.py::settled`; `apps/bridges_crons.py`. Tests:
+`test/test_app_update_in_place.py`.
 
 Writers: `apps/manager_install.py::install_app`, `update_app`, `apps/manager_uninstall.py::uninstall_app`,
 `apps/manager_tree.py::copy_app_tree_as_installed`, `_remove_any_shape`, `gateway_data_dir_obstruction`,

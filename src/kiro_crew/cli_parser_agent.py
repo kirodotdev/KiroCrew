@@ -1629,6 +1629,12 @@ The app.json keys (permissions, their consent, contributes.*):
         ),
     )
     app_update.add_argument(
+        "--in-place",
+        action="store_true",
+        help="The app's folder is a git checkout you keep current: bring its install "
+        "record up to the files already there, moving none of them (not with --source)",
+    )
+    app_update.add_argument(
         "--approve-permissions",
         action="store_true",
         help="Allow what the new version adds without being asked (it is still listed)",

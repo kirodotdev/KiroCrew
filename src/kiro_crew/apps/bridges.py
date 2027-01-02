@@ -111,6 +111,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _admitted_app_cron_defs,
         _app_crons_path,
         _changed_manifest_keys,
+        _checkout_manifest,
         _clip,
         _cron_defs_from_manifest,
         _cron_restore_denied,

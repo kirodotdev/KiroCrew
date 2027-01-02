@@ -83,6 +83,8 @@ class RegistrationResult:
     #: naming the entry and the reason. Not part of ``to_dict``: a route answers these
     #: as ``warnings``.
     left_out: list[str] = field(default_factory=list)
+    #: How many MCP servers deregistration took out of the agent spec. Not in ``to_dict``.
+    mcp_removed: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -720,6 +722,7 @@ def deregister_app(
     try:
         n = _deregister_mcp_servers(app_name)
         result.mcp_servers = [f"removed {n} MCP server(s)"]
+        result.mcp_removed = n
     except Exception as exc:
         result.errors.append(f"MCP server deregistration failed: {exc}")
 
