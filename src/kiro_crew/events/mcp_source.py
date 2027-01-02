@@ -402,6 +402,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         self.holders: Optional[Holders] = None
         self._locks: dict[str, asyncio.Lock] = {}
         self._lock_users: dict[str, int] = {}
+        self._approving: dict[tuple[str, str], list[tuple[object, str, bool]]] = {}
         #: When each row's policy read was last recorded.
         self._audited: dict[str, float] = {}
         self._tasks: set[asyncio.Task[None]] = set()
@@ -596,10 +597,16 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
                 if row["id"] not in owing and await self._row_gone(row):
                     await self._end(row)  # Ended, its chat is gone: nobody can see it.
                 continue
-            by_holder.setdefault((row["made_by"], row["source"]["server"]), []).append(row)
+            # A Bot's pinned row polls through its binding's holder (``_home``).
+            by_holder.setdefault((self._home(row), row["source"]["server"]), []).append(row)
+        needed = set(by_holder)
+        for (_home, server), held_rows in by_holder.items():
+            for row in held_rows:
+                needed |= {(key, server) for key in await self._registers_needed(row)}
         try:
-            # A Register no live row needs (a discovery's, a failed cleanup's) goes.
-            await self._held().reconcile(set(by_holder))
+            # A Register no live row needs (a discovery's, a failed cleanup's) goes; one a
+            # binding still registers with stays until the binding saved its own.
+            await self._held().reconcile(needed)
         except Exception:  # noqa: BLE001 - kept until the next start
             logger.warning("events: the stored Registers could not be reconciled")
         for (session_key, server), held in by_holder.items():
@@ -650,7 +657,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
             await self._end(current)
             return None
         allowed = await self._permitted(
-            session_key,
+            bot_bindings.subject(current),
             server,
             _binding_of(current),
             audit=True,
@@ -665,6 +672,11 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
             return None
         if allowed is None:
             await self._say_retrying([current], "this chat's agent cannot be read yet")
+            return current, False
+        if bot_bindings.via_user(current) and not self.reaches_users():
+            # Asked before its holder starts, so the wait names the switch, and the next
+            # try after both are on again starts it with no restart.
+            await self._say_retrying([current], bot_bindings.REACH_OFF)
             return current, False
         return current, True
 
@@ -750,6 +762,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         owner: str = "",
         restart: str = "",
         owner_turn: bot_rows.OwnerTurn = bot_rows.never_owners_turn,
+        via_user: bool = False,
     ) -> dict[str, Any]:
         """Hold one subscription for *session_key*, sending to *to*. ``Refused`` in words.
         *owner*, a ``bot_id`` from a Bot's own thread, makes it that Bot's; *owner_turn* decides.
@@ -767,11 +780,32 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         # A watch row is judged by the tool that armed it (``mcp_owned_watch``).
         tool = (state or {}).get("tool") if kind == SOURCE_WATCH else None
         tool = tool if isinstance(tool, str) else None
-        if owner and kind == SOURCE_MCP:  # Asked before the server is (``bot_rows.may_make``).
+        held = session_key
+        legacy_own: Optional[bool] = None
+        if owner and kind == SOURCE_MCP:
+            # ``bot_rows.may_make``'s rule, asked before the server is, on ONE read of the
+            # legacy row: the same answer picks the holder, and ``_subscribe`` refuses the
+            # call when the row changed since.
             legacy = row_id_of(session_key, to, server, event, _digest(arguments))
-            await asyncio.to_thread(bot_rows.may_make, self._events, legacy, owner, owner_turn)
+            legacy_own = await asyncio.to_thread(bot_rows.made_before_owners, self._events, legacy)
+            if not legacy_own:
+                bot_rows.may_change(owner, owner_turn)
+                held = self._held_as(session_key, owner)
+                if held != session_key and await self._remote(session_key, server):
+                    # A url server has no launch to pin and no binding holder: refused as
+                    # ``_pin_now`` refuses it, before any read through the binding's key.
+                    raise Refused("source_unproven", bot_bindings.REMOTE.format(server=server))
+        if via_user and (held == session_key or not self.reaches_users()):
+            raise Refused("server_not_attached", f"{server!r} is not a server this gateway holds")
         check = self._hold_check(session_key, server, binding, tool=tool)
-        entry = await self._entry(session_key, server, event, binding, keep=check, tool=tool)
+        call = self._approve(held, server, session_key, via_user)
+        try:
+            entry = await self._entry(
+                session_key, server, event, binding, keep=check, tool=tool, held_as=held
+            )
+        except BaseException:
+            self._unapprove(held, server, call)
+            raise
         try:
             return await self._subscribe(
                 session_key,
@@ -789,9 +823,13 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
                 owner,
                 restart,
                 owner_turn,
+                held,
+                via_user,
+                legacy_own,
             )
         finally:
-            await self._held().release(session_key, server, held=True, check=check)
+            self._unapprove(held, server, call)
+            await self._held().release(held, server, held=True, check=check)
 
     async def _subscribe(
         self,
@@ -810,7 +848,11 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         owner: str = "",
         restart: str = "",
         owner_turn: bot_rows.OwnerTurn = bot_rows.never_owners_turn,
+        held: str = "",
+        via_user: bool = False,
+        legacy_own: Optional[bool] = None,
     ) -> dict[str, Any]:
+        held = held or session_key
         if not _readable(entry):
             raise Refused("unsupported_delivery", f"{event!r} is not offered by poll or push")
         # The server checks the arguments against its inputSchema: a refusal of the first
@@ -828,6 +870,9 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         took_legacy = bool(owner) and bool(
             await asyncio.to_thread(bot_rows.made_before_owners, self._events, legacy)
         )
+        if legacy_own is not None and bool(owner) and took_legacy != legacy_own:
+            # The legacy row came or went since the holder was chosen: never switch owner.
+            raise Refused("unavailable", "the subscription changed meanwhile; try again")
         if took_legacy:
             owner = ""  # The same call names the live row this session made before owners.
         maker = bot_rows.maker(session_key, owner)
@@ -836,16 +881,17 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
             look = functools.partial(watch_identity.edited_row, self._events, session_key)
             row_id = await asyncio.to_thread(look, row_id, maker, to, server, named, digest)
         bot_rows.may_change(owner, owner_turn)
-        holder = await self._held().ensure(session_key, server)
+        holder = await self._held().ensure(held, server)
         try:
             # Saved before the row polls, so an answered subscribe registers again after
             # a restart; nothing about an existing row changes when this fails.
-            await self._held().keep(session_key, server)
+            await self._held().keep(held, server)
         except Exception as exc:  # noqa: BLE001 - said to the caller, who may try again
             logger.warning("events: the Register of %s could not be saved", row_id)
             raise Refused("unavailable", "the subscription could not be saved; try again") from exc
         waits = False
-        pinning = bool(owner) and kind == SOURCE_MCP and self._binds()
+        # Only a call through its binding's holder pins: the switch is read once, above.
+        pinning = bool(owner) and kind == SOURCE_MCP and held != session_key
         async with self._lock(row_id):
             kept = await asyncio.to_thread(self._events.get, row_id)
             if admit is not None and not admit():
@@ -867,7 +913,9 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
             if pinning:
                 # The owner's own call is the approval: the pin of the source as this
                 # session's holder serves it, read before anything is written.
-                pin = await self._pin_now(session_key, server, entry)
+                pin = await self._pin_now(held, server, entry)
+                if via_user:
+                    pin[bot_bindings.VIA] = bot_bindings.VIA_USER
             # Asked again at the change itself, after the last read: the turn may have
             # ended or taken in someone else's words since.
             bot_rows.may_change(owner or (bot_rows.owner_of(kept) if kept else ""), owner_turn)
@@ -973,7 +1021,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
             try:
                 # The current holder, read with no await before the add: a discovery
                 # may have replaced the one held above, and a closed one polls nothing.
-                holder = await self._held().ensure(session_key, server)
+                holder = await self._held().ensure(held, server)
                 if admit is not None and not admit():
                     # Asked again with no await before the poll is registered: a row
                     # saved for a caller that now refuses it is taken back.
@@ -992,7 +1040,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
                     # saved now, or the row is taken back, so a restart restores the
                     # server the row really used.
                     try:
-                        await self._held().keep(session_key, server)
+                        await self._held().keep(held, server)
                     except Exception as exc:  # noqa: BLE001 - said to the caller
                         await self._take_back(row_id, kept)
                         raise Refused(
@@ -1227,12 +1275,13 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         renew = (
             fresh or checked is None or now - self._audited.get(row_id, -1e18) >= AUDIT_RENEW_SECS
         )
+        subject = bot_bindings.subject(row)
         allowed = await self._permitted(
-            row["made_by"], server, _binding_of(row), audit=renew, to=row["to"], **_tool_of(row)
+            subject, server, _binding_of(row), audit=renew, to=row["to"], **_tool_of(row)
         )
         if not renew and checked is not None and allowed != checked[1]:
             allowed = await self._permitted(
-                row["made_by"], server, _binding_of(row), audit=True, to=row["to"], **_tool_of(row)
+                subject, server, _binding_of(row), audit=True, to=row["to"], **_tool_of(row)
             )
             renew = True
         if renew:
@@ -1262,6 +1311,8 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
                 return STOP
             if self._binds() and bot_bindings.pin_of(row) and row["state"].get(bot_bindings.PAUSED):
                 return AGAIN  # Paused while this page was read: none of it is stored.
+            if bot_bindings.via_user(row) and not self.reaches_users():
+                return AGAIN  # Its reach went off while this page was read: kept for later.
             state = dict(row["state"])
             if source_kind(row) == SOURCE_WATCH:
                 return await self._watch_page(row, events, cursor)
@@ -1304,12 +1355,14 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
             rows = await self._polled_rows()
         except Exception:  # noqa: BLE001 - unknown: the Register is kept
             return True
-        return any(
-            row["made_by"] == session_key
-            and row["source"].get("server") == server
-            and not _terminal(row)
-            for row in rows
-        )
+        for row in rows:
+            if row["source"].get("server") != server or _terminal(row):
+                continue
+            if self._home(row) == session_key or (
+                row["made_by"] == session_key and session_key in await self._registers_needed(row)
+            ):
+                return True
+        return False
 
     async def on_trouble(self, row_ids: list[str], reason: str) -> None:
         for row_id in row_ids:
@@ -1436,7 +1489,7 @@ class McpSource(WatchRows, RowChanges, SourceReads, BoundRows):
         if self.holders is not None:
             holders = self.holders
             self._spawn(
-                holders.release(row["made_by"], row["source"]["server"]), "events-mcp-release"
+                holders.release(self._home(row), row["source"]["server"]), "events-mcp-release"
             )
 
 

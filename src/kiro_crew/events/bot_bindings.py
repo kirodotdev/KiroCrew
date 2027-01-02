@@ -16,6 +16,20 @@ cancelling the row and subscribing again.
 A binding grants nothing: no tool, no mount and no policy answer. What the Bot's own
 chat may call on the server is still its agent's configuration.
 
+A binding listens apart from the Bot's chats: its rows poll through one holder of its
+own, keyed :func:`holder_key` with the server, whose Register is built by the gateway
+(``mcp_gateway.binding_sources``), never borrowed from a chat's live stub. So two chats of
+one Bot share one holder, and listening needs no chat to run. The policy is still asked
+as the row's approver (:func:`subject`), whose session key tells the surface.
+
+With ``mcp_gateway.event_subscriptions.bot_user_servers`` also on (off by default), a Bot
+may bind a server its own chat does not have at all, only in its owner's own turn, and
+only one the owner defined in the user-level MCP configuration
+(``binding_sources.user_launch``). Such a row's pin says :data:`VIA_USER`, and the check
+before each of its polls asks that configuration again: a server that left it pauses the
+row with :data:`USER_PART`. While that switch is off such a row waits with zero wakes,
+from where it was, and goes on once it is on again.
+
 The pin and the pause are keys in the row's existing JSON, written with the row in one
 store transaction, so the store's version does not change and a build without bindings
 opens the store and reads the row as any other.
@@ -37,6 +51,17 @@ LaunchOf = Callable[[str, str], Awaitable[Optional[dict[str, str]]]]
 PARTS = (("command", "command"), ("env", "env"), ("schema", "events/list schema"))
 #: The part of an event the server lists no more.
 GONE_PART = "event"
+#: The part of a server its Bot's chat does not have that left the user-level config.
+USER_PART = "user-level MCP configuration"
+#: Why a row on a server its Bot's chat lacks waits while a switch is off.
+REACH_OFF = "it waits: a Bot listening to a server its chat lacks is off"
+#: The pin key, and its value, of a source bound without the Bot's chat having it.
+VIA, VIA_USER = "via", "user"
+#: The session key prefix of a binding's own holder (:func:`holder_key`).
+HOLDER_PREFIX = "event-binding:"
+#: The name part of a read's own holder key (``holder_key(READ_PREFIX + token)``): one
+#: read, no Bot's binding, no row.
+READ_PREFIX = "read-"
 #: The key of a row's state that holds its pause; the store keeps a paused row's health and
 #: reason through every other write (``events.local`` reads this one constant).
 PAUSED = "pin_paused"
@@ -73,6 +98,39 @@ def pin_of(row: dict[str, Any]) -> Optional[dict[str, str]]:
     """The pin *row* was made under, else None (a row with no binding)."""
     pin = row["source"].get("pin")
     return pin if isinstance(pin, dict) else None
+
+
+def holder_key(bot_id: str) -> str:
+    """The session key the holder of Bot *bot_id*'s bindings registers as: one per Bot,
+    and with the server one per binding. No chat has it, and only the gateway sends it."""
+    return HOLDER_PREFIX + bot_id
+
+
+def bot_of_key(session_key: str) -> str:
+    """The ``bot_id`` a :func:`holder_key` names, else ``""``."""
+    return session_key[len(HOLDER_PREFIX) :] if session_key.startswith(HOLDER_PREFIX) else ""
+
+
+def holder_of(row: dict[str, Any]) -> str:
+    """The session key *row* polls through while the switch is on: its binding's holder
+    for a Bot's pinned row, else the session that made it."""
+    owner = row["source"].get("owner")
+    if isinstance(owner, str) and owner and pin_of(row) is not None:
+        return holder_key(owner)
+    return str(row["made_by"])
+
+
+def subject(row: dict[str, Any]) -> str:
+    """The session key the policy is asked as for *row*: its approver, the session that
+    made it, whose key names the surface (``sel._infer_source``). Never a holder key,
+    which names no surface."""
+    return str(row["made_by"])
+
+
+def via_user(row: dict[str, Any]) -> bool:
+    """Whether *row* was bound to a server its Bot's chat did not have."""
+    pin = pin_of(row)
+    return bool(pin is not None and pin.get(VIA) == VIA_USER)
 
 
 def differs(pin: dict[str, Any], now: dict[str, Any]) -> str:
@@ -119,10 +177,40 @@ UNSERVED = (
 )
 
 
-class BotBindings:
-    """How a launch is read now, and whether the switch is on."""
+async def _unknown(server: str) -> Any:
+    return None
 
-    def __init__(self, launch_of: LaunchOf, on: Callable[[], bool]) -> None:
+
+async def _not_saved(session_key: str, server: str) -> bool:
+    return False
+
+
+def _off() -> bool:
+    return False
+
+
+class BotBindings:
+    """How a launch is read now, whether the switches are on, and whether a server is still
+    one the owner defined in the user-level configuration."""
+
+    def __init__(
+        self,
+        launch_of: LaunchOf,
+        on: Callable[[], bool],
+        user_source: Callable[[str], Awaitable[Any]] = _unknown,
+        register_saved: Callable[[str, str], Awaitable[bool]] = _not_saved,
+        users_on: Callable[[], bool] = _off,
+    ) -> None:
         self.launch_of = launch_of
         #: Whether the switch is on now: off, no row is pinned, checked or refused.
         self.on = on
+        #: Whether a Bot may reach a user-level server its chat does not have now
+        #: (``event_subscriptions.bot_user_servers``); it counts only while :attr:`on`.
+        self.users_on = users_on
+        #: The pin of a server's launch in the owner's user-level configuration, when it
+        #: is one a Bot may bind without its chat having it (``binding_sources.user_pin``);
+        #: False when it is not, None while that cannot be read.
+        self.user_source = user_source
+        #: Whether a Register is saved for (session key, server) now, under today's
+        #: conditions. A binding's row keeps its approver's saved Register until then.
+        self.register_saved = register_saved

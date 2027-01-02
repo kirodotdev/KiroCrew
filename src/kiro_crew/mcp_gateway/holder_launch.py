@@ -120,17 +120,22 @@ def _declared_env(flags: Any) -> tuple[str, bool]:
     ``site-packages`` in ``PYTHONPATH`` read as its alias, so moving the install pauses
     nothing."""
     from kiro_crew.mcp_gateway.hashing import hash_declared_env, is_secret_env_key
+
+    pairs = declared_pairs(flags)
+    return hash_declared_env(pairs), any(is_secret_env_key(key) for key in pairs)
+
+
+def declared_pairs(flags: Any) -> dict[str, str]:
+    """Every env pair *flags* declare now, read as ``current_launch`` reads them."""
     from kiro_crew.mcp_gateway.stub import _parse_env_csv, _parse_env_file, _parse_env_json
 
     path = flags.env_file or flags.later_env_file
     if path:
         # A server that declares no env has the place of its file and no file: no env.
-        pairs = _parse_env_file(path) if Path(path).exists() else {}
-    elif flags.env_json:
-        pairs = _parse_env_json(flags.env_json)
-    else:
-        pairs = _parse_env_csv(flags.env)
-    return hash_declared_env(pairs), any(is_secret_env_key(key) for key in pairs)
+        return _parse_env_file(path) if Path(path).exists() else {}
+    if flags.env_json:
+        return _parse_env_json(flags.env_json)
+    return _parse_env_csv(flags.env)
 
 
 #: The Register fields that say which program runs with which env.

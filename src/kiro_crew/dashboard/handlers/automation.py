@@ -18,7 +18,7 @@ import functools
 import logging
 import sqlite3
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
@@ -331,12 +331,8 @@ async def api_automation(request: web.Request) -> web.Response:
 
                 # A late call of the turn before comes with the same session: the owner's
                 # rights go only to one of this turn's own open calls.
-                ask = await _owner.call_asker(
-                    slot,
-                    turn,
-                    op,
-                    body.get("tool"),
-                    lambda: _is_its_call(
+                def its_call() -> Awaitable[bool]:
+                    return _is_its_call(
                         state,
                         session_key,
                         str(op),
@@ -344,7 +340,13 @@ async def api_automation(request: web.Request) -> web.Response:
                         alive=lambda: caller.task is turn,
                         # A claude call's frame counts only under its own harness id.
                         request_id=body.get("tool_call_id"),
-                    ),
+                    )
+
+                # A discovery read has its own proof (``owner_turn.read_asker``).
+                ask = await (
+                    _owner.read_asker(slot, turn, call, body.get("tool"), its_call)
+                    if op == "list"
+                    else _owner.call_asker(slot, turn, op, body.get("tool"), its_call)
                 )
                 text = await answer(
                     state, session_key, chat, call, binding=binding_of(slot), owner_turn=ask

@@ -750,6 +750,10 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
             bot_bindings=(
                 _section_dict(mcp_gateway_data, "event_subscriptions").get("bot_bindings") is True
             ),
+            bot_user_servers=(
+                _section_dict(mcp_gateway_data, "event_subscriptions").get("bot_user_servers")
+                is True
+            ),
         ),
     )
 

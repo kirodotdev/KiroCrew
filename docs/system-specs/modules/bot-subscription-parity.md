@@ -205,14 +205,60 @@ The pin and the pause are keys in the row's existing JSON, so the store's versio
 change and a build without this opens the store and reads the row as any other. Only the
 row's own `bot_id` controls it (above), so another Bot neither sees nor changes a pin.
 
-**What it does not do yet.** The holder still runs on the session of the Bot's own chat,
-which must mount the server, so a pin does not separate listening from acting: the Bot's
-chat has the server's tools unless its agent switches them off (`disabledTools`, kept by the
-harness relay). The pin adds no tool, mount or grant. Moving the holder, the policy subject
-and the daemon Register onto the pin, and Bot-scoped source discovery, are the next step;
-only then can a Bot listen to a server whose env holds a secret.
+**Listening apart from the Bot's chat.** While the switch is on, a Bot's pinned row polls
+through a holder of its binding, keyed `bot_bindings.holder_key(bot_id)` with the server,
+never through the chat that made it (`BoundRows._home`). Two chats of one Bot therefore
+share one holder; a restart groups every pinned row under it (`McpSource.start`), reading
+on from the cursor and the seen ids on the row, so a row pinned before this step moves
+without a lost or doubled event, and the approver's saved Register stays through each start (`reconcile`, and `keeps` for a release) until the binding has saved one of its own (`BoundRows._registers_needed`), also when the first resume fails or the gateway stops in between; the next start then drops it. After the switch is turned on again, the rows move at the next start: until then they wait, with zero wakes. A `via: "user"` row never moves to its chat, which lacks the server: it stays on its binding through every start (`BoundRows._home`), waits while either switch is off, asked before its holder starts (`McpSource._resume_verdict`, reason `bot_bindings.REACH_OFF`), and its next try after both are on again starts the holder, with no restart.
+That holder's Register is built by the gateway (`mcp_gateway/binding_sources.py`,
+`BindingSpecs`): the approver's live stub's Register, else the one its holder saved, else
+the owner's user-level launch below. The daemon accepts it as any holder Register from its
+own gateway, pool key checked against the approved launch. The policy is still asked as
+the approver (`bot_bindings.subject`: the row's `made_by`, whose key names the surface,
+with the stored agent and app); a holder key names no surface and is never passed to it.
+A no stops the row as before.
+
+**A server the Bot's chat does not have.** Behind its own switch,
+`mcp_gateway.event_subscriptions.bot_user_servers` (default off, the owner's like
+`bot_bindings`, read at each use, no Settings row yet), which counts only while
+`bot_bindings` is on too (`BoundRows.reaches_users`). With `bot_bindings` alone, pins,
+checks and the binding's holder work for the servers the chat has, and a server it lacks
+reads as a name that does not exist, as with both off. Only in its owner's own turn
+(`bot_rows.may_change`'s test), from the Bot's own thread, with both switches on, may a Bot
+list (`list` `kind: "sources"` and `kind: "event"`) or subscribe to a server its chat does
+not mount (`mcp_event_sink._unmounted`). A discovery `list` gets its owner-turn proof from `owner_turn.read_asker`: the same open-call match as a change, in its own function, so `_CHANGES` stays the changes. A subscribe resolves the Bot's `bot_id` before it chooses the source, so even a Bot's first subscription records `via: "user"`, and only a binding bound that way is given the user-level Register (`BindingSpecs`, `via_user_of`). An owner-proved read marks the server the same way for that call alone, on a holder key of its own (`bot_bindings.READ_PREFIX`), never a binding's live holder, so it needs no saved `bot_id`, cannot re-register a live subscription's holder, and lets the owner list and describe a server before any row exists. Each call notes and removes only its own selection (`BoundRows._approve`), so one call's end never clears another's. A user-level server is named at all (listed, described, or refused `source_unproven` for a secret in its env) only after the policy says yes for the Bot; otherwise it reads as a name that does not exist. Such a server is a source only when
+`binding_sources.user_launch` finds it: one stdio entry in the user-level MCP files
+(`~/.kiro/crew/mcp.json` and kiro-cli's `~/.kiro/settings/mcp.json`, the two files of `mcp_sources.user_mcp_files` the sandbox seals against writes, read by `binding_sources.sealed_user_mcp_files`; an edition's provider-global file is not sealed and is not read), not disabled, not remote, not a
+server the gateway owns, with no secret in its env, whose stub a user-level agent's overlay
+holds with that command, args and env, shared, with one launch. A server only another
+Bot's, agent's, app's, worker kit's or project's definition has answers as a name that
+does not exist, in the same words. A server only this Bot's own crewmate file has is not a source yet: nothing seals that folder at the OS layer, only the tool gate. An unreadable file or policy is a no. The row's pin says
+`via: "user"`, and its check before each poll and start compares the pin with the holder's launch and with the user-level launch now (`binding_sources.user_pin`): another launch under the same name pauses the row with the part that differs, a name still defined whose overlay has not caught up with the owner's edit waits with zero wakes (`binding_sources.SETTLING`), and a server that left the configuration pauses it with `user-level MCP configuration`; an
+unreadable answer waits. In any other turn, and with either switch off, `list` and
+`subscribe` answer as before and start nothing. With either switch off, a `via: "user"`
+row waits before each poll and start with zero wakes and no pause (`BoundRows._pin_gate`,
+asked before the switch-off return, as a live holder outlasts the switch until the next
+start), a page read as it went off is not stored (`McpSource.on_page`), and the row reads
+on from its cursor once both are on again; `McpSource.subscribe` refuses a `via_user` call
+itself then, whatever its caller says. With `bot_bindings` on, a Bot's other subscribe
+goes to its binding's holder only when the chat is proved to have the server
+(`mcp_event_sink._chat_has`: `attached` says yes); a no, or no answer, reads as a name
+that does not exist, so a live holder never answers for a chat that lacks it. The Bot's chat never mounts the server, so
+it has none of its tools. A remote (url) server is never such a source (`_unmounted` skips the chat's remote names, `user_launch` refuses a url entry), so `bot_user_servers` changes nothing for it: with `bot_bindings` on, a Bot's subscribe to one is refused `source_unproven` with `bot_bindings.REMOTE` before anything is read through the binding's holder (`McpSource.subscribe`), and with it off it takes the chat's own remote path.
+
+**Who may listen.** Before: a Bot listened only to a server its own chat mounts. After,
+with `bot_bindings` alone: the same servers, through the binding's own holder. With
+`bot_user_servers` on too: also a server the owner defined in the user-level MCP
+configuration, approved in the owner's own turn, with a policy yes for the Bot. The Bot
+gets none of that server's tools.
+
+**Secrets stay refused** (`source_unproven`). The binding's Register is hashed as a stub's:
+`effective_env_hash` still leaves secret keys out, and a server with a secret runs in a
+private backend whose env the daemon reads at spawn, after the gateway's read, so nothing
+shows which secret value it loaded.
 The inherited gap above holds here too: text the owner pasted counts as the owner's turn.
-Cases: `test/test_bot_bindings.py`.
+Cases: `test/test_bot_bindings.py`, `test/test_bot_binding_holder.py`.
 
 ## Every reader, and when it acknowledges
 

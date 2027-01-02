@@ -150,6 +150,9 @@ READONLY_REASONS: dict[str, str] = {
     # On, a Bot's event source is pinned to what its owner connected. It has no
     # Settings row of its own yet, so it is set outside the dashboard.
     "mcp_gateway.event_subscriptions.bot_bindings": WHY_REACH,
+    # On (with bot_bindings), a Bot listens to a user-level server its chat lacks. It
+    # has no Settings row of its own yet, so it is set outside the dashboard.
+    "mcp_gateway.event_subscriptions.bot_user_servers": WHY_REACH,
     "tunnel.enabled": WHY_REACH,
     "tunnel.name_mode": WHY_REACH,
     "tunnel.relay_enabled": WHY_REACH,

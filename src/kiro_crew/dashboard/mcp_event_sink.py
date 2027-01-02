@@ -20,13 +20,14 @@ import asyncio
 import functools
 import json
 import logging
+import secrets
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
 from kiro_crew.channel_host.bot_id import caller_owner
 from kiro_crew.dashboard.resource_event_sink import ChatInbox, store_path
-from kiro_crew.events import bot_rows
+from kiro_crew.events import bot_bindings, bot_rows
 from kiro_crew.events.api import TYPE_MATCH, Refused
 from kiro_crew.events.local import LocalEvents
 from kiro_crew.events.mcp_source import McpSource
@@ -353,15 +354,32 @@ async def start_mcp_events(
         owner_now=owner_at,
         bindings=_bot_bindings(orch, specs, held),
     )
+    from kiro_crew.mcp_gateway.binding_sources import BindingSpecs
+    from kiro_crew.mcp_gateway.resource_holder import describe_session
+
+    def overlay() -> Path:
+        return resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
+
+    # A Bot's binding holder registers with a Register the gateway builds; every other
+    # key is described by the daemon, as before (``binding_sources``).
+    bound = BindingSpecs(
+        describe_session,
+        lambda key, server: specs.load(key, server, _conditions(orch)),
+        source.approver_of,
+        overlay,
+        lambda spec: with_current_launch(spec, overlay()),
+        lambda server: server not in owned and _users_on(orch),
+        via_user_of=source.via_user_of,
+    )
+    held["bound"] = bound
     holders: Any = EventHolders(
         socket_path,
         specs,
         source,
+        describe=bound.describe,
         servers=servers,
         shared=lambda: bool(orch._cfg.mcp_gateway.enabled),
-        current=lambda spec: with_current_launch(
-            spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
-        ),
+        current=bound.current,
     )
     held["local"] = holders
     remote = _remote_holders(orch, source, home, texts)
@@ -392,7 +410,6 @@ def _bot_bindings(orch: Any, specs: Any, held: dict[str, Any]) -> Any:
     """How a Bot's pinned source is read now (``events.bot_bindings``), behind its switch,
     read at each call. A launch is read from the Register the row's holder runs, or the
     one it saved, and the overlay the server has now."""
-    from kiro_crew.dashboard.mcp_subscription_switches import config_in_force
     from kiro_crew.events.bot_bindings import BotBindings
     from kiro_crew.mcp_gateway.holder_launch import pin_now
     from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
@@ -400,19 +417,70 @@ def _bot_bindings(orch: Any, specs: Any, held: dict[str, Any]) -> Any:
     def read(session_key: str, server: str) -> Optional[dict[str, str]]:
         local = held.get("local")
         holder = local.holder(session_key, server) if local is not None else None
-        conditions = {"shared": bool(orch._cfg.mcp_gateway.enabled)}
+        conditions = _conditions(orch)
         spec = holder.spec if holder is not None else specs.load(session_key, server, conditions)
         if spec is None:
             return None
+        bound = held.get("bound")
+        if bound is not None:
+            # A binding's overlay is read as its approver, as a crewmate's is found.
+            spec = bound.as_approver(spec)
         return pin_now(spec, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir))
 
     async def launch_of(session_key: str, server: str) -> Optional[dict[str, str]]:
         return await asyncio.to_thread(read, session_key, server)
 
-    def on() -> bool:
-        return config_in_force(orch).mcp_gateway.event_subscriptions.bot_bindings is True
+    async def user_source(server: str) -> Optional[bool]:
+        return await user_source_now(orch, server)
 
-    return BotBindings(launch_of, on)
+    async def register_saved(session_key: str, server: str) -> bool:
+        spec = await asyncio.to_thread(specs.load, session_key, server, _conditions(orch))
+        return spec is not None
+
+    return BotBindings(
+        launch_of,
+        functools.partial(_bindings_on, orch),
+        user_source,
+        register_saved,
+        functools.partial(_users_on, orch),
+    )
+
+
+def _conditions(orch: Any) -> dict[str, Any]:
+    return {"shared": bool(orch._cfg.mcp_gateway.enabled)}
+
+
+def _bindings_on(orch: Any) -> bool:
+    from kiro_crew.dashboard.mcp_subscription_switches import config_in_force
+
+    return config_in_force(orch).mcp_gateway.event_subscriptions.bot_bindings is True
+
+
+def _users_on(orch: Any) -> bool:
+    """Both switches a Bot needs to reach a user-level server its chat does not have."""
+    from kiro_crew.dashboard.mcp_subscription_switches import config_in_force
+
+    subscriptions = config_in_force(orch).mcp_gateway.event_subscriptions
+    return subscriptions.bot_bindings is True and subscriptions.bot_user_servers is True
+
+
+async def user_source_now(orch: Any, server: str) -> Any:
+    """The pin of *server*'s user-level launch now, when it is a source a Bot may bind
+    without its chat having it (``binding_sources.user_pin``); False when it is not, None
+    while a file it needs cannot be read."""
+    from kiro_crew.mcp_gateway.binding_sources import Unreadable, user_pin
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
+
+    found: Optional[McpEvents] = getattr(orch.dashboard_state, "_mcp_events", None)
+    if found is not None and server in found.owned:
+        return False
+    try:
+        pin = await asyncio.to_thread(
+            user_pin, server, resolve_overlay_dir(orch._cfg.mcp_gateway.overlay_dir)
+        )
+    except Unreadable:
+        return None
+    return pin if pin is not None else False
 
 
 def _events_switch(orch: Any) -> bool:
@@ -518,26 +586,48 @@ async def answer(
                 return OWNED_REFUSAL.format(server=server)
             if server not in await _servers_for(found, session_key):
                 return await _not_held(found, state, session_key, server)
+            bound = await _unmounted(
+                found, state, session_key, chat, {server}, owner_turn, binding=binding
+            )
+            if bound.get(server) == "":
+                return await _not_held(found, state, session_key, server)
+            if bound.get(server) == _UNSERVED:
+                return _unserved_refusal(server)
             return _answer(
-                await found.source.describe(session_key, server, event, binding=binding),
+                await found.source.describe(
+                    session_key, server, event, binding=binding, **_held(bound, server)
+                ),
                 outside=True,
             )
         if op == "list" and body.get("kind") == "sources":
             server = _text_arg(body, "server", 128)
             after = _text_arg(body, "after", 128)
             if server is None:
+                servers = await _servers_for(found, session_key) - hidden
+                bound = await _unmounted(
+                    found, state, session_key, chat, servers, owner_turn, binding=binding
+                )
                 page = await found.source.sources(
                     session_key,
-                    await _servers_for(found, session_key) - hidden,
+                    servers,
                     after,
                     binding=binding,
+                    **_held_map(bound),
                 )
                 return _answer(_fitted(page, after), outside=True)
             # One server: *after* goes on through its event names. A name is checked as
             # every server is, fronted or not, so one it may not see and one that does
             # not exist take one path and answer alike, an empty page.
+            names = frozenset({server}) - hidden
+            bound = await _unmounted(
+                found, state, session_key, chat, names, owner_turn, binding=binding
+            )
             page = await found.source.sources(
-                session_key, frozenset({server}) - hidden, events_after=after, binding=binding
+                session_key,
+                names,
+                events_after=after,
+                binding=binding,
+                **_held_map(bound),
             )
             return _answer(page, outside=True)
         if op == "list":
@@ -577,6 +667,98 @@ async def answer(
         return f"Refused ({refused.code}). {_OUTSIDE}\n" + json.dumps(
             {"outside_data": refused.reason}, ensure_ascii=False
         )
+
+
+#: ``_unmounted``'s mark of an owner's user-level server whose env holds a secret.
+_UNSERVED = "unserved"
+
+
+def _unserved_refusal(server: str) -> str:
+    """The refusal a server the gateway does not run for the Bot gets, as on a server the
+    chat has (``bot_binding_rows._pin_now``)."""
+    return f"Refused (source_unproven). {_OUTSIDE}\n" + json.dumps(
+        {"outside_data": bot_bindings.UNSERVED.format(server=server)}, ensure_ascii=False
+    )
+
+
+def _held(bound: dict[str, str], server: str) -> dict[str, str]:
+    """``held_as`` for one server read through its binding, else nothing: the call is
+    then made exactly as before."""
+    key = bound.get(server, "")
+    return {"held_as": key} if key.startswith(bot_bindings.HOLDER_PREFIX) else {}
+
+
+def _held_map(bound: dict[str, str]) -> dict[str, Any]:
+    held = {k: v for k, v in bound.items() if v.startswith(bot_bindings.HOLDER_PREFIX)}
+    return {"held_as": held} if held else {}
+
+
+async def _unmounted(
+    found: McpEvents,
+    state: Any,
+    session_key: str,
+    chat: "Conversation | None",
+    servers: Any,
+    owner_turn: bot_rows.OwnerTurn,
+    bot_id: str = "",
+    binding: Any = None,
+) -> dict[str, str]:
+    """For a call from a Bot's own thread in its owner's own turn, with Bot bindings and
+    ``bot_user_servers`` on:
+    each of *servers* the chat does not have, mapped to the binding holder it is read on
+    when it is the owner's user-level source (``binding_sources.user_launch``), else to
+    ``""`` (answered as a name that does not exist). ``{}`` in any other call, which then
+    answers as before and starts nothing. A server the chat has keeps today's path.
+    *bot_id*, once a subscribe resolved it, names the binding; a read gets a holder key of
+    its own. A server is named at all only after the policy says yes for *binding*: a no,
+    or no answer, reads as a name that does not exist."""
+    source = found.source
+    reaches = getattr(source, "reaches_users", None)
+    if chat is None or reaches is None or not reaches() or not owner_turn():
+        return {}
+    bot = await _bot_of(state, chat)
+    if bot is None:
+        return {}
+    if bot_id:
+        key = bot_bindings.holder_key(bot_id)  # A subscribe: its binding's own holder.
+    else:
+        # A read lists on a holder of its own, never on a binding's live holder, which it
+        # could re-register; it needs no saved ``bot_id`` and is gone when the read ends.
+        key = bot_bindings.holder_key(bot_bindings.READ_PREFIX + secrets.token_hex(8))
+    remote = await _remote_of(found).names(session_key) if _remote_of(found) else frozenset()
+    out: dict[str, str] = {}
+    for server in sorted(set(servers) - set(found.owned) - set(remote)):
+        try:
+            mounted = await found.holders.attached(session_key, server)
+        except Exception:  # noqa: BLE001 - not known: it keeps today's path
+            continue
+        if mounted:
+            continue
+        may = await source.may_bind_unmounted(server)
+        if may and await source._permitted(session_key, server, binding, audit=True) is not True:
+            may = ""  # A server the policy refuses reads as one that does not exist.
+        out[server] = key if may == "yes" else (_UNSERVED if may else "")
+    return out
+
+
+async def _chat_has(
+    found: McpEvents, session_key: str, server: str, owner_turn: bot_rows.OwnerTurn
+) -> bool:
+    """Whether a Bot's subscribe that is not a user-level one may go on to its binding's
+    holder: with Bot bindings on, in the owner's turn, only when this chat is proved to
+    have *server* (an unknown answer is a no). A server the gateway owns keeps today's
+    path; any other call is refused, or takes the session's own holder, further on."""
+    binds = getattr(found.source, "_binds", None)
+    if binds is None or not binds() or not owner_turn() or server in found.owned:
+        return True
+    # The gateway gives the sink and the source one set of holders (``McpSource.bind``).
+    holders = found.holders if found.holders is not None else found.source.holders
+    if holders is None:
+        return False
+    try:
+        return await holders.attached(session_key, server) is True
+    except Exception:  # noqa: BLE001 - not proved: a no
+        return False
 
 
 async def _bot_of(state: Any, chat: "Conversation | None") -> Optional[str]:
@@ -642,6 +824,25 @@ async def _subscribe(
     to, refused = await _target(state, chat, body)
     if to is None:
         return refused
+    via_user = False
+    # Resolved (and, for a Bot's first subscribe, written) before the source is chosen, so
+    # a user-level source is recorded as one on the first subscription too.
+    owner = await caller_owner(to, subscribing=True, owns_rows=lambda: found.source.owns_rows(to))
+    if to != chat.inbox:
+        bound = await _unmounted(
+            found, state, session_key, chat, {server}, owner_turn, bot_id=owner, binding=binding
+        )
+        if bound.get(server) == "":
+            # Not the owner's user-level source: the same words as a name that does not
+            # exist, so a Bot learns nothing of another Bot's or agent's servers.
+            return await _not_held(found, state, session_key, server)
+        if bound.get(server) == _UNSERVED:
+            return _unserved_refusal(server)
+        via_user = bool(bound.get(server))
+        if not via_user and owner and not await _chat_has(found, session_key, server, owner_turn):
+            # Through its binding's holder, which a live one would answer for any chat: only
+            # a server this chat is proved to have, else the words of an unknown name.
+            return await _not_held(found, state, session_key, server)
     try:
         held = await found.source.subscribe(
             session_key,
@@ -651,15 +852,16 @@ async def _subscribe(
             arguments,
             text,
             binding=binding,
-            owner=await caller_owner(
-                to, subscribing=True, owns_rows=lambda: found.source.owns_rows(to)
-            ),
+            owner=owner,
             owner_turn=owner_turn,
+            via_user=via_user,
         )
     except Refused as refused:
         if refused.code != "server_not_attached" or to == (chat.inbox if chat else None):
             raise
-        # Only the servers the Bot's own chat has: never its workers' or its kit's.
+        # The servers the Bot's own chat has, never its workers' or its kit's; with Bot
+        # bindings and ``bot_user_servers`` on, also one its owner defined in the
+        # user-level MCP configuration.
         return (
             f"Refused (server_not_attached): {server!r} is not a server of this Bot's own "
             "chat, and a Bot subscribes only to the servers its own chat has."
@@ -684,6 +886,11 @@ async def _subscribe(
             "server runs now; a change of its command, env or event schema pauses it. The "
             "approval gives this Bot no tool of that server."
         )
+        if via_user:
+            text += (
+                f" This Bot's chat does not have {server!r}: it listens through its own "
+                "binding and has none of that server's tools."
+            )
     if held.get("paused"):
         text += f" It is paused {held['paused']}."
     if held.get("pin_paused"):
