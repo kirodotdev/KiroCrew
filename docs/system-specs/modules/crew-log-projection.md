@@ -1556,6 +1556,9 @@ its reader):
   fewer than K records of one log to go through, and at the first one in every later log of
   the slot, so what a reader decodes does not grow with the logs the slot has had.
 
+A worker its creator let go is the exception to both: its own cell covers every log it ran
+in, so each entry that moves the cell folds it, however short the log.
+
 Entries that do not move a held cell are its next reader's to go through, as with a tab
 open.
 
