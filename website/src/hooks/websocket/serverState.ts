@@ -124,6 +124,9 @@ const ARTIFACT_TARGETS: readonly RefreshTarget[] = [
 // (`/api/mcp/active`) that its menu re-runs each time it opens.
 const MCP_SERVERS_TARGET: RefreshTarget = { queryKey: ['mcp-servers'], exact: true }
 
+// Each chat's selection capabilities, re-read on every client (`invalidateSelectionCapabilities`).
+const SELECTION_CAPABILITIES_KEY = ['slot-selection-capabilities']
+
 /** Every cache a `refresh` frame can make stale. */
 const ALL_TARGETS: readonly RefreshTarget[] = [
   ...CRON_TARGETS,
@@ -371,6 +374,10 @@ export function invalidateRefreshQueries(
   else if (kinds?.includes('decisions_failure')) refreshDashboardReads(qc, ['decisionsConsent'])
   // The open detail of a run: one that a person allowed later goes on after it was filed.
   if (!kinds?.length || kinds.includes('cron_history')) refreshDashboardReads(qc, ['cron-trace'])
+  // The harness each open chat's model chip names: a chat with no live session answers
+  // the one its next session starts on. The gateway announces a change of it, from any
+  // writer, as `agents` (the config watcher, a restart); a frame with no kinds may hide one.
+  if (!kinds?.length || kinds.includes('agents')) invalidateSelectionCapabilities(qc)
   const narrow = !!kinds?.length && kinds.every(kind => Object.prototype.hasOwnProperty.call(NARROW_KINDS, kind))
   if (!narrow) {
     const turnEnd = isTurnEndOnly(kinds)
@@ -417,6 +424,15 @@ export function invalidateChatPins(queryClient: QueryClient, slotKey?: string): 
   const queryKey = slotKey ? ['chat-pins', slotKey] : ['chat-pins']
   for (const client of new Set([queryClient, ...recoverableQueryClients()])) {
     void client.invalidateQueries({ queryKey })
+  }
+}
+
+/** Re-read every chat's selection capabilities, which name the harness its model
+ *  chip shows, on this socket's client and on every app client: an app's embedded
+ *  `ChatPanel` reads them on that app's own client (`app-sdk/appQueryClient.ts`). */
+function invalidateSelectionCapabilities(queryClient: QueryClient): void {
+  for (const client of new Set([queryClient, ...recoverableQueryClients()])) {
+    refreshDashboardReads(client, SELECTION_CAPABILITIES_KEY)
   }
 }
 
@@ -489,6 +505,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   // another tab, which is how the update switches learn of it) was never
   // delivered either. Only observed readers refetch.
   queryClient.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+  // So was a harness change, and a restart ends every live session: each open
+  // chat's model chip re-reads the harness it runs on.
+  invalidateSelectionCapabilities(queryClient)
   queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
   queryClient.invalidateQueries({ queryKey: ['cloud', 'provisioners'] })
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })

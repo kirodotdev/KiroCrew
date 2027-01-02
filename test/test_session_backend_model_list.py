@@ -24,6 +24,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 from chat_test_helpers import pin_harness_choice
 
+from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard.chat_handlers import api_chat_slot_selection_capabilities
 from kiro_crew.dashboard.handlers import agents
@@ -163,6 +164,22 @@ async def test_a_cold_claude_member_thread_names_claudes_list(monkeypatch):
     data = await _caps(_state(_ChatSlot("member-helper")), "member-helper")
 
     assert data["models_backend"] == "claude"
+
+
+@pytest.mark.asyncio
+async def test_a_cold_chat_names_the_harness_its_next_session_starts_on(monkeypatch):
+    # The file can hold a harness the session manager has not adopted (a failed or
+    # deferred apply, or defaults for a section that did not load). A cold chat
+    # names the one its provider factory starts new sessions on.
+    _config(monkeypatch, default="", member="kas")
+    state = _state(_ChatSlot("chat-1"))
+    factory = KiroCrewConfig()
+    factory.agent.acp_backend = "claude"
+    state.sessions._factory_cfg = factory
+
+    data = await _caps(state, "chat-1")
+
+    assert data["backend"] == "claude"
 
 
 @pytest.mark.asyncio

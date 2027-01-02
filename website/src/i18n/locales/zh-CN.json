@@ -10769,6 +10769,7 @@
         "channel_message_not_run": "Slack 频道发来的消息未运行：此会话的智能体与该频道所用智能体不同。",
         "member_rebind_kept_agent": "{{bot}} 现已设为使用 {{agent}}，但此聊天仍在运行它开始时使用的智能体 {{recorded}}。要使用 {{agent}}，请与 {{bot}} 开始一个新聊天。",
         "member_harness_elsewhere": "{{bot}} 在自己的聊天中运行在 {{bot_harness}} 上，而此聊天仍运行在 {{chat_harness}} 上。要使用 {{bot_harness}}，请打开 {{bot}} 自己的聊天。",
+        "new_chat_harness": "此聊天运行在 {{chat_harness}} 上。要使用 {{new_harness}}，请开始一个新聊天。",
         "agent_no_tools": "{{agent}} 没有列出任何工具。为它选择工具，即可在此聊天中运行命令、读取文件或使用 MCP 服务器。",
         "workflow_no_reply": "Kiro Agent 没有在此聊天中回复该工作流。",
         "agent_no_tools_open": "选择它的工具",

@@ -11269,6 +11269,7 @@
         "channel_message_not_run": "Un messaggio da un canale Slack non è stato eseguito: l'agente di questa sessione non è quello usato da quel canale.",
         "member_rebind_kept_agent": "{{bot}} ora è impostato su {{agent}}, ma questa chat continua a eseguire {{recorded}}, l'agente con cui è iniziata. Avvia una nuova chat con {{bot}} per usare {{agent}}.",
         "member_harness_elsewhere": "{{bot}} gira su {{bot_harness}} nella propria chat, mentre questa chat resta su {{chat_harness}}. Apri la chat di {{bot}} per usare {{bot_harness}}.",
+        "new_chat_harness": "Questa chat gira su {{chat_harness}}. Avvia una nuova chat per usare {{new_harness}}.",
         "agent_no_tools": "{{agent}} non elenca alcuno strumento. Scegli i suoi strumenti per eseguire comandi, leggere file o usare server MCP in questa chat.",
         "workflow_no_reply": "Kiro Agent non ha risposto al workflow in questa chat.",
         "agent_no_tools_open": "Scegli i suoi strumenti",

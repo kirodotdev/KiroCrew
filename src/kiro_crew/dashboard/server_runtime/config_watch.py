@@ -639,6 +639,14 @@ def _register_config_watch(
 
         await crewmate_harness_notice.deliver(state, change.new)
 
+    def _tell_chats_new_chat_harness(change: ConfigChange) -> None:
+        # A live chat keeps the harness it started on, so a change from any writer
+        # can leave it on another one than new chats get; each such chat says so once.
+        # Off the applier, so no later applier waits on the sweep.
+        from kiro_crew.dashboard.chat_harness_notice import schedule_new_chat_harness_notices
+
+        schedule_new_chat_harness_notices(state, change.new)
+
     def _apply_bot_chat_follow(change: ConfigChange) -> None:
         from kiro_crew.dashboard.bot_chat_follow import follow_config_change
 
@@ -671,6 +679,13 @@ def _register_config_watch(
             "agents",
             callback=_alarm_crewmate_harness_fallback,
             name="crewmate.harness_fallback",
+        ),
+        # Only the default harness moves the chats it tells: a Bot's own chat and its
+        # workers, which the member route and a Bot's pin decide, are never told.
+        live.subscribe(
+            "agent.acp_backend",
+            callback=_tell_chats_new_chat_harness,
+            name="chat.new_chat_harness",
         ),
         live.subscribe(
             "dashboard.browser_local_origins",

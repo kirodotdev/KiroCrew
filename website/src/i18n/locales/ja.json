@@ -10769,6 +10769,7 @@
         "channel_message_not_run": "Slack チャンネルからのメッセージは実行されませんでした: このセッションのエージェントは、そのチャンネルが使うエージェントではありません。",
         "member_rebind_kept_agent": "{{bot}} は現在 {{agent}} に設定されていますが、このチャットは開始時のエージェントである {{recorded}} で動作し続けます。{{agent}} を使うには、{{bot}} との新しいチャットを開始してください。",
         "member_harness_elsewhere": "{{bot}} は自分のチャットでは {{bot_harness}} で動きますが、このチャットは {{chat_harness}} のままです。{{bot_harness}} を使うには、{{bot}} 自身のチャットを開いてください。",
+        "new_chat_harness": "このチャットは {{chat_harness}} で動いています。{{new_harness}} を使うには、新しいチャットを開始してください。",
         "agent_no_tools": "{{agent}} にはツールが指定されていません。このチャットでコマンドの実行、ファイルの読み取り、MCP サーバーの利用をするには、ツールを選んでください。",
         "workflow_no_reply": "このチャットでは、Kiro Agent がワークフローに応答しませんでした。",
         "agent_no_tools_open": "ツールを選ぶ",

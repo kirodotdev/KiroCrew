@@ -374,6 +374,14 @@ Set a registered value with, for example,
 harness for crew-member DM sessions, reads the same values; `kiro` selects KAS
 there as everywhere.
 
+A change needs no restart and no reload. New chats start on the new harness at
+once. A chat whose session is running keeps its harness until that session
+ends, and its next session starts on the new one; until then it says once that
+a new chat uses the new harness. Each chat's model chip shows the harness that
+chat runs on: its mark and its name, or its mark alone on a narrow phone-width
+composer, with the name in the chip's tooltip. A Bot's own chat on the Bots page
+shows it on the Bot's profile.
+
 One Bot can run on its own harness: `agents.<name>.acp_backend` takes the
 same values as `agent.acp_backend` (`kiro` here reads as KAS, as it does there) and applies to
 that Bot's chat and the worker sessions it opens. Empty inherits

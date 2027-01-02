@@ -1023,13 +1023,29 @@ its own once the cache refreshes with a list that carries it.
   pick (or waits for an effort write already on the wire) and sends the model
   after it; if the effort write is refused, the model pick aborts rather than
   resetting the owner's previous selection.
-- The model chip draws the session's harness mark (`HarnessLogo`) before the
-  model only when the capability read carries `models_backend`, which
-  `own_models_backend` sets only for a harness outside the install's model
-  namespace (Kiro CLI and KAS share one). The mark's tooltip and the chip's
-  accessible name say `Runs on <harness>` with the `acpBackendName` label. A
-  session on the install's harness, or one whose read has not loaded, shows no
-  mark.
+- The model chip names the harness every chat's session runs on, Bot chats
+  included: the capability read's `backend` (the live session's, else the one
+  `configured_backend_for_session` picks for its next session under the provider
+  factory's config, `_factory_cfg`, which new sessions start under). It draws that
+  harness's mark (`HarnessLogo`) and its `acpBackendName` label before the model,
+  and the mark's tooltip and the chip's accessible name say `Runs on <harness>` at
+  every width. The label gives way first: on a 340-440px shelf (`shelfNarrow`,
+  `useShelfMeasure`), where the agent and project chips keep their labels and need
+  its room, the chip draws the mark alone, and when the chip itself is squeezed the
+  label ellipsizes before the model name. A Bot's own chat on the Bots page draws
+  no model chip and no toolbar line (`CrewComposer` strips that chrome,
+  docs/request-for-change/rfc-crewmate-profile-settings.md); its
+  profile's Agent harness row names its harness. A read that has not loaded, or whose
+  newest read failed, draws no harness (`sessionHarnessOf`), so a failed re-read never
+  leaves the previous answer on screen. An `agents` refresh frame, which the gateway
+  sends for a harness change from any writer (the config watcher, a restart), a frame
+  with no kinds and every reconnect re-read the capabilities
+  (`hooks/websocket/serverState.ts`), on the dashboard's client and on each app's (an
+  app's embedded `ChatPanel` reads them on its own), so a chat with no live session
+  follows a harness change at once (after an apply the session manager deferred, at
+  its next 30 s read).
+  A live chat other than a Bot's own keeps its harness and says so once
+  ([session.md](../modules/session.md#live-config-the-watcher-drives-refresh_defaults)).
 - The composer chip's marker (`modelChipMarker` in `website/src/lib/model.ts`)
   reads `agent` when a slot with no model of its own shows the model its agent
   sets: `GET /api/agents/resolved-model` answers `agent_model: true` when tier 1 or

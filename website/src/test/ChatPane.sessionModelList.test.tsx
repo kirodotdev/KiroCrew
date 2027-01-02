@@ -25,7 +25,7 @@ vi.mock('../api/client', () => ({
   api: {
     chatSlots: vi.fn().mockResolvedValue([]),
     chatSlotDetail: vi.fn().mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 }),
-    chatSlotSelectionCapabilities: vi.fn().mockResolvedValue({ known: false, models_backend: 'claude' }),
+    chatSlotSelectionCapabilities: vi.fn().mockResolvedValue({ known: false, backend: 'claude', models_backend: 'claude' }),
     chatHistory: vi.fn().mockResolvedValue({ sessions: [] }),
     dashboardConfig: vi.fn().mockResolvedValue({}),
     models: vi.fn((backend?: string) => (backend === 'claude'
@@ -99,11 +99,11 @@ describe('ChatPane model picker — the session\'s own list', () => {
 
 describe('ChatPane effort control — a crewmate thread before its first turn', () => {
   const caps = vi.mocked(api.chatSlotSelectionCapabilities)
-  afterEach(() => { caps.mockResolvedValue({ known: false, models_backend: 'claude' } as never) })
+  afterEach(() => { caps.mockResolvedValue({ known: false, backend: 'claude', models_backend: 'claude' } as never) })
 
   it('keeps it where no session on the thread\'s harness has answered yet, judging the model', async () => {
     // Crew threads are never eager-spawned, so a codex one is cold, and unknown is not "takes none".
-    caps.mockResolvedValue({ known: false, models_backend: 'codex', effort_supported: null, effort_levels: [] } as never)
+    caps.mockResolvedValue({ known: false, backend: 'codex', models_backend: 'codex', effort_supported: null, effort_levels: [] } as never)
     renderPane('member-helper', 'openai.gpt-6.1-sol')
     const chip = await waitFor(() => screen.getByTitle(/^Runs on OpenAI Codex · Model: openai\.gpt-6\.1-sol(?: ·|$)/), HARNESS_CHAIN)
 
@@ -116,7 +116,7 @@ describe('ChatPane effort control — a crewmate thread before its first turn', 
 
 describe('ChatPane effort control — a gateway restart', () => {
   const caps = vi.mocked(api.chatSlotSelectionCapabilities)
-  afterEach(() => { caps.mockResolvedValue({ known: false, models_backend: 'claude' } as never) })
+  afterEach(() => { caps.mockResolvedValue({ known: false, backend: 'claude', models_backend: 'claude' } as never) })
 
   it('re-reads a dropped capability read at once instead of saying it could not verify', async () => {
     caps.mockClear()

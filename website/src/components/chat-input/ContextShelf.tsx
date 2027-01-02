@@ -49,7 +49,7 @@ export function useShelfMeasure() {
   // last values are also kept in a ref and a setter runs only on a change: an
   // equal setState still schedules a composer render when React cannot bail
   // out early, which it often cannot mid-slide.
-  const [shelfBand, setShelfBand] = useState<'wide' | 'compact' | 'tiny'>('wide')
+  const [shelfBand, setShelfBand] = useState<'wide' | 'narrow' | 'compact' | 'tiny'>('wide')
   const lastShelf = useRef<{ band: string; h: number }>({ band: 'wide', h: 32 })
   // Border-box height of the shelf, handed to `.glass-shelf::before` as
   // `--glass-shelf-h`: the fade under the shelf is positioned against the
@@ -72,8 +72,12 @@ export function useShelfMeasure() {
       // at, so it survives the compact collapse and drops only when even a
       // short word has no room (the picker the chip opens always shows the
       // level in force).
+      // Between 340px and 440px the agent and project chips keep their labels
+      // and need the room a harness name takes: the default agent and project
+      // names beside a whole "Claude Code" fit from about 440px (measured, an
+      // empty chat). In that band the model chip shows the harness mark only.
       if (typeof w === 'number') {
-        const band = w < 220 ? 'tiny' : w < 340 ? 'compact' : 'wide'
+        const band = w < 220 ? 'tiny' : w < 340 ? 'compact' : w < 440 ? 'narrow' : 'wide'
         if (band !== lastShelf.current.band) { lastShelf.current.band = band; setShelfBand(band) }
       }
       const h = entries[0]?.borderBoxSize?.[0]?.blockSize ?? entries[0]?.target.getBoundingClientRect().height
@@ -82,9 +86,10 @@ export function useShelfMeasure() {
     ro.observe(el)
     shelfRoRef.current = ro
   }, [])
-  const shelfCompact = shelfBand !== 'wide'
+  const shelfCompact = shelfBand === 'compact' || shelfBand === 'tiny'
+  const shelfNarrow = shelfBand === 'narrow'
   const shelfTiny = shelfBand === 'tiny'
-  return { shelfRef, shelfHeight, shelfCompact, shelfTiny }
+  return { shelfRef, shelfHeight, shelfCompact, shelfNarrow, shelfTiny }
 }
 
 /** The context popover: open state and its outside-click dismissal. */
@@ -593,7 +598,7 @@ export function ContextUsageControl({ contextPct, contextUnknown = false, contex
 /** The model chip. It names the level in force beside the model; the level is
  *  CHANGED inside the model picker the chip opens (model and effort are one
  *  control, docs/decisions/2026-06-14-chat-composer-model-and-effort-are-one-control.md). */
-export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
+export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault, modelIsAutoChosen, modelIsAgentSet, reasoningEffort, effortIsDefault, effortNotOffered = '', hasEffort, harnessBackend, isRunning, shelfNarrow = false, shelfTiny, composerControl, modelChipPressedFromComposerRef, onModelClick }: {
   modelName: string
   harnessBackend?: string
   modelIsJevRouted?: boolean
@@ -606,6 +611,8 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
   effortNotOffered?: string
   hasEffort?: boolean
   isRunning: boolean
+  /** The shelf's 340-440px band (`useShelfMeasure`): the harness shows its mark only. */
+  shelfNarrow?: boolean
   shelfTiny: boolean
   composerControl: () => ComposerControl | null
   /** Owned by the composer, so a press outlives a remount of the chip exactly as it did. */
@@ -647,11 +654,14 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
           : i18nT('components.chatInput.model_2', { name: modelName })
   // While a response runs the name is followed by the one line that matters
   // then: a pick applies from the next message, as the project chip says.
-  // A session on another harness than this install's carries that harness's
-  // mark before the model; a session on the install's own harness looks as it
-  // always did. `harnessBackend` is the server's `models_backend`, set only then.
+  // Every chat names the harness its session runs on before the model: its mark
+  // and its name. The name gives way first: it is left out where the agent and
+  // project labels need its room (`shelfNarrow`), and ellipsizes before the model
+  // name when the chip itself is squeezed. `harnessBackend` is the server's
+  // `backend` (`sessionHarnessOf`); with no confirmed read nothing is drawn.
   const markHarness = harnessBackend || undefined
-  const harnessLabel = markHarness === undefined ? '' : i18nT('components.chatInput.harness_mark', { harness: acpBackendName({ id: markHarness }) })
+  const harnessName = markHarness === undefined ? '' : acpBackendName({ id: markHarness })
+  const harnessLabel = markHarness === undefined ? '' : i18nT('components.chatInput.harness_mark', { harness: harnessName })
   const modelChipLabel = `${harnessLabel ? `${harnessLabel} · ` : ''}${modelChipName}${effortSuffix}${isRunning
     ? `\n${i18nT('components.chatInput.model_switch_applies_next_turn')}`
     : ''}`
@@ -664,7 +674,9 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
   })
   return (
   <button
-    className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted hover:text-text px-2 rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted"
+    // On a narrow shelf the mark-only chip packs tighter (8px less, measured): a
+    // 340px shelf then still fits the agent and project labels whole, as without a mark.
+    className={`inline-flex items-center ${shelfNarrow && markHarness !== undefined ? 'gap-1 ps-1 pe-1.5' : 'gap-1.5 px-2'} h-7 min-w-0 text-[12px] text-muted hover:text-text rounded-md bg-transparent hover:bg-[color-mix(in_srgb,var(--bg-elevated)_84%,var(--text))] transition-colors border-none cursor-pointer disabled:cursor-not-allowed disabled:hover:bg-transparent disabled:hover:text-muted`}
     onPointerDown={e => {
       // Read before the press moves focus to the chip: the picker hands focus
       // back to the composer on close only when the composer had it. Pointer-
@@ -699,6 +711,15 @@ export function ModelChip({ modelName, modelIsJevRouted, modelIsInheritedDefault
             <HarnessLogo id={markHarness} size={13} />
           </Suspense>
         </ErrorBoundary>
+      </span>
+    )}
+    {/* The label Settings > Agent Harness shows; the mark's title and the chip's
+        accessible name keep it whole. Its shrink factor makes it ellipsize before
+        the model name does; the separator sits inside it, so it goes with it. */}
+    {markHarness !== undefined && !shelfNarrow && (
+      <span className="truncate max-w-[132px] shrink-[999]" data-testid="composer-model-chip-harness-name">
+        {harnessName}
+        <span className="opacity-30 select-none ps-1.5" aria-hidden="true">·</span>
       </span>
     )}
     {/* Ellipsis at the front: a provider-prefixed id such as

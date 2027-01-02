@@ -11809,6 +11809,7 @@
         "mcp_organization_sign_in_needed_single": "{{names}} (eklediğiniz bir MCP sunucusu) bağlı değil. Kuruluşunuzun oturum açma yöntemini kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine sunucuda oturum açın.",
         "mcp_organization_sign_in_needed_single_idp": "{{names}} (eklediğiniz bir MCP sunucusu) bağlı değil. Kuruluşunuzun oturum açma yöntemini ({{idp}}) kullanıyor ve bir {{productName}} sohbeti bunu başlatamaz. Burada kullanmak için MCP yapılandırmanızda sunucunun girdisinden oauth.mode değerini kaldırın ve bunun yerine sunucuda oturum açın.",
         "member_harness_elsewhere": "{{bot}} kendi sohbetinde {{bot_harness}} üzerinde çalışıyor, bu sohbet ise {{chat_harness}} üzerinde kalıyor. {{bot_harness}} kullanmak için {{bot}} adlı botun kendi sohbetini açın.",
+        "new_chat_harness": "Bu sohbet {{chat_harness}} üzerinde çalışıyor. {{new_harness}} kullanmak için yeni bir sohbet başlatın.",
         "member_rebind_kept_agent": "{{bot}} artık {{agent}} olarak ayarlı, ancak bu sohbet başlatıldığı ajan olan {{recorded}} ile çalışmayı sürdürüyor. {{agent}} kullanmak için {{bot}} ile yeni bir sohbet başlatın.",
         "memory_preparing": "Ağ geçidi yeniden başlatıldıktan sonra bellek hâlâ hazırlanıyor. Kuyruktaki mesajlar bellek hazır olduğunda çalıştırılacak.",
         "model_access_fallback": "Hesabınız {{rejected}} modelini kullanamıyor — onun yerine {{model}} üzerinde çalışılıyor.",

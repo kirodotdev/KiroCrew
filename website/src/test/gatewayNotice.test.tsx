@@ -513,6 +513,13 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: "b runs on h in its own chat, and this chat stays on c. Open b's own chat to use h.",
       tone: 'info',
     })
+    expect(
+      resolveGatewayNotice(row('notice', 'new_chat_harness', { chat_harness: 'Kiro Agent', new_harness: 'Claude Code' }), [], 0),
+    ).toEqual({
+      card: 'notice',
+      text: 'This chat runs on Kiro Agent. Start a new chat to use Claude Code.',
+      tone: 'info',
+    })
     expect(resolveGatewayNotice(row('notice', 'model_throttled_fallback', { primary: 'p', fallback: 'f' }), [], 0)).toEqual({
       card: 'notice',
       text: 'p is throttled — running on f until p recovers.',

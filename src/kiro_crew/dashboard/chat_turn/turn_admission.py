@@ -14,6 +14,9 @@ from kiro_crew.agent_sdk.mcp_problems import APP_CHAT_MCP_WAIT_SECS, wait_for_de
 from kiro_crew.config.loader import normalize_agent_model
 from kiro_crew.context import discard_memory_prefetch
 from kiro_crew.dashboard import turn_credit_cap
+from kiro_crew.dashboard.chat_harness_notice import (
+    surface_on_start as surface_new_chat_harness_on_start,
+)
 from kiro_crew.dashboard.chat_utils import (
     _KIRO_ONLY_BLOCKED_SLASH_COMMANDS,
     APP_AGENT_REFUSED_KIND,
@@ -1367,6 +1370,10 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
 
     pin_session_skill_spec(session_key, _pinned_spec)
     _surface_startup_notice(state, slot, client)
+    # A chat on another harness than new chats start on is told here at the latest
+    # (a start begun before the switch, or one the sweep found busy): after the
+    # session is marked acquired, so a Stop in this await still releases it.
+    await surface_new_chat_harness_on_start(state, slot, session_key, client)
     # The acquired provider is the final authority for harness-specific slash
     # gates. A dead live row can be replaced during the get_or_create call
     # above. The positive capability fails closed for unknown adapters and

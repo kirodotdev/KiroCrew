@@ -221,8 +221,14 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
         # the base rows while live effort options are pending.
         from kiro_crew.crewmate_harness import CrewmateHarnessUnavailable
 
+        # The harness its next session starts on, under the config the provider
+        # factory adopted: the file can hold a change the session manager has not
+        # taken, or defaults for a section that did not load.
+        factory_cfg = getattr(state.sessions, "_factory_cfg", None)
         try:
-            backend = await _configured_backend_for_slot(slot)
+            backend = await _configured_backend_for_slot(
+                slot, factory_cfg if isinstance(factory_cfg, KiroCrewConfig) else None
+            )
         except CrewmateHarnessUnavailable as exc:
             # The crewmate's pinned harness cannot start: say so, not a 500.
             return web.json_response({"error": str(exc), "code": exc.code}, status=409)

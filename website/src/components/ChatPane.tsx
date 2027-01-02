@@ -107,6 +107,7 @@ import { revealComposer } from '../pages/chat/composerFocus'
 import { api } from '../api/client'
 import { useNoteChips } from './chat/noteChips'
 import { asFrontRead } from '../api/readGate'
+import { sessionHarnessOf } from '../api/acpBackend'
 import { releaseUnobservedPaneSlot, slotMessagesQueryKey } from '../api/slotMessagesQuery'
 import { withDeadline } from '../lib/withDeadline'
 import { Composer, type ComposerHandle, type ComposerVoiceOptions } from '../chat-core/composer/Composer'
@@ -1790,7 +1791,7 @@ export default function ChatPane({
           // See ComposerDockView: the slot's RAW model, because `shownModel` substitutes
           // the served id and would hide every routed turn.
           modelIsJevRouted={jevRouteOn && isUnpinnedModel(paneSlot?.model)}
-          harnessBackend={selectionCapabilitiesQ.data?.models_backend}
+          harnessBackend={sessionHarnessOf(selectionCapabilitiesQ)}
           contextPct={contextPct ?? 0}
           contextUnknown={contextPct === undefined && contextTokens?.used == null}
           contextUsedTokens={contextTokens?.used}

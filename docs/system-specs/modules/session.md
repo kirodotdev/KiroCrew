@@ -4123,7 +4123,28 @@ document validates. Otherwise it does three things, in order:
   built with. `refresh_defaults` is the **live-session-preserving** path —
   it rebuilds the factory, re-derives the pool and drains the warm pool, but
   never touches a registered session, so in-flight turns keep running and only
-  NEW sessions see the new defaults. The one value that does reach a running
+  NEW sessions see the new defaults. A live dashboard chat therefore keeps its
+  harness after `agent.acp_backend` changes, and its next session takes the new
+  one (a Bot's own chat moves onto its Bot's harness at its next turn instead,
+  crew-mode.md). The dashboard's `agent.acp_backend` applier `chat.new_chat_harness`
+  (`dashboard/chat_harness_notice.py`), which runs after this manager's, schedules
+  off its own cycle a sweep that
+  gives each idle live chat whose harness is not the one
+  `configured_backend_for_session` picks for it under the provider factory's
+  config (`_factory_cfg`, what new sessions start under) one `notice` row (token
+  `new_chat_harness`), claimed once per chat and pair on the chat transcript's
+  metadata line. A cancel waits for the claim's row (`run_to_completion`), and a claim whose
+  pair no longer holds when it lands (the session ended or was replaced, or the
+  factory took another config) is put back untold: the claim restores the value it wrote
+  over, read under the lock its write held.
+  Turn admission hands each turn's claimed session to the same claim
+  (`surface_on_start`, against the factory's config), so a start that began before
+  the change and registered after the sweep, and a chat the sweep passed by while
+  its turn ran, are told at their turn. So is every live chat after an apply this
+  manager deferred or retried: the sweep found the factory still on the old harness.
+  It moves no chat. A Bot's own chat, its
+  workers and a chat with a harness of its own (a pick, a local grant) are not
+  told. The one value that does reach a running
   session is a stricter `agent.sandbox`, and the claim does that, not this path
   (see [A stricter `agent.sandbox` recycles a session at its next turn](#a-stricter-agentsandbox-recycles-a-session-at-its-next-turn)).
   `reload_provider_factory` (which retires sessions built by the old factory) is
