@@ -70,10 +70,13 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
     errors: list[str] = []
     #: Per tool, each run's slowest first call (the warm round: every session at once).
     first: dict[str, list[float]] = {}
+    #: Per tool, the first calls that failed, summed over the runs.
+    first_failed: dict[str, int] = {}
     for result in results:
         runs.append({})
         for tool, calls in result.get("first_calls", {}).items():
             first.setdefault(tool, []).append(calls["max_ms"])
+            first_failed[tool] = first_failed.get(tool, 0) + calls.get("failures", 0)
         for row in result.get("rows", []):
             if "harness_error" in row:
                 errors.append(f"{row['tool']}: {row['harness_error']}")
@@ -113,7 +116,8 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
             _cell(_median(p95.get(5, []))),
             _cell(twenty),
             spread,
-            _cell(_median(first.get(tool, []))),
+            _cell(_median(first.get(tool, [])))
+            + (f" ({first_failed[tool]} failed)" if first_failed.get(tool) else ""),
             "-" if ratio is None else f"{ratio:.1f}x",
             str(timeouts),
             str(failures - timeouts),
@@ -149,7 +153,8 @@ def table(results: list[dict[str, Any]], listed: set[str]) -> tuple[str, list[st
         "count the learn_add saves still without a vector after the level's last round, "
         "a lowest count. These three count calls (all the x20 calls of a run), not ms. "
         "First call: the slowest first call of the tool when every session calls it at "
-        "once, the median over the runs; no line judges it.",
+        "once, the median over the runs, then (N failed) for the first calls that failed "
+        "over all runs; no line judges it.",
         "",
         "| tool | p50 x1 | p50 x20 | p95 x1 | p95 x5 | p95 x20 | x20 spread | first call "
         "| ratio | timeouts | refused | no-vector notices x20 "

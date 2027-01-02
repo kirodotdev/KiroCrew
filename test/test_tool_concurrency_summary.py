@@ -142,6 +142,17 @@ def test_the_table_prints_the_slowest_first_call_and_never_judges_it(summary):
     assert "| 200-200 | - | 2.0x |" in text
 
 
+def test_a_first_call_that_failed_is_marked_and_never_judged(summary):
+    # A warm-round call with no answer in 120 s: max_ms is the wait, and it failed.
+    runs = [_result(_rows("search_chat_history", 100, 200)) for _ in range(2)]
+    for run, failed in zip(runs, (1, 2), strict=True):
+        calls = {"calls": 20, "p50_ms": 800, "max_ms": 120000, "failures": failed}
+        run["first_calls"] = {"search_chat_history": calls}
+    text, red, _ = summary.table(runs, set())
+    assert red == []
+    assert "| 200-200 | 120000 (3 failed) | 2.0x |" in text
+
+
 def test_the_repo_list_names_real_bench_tools(summary):
     listed = summary.known_slow()
     assert listed and all(name.isidentifier() for name in listed)

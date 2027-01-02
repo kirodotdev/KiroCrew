@@ -50,8 +50,27 @@ def _row(sessions, key: str) -> tuple[str, int, int]:
     return (key, stat.st_mtime_ns, stat.st_size)
 
 
+class _Clock:
+    """A stand-in for the wait's ``time``: ``monotonic`` moves only when ``sleep`` is called."""
+
+    def __init__(self, *, sleep_allowed: bool) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.sleep_allowed = sleep_allowed
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        if not self.sleep_allowed:
+            raise AssertionError("the wait polled again although every chat was indexed")
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
 def test_the_history_wait_asks_for_every_chat_the_index_lacks(tmp_path) -> None:
     wait = _index_wait()
+    wait.time = clock = _Clock(sleep_allowed=True)
     _chat(tmp_path, "indexed", "{}\n", 600)
     _chat(tmp_path, "grew", "{}\n", 600)
     _chat(tmp_path, "never", "{}\n", 600)
@@ -64,6 +83,7 @@ def test_the_history_wait_asks_for_every_chat_the_index_lacks(tmp_path) -> None:
     assert wait.unindexed_chats(tmp_path) == ["grew", "just-written", "never"]
     with pytest.raises(TimeoutError, match="still lacked 3 chats"):
         wait.await_history_indexed(tmp_path, 0.5)
+    assert clock.sleeps == [1.0]  # one poll, one pause, then the limit
 
 
 def test_the_history_wait_goes_on_once_every_chat_is_indexed(tmp_path) -> None:
@@ -73,7 +93,10 @@ def test_the_history_wait_goes_on_once_every_chat_is_indexed(tmp_path) -> None:
     assert wait.unindexed_chats(tmp_path) == ["a", "b"]  # no index file yet
     _index(tmp_path, [_row(tmp_path, "a"), _row(tmp_path, "b")])
 
-    assert wait.await_history_indexed(tmp_path, 1.0) < 1.0
+    # The clock stands still and a pause fails the test, so a return proves the
+    # first poll found every row current.
+    wait.time = _Clock(sleep_allowed=False)
+    assert wait.await_history_indexed(tmp_path, 1.0) == 0.0
 
 
 @pytest.mark.parametrize("state", ["no-index", "building"])
