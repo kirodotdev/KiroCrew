@@ -42,7 +42,8 @@ def _actor(principal: Principal) -> ActorContext:
     return ActorContext(principal=principal, request_id="r-1", transport=Transport.HTTP)
 
 
-pytestmark = pytest.mark.usefixtures("host_isolation")
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("host_isolation", "no_disk_sync")
 
 ALICE = tailnet_principal("alice@example.com", "laptop.tail.ts.net", Provenance.TAILSCALE_SERVE)
 BOB = tailnet_principal("bob@example.com", "phone.tail.ts.net", Provenance.TAILSCALE_SERVE)

@@ -45,7 +45,8 @@ from kiro_crew.testing.wait import async_wait_until, await_until, finished, unti
 
 # These hold EMBED_ADMISSION_WIDTH slots, the Runtime Fabric's width;
 # main's 8 is the fabric-off case (main's own copy of this file).
-pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
+# No test here is about durability, and the turns they wait on fsync many times.
+pytestmark = pytest.mark.usefixtures("runtime_fabric_on", "no_disk_sync")
 
 SLOT_NAME = "preprompt-chat"
 
