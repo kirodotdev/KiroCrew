@@ -618,7 +618,7 @@ def test_press_refuses_an_install_onto_a_pack_the_promotion_restores(tmp_path, m
         assert theme_sources.write_swap_journal(
             "lcars", backup, theme_handlers._dir_identity(themes / "lcars")[1]
         )
-        (themes / "lcars").rename(themes / backup)
+        (themes / "lcars").rename(themes / backup)  # rename-ok: a swap stopped between renames
 
         card = await (await _propose(client, pack)).json()
         assert card["title"] == "Install theme “Card Pack”"
