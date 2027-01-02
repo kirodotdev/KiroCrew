@@ -4730,6 +4730,210 @@ paths:
         chat compacts its context the answer is 409 chat_busy and the turn runs on. (7) A turn whose stream ended
         because it passed 8 MiB of text is 410 response_ended here although it runs; stop it in the dashboard. (8) A
         body whose Content-Type is not JSON is 415 unsupported_media_type. With chats:write, an exception to "for the machine owner only" and to (1), an app stops only a turn it started, on its own chat, which the list does not show the machine owner yet is served to the app, and not while the owner''s steer is being sent to it; any other response_id, or that one then, is 410 response_ended, and nothing is stopped (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change).'
+  /v1/crew/chats/{chat_id}/continue:
+    post:
+      operationId: post_v1_crew_chats_chat_id_continue
+      summary: Continue one of the user's chats
+      tags:
+      - chats
+      security:
+      - firstPartySession: []
+      parameters:
+      - $ref: ./components.yaml#/components/parameters/CrewApiVersion
+      - $ref: ./components.yaml#/components/parameters/RequestId
+      - $ref: ./components.yaml#/components/parameters/IdempotencyKey
+      - name: chat_id
+        in: path
+        required: true
+        description: A chat id GET /v1/crew/chats lists to the machine owner.
+        schema:
+          type: string
+      responses:
+        '202':
+          description: The chat goes on. The turn can still fail to open; the chat's stream names it.
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/ChatContinue
+              example:
+                object: chat.continue
+                chat: chat_0123456789abcdef0123456789abcdef
+                status: accepted
+        '400':
+          $ref: ./components.yaml#/components/responses/BadRequestNoQuota
+        '401':
+          $ref: ./components.yaml#/components/responses/UnauthorizedNoQuota
+        '403':
+          description: '403: owner_only, a caller that is not the machine owner: an app credential, a person the
+            owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro
+            sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer
+            token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get
+            another code from it. No turn was started.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                owner_only:
+                  summary: The caller is not the machine owner.
+                  value:
+                    error:
+                      type: permission_error
+                      code: owner_only
+                      message: The caller is not the machine owner.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                lts_gate_closed:
+                  summary: Kiro Crew is locked until the owner signs in to Kiro.
+                  value:
+                    error:
+                      type: permission_error
+                      code: lts_gate_closed
+                      message: Kiro Crew is locked until the owner signs in to Kiro.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                origin_not_allowed:
+                  summary: The Host or Origin header is not allowed.
+                  value:
+                    error:
+                      type: permission_error
+                      code: origin_not_allowed
+                      message: The Host or Origin header is not allowed.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '404':
+          description: '404: not_found, no chat the list shows the machine owner has this id, or the chat closed
+            before it was continued. idempotency_result_gone, the first request with this key was cut off: the chat may or may not
+            have been continued, and this retry started no turn.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                not_found:
+                  summary: No chat has that id.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: not_found
+                      message: No chat has that id.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                idempotency_result_gone:
+                  summary: The first request with this Idempotency-Key was cut off. It is not run again.
+                  value:
+                    error:
+                      type: not_found_error
+                      code: idempotency_result_gone
+                      message: The first request with this Idempotency-Key was cut off. It is not run again.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '409':
+          description: '409, and no turn was started. chat_busy: a turn of the chat runs, waits for an approval,
+            waits to be tried again by itself, or is being stopped; ask again after Retry-After. slot_queue_pending:
+            a message waits in the chat''s queue. slot_subagents_running: a sub-agent of the chat works or waits.
+            slot_approval_pending: an approval that a turn waits on is open although no turn runs. crew_paused: Pause
+            all holds the chat. Each of these can work once that is over. slot_empty: the chat has nothing to
+            continue. session_start_repeat: its session failed to start twice in a row, so it needs a new message.
+            app_message_replay_refused: its last request came from an app and may not run again. chat_read_only: it
+            only shows a finished record. Waiting does not help with these four. idempotency_key_in_use: the first
+            request with this key still runs; ask again after Retry-After.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+            Retry-After:
+              $ref: ./components.yaml#/components/headers/Retry-After
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                chat_busy:
+                  summary: A turn of the chat runs, waits or is being stopped.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: chat_busy
+                      message: A turn of the chat runs, waits or is being stopped.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                crew_paused:
+                  summary: Pause all holds this chat.
+                  value:
+                    error:
+                      type: conflict_error
+                      code: crew_paused
+                      message: Pause all holds this chat.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '413':
+          $ref: ./components.yaml#/components/responses/PayloadTooLargeNoQuota
+        '415':
+          description: '415: unsupported_media_type, the Content-Type of the body is not JSON.
+            unsupported_content_encoding, the body is compressed. No turn was started.'
+          headers:
+            X-Request-Id:
+              $ref: ./components.yaml#/components/headers/X-Request-Id
+            Crew-API-Version:
+              $ref: ./components.yaml#/components/headers/Crew-API-Version
+          content:
+            application/json:
+              schema:
+                $ref: ./components.yaml#/components/schemas/Error
+              examples:
+                unsupported_media_type:
+                  summary: The body is not declared as JSON.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_media_type
+                      message: The body is not declared as JSON.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+                unsupported_content_encoding:
+                  summary: The body is compressed.
+                  value:
+                    error:
+                      type: invalid_request_error
+                      code: unsupported_content_encoding
+                      message: The body is compressed.
+                      param: null
+                      request_id: req_01JBXQ4K7Y2M
+        '422':
+          $ref: ./components.yaml#/components/responses/UnprocessableNoQuota
+        '429':
+          $ref: ./components.yaml#/components/responses/TooManyRequestsNoQuota
+        '500':
+          $ref: ./components.yaml#/components/responses/InternalErrorNoQuota
+        '503':
+          $ref: ./components.yaml#/components/responses/OwnerUnavailable
+      x-crew-tier: public
+      x-crew-scope: []
+      x-crew-phase: 1b
+      x-crew-status: available
+      x-crew-available-to: owner
+      x-crew-reuses:
+      - The dashboard's own Continue, POST /api/chat/slots/{slot}/continue.
+      x-crew-coverage: done
+      x-crew-stability: preview
+      description: 'Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: Continues one of the user''s dashboard chats, as Continue in the dashboard does. For the machine owner only; no scope reaches it. (1) A turn that was cut off is picked up, and a chat whose last turn ended goes on. (2) The turn runs under the approval rules Continue in the dashboard has. No field changes them: the body is empty or {}, and any field is 400 invalid_request. (3) The answer is 202 with status accepted and no response_id. The turn is normally the chat''s next one, and it and its id are on GET /v1/crew/chats/{chat_id}/stream. It can still fail to open, so a client that needs certainty reads the chat''s items. (4) An approval whose turn went on without the answer does not stop the Continue. When a restart cut the turn, messages that waited through the restart do not stop it either: the turn is picked up and they keep waiting. (5) Where Continue in the dashboard hands back a worker that Pause all stopped, this route answers 409 crew_paused: the owner does that in the dashboard. (6) A turn that a usage limit ended, or that a rate limit ended once the gateway stopped trying it again, leaves the chat idle, and the chat can be continued; before the limit resets, the new turn can end the same way. (7) One Idempotency-Key continues the chat at most once within its 24 hours, a gateway restart included. A retry gets the first 202 again; a refusal is not kept, so the same key can be sent again after it.'
   /v1/crew/artifacts:
     get:
       operationId: get_v1_crew_artifacts

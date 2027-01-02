@@ -51,6 +51,7 @@ Endpoints an app calls with a credential the user granted it.
 | [`DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`](public-chats.md#delete-v1crewchatschat_idqueuemessage_id) | Take back a message that waits in a chat | Available now: owner and apps | preview |
 | [`POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`](public-chats.md#post-v1crewchatschat_idqueuemessage_idrun) | Run a message that waits in a chat now | Available now: owner and apps | preview |
 | [`POST /v1/crew/chats/{chat_id}/cancel`](public-chats.md#post-v1crewchatschat_idcancel) | Stop the running turn of one of the user's chats | Available now: owner and apps | preview |
+| [`POST /v1/crew/chats/{chat_id}/continue`](public-chats.md#post-v1crewchatschat_idcontinue) | Continue one of the user's chats | Available now: owner only | preview |
 | [`GET /v1/crew/artifacts`](public-artifacts.md#get-v1crewartifacts) | List this grant's artifacts | Available now: owner and apps | preview |
 | [`POST /v1/crew/artifacts`](public-artifacts.md#post-v1crewartifacts) | Create an artifact | Available now: owner and apps | preview |
 | [`GET /v1/crew/artifacts/{artifact_id}`](public-artifacts.md#get-v1crewartifactsartifact_id) | Read an artifact (with body) | Available now: owner and apps | preview |

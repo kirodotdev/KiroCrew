@@ -1400,6 +1400,49 @@ async def close_chat(
     return result
 
 
+async def continue_chat(
+    t: AsyncTransport,
+    chat_id: str,
+    *,
+    crew_api_version: str | None = None,
+    x_request_id: str | None = None,
+    idempotency_key: str | None = None,
+) -> m.ChatContinue:
+    """Continue one of the user's chats
+
+    Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: Continues one of the user's dashboard chats, as Continue in the dashboard does. For the machine owner only; no scope reaches it. (1) A turn that was cut off is picked up, and a chat whose last turn ended goes on. (2) The turn runs under the approval rules Continue in the dashboard has. No field changes them: the body is empty or {}, and any field is 400 invalid_request. (3) The answer is 202 with status accepted and no response_id. The turn is normally the chat's next one, and it and its id are on GET /v1/crew/chats/{chat_id}/stream. It can still fail to open, so a client that needs certainty reads the chat's items. (4) An approval whose turn went on without the answer does not stop the Continue. When a restart cut the turn, messages that waited through the restart do not stop it either: the turn is picked up and they keep waiting. (5) Where Continue in the dashboard hands back a worker that Pause all stopped, this route answers 409 crew_paused: the owner does that in the dashboard. (6) A turn that a usage limit ended, or that a rate limit ended once the gateway stopped trying it again, leaves the chat idle, and the chat can be continued; before the limit resets, the new turn can end the same way. (7) One Idempotency-Key continues the chat at most once within its 24 hours, a gateway restart included. A retry gets the first 202 again; a refusal is not kept, so the same key can be sent again after it.
+    """
+    result: m.ChatContinue = await t.call(
+        "POST",
+        "/v1/crew/chats/{chat_id}/continue",
+        path_params={"chat_id": chat_id},
+        query={},
+        headers={
+            "Crew-API-Version": crew_api_version,
+            "X-Request-Id": x_request_id,
+            "Idempotency-Key": idempotency_key,
+        },
+        body=None,
+        body_kind=None,
+        auth=["bearer"],
+        ok={202: m.ChatContinue},
+        errors={
+            400: m.Error,
+            401: m.Error,
+            403: m.Error,
+            404: m.Error,
+            409: m.Error,
+            413: m.Error,
+            415: m.Error,
+            422: m.Error,
+            429: m.Error,
+            500: m.Error,
+            503: m.Error,
+        },
+    )
+    return result
+
+
 async def list_chat_items(
     t: AsyncTransport,
     chat_id: str,

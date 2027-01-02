@@ -165,6 +165,8 @@ ROUTES: Final[Mapping[tuple[str, str], RouteScope]] = {
     # No scope: the machine owner alone opens a closed chat again.
     ("POST", crew_api_chat_names.REOPEN_PATH): _pub(),
     ("POST", crew_api_chat_names.CANCEL_PATH): _pub(_CHATS_WRITE),
+    # No scope: the machine owner alone continues a chat.
+    ("POST", crew_api_chat_names.CONTINUE_PATH): _pub(),
     ("GET", crew_api_chat_names.QUEUE_PATH): _pub(_CHATS_WRITE),
     ("DELETE", crew_api_chat_names.QUEUED_PATH): _pub(_CHATS_WRITE),
     ("POST", crew_api_chat_names.RUN_QUEUED_PATH): _pub(_CHATS_WRITE),

@@ -32,7 +32,7 @@ test('one generated function per available spec operation', () => {
   for (const op of ops) {
     assert.equal(op['x-crew-status'], 'available');
     const id = op.operationId ?? '';
-    assert.match(id, /^(list|get|create|update|delete|decide|answer|renew|revoke|cancel|resume|run|search|rotate|close|reopen)[A-Z][A-Za-z]+$/);
+    assert.match(id, /^(list|get|create|update|delete|decide|answer|renew|revoke|cancel|resume|run|search|rotate|close|reopen|continue)[A-Z][A-Za-z]+$/);
     assert.equal(typeof (sdk as Record<string, unknown>)[id], 'function', `no function for ${id}`);
   }
 });

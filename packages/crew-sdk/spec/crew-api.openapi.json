@@ -3113,6 +3113,10 @@
                 "description": "Amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545: whether a chat can be closed and reopened (POST /v1/crew/chats/{chat_id}/close and /reopen). False to an app credential: only the machine owner can.",
                 "type": "boolean"
               },
+              "chat_continue": {
+                "description": "Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: whether POST /v1/crew/chats/{chat_id}/continue continues a chat. False to an app credential: the route is the machine owner's.",
+                "type": "boolean"
+              },
               "chat_create": {
                 "description": "Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).",
                 "type": "boolean"
@@ -3302,6 +3306,33 @@
           "already_closed",
           "closed_workers",
           "failed_workers"
+        ],
+        "type": "object"
+      },
+      "ChatContinue": {
+        "additionalProperties": false,
+        "description": "A chat that goes on. Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901.",
+        "properties": {
+          "chat": {
+            "description": "The chat that was continued.",
+            "pattern": "^chat_[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "object": {
+            "const": "chat.continue"
+          },
+          "status": {
+            "description": "An open set. accepted: the turn was asked for. It can still fail to open; the chat's stream names it once it has.",
+            "examples": [
+              "accepted"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "object",
+          "chat",
+          "status"
         ],
         "type": "object"
       },
@@ -10792,7 +10823,7 @@
     }
   },
   "info": {
-    "description": "The 123 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
+    "description": "The 124 Crew API operations the gateway serves today. Built from docs/request-for-change/assets/crew-api/ by packages/crew-sdk/tools/build_spec.py; do not edit.",
     "license": {
       "identifier": "Apache-2.0",
       "name": "Apache-2.0"
@@ -15889,6 +15920,285 @@
         "x-crew-phase": "1b",
         "x-crew-scope": "chats:write",
         "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_close",
+        "x-crew-stability": "preview",
+        "x-crew-status": "available",
+        "x-crew-tier": "public"
+      }
+    },
+    "/v1/crew/chats/{chat_id}/continue": {
+      "post": {
+        "description": "Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: Continues one of the user's dashboard chats, as Continue in the dashboard does. For the machine owner only; no scope reaches it. (1) A turn that was cut off is picked up, and a chat whose last turn ended goes on. (2) The turn runs under the approval rules Continue in the dashboard has. No field changes them: the body is empty or {}, and any field is 400 invalid_request. (3) The answer is 202 with status accepted and no response_id. The turn is normally the chat's next one, and it and its id are on GET /v1/crew/chats/{chat_id}/stream. It can still fail to open, so a client that needs certainty reads the chat's items. (4) An approval whose turn went on without the answer does not stop the Continue. When a restart cut the turn, messages that waited through the restart do not stop it either: the turn is picked up and they keep waiting. (5) Where Continue in the dashboard hands back a worker that Pause all stopped, this route answers 409 crew_paused: the owner does that in the dashboard. (6) A turn that a usage limit ended, or that a rate limit ended once the gateway stopped trying it again, leaves the chat idle, and the chat can be continued; before the limit resets, the new turn can end the same way. (7) One Idempotency-Key continues the chat at most once within its 24 hours, a gateway restart included. A retry gets the first 202 again; a refusal is not kept, so the same key can be sent again after it.",
+        "operationId": "continueChat",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/CrewApiVersion"
+          },
+          {
+            "$ref": "#/components/parameters/RequestId"
+          },
+          {
+            "$ref": "#/components/parameters/IdempotencyKey"
+          },
+          {
+            "description": "A chat id GET /v1/crew/chats lists to the machine owner.",
+            "in": "path",
+            "name": "chat_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "example": {
+                  "chat": "chat_0123456789abcdef0123456789abcdef",
+                  "object": "chat.continue",
+                  "status": "accepted"
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/ChatContinue"
+                }
+              }
+            },
+            "description": "The chat goes on. The turn can still fail to open; the chat's stream names it.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequestNoQuota"
+          },
+          "401": {
+            "$ref": "#/components/responses/UnauthorizedNoQuota"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "lts_gate_closed": {
+                    "summary": "Kiro Crew is locked until the owner signs in to Kiro.",
+                    "value": {
+                      "error": {
+                        "code": "lts_gate_closed",
+                        "message": "Kiro Crew is locked until the owner signs in to Kiro.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "origin_not_allowed": {
+                    "summary": "The Host or Origin header is not allowed.",
+                    "value": {
+                      "error": {
+                        "code": "origin_not_allowed",
+                        "message": "The Host or Origin header is not allowed.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  },
+                  "owner_only": {
+                    "summary": "The caller is not the machine owner.",
+                    "value": {
+                      "error": {
+                        "code": "owner_only",
+                        "message": "The caller is not the machine owner.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "permission_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. No turn was started.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "idempotency_result_gone": {
+                    "summary": "The first request with this Idempotency-Key was cut off. It is not run again.",
+                    "value": {
+                      "error": {
+                        "code": "idempotency_result_gone",
+                        "message": "The first request with this Idempotency-Key was cut off. It is not run again.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  },
+                  "not_found": {
+                    "summary": "No chat has that id.",
+                    "value": {
+                      "error": {
+                        "code": "not_found",
+                        "message": "No chat has that id.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "not_found_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "404: not_found, no chat the list shows the machine owner has this id, or the chat closed before it was continued. idempotency_result_gone, the first request with this key was cut off: the chat may or may not have been continued, and this retry started no turn.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "chat_busy": {
+                    "summary": "A turn of the chat runs, waits or is being stopped.",
+                    "value": {
+                      "error": {
+                        "code": "chat_busy",
+                        "message": "A turn of the chat runs, waits or is being stopped.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  },
+                  "crew_paused": {
+                    "summary": "Pause all holds this chat.",
+                    "value": {
+                      "error": {
+                        "code": "crew_paused",
+                        "message": "Pause all holds this chat.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "conflict_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "409, and no turn was started. chat_busy: a turn of the chat runs, waits for an approval, waits to be tried again by itself, or is being stopped; ask again after Retry-After. slot_queue_pending: a message waits in the chat's queue. slot_subagents_running: a sub-agent of the chat works or waits. slot_approval_pending: an approval that a turn waits on is open although no turn runs. crew_paused: Pause all holds the chat. Each of these can work once that is over. slot_empty: the chat has nothing to continue. session_start_repeat: its session failed to start twice in a row, so it needs a new message. app_message_replay_refused: its last request came from an app and may not run again. chat_read_only: it only shows a finished record. Waiting does not help with these four. idempotency_key_in_use: the first request with this key still runs; ask again after Retry-After.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "Retry-After": {
+                "$ref": "#/components/headers/Retry-After"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "413": {
+            "$ref": "#/components/responses/PayloadTooLargeNoQuota"
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "examples": {
+                  "unsupported_content_encoding": {
+                    "summary": "The body is compressed.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_content_encoding",
+                        "message": "The body is compressed.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  },
+                  "unsupported_media_type": {
+                    "summary": "The body is not declared as JSON.",
+                    "value": {
+                      "error": {
+                        "code": "unsupported_media_type",
+                        "message": "The body is not declared as JSON.",
+                        "param": null,
+                        "request_id": "req_01JBXQ4K7Y2M",
+                        "type": "invalid_request_error"
+                      }
+                    }
+                  }
+                },
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. No turn was started.",
+            "headers": {
+              "Crew-API-Version": {
+                "$ref": "#/components/headers/Crew-API-Version"
+              },
+              "X-Request-Id": {
+                "$ref": "#/components/headers/X-Request-Id"
+              }
+            }
+          },
+          "422": {
+            "$ref": "#/components/responses/UnprocessableNoQuota"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequestsNoQuota"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalErrorNoQuota"
+          },
+          "503": {
+            "$ref": "#/components/responses/OwnerUnavailable"
+          }
+        },
+        "security": [
+          {
+            "firstPartySession": []
+          }
+        ],
+        "summary": "Continue one of the user's chats",
+        "tags": [
+          "chats"
+        ],
+        "x-crew-available-to": "owner",
+        "x-crew-phase": "1b",
+        "x-crew-scope": [],
+        "x-crew-spec-operation-id": "post_v1_crew_chats_chat_id_continue",
         "x-crew-stability": "preview",
         "x-crew-status": "available",
         "x-crew-tier": "public"

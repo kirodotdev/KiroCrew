@@ -139,6 +139,8 @@ OWNER_ONLY_PUBLIC_ROUTES = {
     crew_api_chat_names.REOPEN_PATH: "crew_api.chats.reopen",
     # Stops one chat's running turn (crew_api_chat_cancel).
     crew_api_chat_names.CANCEL_PATH: "crew_api.chats.turn.cancel",
+    # Continues one chat (crew_api_chat_continue), the owner only.
+    crew_api_chat_names.CONTINUE_PATH: "crew_api.chats.continue",
     # The messages that wait in one chat (crew_api_chat_queue).
     crew_api_chat_names.QUEUE_PATH: "crew_api.chats.queue.list",
     crew_api_chat_names.QUEUED_PATH: "crew_api.chats.queue.delete",

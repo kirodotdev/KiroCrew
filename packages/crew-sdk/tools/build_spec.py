@@ -38,7 +38,7 @@ DROP_EXTENSIONS = ("x-crew-reuses", "x-crew-coverage", "x-crew-depends-on", "x-c
 NAMES_FILE = Path(__file__).resolve().parent / "operation_names.json"
 VERBS = (
     "list", "get", "create", "update", "delete", "decide", "answer", "revoke", "rotate", "cancel", "resume",
-    "renew", "run", "search", "close", "reopen",
+    "renew", "run", "search", "close", "reopen", "continue",
 )
 NAME_RULE = re.compile(rf"^({'|'.join(VERBS)})[A-Z][A-Za-z]+$")
 

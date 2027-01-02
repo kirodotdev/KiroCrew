@@ -38,6 +38,10 @@ REOPEN_PATH: Final = "/v1/crew/chats/{chat_id}/reopen"
 CANCEL_PATH: Final = "/v1/crew/chats/{chat_id}/cancel"
 #: The OpenAPI ``operationId`` of that path's ``POST``.
 CANCEL_OPERATION_ID: Final = "post_v1_crew_chats_chat_id_cancel"
+#: The path one chat is continued with (``crew_api_chat_continue``), the machine owner only.
+CONTINUE_PATH: Final = "/v1/crew/chats/{chat_id}/continue"
+#: The OpenAPI ``operationId`` of that path's ``POST``.
+CONTINUE_OPERATION_ID: Final = "post_v1_crew_chats_chat_id_continue"
 #: The path of one chat's waiting messages (``crew_api_chat_queue``), the machine owner only,
 #: and those of one of them. The last is run with a ``POST``.
 QUEUE_PATH: Final = PATH + "/{chat_id}/queue"

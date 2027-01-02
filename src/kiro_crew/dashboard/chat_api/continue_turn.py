@@ -118,7 +118,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
     import contextlib
 
     from kiro_crew import bot_pause, crew_pause
-    from kiro_crew.dashboard import remote_woken
+    from kiro_crew.dashboard import crew_api_chat_continue, remote_woken
     from kiro_crew.dashboard.chat_utils_awaits import run_to_completion
     from kiro_crew.dashboard.handlers.crew_pause import (
         _ROOT_LOCKS,
@@ -139,8 +139,11 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
         return web.json_response({"error": still, "code": "still_stopping"}, status=503)
     released: dict[str, dict[str, Any]] = {}
     past_automatic = False
+    # The Crew API's Continue hands no member back: its own check refuses a held one below.
+    last_check = crew_api_chat_continue.last_check(request)
+    hands_back = last_check is None and not request.get("app", "")
     async with contextlib.AsyncExitStack() as root_locks:
-        if not request.get("app", "") and crew_pause.holds_turn(slot.key):
+        if hands_back and crew_pause.holds_turn(slot.key):
             # The release, the Continue and its rollback take the lock Pause all
             # and Resume all take: a Resume all that dropped the record between
             # them would leave a refused Continue no record to hold the member on.
@@ -241,6 +244,7 @@ async def api_chat_slot_continue(request: web.Request) -> web.Response:
                 replaced=lambda: _slot_replaced_while_queued(
                     state, slot, name, request, "chat.slot_continue"
                 ),
+                before_dispatch=last_check,
             )
         except SlotContinueRefusal as exc:
             if released:

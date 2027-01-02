@@ -371,6 +371,10 @@ export type Capabilities = {
          */
         chat_close?: boolean;
         /**
+         * Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901: whether POST /v1/crew/chats/{chat_id}/continue continues a chat. False to an app credential: the route is the machine owner's.
+         */
+        chat_continue?: boolean;
+        /**
          * Whether POST /v1/crew/chats, for the machine owner, can be used. It is false while Shared Crew is on, to an app credential, and to a caller the gateway cannot tell is the machine owner, whose create is 403 owner_only (amendment, 2026-12-23, proposed).
          */
         chat_create?: boolean;
@@ -495,6 +499,21 @@ export type ChatClosed = {
      */
     id: string;
     object: 'chat.closed';
+};
+
+/**
+ * A chat that goes on. Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901.
+ */
+export type ChatContinue = {
+    /**
+     * The chat that was continued.
+     */
+    chat: string;
+    object: 'chat.continue';
+    /**
+     * An open set. accepted: the turn was asked for. It can still fail to open; the chat's stream names it once it has.
+     */
+    status: string;
 };
 
 export type ChatInstance = {
@@ -6455,6 +6474,90 @@ export type CloseChatResponses = {
 };
 
 export type CloseChatResponse = CloseChatResponses[keyof CloseChatResponses];
+
+export type ContinueChatData = {
+    body?: never;
+    headers?: {
+        /**
+         * The minor version the client was written for. Without it, the server answers with 1.0 behaviour. The server never refuses a request because this version is old.
+         */
+        'Crew-API-Version'?: string;
+        /**
+         * A caller may supply its own; an id assigned by an intermediary in front of the gateway wins.
+         */
+        'X-Request-Id'?: string;
+        /**
+         * Accepted by every Public POST. Within one grant, a retry with the same key within 24 hours returns the first result (the same object id) and is neither run again nor charged again; the same key with a different body is 422 idempotency_key_reused. Amendments, 2026-12-03, proposed: (1) The machine owner's keys are apart from every grant's, and each person's from every other's; a key another caller sent is, to this caller, a key never sent. (2) A key is 1 to 255 printable ASCII characters (0x21 to 0x7E) and is sent once; any other value is 400 invalid_request, and nothing runs. (3) The 24 hours count from the first request's arrival. Only a 2xx answer is kept: after any other answer the same key runs again. A streamed turn always answers 200, so a streamed turn that failed is kept and replayed, while the same failure answered as JSON is a 500 and runs again. (4) The route's own checks of the caller and of the body run first and answer as without the header. (5) While the first request runs, the same key with the same body is 409 idempotency_key_in_use with Retry-After: 1, and with a different body 422 idempotency_key_reused. On POST /v1/responses that 409 carries response_id once the turn can be read back with GET /v1/responses/{response_id}. (6) A kept turn of POST /v1/responses is answered again as first answered, as JSON or as its stream events; a turn that is no longer kept (see GET /v1/responses/{response_id}) is 404 idempotency_result_gone and is not run again; one whose record cannot be read right now is 503 instance_unavailable, and the key keeps its result. (7) A JSON answer larger than 256 KiB is not kept, and its key runs again. (8) At most 10,000 keys of one caller are kept at once; a new key past that is 429 rate_limited with Retry-After until the oldest expires. (9) A gateway that stops while the first request runs keeps no record of it, and the same key runs again after the restart, unless the route's own description says otherwise. (10) A turn of POST /v1/responses answered as JSON whose caller's connection drops is stopped and answered 500; it is not kept, and a retry with the same key runs a new turn. Tool calls the stopped turn made are not undone. Amendment, 2026-12-23, proposed: (11) An app's access is judged again once its request holds the key and before it runs: a refusal runs nothing, keeps nothing and frees the key. Amendment, 2026-12-28, accepted by maintainer bolichen97 on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/61685#issuecomment-8192011656: (12) An app's access is judged again as its kept result leaves: a refusal leaves the result kept, and the same key answers it once access is back.
+         */
+        'Idempotency-Key'?: string;
+    };
+    path: {
+        /**
+         * A chat id GET /v1/crew/chats lists to the machine owner.
+         */
+        chat_id: string;
+    };
+    query?: never;
+    url: '/v1/crew/chats/{chat_id}/continue';
+};
+
+export type ContinueChatErrors = {
+    /**
+     * 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers.
+     */
+    400: Error;
+    /**
+     * 401: invalid_token, token_revoked, third_party_disabled. For embed-credential endpoints: no quota headers.
+     */
+    401: Error;
+    /**
+     * 403: owner_only, a caller that is not the machine owner: an app credential, a person the owner let into a Shared Crew, or any other dashboard caller. lts_gate_closed, an LTS build whose Kiro sign-in was lost. origin_not_allowed, the Host header, or the Origin of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. A caller that comes through a relay or a private network can get another code from it. No turn was started.
+     */
+    403: Error;
+    /**
+     * 404: not_found, no chat the list shows the machine owner has this id, or the chat closed before it was continued. idempotency_result_gone, the first request with this key was cut off: the chat may or may not have been continued, and this retry started no turn.
+     */
+    404: Error;
+    /**
+     * 409, and no turn was started. chat_busy: a turn of the chat runs, waits for an approval, waits to be tried again by itself, or is being stopped; ask again after Retry-After. slot_queue_pending: a message waits in the chat's queue. slot_subagents_running: a sub-agent of the chat works or waits. slot_approval_pending: an approval that a turn waits on is open although no turn runs. crew_paused: Pause all holds the chat. Each of these can work once that is over. slot_empty: the chat has nothing to continue. session_start_repeat: its session failed to start twice in a row, so it needs a new message. app_message_replay_refused: its last request came from an app and may not run again. chat_read_only: it only shows a finished record. Waiting does not help with these four. idempotency_key_in_use: the first request with this key still runs; ask again after Retry-After.
+     */
+    409: Error;
+    /**
+     * 413: payload_too_large. For embed-credential endpoints: no quota headers.
+     */
+    413: Error;
+    /**
+     * 415: unsupported_media_type, the Content-Type of the body is not JSON. unsupported_content_encoding, the body is compressed. No turn was started.
+     */
+    415: Error;
+    /**
+     * 422: capability_unavailable, idempotency_key_reused. For embed-credential endpoints: no quota headers.
+     */
+    422: Error;
+    /**
+     * 429: rate_limited, concurrency_limit, quota_exhausted, notification_limited. For embed-credential endpoints: no quota headers.
+     */
+    429: Error;
+    /**
+     * 500: internal_error. For embed-credential endpoints: no quota headers.
+     */
+    500: Error;
+    /**
+     * 503: instance_unavailable, prune_in_progress. For the Owner tier: no quota headers.
+     */
+    503: Error;
+};
+
+export type ContinueChatError = ContinueChatErrors[keyof ContinueChatErrors];
+
+export type ContinueChatResponses = {
+    /**
+     * The chat goes on. The turn can still fail to open; the chat's stream names it.
+     */
+    202: ChatContinue;
+};
+
+export type ContinueChatResponse = ContinueChatResponses[keyof ContinueChatResponses];
 
 export type ListChatItemsData = {
     body?: never;

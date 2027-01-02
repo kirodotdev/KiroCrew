@@ -1362,6 +1362,8 @@ so a caller the Kiro relay named is still a remote one there.
 queue handlers on such a clone.
 `POST /v1/crew/chats/{chat_id}/cancel` (`crew_api_chat_cancel`) has the same two checks
 under `crew_api.chats.turn.cancel`.
+`POST /v1/crew/chats/{chat_id}/continue` (`crew_api_chat_continue`) has the same two checks
+under `crew_api.chats.continue`, and no scope: an app credential is `403 owner_only`.
 
 The four `/v1/crew/inbound-webhooks` operations (`crew_api_inbound_webhooks`) have the same two
 checks under `crew_api.inbound_webhooks.list`, `.create`, `.delete` and `.rotate`, with no scope in
