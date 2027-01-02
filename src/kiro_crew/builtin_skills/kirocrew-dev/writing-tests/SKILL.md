@@ -323,6 +323,20 @@ naming the shape; the contract line holds the detail and its numbers. The helper
 - [ ] D13: no dependence on the host's `PATH`; pin the resolver or set `PATH` to `tmp_path` and plant the tool
       ([what the host lends](../../../../../docs/system-specs/common/testing-conventions.md#what-the-host-lends-the-suite-and-must-not))
 
+### The disk is not synced
+
+Outside Windows every test gets an `os.fsync` that checks its descriptor and
+returns, so a stalled runner disk does not fail a wait. SQLite and child
+processes still sync. Do not stub `os.fsync` yourself.
+
+- BAD: a test that checks what the disk accepts, with no marker. It tests the
+  stand-in.
+- GOOD: `@pytest.mark.real_disk_sync(reason="...")` on that test only, with no
+  deadline held across the sync. A spy or a refusing `os.fsync` needs no marker.
+- Measured: under a 27 s stall, 788 of 888 tests failed before and 0 after.
+
+Detail: [testing-conventions](../../../../../docs/system-specs/common/testing-conventions.md#determinism-contract-read-this-first).
+
 ### Specialised traps (search when your test touches X)
 
 A checklist of traps lives in `references/specialised-traps.md`. Search it

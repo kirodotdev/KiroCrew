@@ -780,6 +780,12 @@ custom-rules:
           "WAIT_SECS", 0.0)`) or control the clock. Do not flag a filtered
           assertion that holds for any number of walks (`all(...)`, non-empty)
           (testing-conventions § Wall-clock races).
+      35. (D1) A NEWLY ADDED `real_disk_sync` marker on a test whose subject is
+          not the real `os.fsync`, or one that waits with a deadline across the
+          sync. The marker gives back the disk wait the rootdir floor removes,
+          and a stalled runner disk then fails the wait. A spy or a refusing
+          `os.fsync` needs no marker (testing-conventions § A wait that spans a
+          real chat turn).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
