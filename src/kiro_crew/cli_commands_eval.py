@@ -6,7 +6,8 @@ project's own files named by ``--dir`` / ``--file`` (in a worker thread, through
 ``--repeat N`` runs the set N times and a scenario passes only when every run does),
 scores them with an LLM judge when ``--judge`` is given and prints the results;
 ``--baseline`` / ``--max-drop`` / ``--junit`` (``eval.baseline``) compare the scores with a
-saved run and write a JUnit file; ``write_eval_artifacts`` writes the run's Markdown report
+saved run and write a JUnit file; ``--usage`` (``eval.usage``) adds what each scenario's
+turns used; ``write_eval_artifacts`` writes the run's Markdown report
 and JSON summary. It has a module of its own because it is its own
 command with its own imports, and it sits beside the other ``cli_commands_*`` owners
 because it finds the scenarios from this file's own location.
@@ -373,6 +374,14 @@ async def _run_eval(args: argparse.Namespace) -> None:
         results = merge_repeats(rounds)
 
     report = format_results(results)
+    usage_summary: dict[str, object] = {}
+    if getattr(args, "usage", False):
+        # Imported here, not at module level, where ``kiro_crew.cli_commands`` would serve it.
+        from kiro_crew.eval import usage
+
+        # Each result keeps its own row, so the scenario rows of the summary carry it.
+        usage_summary = usage.run_usage(results)
+        report += "\n" + usage.format_usage(results, usage_summary)
     # Scenario text can come from a file someone else wrote: no terminal controls out.
     from kiro_crew.terminal_safe import strip_control_characters
 
@@ -408,6 +417,7 @@ async def _run_eval(args: argparse.Namespace) -> None:
     for key in ("agent", "model"):
         if getattr(args, key, None):
             json_data[key] = getattr(args, key)
+    json_data.update(usage_summary)
     report_path, json_path = await asyncio.to_thread(
         write_eval_artifacts, results_dir, ts, report, json_data
     )
@@ -466,6 +476,7 @@ _SCENARIO_ONLY = (
     "paired",
     "max_drop",
     "junit",
+    "usage",
     # Each harness names the model its own way: --crew-model and --claude-model.
     "model",
 )

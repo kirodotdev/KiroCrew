@@ -19,13 +19,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.agent_sdk import harness_id_tool_name, mcp_call_arguments
+from kiro_crew.agent_sdk import AgentTurnUsage, harness_id_tool_name, mcp_call_arguments
 from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_REASON_REFUSAL,
     RefusalHopText,
     classify_stop_reason,
 )
 from kiro_crew.channel_spec_hooks import SessionSpecGate
+from kiro_crew.cli_chat_result import ChatResult
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.deny_notice import host_reject_kwargs
 from kiro_crew.eval.scenario import (
@@ -151,6 +152,11 @@ class TurnResult:
     error: str = ""
     #: Assertions the turn defined but did not check: ``judge`` ones without ``--judge``.
     not_run: int = 0
+    #: What the backend said the turn used, as its completion event carries it; ``None``
+    #: when the turn ended without one. ``eval.usage`` adds these up for ``--usage``.
+    usage: AgentTurnUsage | None = None
+    #: The model the session said served the turn; "" when it named none.
+    served_model: str = ""
 
     @property
     def status(self) -> str:
@@ -195,6 +201,9 @@ class ScenarioResult:
     #: them passed; ``passed`` is then true only when every run did (pass^k).
     runs: int = 1
     runs_passed: int = 0
+    #: What the scenario's turns used (``eval.usage.fold``), which ``summary`` then
+    #: carries; empty unless the run asked for it with ``--usage``.
+    usage: dict[str, Any] = field(default_factory=dict)
 
     @property
     def status(self) -> str:
@@ -246,6 +255,8 @@ class ScenarioResult:
         if self.runs > 1:
             data["runs"] = self.runs
             data["runs_passed"] = self.runs_passed
+        if self.usage:
+            data["usage"] = self.usage
         return data
 
 
@@ -509,6 +520,14 @@ _SAFE_TOOL_PREFIXES_API: tuple[str, ...] = tuple(
         "aws___get_regional_availability",
     )
 )
+
+
+def _served_model(provider: Any) -> str:
+    """The model ``kirocrew chat --json`` names for *provider*'s session, by that
+    command's own rule (``ChatResult.note_model``); "" when it names none."""
+    named = ChatResult()
+    named.note_model(provider)
+    return named.model or ""
 
 
 @dataclass
@@ -799,6 +818,7 @@ class EvalRunner:
                         user=memory_context + turn_def.user,
                         assertions=turn_def.assertions,
                     )
+                started = time.monotonic()
                 try:
                     turn_result = await self._run_turn(provider, effective_turn, session_key)
                     # Store the original user message for reporting (not the context-injected one)
@@ -817,9 +837,11 @@ class EvalRunner:
                         agent_response="",
                         assertion_results=[(a, False) for a in checked],
                         assertion_notes=[TURN_ERRORED_NOTE] * len(checked),
+                        elapsed_secs=time.monotonic() - started,
                         error=str(exc),
                         not_run=not_run,
                     )
+                turn_result.served_model = _served_model(provider)
                 session_result.turns.append(turn_result)
         finally:
             await provider.shutdown()
@@ -885,6 +907,7 @@ class EvalRunner:
         t0 = time.monotonic()
         text = ""
         error = ""
+        usage: AgentTurnUsage | None = None
         refusal = RefusalHopText()
         calls = _TurnCalls()
         spec_gate = SessionSpecGate(provider, session_key)
@@ -1084,6 +1107,7 @@ class EvalRunner:
             elif event.kind == EVENT_COMPLETE:
                 no_result = event.synthetic_completion or event.tool_interrupted
                 error = _cut_error(event.stop_reason, no_result)
+                usage = event.usage
                 break
 
         # kiro-cli's [STEERING steer-…] ack is protocol, not the response graded.
@@ -1110,6 +1134,7 @@ class EvalRunner:
             elapsed_secs=elapsed,
             error=error,
             not_run=not_run,
+            usage=usage,
         )
 
 

@@ -312,6 +312,12 @@ Examples:
     eval_parser.add_argument(
         "--junit", metavar="PATH", help="Also write the results as a JUnit XML file at PATH"
     )
+    eval_parser.add_argument(
+        "--usage",
+        action="store_true",
+        help="Also report the tokens, credits and seconds each scenario's turns used, "
+        "the models that served them and the cost of one passed run",
+    )
     # kirocrew eval run (rfc-builtin-eval.md §3.4): `run` as the first name selects it.
     run = eval_parser.add_argument_group("kirocrew eval run")
     run.add_argument(
