@@ -477,23 +477,23 @@ async def test_a_rebuilt_session_is_never_answered_by_another_server(daemon):
 )
 @pytest.mark.asyncio
 async def test_the_state_of_an_own_copy_is_not_taken_for_the_shared_servers(
-    daemon, method, per_chat_names, goes_on_with
+    daemon, tmp_path, method, per_chat_names, goes_on_with
 ):
     """The next daemon can start the shared server. A session whose state ended with the
     copy is unknown there, so its engine opens the server again. One with nothing to lose
     goes on, and so does one the next daemon serves from a copy, which tells its chat."""
+    on_file = tmp_path / "sessions"
+    await http_front_carry.open_sessions(on_file)
     daemon.refuses["files"], daemon.handshake = _COMPAT, {"capabilities": {}}
     await _granted(_frame("files"))
     await _asked("files")
     (sid,) = _grant().sessions
     assert (await _asked("files", sid=sid, method=method))[1]["result"] == {"from": "copy"}
-    kept = http_front_carry.answer(http_front._GRANTS.values(), None)
     await http_front.stop()
     daemon.refuses.clear()
+    await http_front_carry.open_sessions(on_file)
     await _serve(daemon)
-    more = {"regrant": True, "init_params": {}, "per_chat_names": per_chat_names}
-    sessions = {http_front_carry.SESSIONS_FIELD: kept[http_front_carry.SESSIONS_FIELD]["stub-1"]}
-    await _granted(_frame("files", **more, **sessions))
+    await _granted(_frame("files", regrant=True, per_chat_names=per_chat_names))
     status, body = await _asked("files", sid=sid, method="tools/list")
     assert status == (404 if goes_on_with is None else 200)
     assert goes_on_with is None or body["result"] == goes_on_with
