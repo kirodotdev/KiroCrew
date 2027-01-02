@@ -122,7 +122,9 @@ Lens texts:
 Follow the spawn receipt: a batch's results arrive as one
 `[Subagent batch completion event]` digest, not one event per lens, so wait for
 the digest (or the per-run events the receipt names) until every lens has
-reported. Do not review the change yourself
+reported. When the receipt warns that completion events will not arrive, poll
+`spawn_list` and read each run's result file as it says instead of waiting.
+Do not review the change yourself
 while you wait. A lens that failed is reported as "not run" with its reason;
 carry on with the rest. Two findings with the same file, line and outcome
 become one finding that names both lenses.
@@ -131,8 +133,8 @@ become one finding that names both lenses.
 
 Take the findings, the most serious first, at most ten. With no findings,
 skip this pass and go to Step 5. Otherwise make one `spawn_run` call with one
-task per finding (two at a time on `tight`), with the same `cwd` and
-`task_kind` as Step 2; `include_memory` and `include_lessons` are both
+task per finding (two at a time on `tight`), with the same `cwd`,
+`task_kind` and named `model` as Step 2; `include_memory` and `include_lessons` are both
 `false`. A fresh
 sub-agent gets only the finding (file, line, trigger, outcome) and the code:
 the command that prints the change. It never gets the lens's reasoning or the
