@@ -1002,7 +1002,7 @@ Every store keys an occurrence by an id that is a pure function of the row and t
 |---|---|---|
 | `subscribe` on a local server (Event `mcp` rows, #59887) | yes; this already ran so | the row in `events/events.db` |
 | pull request watch rows (`watch`, `kirocrew-watch`) | yes; this already ran so | the row |
-| `subscribe` on a remote (`url`) server (#63220), by push or, when the server offers the event by poll only, by poll (#63531) | yes, and its text is held hidden (step 2) | the row |
+| `subscribe` on a remote (`url`) server (#63220), by push or, when the server offers the event by poll only, by poll (#63531), for a chat or for a Bot (#63764) | yes, and its text is held hidden (step 2) | the row |
 | `resource_subscribe` with an `mcp-event:` key on the remote holder (§11.1, #58859) | **no**: unchanged | the holder record; it moves when the event is dispatched (marked `shortcut:` in `resource_events_http.py`) |
 | the automatic events shim (§10) | **no**: unchanged | its own file, written after `deliver` took the event |
 | the `EventSubscriptionService` design of §4 | not built; §4.4 stays its rule | — |

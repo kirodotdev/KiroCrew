@@ -2265,8 +2265,14 @@ hands its own rows over: the generic read does nothing for it, and its rows neve
 turn (`Row.alone`). A reference is bound to its event: its ref is the event's own signed
 id, a schedule's wake or an event whose text is its setter's own names none, only an
 untrusted wake signed for the chat reads one (never a trusted one), and the store answers
-only for the inbox address its sender held it for. Tests: `test/test_remote_events_through_event.py` (the real reader),
-`test/test_remote_mcp_events_subscribe.py`.
+only for the inbox address its sender held it for. A Bot's inbox (`bot_inbox.BotInbox`) does
+the same for its address: its batch reader's `settled` hook and its single-row `_receive` let
+a signed row's text go once its turn started or it ran already. A row dropped as another
+Bot's (at the first look too) or with its text gone lets it go too, and a Bot gone for good
+lets every text go before each row's ack. A Bot's text is read only while the `bot_id` its
+store kept at the send (`remote_held_texts`, never the event's unsigned `owner`) is the
+Bot's at that address now; else it is gone, and no turn starts. Tests: `test/test_remote_events_through_event.py` (the real reader),
+`test/test_remote_mcp_events_subscribe.py`, `test/test_remote_mcp_events_bot.py`.
 
 Known limits: a fire that waits when the gateway stops is filed `cancelled` by the engine,
 though its event still comes once after the start. Only this computer's cron engine is the
