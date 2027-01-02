@@ -2185,7 +2185,7 @@ first, and its end delivers the report. A new report or wake starts a turn there
 it does without a kept one, and brings the kept one along. The restart drops the app
 wakes and notes that waited in memory, and a report the record had no room for.
 
-**Several Bots at once** (decision 2026-12-03). The pinned roster's header carries one
+**Several Bots at once** (decision 2026-12-03; its place, 2027-01-02). The pinned roster's header carries one
 dots menu at its right end, named "Pause or resume bots" (`CrewBotsPauseMenu.tsx`, mounted from `MembersPageRoster.tsx`), drawn only when
 the owner check answered owner
 (`useViewerIsNotOwner().owner`, so not while it loads or failed), never while the
