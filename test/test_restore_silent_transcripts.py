@@ -366,9 +366,10 @@ def _with_the_turn_of_the_copy(state) -> list[str]:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("silent_ones", [SLACK[1:2], SLACK[1:4]], ids=["one", "three in a row"])
 async def test_a_silent_copy_costs_its_own_chat_the_merge_and_nothing_else(
-    slack, silent, silent_ones
+    slack, silent, silent_ones, monkeypatch
 ):
     """The merge holds the lock every write to the chat waits for, the restore's own too."""
+    no_search_after_the_restore(monkeypatch)
     silent.add_files(*(f"dashboard_{key}.jsonl" for key in silent_ones))
     state = await _start_after_the_merge(slack)
     # As after a merge that failed: the chat is there and the copy stays for the next start.
