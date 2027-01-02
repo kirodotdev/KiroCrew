@@ -70,7 +70,8 @@ def memory_recall(name: str, args: dict[str, Any]) -> str:
             error = result.get("error") if isinstance(result, dict) else None
             return f"Error: {error or 'memory recall failed'}\n{took}"
         # ``ids`` names the store rows a mode listed; notebook entries are not among them.
-        return f"{result['context']}\n{took}{_hint_line(session, bool(result.get('ids')))}"
+        hint = _hint_line(session, bool(result.get("ids")))
+        return f"{result['context']}\n{took}{_asked_twice_line(result)}{hint}"
     filters, warning = parse_filters(args)
     if filters is not None:
         params.update(filters.describe())
@@ -174,11 +175,21 @@ RECALL_BUSY = (
 #: The random pause before the second ask, so callers that timed out together do not
 #: all come back at once.
 RETRY_PAUSE_SECS = (0.5, 2.0)
+#: The line a text reply (a mode, ``open``) carries when its answer came on the second ask;
+#: an ``auto`` reply carries ``asked_twice`` instead.
+ASKED_TWICE = "Asked twice: the first search ran out of time."
 _sleep = time.sleep
 
 
 def _timed_out(result: Any) -> bool:
+    # shortcut: only the route's own deadline is asked again; the client's 10 s read
+    # timeout (``mcp_core._get``) is not, so a call the event loop never reached in time
+    # keeps the old error. Ask that one again too if the bench shows it under load.
     return isinstance(result, dict) and result.get("code") == RECALL_TIMEOUT_CODE
+
+
+def _asked_twice_line(result: Any) -> str:
+    return f"\n{ASKED_TWICE}" if isinstance(result, dict) and result.get("asked_twice") else ""
 
 
 def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
@@ -188,7 +199,8 @@ def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
     A recall that ran out of time is asked once more after a short random pause. A
     timed-out recall leaves nothing behind: its uses, receipts and decision are
     committed only with an answer, so the second ask counts once. An answer to the
-    second ask carries ``asked_twice``; a second timeout answers :data:`RECALL_BUSY`.
+    second ask carries ``asked_twice``; a second timeout answers :data:`RECALL_BUSY`,
+    keeping the route's other fields.
     """
     import random
 
@@ -199,7 +211,7 @@ def _timed_recall(params: dict[str, str], session: str) -> tuple[Any, float]:
         _sleep(random.uniform(*RETRY_PAUSE_SECS))  # nosec B311 -- a pause, not a secret
         result = mcp_core._get(path, session_key=session)
         if _timed_out(result):
-            result = {"error": RECALL_BUSY, "code": RECALL_TIMEOUT_CODE}
+            result = {**result, "error": RECALL_BUSY}
         elif isinstance(result, dict) and "error" not in result:
             result["asked_twice"] = True
     return result, _monotonic() - started
@@ -230,7 +242,8 @@ def _memory_open(args: dict[str, Any]) -> str:
 
     result, seconds = _timed_recall({"mode": "open", "id": record_id.strip()}, session)
     text = render_open(result)
-    return f"{text}\n{TOOK.format(seconds)}{_hint_line(session, MEMORY_OPEN in text)}"
+    took = f"{TOOK.format(seconds)}{_asked_twice_line(result)}"
+    return f"{text}\n{took}{_hint_line(session, MEMORY_OPEN in text)}"
 
 
 # Leaked tool-call markup leaves tags like ``</rule></invoke>`` at the ends of an

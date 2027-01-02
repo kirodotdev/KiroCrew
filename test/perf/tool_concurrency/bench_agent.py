@@ -342,12 +342,18 @@ def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
     }
 
 
+#: ``mcp_tools.learn.ASKED_TWICE``, written out so the stand-in imports no tool module;
+#: ``test_tool_concurrency_questions`` pins the two equal.
+ASKED_TWICE = "Asked twice: the first search ran out of time."
+
+
 def recall_first_try_timeout(answer: dict[str, Any] | None) -> bool:
     """Whether a memory_recall's first ask ran out of time.
 
     The tool asks once more after a timeout, so a slow recall can still answer:
-    its reply then carries ``asked_twice``. A reply that timed out on both asks, or
-    from a tool that does not ask again, is an error naming the timeout."""
+    an ``auto`` reply then carries ``asked_twice``, a text reply (a mode, ``open``)
+    the :data:`ASKED_TWICE` line. A reply that timed out on both asks, or from a
+    tool that does not ask again, is an error naming the timeout."""
     result = (answer or {}).get("result")
     content = result.get("content") if isinstance(result, dict) else None
     if not isinstance(content, list) or not content or not isinstance(content[0], dict):
@@ -356,6 +362,8 @@ def recall_first_try_timeout(answer: dict[str, Any] | None) -> bool:
     try:
         decoded, _ = json.JSONDecoder().raw_decode(text)
     except ValueError:
+        if ASKED_TWICE in text.splitlines():
+            return True
         return text.startswith("Error") and "timed out" in text.split("\n", 1)[0]
     if not isinstance(decoded, dict):
         return False

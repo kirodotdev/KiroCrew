@@ -5408,7 +5408,8 @@ answered `memory_recall_timeout` once more after a random pause of
 `RETRY_PAUSE_SECS` (0.5-2 s), for every mode. A repeat counts once: a timed-out
 recall commits nothing (its uses, receipts and `memory.recall` decision are kept
 only with an answer, and the keep hook appends to the route's pending list rather
-than recording). An answer to the second ask carries `asked_twice: true`; a
+than recording). An answer to the second ask carries `asked_twice: true` in `auto`
+mode and the `ASKED_TWICE` line after `Took` in a text reply (a mode, `open`); a
 second timeout answers `RECALL_BUSY`, which says many searches are running and
 that this does not mean there is no memory. The tool call then takes about twice
 the route's deadline, about 20 s. Each harness's per-call MCP limit covers that:

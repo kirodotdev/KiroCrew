@@ -68,7 +68,28 @@ def test_a_mode_recall_is_asked_once_more_too(gateway):
     gateway["answers"] = [TIMEOUT, {"context": "No stored memory mentions alpha.", "ids": []}]
     text = learn.memory_recall("memory_recall", {"query": "alpha", "mode": "words"})
     assert text.startswith("No stored memory mentions alpha.")
+    assert learn.ASKED_TWICE in text.splitlines()
     assert len(gateway["paths"]) == 2
+
+
+def test_a_mode_recall_answered_at_once_says_nothing_of_a_second_ask(gateway):
+    gateway["answers"] = [{"context": "No stored memory mentions alpha.", "ids": []}]
+    text = learn.memory_recall("memory_recall", {"query": "alpha", "mode": "words"})
+    assert "Asked twice" not in text
+
+
+def test_an_open_answered_on_the_second_ask_says_so(gateway):
+    gateway["answers"] = [TIMEOUT, {"error": "No memory with that id."}]
+    text = learn.memory_recall("memory_recall", {"query": "m1", "mode": "open"})
+    assert len(gateway["paths"]) == 2
+    assert learn.ASKED_TWICE not in text  # an error is not an answer
+
+
+def test_a_second_timeout_keeps_the_routes_other_fields(gateway):
+    gateway["answers"] = [TIMEOUT, {**TIMEOUT, "took_ms": 9000}]
+    result, _ = learn._timed_recall({"q": "alpha"}, "dashboard:alice")
+    assert result["error"] == learn.RECALL_BUSY
+    assert result["took_ms"] == 9000
 
 
 def test_a_mode_recall_timed_out_twice_says_searches_are_busy(gateway):
