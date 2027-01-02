@@ -216,5 +216,12 @@ BENIGN_AGENT_SPAWNS: frozenset[str] = frozenset(
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
         "acp/kas_bundle.py::_store_source_one_byte",
+        # Where the installed engine's Node keeps its compiled code. One fixed argv (that
+        # Node, `-p` and a literal script that prints a folder's name), no shell, no stdin,
+        # a 30s timeout, and a fresh temp folder as its cache. The gateway starts it with no
+        # variable but the few Windows needs to start a program; `kirocrew doctor` also with
+        # the operator's own environment and `agent.env`, which the engine gets too. Nothing
+        # of a turn reaches it, and it loads no engine code.
+        "acp/kas_engine_start_fabric.py::_folder",
     }
 )

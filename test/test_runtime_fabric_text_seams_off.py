@@ -95,7 +95,7 @@ def test_off_the_ledger_conductor_rules_are_mains_block(monkeypatch, tmp_path):
         agent._SHARED_CONDUCTOR_RULES_BLOCK, agent._LEDGER_CONDUCTOR_RULES
     )
     # MAIN_BASE value: sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK), the text main sets
-    pin = "3f3b7cf1f0be11b87f06f20185bf73d963f555196b0c09e45ac11b13d6a627dd"
+    pin = "46ba943dfd9efbbc409f1508768a82cfb48136a8b21c7fd464b61dd849e7f30c"
     script = (
         "import hashlib\nfrom kiro_crew import agent\n"
         "print(hashlib.sha256(agent._SHARED_CONDUCTOR_RULES_BLOCK.encode()).hexdigest())"

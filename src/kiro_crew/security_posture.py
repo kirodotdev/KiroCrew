@@ -220,9 +220,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # before it keeps it for the Bot page; it emits nothing. The egress is
         # `dashboard/handlers/crew_workers.py`, the registered sink that serves it.
         "dashboard/crew_api_bot_wake_view.py",
-        # It redacts nothing: it reads how often the installed context fell back to the
-        # baseline redactor, so a list of names made with that one is not kept.
-        "dashboard/crew_api_chat_list_fabric.py",
         # The bundled audit hook's own run: it redacts its error text, as the hook runner
         # does for every hook, and hands the result to that runner, which logs and shows it.
         "hook_audit_fabric.py",

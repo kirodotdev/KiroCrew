@@ -1331,12 +1331,12 @@ async def _wait_managed_mcp(
     *,
     focus_resume: bool = False,
 ) -> None:
-    from kiro_crew import turn_timing  # noqa: PLC0415 -- not at import
+    from kiro_crew import platform_compat, turn_timing  # noqa: PLC0415 -- not at import
 
     # *params* carries the batch as sent, so its entry is keyed by the wire id.
     wire_agent = kas_wire_agent_id(agent)
     required = required_managed_servers(params, wire_agent)
-    t_own = time.monotonic()
+    t0 = platform_compat.awake_now()  # ``mcp_own_first``'s clock
     try:
         # Read off the loop: the declaration is config I/O.
         governed = bool(required) and await asyncio.to_thread(_declared_governed)
@@ -1363,7 +1363,7 @@ async def _wait_managed_mcp(
                     governed=governed,
                     policy_hidden=policy_hidden,
                 )
-                turn_timing.fabric_phase("mcp_own_ready", (time.monotonic() - t_own) * 1000.0)
+                turn_timing.fabric_phase("mcp_own_ready", 1e3 * (platform_compat.awake_now() - t0))
             except KasGovernanceOffError as exc:
                 # A governance read Kiro refused because Crew's sign-in is dead
                 # is a sign-in problem, not a transient one: say so now rather
