@@ -116,15 +116,11 @@ def _work_sweep_cmdline_is_test_runner(cmdline: bytes) -> bool:
     return False
 
 
-# A candidate PID can exit between the /proc (or ps) snapshot and the per-PID
-# probe. Linux surfaces that as FileNotFoundError/ProcessLookupError reading
-# /proc/<pid>/cmdline; macOS as a non-zero `ps -p <pid>` exit. All three mean
-# "already gone", which is the sweep's goal — not a failure worth a traceback.
-_PID_VANISHED_ERRORS = (
-    FileNotFoundError,
-    ProcessLookupError,
-    subprocess.CalledProcessError,
-)
+# A candidate PID can exit between the /proc snapshot and the per-PID probe, and reading
+# /proc/<pid>/cmdline raises one of these. Both mean "already gone", which is the
+# sweep's goal and not a failure worth a traceback. On macOS such a PID has no row in
+# the answer of ``ps`` (:func:`_ps_ages_and_commands`).
+_PID_VANISHED_ERRORS = (FileNotFoundError, ProcessLookupError)
 
 #: Must track :data:`kiro_crew.sandbox._SANDBOX_ARTIFACT_PREFIX`. Spelled as a literal
 #: rather than read through the accessor the managed-agent gate uses, because the tuple
@@ -991,6 +987,42 @@ def _linux_session_leader_alive(sid: int, proc_root: Path | None = None) -> bool
     return (root / str(sid)).exists()
 
 
+#: How many PIDs one ``ps`` is asked about, so that its command line stays under 8 KB.
+_PS_PIDS_AT_ONCE = 1000
+
+
+def _ps_ages_and_commands(pids: list[int]) -> dict[int, tuple[float, bytes]]:
+    """``{pid: (age in seconds, command line)}`` for those of *pids* that ``ps`` answers for.
+
+    One ``ps`` for all: on macOS nearly every app has launchd as its parent, and one
+    ``ps`` each took seconds per sweep. A PID with no row has exited, or its ``ps`` failed
+    or ran out of time. Nothing is known about it then, so the caller leaves it alone.
+    """
+    rows: dict[int, tuple[float, bytes]] = {}
+    for start in range(0, len(pids), _PS_PIDS_AT_ONCE):
+        asked = pids[start : start + _PS_PIDS_AT_ONCE]
+        which = ",".join(map(str, asked))
+        try:
+            # ``-ww``: whole command lines, also where ``ps`` obeys ``COLUMNS``.
+            out = subprocess.check_output(
+                [_trusted_ps(), "-ww", "-o", "pid=", "-o", "etime=", "-o", "command=", "-p", which],
+                stderr=subprocess.DEVNULL,
+                timeout=5,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            # Exit status 1 is the ordinary answer when none of them runs any more.
+            logger.debug(
+                "ps gave no answer for %d orphan candidates: %s", len(asked), type(exc).__name__
+            )
+            continue
+        # One line per process: ``ps`` writes a newline inside an argument as ``\012``.
+        for line in out.split(b"\n"):
+            fields = line.split(None, 2)
+            if len(fields) == 3 and fields[0].isdigit():
+                rows[int(fields[0])] = (_parse_etime(os.fsdecode(fields[1])), fields[2])
+    return rows
+
+
 def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
     """Scan process table for orphaned MCP processes not in any active set.
 
@@ -1012,32 +1044,23 @@ def find_orphan_mcp_candidates(active_pids: set[int]) -> list[int]:
     # skipped entirely in the common case.
     tracked_pids = _tracked_agent_pids() if orphan_pids else set()
     untracked_seen: set[int] = set()
+    pids = [pid for pid in orphan_pids if pid != my_pid and pid not in active_pids]
+    ps_rows = {} if sys.platform == "linux" else _ps_ages_and_commands(pids)
 
-    for pid in orphan_pids:
-        if pid == my_pid or pid in active_pids:
-            continue
+    for pid in pids:
         try:
             if sys.platform == "linux":
                 cmdline = Path(f"/proc/{pid}/cmdline").read_bytes()
                 # Use /proc/pid/stat field 22 (starttime in clock ticks) for
                 # canonical process age — immune to /proc mtime heuristic issues.
                 pid_age = _linux_pid_age(pid)
+            elif pid in ps_rows:
+                pid_age, cmdline = ps_rows[pid]
             else:
-                # Single ps call fetches both age and command (two -o flags
-                # avoid the BSD header-label comma ambiguity). etime is
-                # whitespace-free, so split(None, 1) cleanly separates the
-                # two fields.
-                ps_out = subprocess.check_output(
-                    [_trusted_ps(), "-o", "etime=", "-o", "command=", "-p", str(pid)],
-                    stderr=subprocess.DEVNULL,
-                    timeout=2,
-                )
-                fields = ps_out.split(None, 1)
-                pid_age = _parse_etime(fields[0].decode() if fields else "")
-                cmdline = fields[1] if len(fields) > 1 else b""
+                continue  # nothing is known about it: never a candidate
         except _PID_VANISHED_ERRORS:
-            # Expected TOCTOU race: the PID was in the /proc (or ps) snapshot
-            # taken by _our_orphan_pids() and exited before this probe read it.
+            # Expected TOCTOU race: the PID was in the /proc snapshot taken by
+            # _our_orphan_pids() and exited before this probe read it.
             # That is the outcome the sweep wants, so log one line — a stack
             # trace here would overstate a routine event.
             logger.debug("Orphan candidate pid %s vanished before probe", pid)

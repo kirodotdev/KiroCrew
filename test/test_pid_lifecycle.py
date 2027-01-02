@@ -12,14 +12,18 @@ from __future__ import annotations
 
 import os
 import subprocess
+import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 import pytest
 from pid_lifecycle_helpers import (  # noqa: F401 -- fixtures are requested by name
     _launcher_cmdline,
     pid_file_fixture,
+    reaped_pid,
     session_pid_file_fixture,
 )
 
@@ -555,6 +559,31 @@ class TestTrackUntrack:
 # ── Untracked orphan MCP sweep tests ───────────
 
 
+def _subprocess_with(ps: Callable[..., bytes] | Exception | None = None) -> SimpleNamespace:
+    """``subprocess`` for the pid modules alone, *ps* answering: no other thread meets it."""
+    return SimpleNamespace(
+        check_output=Mock(side_effect=ps),
+        DEVNULL=subprocess.DEVNULL,
+        SubprocessError=subprocess.SubprocessError,
+    )
+
+
+def _scan_on_macos(
+    orphans: list[int], ps: Callable[..., bytes] | Exception, active: set[int] | None = None
+) -> list[int]:
+    """``find_orphan_mcp_candidates`` of gateway 999 as macOS runs it, *ps* answering."""
+    from kiro_crew.session_pid import find_orphan_mcp_candidates
+
+    with (
+        patch("kiro_crew.session_pid._our_orphan_pids", return_value=orphans),
+        patch("kiro_crew.session_pid.sys") as mock_sys,
+        patch("kiro_crew.session_pid.subprocess", _subprocess_with(ps)),
+        patch("os.getpid", return_value=999),
+    ):
+        mock_sys.platform = "darwin"
+        return find_orphan_mcp_candidates(active_pids=active or set())
+
+
 class TestFindOrphanMcpCandidates:
     """Tests for find_orphan_mcp_candidates (process-table scan)."""
 
@@ -602,29 +631,120 @@ class TestFindOrphanMcpCandidates:
         assert records[0].exc_info is None
         assert "vanished before probe" in records[0].getMessage()
 
-    def test_vanished_pid_on_macos_ps_exit_logs_no_traceback(
-        self, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        "failure",
+        [
+            subprocess.CalledProcessError(1, "ps", output=b"420 05:00 kirocrew_sandbox_x.py"),
+            subprocess.TimeoutExpired("ps", 5, output=b"420 05:00 kirocrew_sandbox_x.py"),
+            FileNotFoundError(2, "No such file or directory"),
+        ],
+        ids=lambda failure: type(failure).__name__,
+    )
+    def test_macos_ps_that_fails_makes_no_candidate(
+        self, failure: Exception, caplog: pytest.LogCaptureFixture
     ) -> None:
-        """`ps -p <dead-pid>` exits non-zero — same race, same quiet handling."""
-        from kiro_crew.session_pid import find_orphan_mcp_candidates
+        """Also none of the rows it printed before: a line in the log, no traceback.
 
-        with (
-            patch("kiro_crew.session_pid._our_orphan_pids", return_value=[9140]),
-            patch("kiro_crew.session_pid.sys") as mock_sys,
-            patch(
-                "kiro_crew.session_pid.subprocess.check_output",
-                side_effect=subprocess.CalledProcessError(1, "ps"),
-            ),
-            patch("os.getpid", return_value=1),
-            caplog.at_level("DEBUG", logger="kiro_crew.session_pid"),
-        ):
-            mock_sys.platform = "darwin"
-            result = find_orphan_mcp_candidates(active_pids=set())
+        Exit status 1 is the answer when every candidate has exited since the list.
+        """
+        with caplog.at_level("DEBUG", logger="kiro_crew.session_pid"):
+            assert _scan_on_macos([420], failure) == []
 
-        assert result == []
-        records = [r for r in caplog.records if "9140" in r.getMessage()]
-        assert len(records) == 1
-        assert records[0].exc_info is None
+        mine = [r for r in caplog.records if r.thread == threading.get_ident()]
+        assert [r.exc_info for r in mine if "ps gave no answer" in r.getMessage()] == [None]
+
+    def test_one_ps_answers_for_every_macos_candidate(self) -> None:
+        """Asked once, without the gateway itself and the active pids, and each is judged."""
+        asked: list[str] = []
+
+        def ps(cmd: list[str], **_kwargs: object) -> bytes:
+            asked.append(cmd[-1])
+            return (
+                b"  410   05:00 /usr/sbin/distnoted agent\n"
+                b"  420   05:00 python3 /tmp/kirocrew_sandbox_xyz.py\n"
+                b"  430   00:50 python3 /tmp/kirocrew_sandbox_new.py\n"
+            )
+
+        assert _scan_on_macos([999, 300, 410, 420, 430], ps, active={300}) == [420]
+        assert asked == ["410,420,430"]
+
+    def test_macos_pid_that_ps_does_not_list_is_left_alone(self) -> None:
+        """Nothing is known about it. The others are still judged."""
+        row = b"420 05:00 python3 /tmp/kirocrew_sandbox_xyz.py\n"
+        assert _scan_on_macos([410, 420, 430], lambda *_a, **_kw: row) == [420]
+
+    def test_macos_candidates_are_asked_about_in_batches(self) -> None:
+        """So a command line stays short, and a batch that fails costs its own pids only."""
+        asked: list[str] = []
+
+        def ps(cmd: list[str], **_kwargs: object) -> bytes:
+            asked.append(cmd[-1])
+            if len(asked) == 2:
+                raise subprocess.TimeoutExpired("ps", 5)
+            rows = [f"{pid} 05:00 kirocrew_sandbox_x.py\n" for pid in cmd[-1].split(",")]
+            return "".join(rows).encode()
+
+        with patch("kiro_crew.session_pid._PS_PIDS_AT_ONCE", 2):
+            assert _scan_on_macos([410, 420, 430, 440, 450], ps) == [410, 420, 450]
+        assert asked == ["410,420", "430,440", "450"]
+
+    def test_macos_row_is_read_whole(self) -> None:
+        """Days in the age, spaces and bytes that are no UTF-8 in the command line."""
+        from kiro_crew.session_pid import _ps_ages_and_commands
+
+        command = b"/opt/my tools/python3 a\\012b \xff"
+        rows = b"  420 1-02:03:04 " + command + b"\n  430   05:00 \n\n"
+        with patch("kiro_crew.session_pid.subprocess", _subprocess_with(lambda *_a, **_kw: rows)):
+            assert _ps_ages_and_commands([420, 430]) == {420: (93784.0, command)}
+
+    @pytest.mark.skipif(
+        Path(platform_compat.trusted_system_bin("ps") or "busybox").resolve().name == "busybox",
+        reason="this host has no ps that takes -p",
+    )
+    @pytest.mark.parametrize("columns", [None, "40"])
+    def test_one_real_ps_says_what_one_each_says(
+        self, columns: str | None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The same age and command line for each, with a PID that is gone in the list.
+
+        A newline in an argument starts no row of its own: what follows it here looks like one.
+        A narrow ``COLUMNS``, which ``ps`` obeys on Linux, cuts no line.
+        """
+        from kiro_crew.session_pid import _parse_etime, _ps_ages_and_commands, _trusted_ps
+
+        if columns:
+            monkeypatch.setenv("COLUMNS", columns)
+
+        def alone(pid: int) -> tuple[float, bytes]:
+            cmd = [_trusted_ps(), "-ww", "-o", "etime=", "-o", "command=", "-p", str(pid)]
+            etime, command = subprocess.check_output(cmd).split(None, 1)
+            return _parse_etime(etime.decode()), command.rstrip(b"\n")
+
+        gone = reaped_pid()
+        # Each says that it runs, and then waits for its input to close.
+        shell = ["/bin/sh", "-c", "echo up; read wait"]
+        children: list[subprocess.Popen[bytes]] = []
+        try:
+            for n in (1, 2, 3):
+                argv = [*shell, f"a b\n{n} 05:00 c"]
+                children.append(
+                    subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+                )
+            assert [child.stdout.readline() for child in children] == [b"up\n"] * 3
+            pids = [child.pid for child in children]
+            before = {pid: alone(pid) for pid in pids}
+            together = _ps_ages_and_commands([gone, *pids])
+            after = {pid: alone(pid) for pid in pids}
+        finally:
+            for child in children:
+                child.kill()
+                child.communicate()
+
+        assert set(together) == set(pids)
+        for pid in pids:
+            assert before[pid][0] <= together[pid][0] <= after[pid][0]
+            assert before[pid][1] == together[pid][1] == after[pid][1]
+            assert together[pid][1].endswith(b" 05:00 c")
 
     def test_unexpected_probe_error_keeps_traceback(self, caplog: pytest.LogCaptureFixture) -> None:
         """A genuinely unexpected probe failure still logs exc_info."""
@@ -712,6 +832,7 @@ class TestFindOrphanMcpCandidates:
         """Orphaned process with sandbox wrapper entrypoint and not in active set is a candidate."""
         from kiro_crew.session_pid import find_orphan_mcp_candidates
 
+        ps = _subprocess_with()
         with (
             patch("kiro_crew.session_pid._our_orphan_pids", return_value=[400]),
             patch("kiro_crew.session_pid.sys") as mock_sys,
@@ -722,11 +843,13 @@ class TestFindOrphanMcpCandidates:
             ),
             patch("os.getpid", return_value=1),
             patch("kiro_crew.session_pid._linux_pid_age", return_value=300.0),
+            patch("kiro_crew.session_pid.subprocess", ps),
         ):
             mock_sys.platform = "linux"
             result = find_orphan_mcp_candidates(active_pids=set())
 
         assert result == [400]
+        ps.check_output.assert_not_called()  # /proc says all of it
 
     def test_excludes_own_pid(self) -> None:
         """The gateway's own PID is never returned."""
@@ -768,9 +891,9 @@ class TestFindOrphanMcpCandidates:
         from kiro_crew.session_pid import find_orphan_mcp_candidates
 
         def mock_check_output(cmd, **kwargs):
-            # Single combined ps call returns "<etime> <command...>"
+            # Single combined ps call returns "<pid> <etime> <command...>"
             if "etime=" in cmd and "command=" in cmd:
-                return b"   05:00 python3 /tmp/kirocrew_sandbox_xyz.py"
+                return b"  420   05:00 python3 /tmp/kirocrew_sandbox_xyz.py"
             return b""
 
         with (
