@@ -9,19 +9,22 @@ import type { ChatSlot, PendingApproval } from '../types'
 import { CommandCards, commandLine, commandOf, toolNameOf, useCommandCards } from './useCommandCards'
 import { CommandCardBody, withoutPurpose } from './CommandCardBody'
 
-const held = vi.hoisted(() => ({ face: vi.fn() }))
+const held = vi.hoisted(() => ({ terminal: false, face: vi.fn() }))
 vi.mock('../api/commandCards', () => ({ commandFaceQuery: (id: string, slot: string, picture = '') => ({ queryKey: ['face', id, picture], queryFn: () => held.face(slot, picture), retry: false, staleTime: Infinity }) }))
+vi.mock('../hooks/sharedCrew/useOwnerOnlyAction', () => ({ useOwnerOnlyAction: (action: string) => action === 'terminal.use' && held.terminal }))
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('../test/__mocks__/@radix-ui/react-dropdown-menu'))
 
 const info = (over: Partial<PendingApproval> = {}): PendingApproval => ({
   origin: 'native', request_id: 'ap-123', request_mid: 'mid-123', tool: 'A harmless title', tool_input: '{"command":"ls /tmp"}', tool_kind: 'execute', is_shell: '1', asked_at: '2026-12-31T20:00:00Z', ...over,
 })
+const run = { commands: [{ code: '$ npm test' }], reply: '```run-yourself summary="Runs the tests."\n$ npm test\n```', ts: '2026-12-31T21:00:00Z' }
 
+const NO_HOST = { current: null }
 let seen: ReturnType<typeof useCommandCards>
 function Tray({ on = true }: { on?: boolean }) {
-  seen = useCommandCards(on)
+  seen = useCommandCards(on, null, NO_HOST)
   return (
-    <CommandCards.Provider value={{ hold: seen.hold, release: seen.release, finish: () => {}, tell: () => {} }}>
+    <CommandCards.Provider value={{ hold: seen.hold, release: seen.release, finish: () => {}, tell: () => {}, scope: seen.scope, runErrors: new Map(), clearRunError: () => {} }}>
       {seen.cards.map(c => <CommandCardBody key={c.card_id} card={c} command={commandOf(c)!} botName="Ada" titleId={c.card_id} front />)}
     </CommandCards.Provider>
   )
@@ -32,12 +35,13 @@ function draw(row: Partial<ChatSlot>, meta: Record<string, unknown> = {}, on = t
   Object.assign(state.dashboard!.slots[0], row)
   return renderWithProviders(<Tray on={on} />, { store: createTestStore(state) })
 }
+const ask = (type: string, detail: Record<string, unknown>) => act(() => { window.dispatchEvent(new CustomEvent(type, { detail })) })
 
 describe('command cards', () => {
-  beforeEach(() => { held.face.mockReset().mockResolvedValue({}) })
+  beforeEach(() => { localStorage.clear(); held.terminal = false; held.face.mockReset().mockResolvedValue({}) })
 
   it('makes none while the preview is off', () => {
-    draw({ pending_approval_info: info() }, {}, false)
+    draw({ pending_approval_info: info(), run_yourself: run }, {}, false)
     expect(seen.cards).toEqual([])
   })
 
@@ -55,8 +59,8 @@ describe('command cards', () => {
   })
 
   it('takes its time from the gateway, not from when this page saw it', () => {
-    draw({ pending_approval_info: info() })
-    expect(seen.cards.map(c => c.created_at)).toEqual(['2026-12-31T20:00:00Z'])
+    draw({ pending_approval_info: info(), run_yourself: run })
+    expect(seen.cards.map(c => c.created_at)).toEqual(['2026-12-31T20:00:00Z', run.ts])
   })
 
   it('takes its time from this page when the gateway has none', () => {
@@ -145,5 +149,63 @@ describe('command cards', () => {
   it('cannot be answered before this page holds the very request', () => {
     draw({ pending_approval_info: info({ request_mid: 'another' }) })
     expect(screen.queryByRole('button', { name: 'Allow once' })).toBeNull()
+  })
+
+  it('offers no command to run to a teammate, whose terminal is the owner\'s', () => {
+    held.terminal = true
+    draw({ pending_approval_info: null, run_yourself: run })
+    expect(seen.cards).toEqual([])
+  })
+
+  it('offers no command other than the one the chat shows for the reply', () => {
+    draw({ pending_approval_info: null, run_yourself: { ...run, commands: [{ code: 'npm test' }] } })
+    expect(seen.cards).toEqual([])
+    draw({ pending_approval_info: null, run_yourself: { ...run, reply: `<mcwidget>\n${run.reply}\n</mcwidget>` } })
+    expect(seen.cards).toEqual([])
+  })
+
+  const fence = (code: string) => `\`\`\`run-yourself\n${code}\n\`\`\`\n\n`
+  const codes = () => seen.cards.map(c => { const command = commandOf(c); return command?.is === 'run' ? command.code : '' })
+
+  it('gives each command of a reply its own card, in the order of the reply', () => {
+    // The gateway keeps the second one back, for a secret in it; the last one is there twice.
+    const given = { commands: [{ code: './switch' }, { code: './restart' }], reply: ['./switch', 'x [REDACTED: credential]', './restart', './restart'].map(fence).join(''), ts: run.ts }
+    draw({ pending_approval_info: null, run_yourself: given })
+    expect(codes()).toEqual(['./switch', './restart', './restart'])
+    act(() => { seen.drop(seen.cards[0]) })
+    expect(codes()).toEqual(['./restart', './restart'])
+    ask('mc:run-in-terminal', { code: './restart', reqId: 'r1', source: 'run_yourself', scope: 'chat', originSlot: 'slot-1' })
+    ask('mc:run-in-terminal-result', { reqId: 'r1', ok: true })
+    expect(codes()).toEqual(['./restart'])
+  })
+
+  it('gives a picture to the command it was drawn for, and to no other', async () => {
+    held.face.mockImplementation((_slot: string, id: string) => Promise.resolve(id ? { picture: `data:${id}` } : {}))
+    const given = { commands: [{ code: './switch' }, { code: './restart', picture: 'p1' }, { code: './check', picture: 'p2' }], reply: ['./switch', 'x [REDACTED: credential]', './restart', './check'].map(fence).join(''), ts: run.ts }
+    draw({ mate_root: 'member-ada.memory-x', pending_approval_info: null, run_yourself: given })
+    await waitFor(() => expect(codes()).toEqual(['./switch', './restart', './check']))
+    expect(seen.cards.map(c => commandOf(c)?.picture)).toEqual([undefined, 'data:p1', 'data:p2'])
+  })
+
+  it('goes when the same command is run from its card in the chat, and stays gone', () => {
+    const { unmount } = draw({ pending_approval_info: null, run_yourself: run })
+    const chat = { code: 'npm test', reqId: 'r1', source: 'run_yourself', scope: 'chat', originSlot: 'slot-1' }
+    ask('mc:run-in-terminal', chat)
+    ask('mc:run-in-terminal-result', { reqId: 'r1', ok: false })
+    expect(seen.cards).toHaveLength(1)
+    ask('mc:run-in-terminal', { ...chat, reqId: 'r2' })
+    ask('mc:run-in-terminal-result', { reqId: 'r2', ok: true, copied: true })
+    expect(seen.cards).toHaveLength(1)
+    ask('mc:run-in-terminal', { ...chat, reqId: 'r3', originSlot: 'slot-2' })
+    ask('mc:run-in-terminal-result', { reqId: 'r3', ok: true })
+    expect(seen.cards).toHaveLength(1)
+    ask('mc:run-in-terminal', { ...chat, reqId: 'r4' })
+    ask('mc:run-in-terminal-result', { reqId: 'r4', ok: true })
+    expect(seen.cards).toEqual([])
+    unmount()
+    draw({ pending_approval_info: null, run_yourself: run })
+    expect(seen.cards).toEqual([])
+    draw({ pending_approval_info: null, run_yourself: { ...run, ts: '2026-12-31T22:00:00Z' } })
+    expect(seen.cards).toHaveLength(1)
   })
 })

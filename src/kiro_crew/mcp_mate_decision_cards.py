@@ -269,9 +269,10 @@ def definitions() -> list[dict[str, Any]]:
         {
             "name": PICTURE,
             "description": (
-                "Draw what a shell command does, for the card on which the person allows it. "
-                "Call it just before a command that waits for the person and changes something "
-                "they care about (a deploy, a delete). Not for a small or read-only command: "
+                "Draw what a shell command does, for the card on which the person allows it or "
+                "runs it. Call it just before a command that waits for the person and changes "
+                "something they care about (a deploy, a delete, a sign-in), or before the reply "
+                "that hands them a run-yourself command. Not for a small or read-only command: "
                 "its card is good without. Then run exactly the same command in this turn. The "
                 "card shows the real command under your picture; if the command differs by one "
                 "character, or comes in a later turn, the card has no picture."
@@ -282,7 +283,8 @@ def definitions() -> list[dict[str, Any]]:
                     "command": {
                         "type": "string",
                         "maxLength": COMMAND_MAX_CHARS,
-                        "description": "The command, exactly as you will run it.",
+                        "description": "The command, exactly as you will run it or write it in "
+                        "the run-yourself block.",
                     },
                     "picture": {
                         "type": "string",
@@ -502,7 +504,7 @@ def call(
             f"{answer_tag_for(str(args.get('title', '')))}."
         )
     if name == PICTURE:
-        return "The picture is ready. Now run exactly that command, in this turn."
+        return "The picture is ready. Now run or hand over exactly that command, in this turn."
     if name == WITHDRAW:
         if d.get("withdrawn"):
             return f"Withdrew decision card {args.get('card_id')}."

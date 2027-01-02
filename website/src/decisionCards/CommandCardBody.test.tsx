@@ -21,11 +21,12 @@ const { decideApproval, approveChatSlot, chatSlot, setSoftConfirmRow, ApiError }
 vi.mock('../api/client', () => ({ api: { decideApproval, approveChatSlot, chatSlotDetail: chatSlot, setSoftConfirmRow }, ApiError }))
 vi.mock('@radix-ui/react-dropdown-menu', async () => await import('../test/__mocks__/@radix-ui/react-dropdown-menu'))
 
+const NO_HOST = { current: null }
 const finish = vi.fn(), release = vi.fn(), putAway = vi.fn(), tell = vi.fn()
 function Tray({ drawn, front = true }: { drawn?: Partial<TrayCommand>; front?: boolean }) {
-  const seen = useCommandCards(true)
+  const seen = useCommandCards(true, null, NO_HOST)
   return (
-    <CommandCards.Provider value={{ hold: seen.hold, release: c => { release(); seen.release(c) }, finish, putAway, tell }}>
+    <CommandCards.Provider value={{ hold: seen.hold, release: c => { release(); seen.release(c) }, finish, putAway, tell, scope: seen.scope, runErrors: new Map(), clearRunError: () => {} }}>
       {seen.cards.map(c => <CommandCardBody key={c.card_id} card={c} command={{ ...commandOf(c)!, ...drawn } as TrayCommand} botName="Ada" titleId={c.card_id} front={front} />)}
     </CommandCards.Provider>
   )
@@ -246,18 +247,22 @@ describe('an approval in the tray', () => {
   })
 
   it.each([[true], [false]])('reads its chat again, ever more slowly, when a read failed: only while it is in front (%s)', async front => {
-    vi.useFakeTimers({ shouldAdvanceTime: true })
-    const state = stateWithApproval()
+    // This clock moves only when it is told to, so a slow machine changes nothing.
+    vi.useFakeTimers()
+    const state = stateWithApproval(), pass = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms) })
     state.chat = { ...createTestStore().getState().chat, activeSlot: 'slot-2' }
     Object.assign(state.dashboard!.slots[0], { pending_approval_info: { origin: 'native', request_id: 'ap-123', request_mid: 'mid-123', tool: '', tool_input: '{"command":"ls /tmp"}', tool_kind: 'execute', is_shell: '1' } })
     chatSlot.mockRejectedValue(new ApiError(500, 'no'))
     renderWithProviders(<Tray front={front} />, { store: createTestStore(state) })
-    await waitFor(() => expect(chatSlot).toHaveBeenCalledTimes(1))
-    await vi.advanceTimersByTimeAsync(3100)
+    await pass(0)
+    expect(chatSlot).toHaveBeenCalledTimes(1)
+    await pass(2999)
+    expect(chatSlot).toHaveBeenCalledTimes(1)
+    await pass(1)
     expect(chatSlot).toHaveBeenCalledTimes(front ? 2 : 1)
-    await vi.advanceTimersByTimeAsync(3100)
+    await pass(5999)
     expect(chatSlot).toHaveBeenCalledTimes(front ? 2 : 1)
-    await vi.advanceTimersByTimeAsync(3100)
+    await pass(1)
     expect(chatSlot).toHaveBeenCalledTimes(front ? 3 : 1)
   })
 

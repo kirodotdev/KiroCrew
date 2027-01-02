@@ -210,6 +210,11 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "_reply_of: the start of an app wake turn's reply, kept for the Bot page's "
             "Sessions list, which every dashboard reader of that list sees, not the owner alone"
         ),
+        "dashboard/run_yourself_fence.py": (
+            "handed_commands: decides which commands of a reply the decision tray may offer the "
+            "owner to run; one with a secret is not offered, and the reply it goes with is "
+            "redacted in full"
+        ),
         "acp/tool_call_facts.py": (
             "_full_bytes: the size of a tool's output the Crew API gives is that of the text "
             "redacted in full, so it does not change with the setting; the text is not kept"

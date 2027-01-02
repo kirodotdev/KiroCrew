@@ -1006,10 +1006,8 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
     cannot start withholds the block.
     """
     try:
-        from kiro_crew.acp_backends import (
-            ACP_BACKENDS_MEMBER_DISPATCH,
-            resolve_selected_backend,
-        )
+        from kiro_crew.acp_backends import resolve_selected_backend
+        from kiro_crew.agent_sdk.backends import member_dispatch_backends
         from kiro_crew.crewmate_harness import pinned_backend
 
         if cfg is None:
@@ -1017,7 +1015,7 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
 
             cfg = KiroCrewConfig.load()
         backend = pinned_backend(cfg, crew, resolve_selected_backend(cfg.agent.member_acp_backend))
-        return backend in ACP_BACKENDS_MEMBER_DISPATCH
+        return backend in member_dispatch_backends()
     except Exception:
         logger.debug("member backend capability check failed", exc_info=True)
         return False

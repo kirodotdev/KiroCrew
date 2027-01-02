@@ -790,6 +790,7 @@ def append_and_surface(
     *,
     meta: dict | None = None,
     broadcast_user: bool = False,
+    display_redacted: bool = False,
 ) -> dict[str, Any]:
     """Append a row and surface it live -- through exactly one identity-carrying door.
 
@@ -825,8 +826,35 @@ def append_and_surface(
     not a stream reader is attached. A route kind belongs in ``meta``, which
     both doors carry.
 
+    *display_redacted* is for a ``user`` row no person typed (a program's text,
+    which can repeat earlier model output): the row is stored as given, and the one
+    live frame carries the display redaction a non-user row gets, on its content
+    and on the carried user segment its meta repeats.
+
     Returns the appended row (so callers can read ``row_mid`` off it).
     """
+    if display_redacted and role == "user":
+        from kiro_crew.dashboard.chat_utils import redact_display_content
+        from kiro_crew.dashboard.chat_utils_injected_rows import CARRIED_USER_SEGMENT_META_KEY
+
+        msg = slot.append(role, content, cls, meta=meta)
+        shown = {**msg, "content": redact_display_content(msg.get("content", ""))}
+        shown_meta = shown.get("meta")
+        if isinstance(shown_meta, dict) and isinstance(
+            shown_meta.get(CARRIED_USER_SEGMENT_META_KEY), str
+        ):
+            shown["meta"] = {
+                **shown_meta,
+                CARRIED_USER_SEGMENT_META_KEY: redact_display_content(
+                    shown_meta[CARRIED_USER_SEGMENT_META_KEY]
+                ),
+            }
+        workspace = getattr(slot, "workspace", None)
+        note = chat_message_note(
+            slot.key, shown, workspace=workspace if isinstance(workspace, str) else None
+        )
+        state.broadcast_ws("chat_message", chat_message_frame(note, include_metadata=True))
+        return msg
     if broadcast_user:
         msg = slot.append(role, content, cls, broadcast_user=True, meta=meta)
     else:

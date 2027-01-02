@@ -13,3 +13,8 @@ it('puts questions and commands in one order, by when each was asked', () => {
   expect(ids(byTime([at('q', '2027-01-01T10:00:00Z')], [at('c', '2027-01-01T10:00:00Z')]))).toEqual(['q', 'c'])
   expect(byTime(asking, [])).toBe(asking)
 })
+
+it('keeps the commands of one reply in its order, also with the newest first', () => {
+  const t = '2027-01-01T10:00:00Z', cards = [at('q1'), at(`run:a:${t}:0`, t), at(`run:a:${t}:1`, t), at(`run:b:${t}:0`, t), at('q2')]
+  expect(ids(orderCards(cards, 'first', null))).toEqual(['q2', `run:b:${t}:0`, `run:a:${t}:0`, `run:a:${t}:1`, 'q1'])
+})

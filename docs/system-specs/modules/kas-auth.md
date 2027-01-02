@@ -1292,6 +1292,13 @@ provided by `kiro_crew.secrets.SecretVault`, not reimplemented. Entry name = the
 identity kind (`social` / `builder_id` / `identity_center` / `external_idp`), value
 = the token JSON.
 
+Each sign-in's save (`KasLoginService._save_token`) writes a fresh random
+`KasToken.extra["login_nonce"]` (`auth/store.py` `LOGIN_NONCE_EXTRA_KEY`); it is made
+from no credential. A refresh copies `extra`, so the nonce stays when the refresh token
+rotates, and the first refresh of a token stored before the nonce existed adds one in the
+save it makes anyway (`refresh.ensure_fresh`). The managed-environment lane binds its
+ledger rows to it, beside the sign-in id it keeps (`managed_env/guard.py`).
+
 This is deliberately NOT the user-facing secrets vault (`config_dir()`): login
 credentials are auto-refreshed session state managed by the login/logout UI, not
 user-provided integration secrets. A separate store path and key keeps them out of

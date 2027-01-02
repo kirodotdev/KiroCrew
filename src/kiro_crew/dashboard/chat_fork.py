@@ -424,6 +424,22 @@ def _inherit_pin(parent: "_ChatSlot") -> "Callable[[_ChatSlot], None]":
     return _stamp
 
 
+def _with_forker(
+    stamp: "Callable[[_ChatSlot], None] | None", request: web.Request
+) -> "Callable[[_ChatSlot], None]":
+    """Record who forked, as ``slot_create`` records who opened a chat. The copied user
+    rows would else leave the child with no creator for good (``stamp_creator_if_fresh``)."""
+    from kiro_crew.shared_crew.attribution import stamp_creator
+    from kiro_crew.shared_crew.identity import actor_of
+
+    def _stamp(child: "_ChatSlot") -> None:
+        if stamp is not None:
+            stamp(child)
+        stamp_creator(child, actor_of(request))
+
+    return _stamp
+
+
 def _with_cron_creator(
     stamp: "Callable[[_ChatSlot], None] | None", cron_creator: str
 ) -> "Callable[[_ChatSlot], None] | None":
@@ -696,7 +712,9 @@ async def api_chat_slot_fork(
             # pin rides the child's birth save. Agent ``session_fork`` children
             # never get it: pinned marks a session as human-owned.
             stamp=_with_cron_creator(
-                _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+                _with_forker(
+                    _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None, request
+                ),
                 cron_creator,
             ),
             audit_operation=_operation,

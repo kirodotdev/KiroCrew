@@ -1088,7 +1088,7 @@ class AcpClient:
         ``None`` until :meth:`_append_member_dispatch_server` has composed an
         array for this client (no evidence yet); after that, the answer that
         composition gave -- False on every withhold, on a non-member session and
-        on a backend outside ``ACP_BACKENDS_MEMBER_DISPATCH``.
+        on a backend ``member_dispatch_backends()`` did not name when it composed.
         """
         return getattr(self, "_member_dispatch_mounted", None)
 

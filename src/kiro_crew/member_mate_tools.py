@@ -522,6 +522,24 @@ def member_has_learn_tool(member: str) -> bool:
     return spec_selects_tool(spec, LESSON_SERVER, "learn_add")
 
 
+def member_can_read_ledger(member: str) -> bool:
+    """Whether the configured crewmate *member*'s own chat mounts ``work_ledger_read``.
+
+    :func:`spec_selects_tool` over the spec that chat runs. An unreadable config or
+    spec answers False, so a prompt that would ask for a read of the board asks for
+    none. Blocking IO.
+    """
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        binding = KiroCrewConfig.load().agents.get(member)
+        spec = _chat_spec(binding) if binding is not None else None
+    except Exception:
+        logger.debug("chat spec unreadable; asking for no board read", exc_info=True)
+        return False
+    return spec_selects_tool(spec, WORK_SERVER, "work_ledger_read")
+
+
 def member_has_page_tools(member: str) -> bool:
     """Whether the configured crewmate *member*'s own chat gets ``kirocrew-panel`` (its
     ``dashboard_save`` and ``dashboard_apply``): the gateway mounts it on each member

@@ -4628,7 +4628,14 @@ view: a stage opened for another of its sessions closes the older one.
   tab); hand long work to a
   worker session (`session_create`, `session_send`, then
   `session_read_message` on later wakes) rather than a sub-agent when the thread
-  holds the `session_*` tools (the live session's `member_dispatch_mounted`,
+  holds the `session_*` tools and the wake hands off to the Bot's own worker
+  (`goal_reminder.member_worker_handoff`: every backend hands off but one that
+  `member_dispatch_backends()` holds on this host and
+  `ACP_BACKENDS_MEMBER_DISPATCH` does not, which is strands where its Bot chat
+  mounts session control. That one is asked the worker kit's own refusal for
+  `mate_worker.crewmate_worker_backend`, by the config of now, and a Bot whose
+  worker is refused there keeps the tools and does long work in small steps). The thread holds the tools by this
+  answer (the live session's `member_dispatch_mounted`,
   read by `mate_thread_wakes.dispatch_mounted`, when it reported one; otherwise
   `goal_reminder.member_has_session_tools`: the
   answer the context builder gives a member turn without session evidence when

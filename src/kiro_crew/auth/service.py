@@ -96,10 +96,12 @@ from kiro_crew.auth.sign_in_input import (  # noqa: F401 - callers import these 
 )
 from kiro_crew.auth.store import (
     KNOWN_IDENTITIES,
+    LOGIN_NONCE_EXTRA_KEY,
     KasToken,
     SocialProvider,
     TokenStore,
     TokenStoreError,
+    new_login_nonce,
 )
 from kiro_crew.auth.whoami import START_URL_EXTRA_KEY, recorded_start_url
 from kiro_crew.http_proxy import resolve_proxy
@@ -1262,6 +1264,7 @@ class KasLoginService:
                 # fingerprint cannot see. A save that then fails leaves only a
                 # moved marker, which reads as an account change -- the safe side.
                 self._store.bump_signin_generation()
+                token.extra[LOGIN_NONCE_EXTRA_KEY] = new_login_nonce()
                 self._store.save(token)
                 for other in KNOWN_IDENTITIES:
                     if other == token.identity:

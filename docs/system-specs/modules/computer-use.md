@@ -675,7 +675,7 @@ data only and the line cannot be written twice.
 | `Effect: no change seen (the element reads back as before).` | the same kind of readback shows the state from before the action; advisory, never `Error:` |
 | `Effect: could not confirm (<reason>); <next>.` | everything else, with one reason from the closed set below |
 | `Effect: the window changed: <words>.` | an action that read nothing back, once its window was walked again and shows a difference |
-| `Effect: no change seen in this window: the action did nothing, or something that does not show here.` | the same with no difference. A switch that stayed is named with its state, and a tree that was cut reads `in the part of this window that was read` |
+| `Effect: no change seen in this window: the action did nothing yet, or something that does not show here.` | the same with no difference. A switch that stayed is named with its state, and a tree that was cut reads `in the part of this window that was read` |
 
 | Reason | When | `<next>` |
 |---|---|---|
@@ -723,7 +723,9 @@ readback failed, keeps its reason and gets `The window changed: ...` after it.
   some rows are different.
 - **No text of a field is quoted**, only that it changed or is empty. What stands inside a field
   is left out too: a web page has the typed text there once more, also for a password field that
-  shows its text for a moment. A password field is never compared; that the focus went into one
+  shows its text for a moment. A switch there counts, and so does on Windows an entry with the
+  action `select`, since the entries of a combo box are in the tree there only while its list is
+  open: both without their names. A password field is never compared; that the focus went into one
   is said without its name. Some apps name a field by what it holds, so a field is named by its
   number alone, and so are a cell and a document that is only shown. A value is quoted only of a role that
   shows one (`_SHOWS`): a cell, or a control an app drew itself, can hold what was typed. A row the reply leaves out has no number,
@@ -743,7 +745,9 @@ readback failed, keeps its reason and gets `The window changed: ...` after it.
   for no app to show more of itself: a browser that shows no page at that moment gives no walk. The walk
   before it is shown then, and the line stays `could not confirm`, since the change may have come
   meanwhile. The Windows and Linux drivers cannot end a walk that way (`ends_walk_in_time`), so
-  there the window is walked once. An arrow key goes on from its element, and a right click opens a menu: neither presses
+  there the window is walked once, and a change that comes after that walk is not in the reply:
+  a browser that has just started can take its first press that late. So the line that
+  reports no change says "yet". An arrow key goes on from its element, and a right click opens a menu: neither presses
   it, so any difference ends their wait. A change that is there at once waits for nothing. Only the last
   walk is cached (`service.snapshot`), since no other call may name a row of a tree that nobody
   was shown. The app's windows are listed once more
@@ -842,8 +846,10 @@ states the same claim twice. `test_computer_use_macos_scroll_effect.py` pins eac
 route's fact and that no route's text repeats an Effect word.
 
 **The Windows `scroll` readback** is the scroller's `ScrollPercent` on the scrolled
-axis, read once after the pages through the element they were sent to
-(`scroll_windows`), and a scroll position is that scroller's own state. A position
+axis, read after each page through the element it was sent to, again until it is
+another one (`effect.reread_late`, 1 s at most). Of a scroll that starts at the requested
+end, and once a page moved nothing, it is read once, after the last page
+(`scroll_windows`). A scroll position is that scroller's own state. A position
 that moved toward the requested end reports `matched` (`confirmed`); one that stayed
 reports `unchanged` (`no change seen`, an ok result), and the text says when that is
 the requested end
@@ -855,6 +861,19 @@ instead (see [A call into a window that does not answer](#a-call-into-a-window-t
 The text gives what was sent and the positions, never the verdict.
 `test_computer_use_windows_scroll.py` pins each reading's fact and that no text
 repeats an Effect word.
+
+**A Windows drop-down that keeps its choice is a refusal too**
+(`windows_driver.set_value`). The `<select>` of a web page answers `SetValue` with `S_OK`
+and keeps what it had. So the value of a `ComboBox` is read before the write and, when
+that was another one than the one sent, after it: again until it is the one sent, for 1 s
+at most (`effect.reread_late`). One that still shows its old value refuses with
+`_ERR_LIST_KEPT`, which gives the way that works there (the action `expand`, then a press
+of the choice) and neither value. One that shows a third value was set, and the result
+says that it is not the one sent (`_NOTE_LIST_OTHER`). A value that cannot be read says nothing, and the
+result stays what it was; a read before the write that times out refuses, with nothing
+sent (see [A call into a window that does not answer](#a-call-into-a-window-that-does-not-answer)).
+No other role is read: what a field holds is a person's text, and the Effect line says
+whether it changed.
 
 **The Linux readbacks** run over AT-SPI through the element the action addressed, on
 the surface its walk recorded (`WalkRefs.surfaces`, from `snapshot_linux.build_snapshot`:
@@ -4769,8 +4788,11 @@ call sends anything, so the refusal they share can say nothing was sent.
   a healthy walk of a large or slow window can run past `STUCK_AFTER_SECS` (the walk
   alone may take `MAX_WALK_SECS`, 10 s, before each element's secure flag is read live),
   and a concurrent call into that window is then refused as not responding until the
-  walk returns. The gate is the one owner of "stuck": `capture_bound` keeps no set of
-  its own.
+  walk returns. A scroll waits between its pages on purpose, so the time of its entry
+  starts again after each page the scroller answered (`stuck_windows.answered`): a scroll of
+  many pages keeps no other call out, and one whose page gets no answer does after 5 s. No
+  other call's entry is touched. The gate is the one owner of "stuck": `capture_bound` keeps
+  no set of its own.
 
 A UI Automation read that returns `UIA_E_TIMEOUT` (resolving the window, a cache
 refresh, a live property such as the secure flag, a pattern lookup, the read-only,
@@ -4806,11 +4828,13 @@ A strict hold, refusing every second call into a window while one call into it i
 flight, is not built.
 
 Pinned by `test_computer_use_stuck_windows.py` (the gate on a manual clock),
+`test_computer_use_windows_scroll.py` (a long scroll keeps no other call out),
 `test_computer_use_windows_responsive.py` (the probe, every public entry that reaches a
 window, the hit test included, refused before its first UI Automation call, a retry into
 a stuck call refused at once and a concurrent one admitted),
-`test_computer_use_uia_timeouts.py` (the client and its fallback, every read that raises
-and every action that reports `timed_out`) and `test_computer_use_windows_point_hit.py`
+`test_computer_use_uia_timeouts.py` (the client and its fallback, every read that raises,
+every action that reports `timed_out` and every write that a Stop during the read before it
+holds back) and `test_computer_use_windows_point_hit.py`
 (the hit test, its climb and its comparison timing out).
 
 ---
@@ -6769,13 +6793,15 @@ incidental. Each was measured on Windows 11:
   an explicit `Expanded` publishes the trait, because `PartiallyExpanded` is not open
   and `LeafNode` means the control cannot expand at all, so either would misdescribe
   what a collapse would do. Verified on a real `TreeView`: two nodes read `Collapsed`
-  and `Expanded` while every non-expandable element in the same window (buttons, the
-  title bar, an `Edit`) answered the not-supported sentinel.
+  and `Expanded`. For an element without the pattern (a button, the title bar, an `Edit`)
+  the cache has the property's default, which is `LeafNode`.
 - **A check box or toggle switch shows its state as its value**, `1` on and `0` off,
   from `Toggle.ToggleState` (30086) in the walk's cache request
   (`snapshot_windows._toggle_state`). Without it a model had to toggle a control and read it back to
   learn its state, and a second toggle undid the first. Read TRI-STATE: an `Indeterminate`
-  tri-state check box shows no value and `(mixed)`, and the not-supported sentinel nothing. A value
+  tri-state check box shows no value and `(mixed)`. For an element without `TogglePattern` the
+  cache has the property's default, which is `Indeterminate` too, so the state counts only on a
+  row that offers `toggle`. A value
   the provider gives is kept, and `(on)` or `(off)` stands behind it when it is not that state's
   own, since a box can show `1` and be off (`snapshot_windows._switch`). A secure row's state is
   never read. The value is not in
@@ -6858,6 +6884,13 @@ Every asymmetry below follows from that:
   tells the model which pattern this element answers, so the next turn does not
   re-derive it. Measured usefulness: a WinForms `CheckBox` answers `Invoke`, not
   `Toggle`, which nothing in the tree advertises.
+
+  **A click by number on a `ListItem` or `TreeItem` runs the ladder too**, so `Invoke` can
+  open the row (Explorer opens the file), where a click at the row's point only selects it
+  (the point bullet below). It stays the ladder, because rows of the Settings app open by
+  `Invoke` and have no other action. So where `Invoke` won on a row that offers `select`,
+  the result says that this can open a row and names `computer_perform_action` with
+  `select` (`_NOTE_ROW_INVOKED`).
 
   **`capslock` is refused as a modifier here**, though it stays in the platform-free
   vocabulary because macOS serves it. macOS models it as `FLAG_ALPHA_SHIFT`, a
@@ -7130,8 +7163,20 @@ Every asymmetry below follows from that:
   turns into its focus note), and a focus failure REFUSES rather
   than typing anyway. The policy check cleared the element the model ADDRESSED, so
   keystrokes delivered to a focus that did not move can reach the password field
-  that check just refused. The refusal for an `S_OK` `SetFocus` the element does not
+  that check just refused. A web page takes the focus after `SetFocus` answered `S_OK`, so
+  the element is asked for it again, for 1 s at most (`effect.reread_late`), and nothing is
+  sent before it says yes. Nor is anything sent when the field masks its value by then,
+  which is read once more (`snapshot_windows.secure_refusal`). The focus is the last thing
+  that is read before the keys go out. The refusal for an `S_OK` `SetFocus` the element does not
   hold reports `took_focus=None`, so it also says the operator's focus may have moved.
+- **Stop is asked last** (`served_call.check`), in `windows_ffi` right before each `SetFocus`,
+  each pattern call that acts, each batch of keys and the press of a drag. What is read before
+  them (the pattern, the read-only and the expand state, a scroller's position, the focus, the
+  control at the start of a drag that asked nobody) can wait for the app until its timeout, and
+  the person can press Stop meanwhile. Nothing more is sent then. A click at a point asks last
+  in `ServedCall.press`. The question itself waits for nothing here, since only a run of the
+  desktop agent makes it wait and that is macOS only, so the focus that was read before the keys
+  still holds.
 - **`perform_action` takes a CLOSED vocabulary** (`press`, `toggle`, `select`,
   `expand`, `collapse`), each mapped to one specific pattern method. Forwarding the
   caller's string to `LegacyIAccessiblePattern` would be an un-gated write path:
@@ -7178,7 +7223,19 @@ Every asymmetry below follows from that:
     read again. That is a page in the provider's own terms, what Page Down or a click
     in the scroll bar's track moves, so how far a page goes is the provider's choice,
     and the result reports the `ScrollPercent` before and after for the model to read
-    the distance from. It names what scrolled (`element N`, or
+    the distance from. A browser scrolls in the page's own process after it answered, and
+    counts the next page from where it was then. So after each page the position is read
+    until it is another one, for 1 s at most, and the next page goes out then. Once that is
+    the requested end the rest is not sent, and the result names both counts
+    (`scrolled element 0 down 1 of 20 page(s): vertical position 80% -> 100%`). In a scroll
+    that starts at that end, and once a page moved nothing, no page is waited for and all are
+    sent. The end is 100% or 0% to the last digit: the file list of
+    Explorer reads 99.98% at its bottom, so a page down from there is waited for. Measured in
+    Edge: a new position came up to 0.17 s after a page of a list and up to 0.5 s after one of
+    a document, in one step, also where the page asks for a smooth scroll and Windows shows
+    its animations. So 20 pages take 2 s in the list and 10 s in the document. Of 20 that are
+    sent at once 2 arrive in the list and 10 in the document. It names what scrolled
+    (`element N`, or
     `an unnamed Pane with no index`, with the container's relation to the addressed
     element), the pages sent and the position before and after:
     `scrolled element 4 down 2 page(s): vertical position 0% -> 50%`. A `pages` that
@@ -14195,7 +14252,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/snapshot_windows.py` | Iterative bounded UIA walk of the one window it names (`_WalkReads`), UIA role vocabulary, window-local frames, truncation flags, the index lookup (`addressed`, and `addressed_chain` with the path to the window), and the checks a walk or lookup runs first (`_answering`: the gate, liveness, the probe, a timed-out read refused) |
 | `computer_use/capture_windows.py` | `PW_RENDERFULLCONTENT` into a 32bpp DIB sized to what the window renders + GDI+ JPEG encode (`capture_window_frame`, in memory), with pixel validation because a blank capture reports success. No `BitBlt` fallback: it reads the screen. A layered window is never captured |
 | `computer_use/capture_bound.py` | The capture deadline: `run_bounded` on its own pool (`capture_executor`, four `mc-capture` workers, left out of the exit join), the late-result dispose and its log line, and the capture's entry in the window gate |
-| `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, and `ERR_NOT_RESPONDING` |
+| `computer_use/stuck_windows.py` | The one gate per window, platform-free: an entry held by every call into a window until its native call returns, the refusal of a new call into a window whose earlier call was given up or has run `STUCK_AFTER_SECS`, counted again from each page of a scroll (`answered`), and `ERR_NOT_RESPONDING` |
 | `computer_use/windows_rights_by_open.py` | Whether this account holds a right on a path whose security descriptor it may not read, asked by opening the path once per right with `NtOpenFile`; unknown when the backup or restore privilege is enabled. Also which privileges the token holds |
 | `computer_use/launch_windows.py` | `computer_launch_app`'s Windows resolver: the `App Paths` catalog (read including the writable hive) verified against protected install roots + a basename match, the shell-target refusal, and the no-arguments spawn that asks for its window without activation; `installed_program_verdict`, the one owner of "is this a program file this account cannot change", shared with the allowed-apps identity check |
 | `computer_use/launch_macos.py` | The macOS resolver: `.app` bundles under the conventional roots, handed to `/usr/bin/open -g -a` (pinned absolute, launched without coming forward) with no document and no arguments |
@@ -14297,7 +14354,7 @@ Pinned by `test_desktop_agent_drawing_items.py`, `test_desktop_agent_drawing_chi
 | `computer_use/front_macos.py` | Bringing a macOS app and its window to the front: `raise_window`, which `AXRaise` on a window comes to, and `bring_forward`, the app's own part of it |
 | `computer_use/point_refusals_macos.py` | The refusals a macOS coordinate gesture gets with nothing sent: an `app_post` or `sky_click` point outside the target window (`outside_target_window`), a point on an app-modal dialog (`modal_dialog`, also the driver's `window_bounds_refusal`), a window rect that changed across the driver's reads (`window_moved`), an `app_post` point another window of the app covers (`under_own_window`), a `global` gesture the real-pointer guard refuses (`not_ours`, worded from its verdict by `point_not_owned`), and a later press of a `global` click that another app's window would take (`under_another_app`) |
 | `computer_use/pointer_toolkit_macos.py` | Which toolkit that cannot take a background point click (Tk, LibreOffice's VCL, Quartz GDK) a pid has mapped (`pointer_toolkit`), read from `proc_pidinfo(PROC_PIDREGIONPATHINFO)` through `platform_compat`'s shared `libproc` handle, bounded and never raising, and the refusal the driver returns for one (`refusal`) |
-| `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it, the macOS keyboard verbs and `sky_click` read it |
+| `computer_use/served_call.py` | What a driver may ask of the call it serves: whether it may still act (`check`), to wait for a lock (`turn`), and to record a borrowed window; `tools._run` opens it; the macOS keyboard verbs and `sky_click` read it, and so does `windows_ffi` before each `SetFocus`, pattern call, batch of keys and drag |
 | `computer_use/type_text_macos.py` | Typing into a macOS app: the borrowed key window for one that is not in front, the wait until the text has arrived, the note when nothing changed, and the same window for a named key; the focus write both keyboard verbs make first; a click in a text field that takes no press |
 | `computer_use/set_value_macos.py` | The macOS `set_value` write and its readback through the written element: the surface walk, the value before and after, the budget; its surface walk (`surface_of`) is the one the row selection asks too |
 | `computer_use/ax_select_macos.py` | The macOS row selection: which element click it routes (`routes`), the live settable, surface and enabled reads before it, the `AXSelected` write under the row's own timeout, its readback and the container's selection list, and its three refusals |

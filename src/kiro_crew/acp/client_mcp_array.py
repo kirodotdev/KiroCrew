@@ -93,6 +93,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CODEX,
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
+    member_dispatch_backends,
 )
 from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.mcp_gateway.claim import send_claim
@@ -1084,7 +1085,9 @@ def _append_member_dispatch_server(
     # them (see :attr:`member_dispatch_mounted`).
     started = getattr(self, "_member_dispatch_mounted", None)
     self._member_dispatch_mounted = False
-    if self.backend not in ACP_BACKENDS_MEMBER_DISPATCH:
+    # Asked now, not read off a set fixed at import: strands holds the mount only
+    # while this gateway serves an agent socket (``member_dispatch_backends``).
+    if self.backend not in member_dispatch_backends():
         return servers
     # circular import: members' module graph is heavy; resolved at call time.
     from kiro_crew.members import (
