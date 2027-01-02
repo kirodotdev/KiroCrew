@@ -12,7 +12,6 @@ from __future__ import annotations
 import functools
 import json
 import re
-from itertools import combinations
 from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
@@ -155,8 +154,18 @@ TABLE: dict[tuple[str, str], dict[str, list[tuple[Any, tuple[int, str | None]]]]
         "": [(None, OK)],
         "member": [(remote_tests.NEW, OK), ("nobody", (404, "not_found"))],
     },
+    ("GET", BOT + "/health"): {
+        "": [(None, OK)],
+        "member": [(remote_tests.NEW, OK), ("nobody", (404, "not_found"))],
+    },
+    # A Bot with no open chat: the answer says the restart was let in and found none.
+    ("POST", BOT + "/restart"): {
+        "": [(None, (409, "no_chat"))],
+        "member": [(remote_tests.NEW, (409, "no_chat")), ("nobody", (404, "not_found"))],
+        "Idempotency-Key": [("night-1", (409, "no_chat"))],
+    },
 }
-SETS = [list(held) for n in range(1, 5) for held in combinations(remote_tests.ALL, n)]
+SETS = remote_tests.SETS
 
 
 def _resolve(node: Any) -> Any:
@@ -349,7 +358,7 @@ def test_a_bot_route_answers_its_row(bot, route, field, value, answer) -> None:
     method, path = route
     credential = remote_tests._with(scopes=_least(route))
     name = remote_tests.NEW
-    if method in ("PATCH", "DELETE"):
+    if method in ("PATCH", "DELETE") or path.endswith(("/health", "/restart")):
         name = remote_tests._bots(bot, "PUT", name, remote_tests.TERMS)[1]["slug"]
     elif method == "GET":
         name = bot["slug"]

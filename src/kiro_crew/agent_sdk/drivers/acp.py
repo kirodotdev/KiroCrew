@@ -42,6 +42,8 @@ import os
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.agent_sdk.drivers.acp_kas_spec import kas_session_spec
+
 if TYPE_CHECKING:
     from collections.abc import Callable, Collection
     from contextlib import AbstractContextManager
@@ -885,19 +887,6 @@ def crew_added_server_entries(agent: str, spec: dict[str, Any]) -> tuple[dict[st
     except Exception:
         logger.debug("Crew's added servers for %r could not be resolved", agent, exc_info=True)
         return {}, None
-
-
-def kas_session_spec(agent: str, spec: dict[str, Any]) -> dict[str, Any]:
-    """*agent*'s user-level *spec* as a KAS spawn hands it to the session.
-
-    For a read-only check that must agree with the KAS spawn, such as whether the
-    session lists any tool. Never raises: see
-    :func:`kiro_crew.acp.default_crew_servers.session_spec_on`.
-    """
-    from kiro_crew.acp.default_crew_servers import session_spec_on
-    from kiro_crew.acp_backends import ACP_BACKEND_KAS
-
-    return session_spec_on(ACP_BACKEND_KAS, agent, spec)
 
 
 def default_crew_servers_pass() -> AbstractContextManager[None]:

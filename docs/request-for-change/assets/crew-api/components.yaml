@@ -1421,6 +1421,11 @@ components:
               type: boolean
               description: 'Amendment, 2026-12-23, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090; the detail here is proposed by this change and reviewed with it: whether when_busy of POST /v1/crew/chats/{chat_id}/messages
                 and the operations of /v1/crew/chats/{chat_id}/queue can be used. False to an app credential.'
+            decision_cards:
+              type: boolean
+              description: 'Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: whether the decision cards of the Bots can be read and answered at
+                /v1/crew/owner/decision-cards. It is true only to the machine owner, and only while the decision_cards Feature
+                Preview is on.'
         agents:
           type: object
           additionalProperties:

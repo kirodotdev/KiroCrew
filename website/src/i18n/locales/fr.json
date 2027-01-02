@@ -4595,7 +4595,12 @@
       "couldnt_copy_the_path_label": "Impossible de copier le chemin {{label}}.",
       "closed_session_open_failed": "Impossible d'ouvrir {{name}}.",
       "closed_session_try_again": "Réessayer",
-      "unclosed_diff_warning": "La mise en forme s’est cassée ici. Le reste de la réponse peut apparaître dans ce diff."
+      "unclosed_diff_warning": "La mise en forme s’est cassée ici. Le reste de la réponse peut apparaître dans ce diff.",
+      "callout_note": "Remarque",
+      "callout_tip": "Astuce",
+      "callout_important": "Important",
+      "callout_warning": "Avertissement",
+      "callout_caution": "Attention"
     },
     "markdownToc": {
       "contents": "Sommaire",
@@ -14145,7 +14150,6 @@
         "crew_api_data": "Artefacts via la Crew API",
         "crew_api_data_desc": "Désactive ceci si les artefacts ne se chargent pas.",
         "kas_subagents_permissions": "Sans approbation, ils n’exécutent que ce que le chat peut faire.",
-        "kas_background_jobs_cost": "Chaque tâche qui se termine lance un tour, qui consomme des crédits.",
         "kas_auto_background": "Passer automatiquement les longues commandes en arrière-plan",
         "kas_auto_background_load_failed": "Impossible de charger cet interrupteur.",
         "kas_auto_background_save_failed": "Impossible d’enregistrer l’interrupteur. Réessaie.",
@@ -18092,6 +18096,7 @@
         "session_favorites_remove": "Supprimer le favori",
         "session_favorites_more": "Plus d’actions pour {{favorite}}",
         "background_compaction": "Compacter les longues discussions en arrière-plan",
+        "auto_background_cost": "Quand une commande déplacée se termine ou dure longtemps, l'agent peut répondre à nouveau. Cela coûte chaque fois environ une réponse.",
         "background_compaction_cost": "Chaque résumé utilise des crédits.",
         "failed_to_save_background_compaction": "Impossible d'enregistrer la compaction en arrière-plan",
         "optimize_before_sending_note": "Chaque message optimisé utilise un appel de plus au modèle.",
@@ -18288,12 +18293,15 @@
         "needs_webhook_inbox": "Nécessite « Messages d’autres programmes en attente sûre pour un chat occupé » activé : c’est un choix sous cet interrupteur.",
         "needs_webhook_inbox_saved_on": "Enregistré comme activé, mais désactivé tant que « Messages d’autres programmes en attente sûre pour un chat occupé » ne l’est pas.",
         "webhook_wake_inbox_not_local": "Pas avec cette boîte de réception des chats : il ne fonctionne qu’avec une boîte sur cet ordinateur.",
-        "loops_on_schedule": "Garder les suivis Loop d’une conversation actifs après un redémarrage",
-        "loops_on_schedule_effect": "La désactivation ne change que les nouvelles.",
+        "loops_on_schedule": "Garder les boucles d’une conversation actives après un redémarrage",
+        "loops_on_schedule_effect": "Désactivé, un redémarrage peut suspendre une nouvelle boucle jusqu’à ce que tu appuies sur Reprendre la boucle.",
+        "loops_on_schedule_owner_only": "Seul le propriétaire de cette Crew peut modifier l’interrupteur des boucles ci-dessous.",
         "wake_policy_at_claim": "Revérifier les messages programmés en attente",
         "wake_policy_at_claim_effect": "Activé, celui qui n’est plus autorisé ne s’exécute jamais.",
         "missed_minute_at_start": "Envoyer un message répété manqué pendant que {{productName}} était arrêté",
         "missed_minute_at_start_effect": "Activé, un message prévu dans les 10 minutes avant le démarrage de {{productName}} arrive une fois, en retard. Désactivé, il est ignoré.",
+        "patrol_wake_outbox": "Renvoyer les rapports de travail coupés par un redémarrage de {{productName}}",
+        "patrol_wake_outbox_effect": "Activé, les chats du tableau de bord qui confient du travail gardent leurs rapports après un redémarrage. Pas Slack ni Discord.",
         "failed_to_confirm": "Impossible de confirmer que « {{name}} » a été enregistré.",
         "lts_unavailable": "Pas dans cette édition : cette édition ne l’exécute pas.",
         "lts_saved_on": "Pas dans cette édition : cette édition ne l’exécute pas. Il reste enregistré comme activé ; Désactiver efface cette valeur enregistrée.",
@@ -23083,7 +23091,8 @@
       "dictation_panel": "Panneau de dictée",
       "max_tree_nodes": "Nœuds d’arbre maximum",
       "slide_to_send": "Glisser en haut à droite pour envoyer",
-      "streaming": "Diffusion en continu"
+      "streaming": "Diffusion en continu",
+      "loop_check_ins": "Garder les suivis Loop d’une conversation actifs après un redémarrage"
     }
   },
   "store": {
@@ -24861,6 +24870,24 @@
     "type_reply": "Écrire une réponse",
     "typed_placeholder": "Ta réponse…",
     "viewing": "Tu consultes",
-    "your_reply": "Ta réponse"
+    "your_reply": "Ta réponse",
+    "command_allow_title": "Autoriser cette commande ?",
+    "command_allowed": "Autorisé",
+    "command_hidden": "Commande, secrets masqués",
+    "command_lines": "{{n}} lignes",
+    "command_locked": "Commande exacte",
+    "command_more": "{{n}} de plus en attente",
+    "command_more_below": "Suite plus bas",
+    "command_open_chat": "Ouvrir le chat",
+    "command_reading": "Lecture de cette demande",
+    "command_rejected": "Refusé",
+    "command_said": "{{name}} dit : <words/>",
+    "command_trusted": "De confiance",
+    "tool_allow_title": "Autoriser cet appel d’outil ?",
+    "tool_locked": "Demande exacte",
+    "tool_request": "Demande",
+    "command_asks": "{{name}} veut exécuter",
+    "tool_asks": "{{name}} veut faire",
+    "tool_hidden": "Demande, secrets masqués"
   }
 }

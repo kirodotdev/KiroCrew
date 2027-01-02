@@ -778,8 +778,7 @@ async def _reader_loop(self: AcpRuntime) -> None:
             msg = JsonRpcMessage.from_dict(data)
             # The result path reads a stand-in as output that was dropped.
             msg.output_dropped = stand_in is not None
-            if tool_commands.is_tool_call_frame(data):
-                tool_commands.note_tool_call(self)
+            tool_commands.note_frame(self, data)
 
             # Route responses: a frame with an id and a ``result`` member or an
             # error. A success may carry ``"result": null``, which parses to None

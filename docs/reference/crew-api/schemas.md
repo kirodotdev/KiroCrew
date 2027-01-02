@@ -939,7 +939,7 @@ Dashboard bell only; the panel always labels it "from \<app name>" and the app c
 |---|---|---|---|
 | `kind` | `owner_remote` | yes |  |
 | `client_name` | string | yes | The program's name, as the owner wants to read it in the grant list. The gateway takes only the printable ASCII characters from space to tilde (no tab, newline or other control character), and at least one that is not a space; any other name is 400 invalid_request. |
-| `scopes` | array of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read` | yes |  |
+| `scopes` | array of `responses:write`, `approvals:answer`, `bots:manage`, `owner:read`, `bots:restart` | yes |  |
 | `expires_in_days` | integer (1 to 90) | no | Left out, 30. |
 
 ## CreateResponseCrew

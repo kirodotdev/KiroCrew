@@ -9,7 +9,12 @@ only look whether the read is done, so the worker is free at once.
 
 A cancel drops a read that has not started and stops the call from ever being
 stepped again, so what comes after the read (the revert's write) does not run. A
-read that already started runs to its end and its answer is dropped.
+read that already started runs to its end and its answer is dropped. A call built
+with ``commits=True`` says, once the step that sees the read done has begun its
+``finish``, that the call has committed: a cancel that lands during that step is
+too late, and the loop answers and audits the call as it ran. That holds for a
+``finish`` that refuses without writing too: the call did run, so its answer and
+its log row say so.
 """
 
 from __future__ import annotations
@@ -52,7 +57,9 @@ class BodyRead(DeferredTool, Generic[_T]):
 
     phase = "reading_artifact"
 
-    def __init__(self, read: Callable[[], _T], finish: Callable[[_T], str]) -> None:
+    def __init__(
+        self, read: Callable[[], _T], finish: Callable[[_T], str], *, commits: bool = False
+    ) -> None:
         # The context copy carries the caller identity the dispatcher installed
         # on the worker, so the read is sent as that caller. The read starts in
         # the first step, once the loop has admitted the call: a call it refuses
@@ -61,6 +68,8 @@ class BodyRead(DeferredTool, Generic[_T]):
         self._read = read
         self._future: Future[_T] | None = None
         self._finish = finish
+        self._commits = commits
+        self._finishing = False
         self._next_due = mcp_core.time.monotonic()
 
     def due_at(self) -> float:
@@ -73,7 +82,12 @@ class BodyRead(DeferredTool, Generic[_T]):
             self._next_due = mcp_core.time.monotonic() + POLL_SECS
             return None
         future, self._future = self._future, None
-        return self._finish(future.result())
+        result = future.result()
+        self._finishing = True
+        return self._finish(result)
+
+    def committed(self) -> bool:
+        return self._commits and self._finishing
 
     def cancel(self) -> None:
         if self._future is not None:

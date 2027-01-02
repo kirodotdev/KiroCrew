@@ -5742,7 +5742,12 @@
       "table_width_not_saved": "Tablo genişliği bu tarayıcıda kaydedilemedi",
       "unclosed_diff_warning": "Biçimlendirme burada bozuldu. Yanıtın geri kalanı bu diff içinde görünebilir.",
       "zoom_in": "Yakınlaştır (+)",
-      "zoom_out": "Uzaklaştır (-)"
+      "zoom_out": "Uzaklaştır (-)",
+      "callout_note": "Not",
+      "callout_tip": "İpucu",
+      "callout_important": "Önemli",
+      "callout_warning": "Uyarı",
+      "callout_caution": "Dikkat"
     },
     "markdownToc": {
       "contents": "İçindekiler",
@@ -8954,7 +8959,25 @@
     "type_reply": "Yanıt yaz",
     "typed_placeholder": "Yanıtınız…",
     "viewing": "Görüntülenen",
-    "your_reply": "Yanıtınız"
+    "your_reply": "Yanıtınız",
+    "command_allow_title": "Bu komuta izin verilsin mi?",
+    "command_allowed": "İzin verildi",
+    "command_hidden": "Komut, gizli bilgiler gizlendi",
+    "command_lines": "{{n}} satır",
+    "command_locked": "Komutun tam metni",
+    "command_more": "{{n}} tane daha bekliyor",
+    "command_more_below": "Aşağıda devamı var",
+    "command_open_chat": "Sohbeti aç",
+    "command_reading": "Bu istek okunuyor",
+    "command_rejected": "Reddedildi",
+    "command_said": "{{name}} diyor ki: <words/>",
+    "command_trusted": "Güvenildi",
+    "tool_allow_title": "Bu araç çağrısına izin verilsin mi?",
+    "tool_locked": "İsteğin tam metni",
+    "tool_request": "İstek",
+    "command_asks": "{{name}} çalıştırmak istiyor",
+    "tool_asks": "{{name}} yapmak istiyor",
+    "tool_hidden": "İstek, gizli bilgiler gizlendi"
   },
   "hooks": {
     "frameLinkBridge": {
@@ -14645,7 +14668,6 @@
         "installed_app_crew_api_desc": "Yalnızca uygulamanın sayfasında işaretlediğiniz Bot'lar ve kendi Bot'ları.",
         "kas_subagents": "Kiro Agent alt ajanları",
         "kas_subagents_permissions": "Onaysız olarak yalnızca sohbetin yapabildiğini çalıştırırlar.",
-        "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
         "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
         "kas_auto_background_load_failed": "Bu anahtar yüklenemedi.",
         "kas_auto_background_save_failed": "Anahtar kaydedilemedi. Yeniden dene.",
@@ -19403,6 +19425,7 @@
         "widget_density": "Pencere öğesi yoğunluğu",
         "your_role": "Rolünüz",
         "background_compaction": "Uzun sohbetleri arka planda sıkıştır",
+        "auto_background_cost": "Taşınan bir komut bittiğinde veya uzun sürdüğünde ajan yeniden yanıt verebilir. Her seferinde yaklaşık bir yanıt kadar tutar.",
         "background_compaction_cost": "Her özet kredi kullanır.",
         "failed_to_save_background_compaction": "Arka plan sıkıştırması kaydedilemedi",
         "optimize_before_sending_note": "Optimize edilen her mesaj fazladan bir model çağrısı kullanır.",
@@ -21336,12 +21359,15 @@
         "needs_webhook_inbox": "“Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler” açık olmalı: bu, o anahtarın altındaki bir seçimdir.",
         "needs_webhook_inbox_saved_on": "Açık olarak kaydedildi, ancak “Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler” açılana kadar kapalı.",
         "webhook_wake_inbox_not_local": "Bu sohbet gelen kutusuyla olmaz: yalnızca bu bilgisayardaki bir kutuyla çalışır.",
-        "loops_on_schedule": "Bir sohbetin Loop kontrollerini yeniden başlatmadan sonra da çalışır tut",
-        "loops_on_schedule_effect": "Kapatmak yalnızca yenilerini değiştirir.",
+        "loops_on_schedule": "Bir sohbetin döngülerini yeniden başlatmadan sonra da çalışır tut",
+        "loops_on_schedule_effect": "Kapalıyken yeniden başlatma yeni bir döngüyü, Döngüyü sürdür'e basana kadar duraklatabilir.",
+        "loops_on_schedule_owner_only": "Aşağıdaki döngü anahtarını yalnızca bu Crew'un sahibi değiştirebilir.",
         "wake_policy_at_claim": "Bekleyen zamanlanmış mesajları yeniden denetle",
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
         "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",
         "missed_minute_at_start_effect": "Açıkken, {{productName}} başlamadan önceki 10 dakikada zamanı gelen bir kez, geç gelir. Kapalıyken atlanır.",
+        "patrol_wake_outbox": "{{productName}} yeniden başlatmasının kestiği iş raporlarını tekrar gönder",
+        "patrol_wake_outbox_effect": "Açıkken, iş dağıtan pano sohbetleri yeniden başlatmada raporlarını korur. Slack ve Discord sohbetleri korumaz.",
         "failed_to_confirm": "“{{name}}” kaydının yapılıp yapılmadığı doğrulanamadı.",
         "lts_unavailable": "Bu sürümde yok: bu sürüm bunu çalıştırmaz.",
         "lts_saved_on": "Bu sürümde yok: bu sürüm bunu çalıştırmaz. Yine de açık olarak kaydedilmiş durumda; Kapat bu kayıtlı değeri siler.",
@@ -23610,7 +23636,8 @@
       "dictation_panel": "Dikte paneli",
       "max_tree_nodes": "En fazla ağaç düğümü",
       "slide_to_send": "Göndermek için yukarı ve sağa kaydır",
-      "streaming": "Akış"
+      "streaming": "Akış",
+      "loop_check_ins": "Bir sohbetin Loop kontrollerini yeniden başlatmadan sonra da çalışır tut"
     }
   },
   "sharedCrew": {

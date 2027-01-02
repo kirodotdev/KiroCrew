@@ -4429,7 +4429,12 @@
       "couldnt_copy_the_path_label": "コピーできませんでした：パス {{label}}",
       "closed_session_open_failed": "{{name}} を開けませんでした。",
       "closed_session_try_again": "再試行",
-      "unclosed_diff_warning": "ここで書式が崩れました。返信の残りがこの diff 内に表示される場合があります。"
+      "unclosed_diff_warning": "ここで書式が崩れました。返信の残りがこの diff 内に表示される場合があります。",
+      "callout_note": "注記",
+      "callout_tip": "ヒント",
+      "callout_important": "重要",
+      "callout_warning": "警告",
+      "callout_caution": "注意"
     },
     "markdownToc": {
       "contents": "目次",
@@ -13442,7 +13447,6 @@
         "crew_api_data": "Crew API 経由のアーティファクト",
         "crew_api_data_desc": "アーティファクトが読み込めないときはオフにしてください。",
         "kas_subagents_permissions": "承認なしで実行できるのは、チャットが実行できるものだけです。",
-        "kas_background_jobs_cost": "ジョブが終わるたびにターンが始まり、クレジットを使います。",
         "kas_auto_background": "長いコマンドを自動でバックグラウンドに移す",
         "kas_auto_background_load_failed": "このスイッチを読み込めませんでした。",
         "kas_auto_background_save_failed": "スイッチを保存できませんでした。もう一度お試しください。",
@@ -17178,6 +17182,7 @@
         "session_favorites_remove": "お気に入りを削除",
         "session_favorites_more": "{{favorite}} のその他の操作",
         "background_compaction": "長いチャットをバックグラウンドで圧縮",
+        "auto_background_cost": "移したコマンドが終わるか長く続くと、エージェントがもう一度返信することがあります。1 回のコストは返信約 1 回分です。",
         "background_compaction_cost": "要約のたびにクレジットを使います。",
         "failed_to_save_background_compaction": "バックグラウンド圧縮を保存できませんでした",
         "optimize_before_sending_note": "最適化したメッセージごとにモデル呼び出しが 1 回増えます。",
@@ -17374,12 +17379,15 @@
         "needs_webhook_inbox": "「他のプログラムからのメッセージが、忙しいチャットを安全に待つ」をオンにする必要があります。このスイッチはその下の選択肢です。",
         "needs_webhook_inbox_saved_on": "オンとして保存済みですが、「他のプログラムからのメッセージが、忙しいチャットを安全に待つ」がオンになるまで動きません。",
         "webhook_wake_inbox_not_local": "このチャット受信箱では使えません。このコンピューター上の受信箱でだけ動きます。",
-        "loops_on_schedule": "再起動後もチャットの Loop チェックインを動かし続ける",
-        "loops_on_schedule_effect": "オフにして変わるのは新しいものだけです。",
+        "loops_on_schedule": "再起動後もチャットのループを動かし続ける",
+        "loops_on_schedule_effect": "オフでは、再起動で新しいループが止まり、ループを再開を押すまで待つことがあります。",
+        "loops_on_schedule_owner_only": "下のループのスイッチを変更できるのは、この Crew のオーナーだけです。",
         "wake_policy_at_claim": "待っている予約メッセージを再確認",
         "wake_policy_at_claim_effect": "オンにすると、許可されなくなったものは実行されません。",
         "missed_minute_at_start": "{{productName}} の停止中に逃した繰り返しメッセージを送る",
         "missed_minute_at_start_effect": "オンにすると、{{productName}} 起動前の10分以内に予定されていたものが遅れて一度届きます。オフにすると、飛ばされます。",
+        "patrol_wake_outbox": "{{productName}} の再起動で途切れた作業報告を再送する",
+        "patrol_wake_outbox_effect": "オンの場合、作業を任せるダッシュボードのチャットは再起動後も報告を受け取ります。Slack と Discord は対象外です。",
         "failed_to_confirm": "「{{name}}」が保存されたか確認できませんでした。",
         "lts_unavailable": "このエディションにはありません：このエディションでは実行されません。",
         "lts_saved_on": "このエディションにはありません：このエディションでは実行されません。オンとして保存されたままです。オフにするを押すと、保存された値が消去されます。",
@@ -22015,7 +22023,8 @@
       "dictation_panel": "ディクテーションパネル",
       "max_tree_nodes": "最大ツリーノード数",
       "slide_to_send": "右上にスライドで送信",
-      "streaming": "ストリーミング"
+      "streaming": "ストリーミング",
+      "loop_check_ins": "再起動後もチャットの Loop チェックインを動かし続ける"
     }
   },
   "store": {
@@ -23761,6 +23770,24 @@
     "type_reply": "返信を入力",
     "typed_placeholder": "あなたの返信…",
     "viewing": "表示中",
-    "your_reply": "あなたの返信"
+    "your_reply": "あなたの返信",
+    "command_allow_title": "このコマンドを許可しますか？",
+    "command_allowed": "許可済み",
+    "command_hidden": "コマンド（シークレットは非表示）",
+    "command_lines": "{{n}} 行",
+    "command_locked": "コマンドの原文",
+    "command_more": "ほかに {{n}} 件が待機中",
+    "command_more_below": "下に続きがあります",
+    "command_open_chat": "チャットを開く",
+    "command_reading": "リクエストを読み込み中",
+    "command_rejected": "却下済み",
+    "command_said": "{{name}} より: <words/>",
+    "command_trusted": "信頼済み",
+    "tool_allow_title": "このツール呼び出しを許可しますか？",
+    "tool_locked": "リクエストの原文",
+    "tool_request": "リクエスト",
+    "command_asks": "{{name}} が実行しようとしています",
+    "tool_asks": "{{name}} が次の操作をしようとしています",
+    "tool_hidden": "リクエスト（シークレットは非表示）"
   }
 }

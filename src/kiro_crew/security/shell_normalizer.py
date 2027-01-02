@@ -41,7 +41,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.trust_patterns import ENV_ASSIGNMENT_RE
 
-from .call_views import once_per_call, substitution_budget
+from .call_views import once_per_call, read_cut_short, substitution_budget
 from .shell_normalizer_escapes import (  # noqa: F401  (also re-exported for importers)
     _ANSI_C_QUOTE_RE,
     _decode_ansi_c_body,
@@ -515,6 +515,7 @@ def _data_consumer_exempt(
     return programs[index] in _DATA_CONSUMER_PROGRAMS
 
 
+@once_per_call(fresh=list, words=True)
 def _argv_programs(tokens: "list[str]") -> "list[str]":
     """For each token, the program name of the command that token belongs to.
 
@@ -742,6 +743,11 @@ _HEREDOC_RESET = contextvars.ContextVar("self_floor_heredoc_reset", default=Fals
 _MASK_SEPARATORS = contextvars.ContextVar("self_floor_mask_separators", default=False)
 
 
+def _reading() -> "tuple[bool, bool]":
+    """Which reading of a text is in progress: what a tokenizer's answer depends on beside it."""
+    return _HEREDOC_RESET.get(), _MASK_SEPARATORS.get()
+
+
 def _unmasked_tokens(tokens: "list[str]") -> "list[str]":
     """*tokens* with the masked reading's separators restored; as given outside it.
 
@@ -847,6 +853,9 @@ def _masked_script(script: str) -> str:
 
     try:
         return mask(_decode_shell_quoted_literals(script), outer=True)
+    except RecursionError:
+        read_cut_short()
+        return script
     except Exception:
         return script
 
@@ -1007,6 +1016,7 @@ def _cased_payload(cased: "str | None", source: str, payload: str) -> "str | Non
     return found if found is not None and found.lower() == payload else None
 
 
+@once_per_call(fresh=list, state=_reading)
 def _self_tokens(
     text_lower: str, *, resolve: bool = True, cased: "str | None" = None
 ) -> "list[str]":
@@ -1081,6 +1091,9 @@ def _self_tokens(
         if not resolve:
             return _unmasked_tokens(tokens)
         return _resolve_function_aliases(_resolve_local_assignments(tokens))
+    except RecursionError:
+        read_cut_short()
+        return []
     except Exception:
         return []
 
@@ -1140,6 +1153,24 @@ def _mint_verb_in_substitution(tokens: "list[str]", idx: int) -> bool:
     hides that half instead (``T=$(printf <verb>); <name> $T``).
     """
     return _mint_verb_in_text(" ".join(tokens[idx:]))
+
+
+@once_per_call(words=True)
+def _names_xargs(tokens: "list[str]") -> bool:
+    return any(_program_basename(token).lower() == "xargs" for token in tokens)
+
+
+@once_per_call(state=_reading)
+def _frame_payloads(
+    tokens: "tuple[str, ...]", allow_join: bool, text: "str | None"
+) -> "tuple[tuple[str, ...], frozenset[str]]":
+    """:func:`_nested_shell_payloads` of one frame and which of them it joined, once per gate
+    call: the walks of a line's several readings meet the same frames again."""
+    joined: set[str] = set()
+    found = _nested_shell_payloads(
+        list(tokens), allow_join=allow_join, joined_out=joined, text=text
+    )
+    return tuple(found), frozenset(joined)
 
 
 @once_per_call()
@@ -1658,6 +1689,7 @@ def _shell_payload_walk(
     return [(source, list(tokens)) for source, tokens in frames]
 
 
+@once_per_call()
 def _path_reading(text: str) -> str:
     """*text* with each Windows path backslash in a command's first word read as ``/``."""
     if "\\" not in text:
@@ -1800,20 +1832,19 @@ def _shell_payload_walk_uncached(
         # walk's seed) reshapes nothing outside a substitution the tokenizer already
         # reads folded, and the fold preserves single-quoted and ANSI-C spans, so a
         # continuation that bash keeps literal stays literal in the body too.
-        joined_here: set[str] = set()
-        nested = _nested_shell_payloads(
-            tokens, allow_join=allow_join, joined_out=joined_here, text=source if or_lists else None
+        carried, joined_here = _frame_payloads(
+            tuple(tokens), allow_join, source if or_lists else None
         )
-        scripts = set(nested)  # each one a whole script a word carries
-        # A redirect before the ``-c`` operand hides the script from ``nested``, a chained
+        scripts = set(carried)  # each one a whole script a word carries
+        # A redirect before the ``-c`` operand hides the script from ``carried``, a chained
         # command an xargs pipeline's words from its rebuild; the reader imports this module.
         from .shell_commands import redirect_hidden_payloads, xargs_cut_rebuilds
 
-        nested = list(nested) + redirect_hidden_payloads(source)
+        nested = list(carried) + redirect_hidden_payloads(source)
         # Single-quoted text is literal only in the caller's own command line: a
         # nested or decoded payload is read quote-blind.
         literal = literal_single_quotes and source in roots  # payloads are shorter
-        feeds_xargs = any(_program_basename(token).lower() == "xargs" for token in tokens)
+        feeds_xargs = _names_xargs(tokens)
         rebuilt = _xargs_reconstructed_command(tokens) if feeds_xargs else ""
         cut = xargs_cut_rebuilds(source, cut_rebuilds) if feeds_xargs and cuts else []
         bodies = nested + _substitution_bodies(_fold_line_continuations(source), raw_source=literal)

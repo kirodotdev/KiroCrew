@@ -50,7 +50,9 @@ pane out once, at the taller of the two heights, and slides one box with
 `translate`: `[data-keyboard-slide]` (`KeyboardSlide`), which holds both
 `[data-keyboard-messages]` and `[data-keyboard-dock]`. Two boxes moved in one frame can
 reach the screen a frame apart. The two move on their own only where the messages do not
-go all of the way: a reader above the tail, or a chat too short to scroll.
+go all of the way: a reader above the tail, or a chat too short to scroll. The message
+box of an opening chat, `[data-keyboard-cover]`, lies over that box and makes the
+composer's move.
 When they arrive, the final height, the scroll offset and the end of the slide
 land in the same task. The curve is the iOS keyboard's own spring, and a change
 halfway carries on from the current position and speed. The outer box of

@@ -24,6 +24,7 @@ _KEYS = (
     "channel_servers.wake_policy_at_claim",
     "channel_servers.webhook_wake_inbox",
     "channel_servers.missed_minute_at_start",
+    "channel_servers.patrol_wake_outbox",
 )
 
 

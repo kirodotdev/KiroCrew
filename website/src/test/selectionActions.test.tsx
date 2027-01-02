@@ -29,6 +29,13 @@ describe('quoteIntoDraft', () => {
     expect(once).toBe('typed so far\n\n> alpha\n\n')
     expect(quoteIntoDraft(once, 'beta')).toBe('typed so far\n\n> alpha\n\n> beta\n\n')
   })
+
+  it('escapes a selection that opens with an alert marker, so it is sent as written', () => {
+    expect(quoteIntoDraft('', '[!WARNING]')).toBe('> \\[!WARNING]\n\n')
+    expect(quoteIntoDraft('', '[!note] \nbody')).toBe('> \\[!note] \n> body\n\n')
+    expect(quoteIntoDraft('', '[!NOTE] more')).toBe('> [!NOTE] more\n\n')
+    expect(quoteIntoDraft('', 'see\n[!NOTE]')).toBe('> see\n> [!NOTE]\n\n')
+  })
 })
 
 describe('sideChatDrafts store', () => {
