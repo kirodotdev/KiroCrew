@@ -26,6 +26,7 @@ _join_segments = "".join
 
 if TYPE_CHECKING:
     import asyncio
+    import contextvars
     from asyncio import Task, TimerHandle
     from asyncio.locks import Lock
     from collections.abc import Awaitable, Callable
@@ -567,6 +568,11 @@ class _ChatTurn:
     _user_msg_for_mirror: "str"
     _user_prepend_offset: "int"
     _user_span: "list[int]"
+    # The raw text of the stream loop's chunks not fed to ``_wsred`` yet, and the
+    # loop callback that sends it once the turn yields (``stream_chunks._send_queued_text``).
+    _wire_queue: "list[str]"
+    _wire_context: "contextvars.Context | None"
+    _wire_send: "asyncio.Handle | None"
     _wsred: "StreamRedactor"
     _wt_coded_this_turn: "bool"
     _wt_deciding_coding: "bool"

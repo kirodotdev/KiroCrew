@@ -1934,7 +1934,6 @@ def test_a_record_opens_where_the_crew_log_turn_opens_or_a_cron_run_starts() -> 
 #: Every place reply text reaches the ``chat_chunk`` wire or the slot's ``chunk``
 #: queue, and whether the stream is fed there.
 TEXT_SITES = {
-    ("dashboard/chat_turn/stream_chunks.py", "_on_text_chunk"): "fed: note_text",
     ("dashboard/chat_turn/turn_reply_seams.py", "_emit_wire"): "fed: note_text",
     ("dashboard/chat_turn/segment_flush.py", "_give_back_run"): "fed: note_given_back",
     ("dashboard/channel_live.py", "on_text"): "a channel turn's chat: not listed",

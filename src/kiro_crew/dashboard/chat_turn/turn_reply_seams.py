@@ -45,7 +45,7 @@ if TYPE_CHECKING:
         _reset_segment_text,
         _segment_row_meta,
     )
-    from kiro_crew.dashboard.chat_turn.stream_chunks import _settle_held_notices
+    from kiro_crew.dashboard.chat_turn.stream_chunks import _send_queued_text, _settle_held_notices
     from kiro_crew.dashboard.chat_turn.turn_entry import _stop_pressed
     from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn
     from kiro_crew.dashboard.chat_turn.turn_marker import _gateway_shutdown_requested
@@ -413,7 +413,9 @@ def _attach_abnormal_turn_stats(
 def _flush_text_stream(turn) -> None:
     """Emit the redactor's withheld tail as a final chat_chunk before a
     segment is finalized, so WS/SSE viewers see the complete (redacted) text
-    and never a truncated stream. No-op when the buffer is empty."""
+    and never a truncated stream. No-op when the buffer is empty. The text
+    the stream queued is fed first (``_send_queued_text``)."""
+    _send_queued_text(turn)
     _wsred = turn._wsred
     continued = _held_continued(turn)
     _emit_wire(turn, _settle_held(turn, _wsred.flush(), continued=continued))
@@ -534,6 +536,8 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
 
     A segment a notice about side work followed is marked as an answer
     (``segment_flush.ANSWER_BEFORE_NOTICE_META_KEY``)."""
+    # The segment's text the stream queued goes out ahead of the cut.
+    _send_queued_text(turn)
     _wsred = turn._wsred
     slot = turn.slot
     state = turn.state
@@ -578,13 +582,16 @@ def _cut_segment(turn, *, broadcast: bool = True) -> None:
 def _drop_wire_tail(turn, *, keep_for_stream: bool = False) -> bool:
     """Discard what _wsred withholds without broadcasting it, settling a run it
     holds for a boundary first. Call it BEFORE the segment it drops is
-    cleared, so a run that belongs to that segment is dropped with it.
+    cleared, so a run that belongs to that segment is dropped with it. The
+    text the stream queued has not reached _wsred yet, so it goes out first,
+    ahead of the drop (``_send_queued_text``).
 
     ``keep_for_stream`` gives the redacted remainder only to the Crew API stream
     when the segment is kept. Settling already feeds any run given back to its row.
 
     True when it settled such a run: back on its row, which changes a row
     already in the window, or into the current segment's text."""
+    _send_queued_text(turn)
     _wsred = turn._wsred
     settled = bool(turn._held_runs)
     if settled or keep_for_stream:
@@ -657,6 +664,8 @@ def _steer_segment_cut(turn, *, interrupted: bool = True) -> None:
     # _flush_segment persists (and re-redacts) the full text. A run held at
     # an earlier tool call is settled into its row or into this segment.
     # The Crew API stream has no turn-end refresh, so it alone gets the tail.
+    # Text the stream read before the steer and still queues for its loop turn
+    # is no tail: it goes out first, ahead of the steer row (_send_queued_text).
     _drop_wire_tail(turn, keep_for_stream=True)
     if turn.assistant_text.strip():
         # The persisted row may hold text the redactor never broadcast (a

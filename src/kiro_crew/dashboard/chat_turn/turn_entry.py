@@ -776,6 +776,11 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # viewer only -- see ``security.redaction_switch``).
     _wsred = StreamRedactor()
     turn._wsred = _wsred
+    # The stream's text waits here for the rest of its loop turn, so a burst is fed
+    # to _wsred once and sent as one frame (stream_chunks._send_queued_text).
+    turn._wire_queue = []
+    turn._wire_context = None
+    turn._wire_send = None
     # The runs _wsred holds across a tool call or approval prompt, one per cut
     # crossed before its next output (see _cut_segment / _settle_held).
     turn._held_runs = []
