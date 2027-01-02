@@ -554,6 +554,7 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
         # would be the gateway's own answers, not the recall children's.
         await_index_saved(gateway.home / "memory_stores" / args.store / "memory.db.index")
     shapes = args.shapes.split(",")
+    starts: dict[int, int] = {}
     for shape in shapes:
         for level in levels:
             # One caller is the same call in either shape: measure it once, under
@@ -566,6 +567,12 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             # At least 20 single calls, so the single-call p95 the ratios divide by
             # is not the maximum of a handful.
             rounds = max(args.rounds, -(-20 // level)) if level == 1 else args.rounds
+            if os.environ.get("BENCH_REPLAY") == "1" and level == 1 and 20 in starts:
+                # Probe only (never merged): x1 asks the x20 level's questions, one
+                # at a time, all of them.
+                asked = starts[20]
+                rounds = args.rounds * 20
+            starts[level] = asked
             for number in range(rounds):
                 tag = f"{tool}-{shape}-{level}-{number}"
                 rows.extend(_round(client, slots, tool, shape, level, work, tag, asked))

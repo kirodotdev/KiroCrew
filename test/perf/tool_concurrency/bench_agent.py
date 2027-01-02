@@ -413,7 +413,7 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
             (begun, late, server.send("tools/call", {"name": spec["tool"], "arguments": arguments}))
         )
     rows = []
-    for begun, late, waiter in sent:
+    for number, (begun, late, waiter) in enumerate(sent):
         remaining = max(0.0, begun + CALL_LIMIT_SECS - time.perf_counter())
         try:
             arrived, answer = waiter.get(timeout=remaining)  # flake-ok: bounds a real answer
@@ -424,6 +424,9 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
         if arrived - begun > CALL_LIMIT_SECS:
             answer = {"error": {"message": f"no answer within {CALL_LIMIT_SECS:.0f} s"}}
         ok, reason = _outcome(answer)
+        flags = recall_words_only(answer)
+        # Probe only (never merged): which question, and the answer when it is empty.
+        content = ((answer or {}).get("result") or {}).get("content") or [{}]
         rows.append(
             {
                 "ms": (arrived - begun) * 1000,
@@ -431,7 +434,11 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "reason": reason,
                 "late_ms": late,
                 "keyword_only": keyword_only(answer),
-                **recall_words_only(answer),
+                **flags,
+                "question": asks[number] if asks else None,
+                "empty_text": str(content[0].get("text", ""))[:600]
+                if flags.get("recall_empty")
+                else None,
             }
         )
     temp = out.with_suffix(".tmp")
