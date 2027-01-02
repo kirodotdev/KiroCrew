@@ -294,7 +294,7 @@ def _to_type(app: AppRef, rec: ElementRec, element: object, text: str) -> _Keys:
     return _Keys(words, said + line_breaks.as_characters(words), soft=soft)
 
 
-class MacOSBackend(live_capture_macos.MacOSLiveFrame, ComputerUseBackend):
+class MacOSBackend(live_capture_macos.MacOSLiveFrame, session_macos.LockCheck, ComputerUseBackend):
     """Accessibility + CoreGraphics driver for macOS.
 
     Constructing this class does NOT load a framework: the FFI layer binds lazily

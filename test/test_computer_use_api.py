@@ -1312,3 +1312,132 @@ class TestSettingsReadsAndSavesIt:
             )
         assert resp.status == 400
         assert not config_file.exists()
+
+
+def _locked_mac_app(monkeypatch, *, attested: bool = False):
+    """An invoke app on a Mac that reads locked, with ``computer_click`` in the refusal set."""
+    from computer_use_api_helpers import _make_app
+
+    from kiro_crew.computer_use import session_macos
+
+    monkeypatch.setattr(session_macos, "SCREEN_LOCK_REFUSAL_TOOLS", frozenset({"computer_click"}))
+    monkeypatch.setattr(session_macos.macos_ffi, "session_screen_locked", lambda: True)
+    monkeypatch.setattr(
+        "kiro_crew.computer_use.tools.dispatch_tool",
+        lambda tool, args, **_kw: session_macos.lock_refusal(tool) or "ok",
+    )
+    app = _make_app(attest_declared_key=attested)
+    app["state"].notify = MagicMock()
+    return app
+
+
+async def _invoke_as_slot1(client, tool: str):
+    body = {"tool": tool, "args": {}, "session_key": "dashboard:slot1"}
+    headers = {"X-Session-Key": "dashboard:slot1"}
+    return await client.post("/api/computer-use/invoke", json=body, headers=headers)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("attested", [True, False])
+async def test_invoke_tells_the_owner_once_per_locked_spell(home, monkeypatch, attested):
+    """A locked refusal owes one bell note, in the attested session's name; no refusal, none."""
+    app = _locked_mac_app(monkeypatch, attested=attested)
+    counts = []
+    async with TestClient(TestServer(app)) as client:
+        for tool in ("computer_get_state", "computer_click", "computer_click"):
+            await _invoke_as_slot1(client, tool)
+            counts.append(app["state"].notify.call_count)
+    assert counts == [0, 1, 1]
+    assert app["state"].notify.call_args.args == (
+        "agent",
+        "The Mac is locked",
+        "Computer Use refused a call because the Mac's screen is locked. "
+        "Unlock the Mac so the agent can go on.",
+    )
+    session = "dashboard:slot1" if attested else None
+    assert app["state"].notify.call_args.kwargs == {"publisher_session": session}
+
+
+@pytest.mark.asyncio
+async def test_a_note_that_cannot_be_sent_never_replaces_the_refusal(home, monkeypatch, caplog):
+    """``notify`` raising costs the note, never the reply; it is logged and not tried again."""
+    from kiro_crew.computer_use import session_macos
+
+    app = _locked_mac_app(monkeypatch)
+    app["state"].notify.side_effect = RuntimeError("the bell is down")
+    caplog.set_level("WARNING", logger="kiro_crew.dashboard.handlers.computer_use")
+    texts = []
+    async with TestClient(TestServer(app)) as client:
+        for _ in range(2):
+            resp = await _invoke_as_slot1(client, "computer_click")
+            assert resp.status == 200
+            texts.append((await resp.json())["text"])
+    assert texts == [session_macos.REFUSAL_SCREEN_LOCKED.format(tool="computer_click")] * 2
+    assert app["state"].notify.call_count == 1
+    logged = [r.getMessage() for r in caplog.records if r.name.endswith("handlers.computer_use")]
+    assert logged == ["could not show the locked-Mac notice"]
+
+
+@pytest.mark.asyncio
+async def test_a_dispatch_that_raises_after_its_refusal_still_sends_the_note(home, monkeypatch):
+    """The note is taken in a ``finally``: a dispatcher fault costs the reply, not the note."""
+    from kiro_crew.computer_use import session_macos
+
+    app = _locked_mac_app(monkeypatch)
+
+    def refused_then_raises(tool, args, **_kw):
+        session_macos.lock_refusal(tool)
+        raise RuntimeError("a fault after the refusal")
+
+    monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", refused_then_raises)
+    async with TestClient(TestServer(app)) as client:
+        resp = await _invoke_as_slot1(client, "computer_click")
+        assert (await resp.json())["text"] == "Error: computer use failed unexpectedly"
+    assert app["state"].notify.call_count == 1
+
+
+@pytest.mark.asyncio
+async def test_a_note_left_owed_to_the_dispatch_thread_is_dropped_not_sent(home, monkeypatch):
+    """A refusal outside the handler owes its thread a note; the next invoke there sends none."""
+    from kiro_crew.computer_use import session_macos
+
+    async def on_this_thread(run, refuse):
+        return run()
+
+    handler = "kiro_crew.dashboard.handlers.computer_use"
+    monkeypatch.setattr(f"{handler}._dispatch_off_loop", on_this_thread)
+    app = _locked_mac_app(monkeypatch, attested=True)
+    assert session_macos.lock_refusal("computer_click")  # outside the handler, on this thread
+    async with TestClient(TestServer(app)) as client:
+        resp = await _invoke_as_slot1(client, "computer_get_state")
+        assert (await resp.json())["text"] == "ok"
+    assert app["state"].notify.call_count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_sub_agents_refused_call_sends_the_note_and_still_counts_for_its_run(
+    home, monkeypatch
+):
+    """A run's refused call owes the note and reaches ``note_driven``; a faulted call, neither."""
+    from kiro_crew.dashboard.handlers import computer_use as cu_api
+
+    app = _locked_mac_app(monkeypatch, attested=True)
+    events = []
+    notify = app["state"].notify
+    notify.side_effect = lambda *_a, **kw: events.append(("note", kw["publisher_session"]))
+    runs = cu_api.computer_use_live_runs
+    monkeypatch.setattr(runs, "active_run", lambda _state, _key: "a1")
+    monkeypatch.setattr(
+        runs, "note_driven", lambda _state, key, run, _since: events.append(("driven", key, run))
+    )
+    key = "subagent:a1"
+    body = {"tool": "computer_click", "args": {}, "session_key": key}
+    async with TestClient(TestServer(app)) as client:
+        headers = {"X-Session-Key": key}
+        resp = await client.post("/api/computer-use/invoke", json=body, headers=headers)
+        assert resp.status == 200
+        fault = MagicMock(side_effect=RuntimeError("a dispatcher fault"))
+        monkeypatch.setattr("kiro_crew.computer_use.tools.dispatch_tool", fault)
+        resp = await client.post("/api/computer-use/invoke", json=body, headers=headers)
+        assert (await resp.json())["text"] == "Error: computer use failed unexpectedly"
+    assert events == [("note", key), ("driven", key, "a1")]
