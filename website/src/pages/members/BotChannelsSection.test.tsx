@@ -4,7 +4,7 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from '../../test/helpers'
-import BotChannelsSection from './BotChannelsSection'
+import BotChannelsSection, { botChannelsQueryKey } from './BotChannelsSection'
 import { api } from '../../api/client'
 import { ApiError } from '../../api/apiError'
 import type { BotChannelsRead } from '../../api/client/agents'
@@ -79,7 +79,7 @@ describe('BotChannelsSection', () => {
       { proves_live: undefined, held: '' as const, creating: false, shown: false },
       { proves_live: false, held: '' as const, creating: true, shown: false },
       { proves_live: undefined, held: '' as const, creating: true, shown: false },
-      { proves_live: true, held: 'preview_off' as const, creating: false, shown: false },
+      { proves_live: true, held: 'preview_off' as const, creating: false, shown: true },
       { proves_live: true, held: 'builtin_same_bot' as const, creating: false, shown: false },
       { proves_live: true, held: 'same_bot_twice' as const, creating: false, shown: false },
       { proves_live: true, held: '' as const, denied: true, creating: false, shown: false },
@@ -113,6 +113,93 @@ describe('BotChannelsSection', () => {
       expect(!!within(dialog).queryByText('On Trust, anyone you list here can run tools without asking you.')).toBe(shown)
       expect(within(dialog).getByTestId('bot-channel-allow_senders').getAttribute('aria-describedby'))
         .toBe(`bot-channel-senders-hint${shown ? ' bot-channel-senders-trust-hint' : ''}`)
+    })
+
+    it.each([
+      { state: { credentials_rejected: true }, type: 'secret', shown: true },
+      { state: { credentials_rejected: true }, type: 'bot_id', shown: true },
+      { state: { bot_id_changed: true }, type: 'bot_id', shown: true },
+      { state: { bot_id_changed: true }, type: 'secret', shown: false },
+      { state: { held: 'same_bot_twice' as const }, type: 'bot_id', shown: true },
+      { state: { held: 'same_bot_twice' as const }, type: 'secret', shown: false },
+      { state: { held: 'builtin_same_bot' as const }, type: 'bot_id', shown: true },
+      { state: { held: 'preview_off' as const }, type: 'bot_id', shown: true },
+      { state: { denied: true }, type: 'bot_id', shown: false },
+    ])('judges the Trust hint by what the typed credentials fix: %o', async ({ state, type, shown }) => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, proves_live: true, channel_types: ['wecom'], connections: [{ ...WECOM, ...state }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      const hint = () => !!within(dialog).queryByText('On Trust, anyone you list here can run tools without asking you.')
+      expect(hint()).toBe(state.held === 'preview_off')
+      fireEvent.change(within(dialog).getByTestId(`bot-channel-${type}`), { target: { value: 'new' } })
+      expect(hint()).toBe(shown)
+      fireEvent.change(within(dialog).getByTestId(`bot-channel-${type}`), { target: { value: ' ' } })
+      expect(hint()).toBe(state.held === 'preview_off')
+    })
+
+    it.each([
+      { proves_live: true, state: {}, shown: true },
+      { proves_live: false, state: {}, shown: false },
+      { proves_live: true, state: { denied: true }, shown: false },
+      { proves_live: true, state: { held: 'preview_off' as const }, shown: true },
+      { proves_live: true, state: { held: 'builtin_same_bot' as const }, shown: false },
+      { proves_live: true, state: { held: 'same_bot_twice' as const }, shown: false },
+    ])('says beside Add what a listed sender may do on Trust: %o', async ({ proves_live, state, shown }) => {
+      vi.setSystemTime(new Date(PINNED_NOW * 1000))
+      onTestFinished(() => vi.useRealTimers())
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, proves_live, channel_types: ['wecom'],
+        connections: [{ ...WECOM, ...state, refused_senders: [{ id: 'lisi', at: PINNED_NOW }, { id: 'wangwu', at: PINNED_NOW }] }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      const add = await screen.findByTestId('bot-channel-wecom-add-lisi')
+      const hints = screen.queryAllByText('On Trust, anyone you list here can run tools without asking you.')
+      expect(hints).toHaveLength(shown ? 1 : 0)
+      expect(add.getAttribute('aria-describedby')).toBe(shown ? hints[0].id : null)
+    })
+
+    it.each(['', 'preview_off'] as const)('hides both save notes when WeCom preview is turned off, held=%s', async (held) => {
+      setPreviewFlag(PREVIEW_SLACK_V2, true)
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      vi.setSystemTime(new Date(PINNED_NOW * 1000))
+      onTestFinished(() => vi.useRealTimers())
+      vi.mocked(api.botChannels).mockResolvedValue({
+        preview: true, proves_live: true, live: true, channel_types: ['wecom'],
+        connections: [{ ...WECOM, held, refused_senders: [{ id: 'lisi', at: PINNED_NOW }] }],
+      })
+      renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      act(() => setPreviewFlag(PREVIEW_WECOM_V2, false))
+      expect(screen.queryAllByText('On Trust, anyone you list here can run tools without asking you.')).toHaveLength(0)
+      expect(within(dialog).getByTestId('bot-channel-allow_senders').getAttribute('aria-describedby')).toBe('bot-channel-senders-hint')
+      expect(screen.getByTestId('bot-channel-wecom-add-lisi')).not.toHaveAttribute('aria-describedby')
+    })
+
+    it('uses a repair from another tab for the note without changing the form baseline', async () => {
+      setPreviewFlag(PREVIEW_WECOM_V2, true)
+      const read = { preview: true, proves_live: true, channel_types: ['wecom'], connections: [{ ...WECOM, credentials_rejected: true }] }
+      vi.mocked(api.botChannels).mockResolvedValue(read)
+      const { queryClient } = renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+      fireEvent.click(await screen.findByTestId('bot-channel-wecom'))
+      const dialog = await screen.findByTestId('bot-channel-dialog')
+      expect(within(dialog).queryByText('On Trust, anyone you list here can run tools without asking you.')).toBeNull()
+      const repaired = { ...read, connections: [{ ...WECOM, server: 'wecom-repaired', allow_senders: ['wangwu'] }] }
+      await act(async () => queryClient.setQueryData(botChannelsQueryKey('momo', 'momo'), repaired))
+      await waitFor(() => expect(within(dialog).getByText('On Trust, anyone you list here can run tools without asking you.')).toBeTruthy())
+      const senders = within(dialog).getByTestId('bot-channel-allow_senders')
+      expect(senders).toHaveValue('zhangsan')
+      fireEvent.change(senders, { target: { value: 'zhangsan, lisi' } })
+      vi.mocked(api.saveBotChannel).mockResolvedValue(repaired)
+      fireEvent.click(within(dialog).getByTestId('bot-channel-save'))
+      await waitFor(() => expect(api.saveBotChannel).toHaveBeenCalledWith('momo', 'wecom', {
+        member: 'momo', create: false, entry: WECOM.entry, tokens: {}, add_senders: ['lisi'], remove_senders: [],
+      }))
     })
 
     it.each([
@@ -499,6 +586,8 @@ describe('BotChannelsSection', () => {
   it.each([
     ['shared_conversation', 'Not connected: Nana and Pipi both listen in C0BOTH. Remove it from one of them.'],
     ['shared_no_list', 'Not connected: Nana and Pipi both have no channel list. Add a channel ID to one of them.'],
+    ['shared_all', 'Not connected: the Slack connection this Bot shares with Nana and Pipi was not started. Both listen in all channels. Turn that off for one of them.'],
+    ['shared_direct_messages', 'Not connected: the Slack connection this Bot shares with Nana and Pipi was not started. Both take direct messages. Turn that off for one of them.'],
   ] as const)('names the conflicting pair on an uninvolved Bot (%s)', async (refused, text) => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     const connection = {
@@ -556,6 +645,9 @@ describe('BotChannelsSection', () => {
     [{ code: 'shared_no_list', refused_bot: 'Nana' }, 'Nana also has no channel list. Add a channel ID.'],
     [{ code: 'shared_conversation' }, i18nT('pages.membersPage.bot_channels_err_shared_conversation_unnamed')],
     [{ code: 'shared_no_list' }, i18nT('pages.membersPage.bot_channels_err_shared_no_list_unnamed')],
+    [{ code: 'shared_all', refused_bot: 'Nana' }, 'Nana already listens in all channels on this Slack app. Only one Bot can.'],
+    [{ code: 'shared_direct_messages', refused_bot: 'Nana' }, 'Nana already takes direct messages on this Slack app. Only one Bot can.'],
+    [{ code: 'listen_rules_kept' }, 'This Bot uses listening rules. Change them in config.json, not here.'],
   ])('names the Bot and channel a refused save clashes with (%o)', async (refusal, text) => {
     setPreviewFlag(PREVIEW_SLACK_V2, true)
     vi.mocked(api.botChannels).mockResolvedValue(SAVED)
@@ -993,5 +1085,41 @@ describe('BotChannelsSection', () => {
     expect(save.disabled).toBe(true)
     fireEvent.change(screen.getByTestId('bot-channel-app_token'), { target: { value: 'xapp-1' } })
     expect(save.disabled).toBe(false)
+  })
+})
+
+
+describe('BotChannelsSection under listening rules', () => {
+  it.each([
+    ['shared_all', 'Not connected: Nana also listens in all channels. Turn that off for one of the two Bots.'],
+    ['shared_direct_messages', 'Not connected: Nana also takes direct messages. Turn that off for one of the two Bots.'],
+  ] as const)('names the other Bot on a refused row, never the shared line (%s)', async (refused, text) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const connection = { ...SAVED.connections[0], restart_needed: false, refused, refused_bot: 'Nana', shared_with: ['Nana'] }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, connections: [connection] })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    const row = await screen.findByTestId('bot-channel-slack')
+    expect(row.textContent).toContain(text)
+  })
+
+  it.each([false, true])('offers no sender or channel field on an entry that stores rules, and saves its token or owner id (relay %s)', async (relay) => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const connection = { ...SAVED.connections[0], allow_senders: [], allow_conversations: [], listen_rules: true, listen_state: 'off' as const }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, ...(relay ? { slack_transport: 'relay' as const } : {}), connections: [connection] })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    expect(screen.queryByTestId('bot-channel-allow_senders')).toBeNull()
+    expect(screen.queryByTestId('bot-channel-allow_conversations')).toBeNull()
+    expect(screen.getByTestId('bot-channel-listen-rules')).toBeTruthy()
+    expect((screen.getByTestId('bot-channel-save') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('keeps asking for a sender on a legacy entry with none', async () => {
+    setPreviewFlag(PREVIEW_SLACK_V2, true)
+    const connection = { ...SAVED.connections[0], allow_senders: [] }
+    vi.mocked(api.botChannels).mockResolvedValue({ ...SAVED, connections: [connection] })
+    renderWithProviders(<BotChannelsSection slug="momo" member="momo" name="Momo" />)
+    fireEvent.click(await screen.findByTestId('bot-channel-slack'))
+    expect((screen.getByTestId('bot-channel-save') as HTMLButtonElement).disabled).toBe(true)
   })
 })

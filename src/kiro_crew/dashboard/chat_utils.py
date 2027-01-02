@@ -793,6 +793,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         GATEWAY_PROMPT_INJECT_KINDS,
         HEARTBEAT_PROMPT_KIND,
         IMAGE_REPAIR_KIND,
+        KAS_EVENT_META_KEY,
+        KAS_MARKER_META_KEY,
         KIRO_CLI_MISSING_KIND,
         KIRO_CLI_SIGN_IN_KIND,
         MCP_APP_MESSAGE_KIND,

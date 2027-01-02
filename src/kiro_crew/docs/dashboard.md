@@ -490,6 +490,9 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 
 - **Sources**: Mute notification sources or override their priority. Muted notifications stay in
   history but never badge, sound, or banner. Tool approvals cannot be muted.
+  **Don't remind me about this** on a notification mutes its source in one press. When an app says
+  the same thing again before you read it, the notification counts up (3 times) and alerts at most
+  once an hour.
 - **Smart notification**: The bell lists only what waits on you from every chat, such as
   approvals, questions and choices. You can answer most of them there. What a scheduled job
   itself sends to a chat app still arrives. Hides and silences what needs nothing from you and
@@ -638,7 +641,13 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   pages also show a page guide, which says what the page is for.
 - **Decision cards**: A Bot can ask you to choose between up to four answers. The card waits for
   up to 7 days: in a tray at the bottom of the dashboard, or behind a count near the top on a
-  phone.
+  phone. The tray also shows a tool call that waits for your yes, with the same choices as in
+  its chat; a Crew Mode worker's request is not there, since you answer it on its conductor's
+  card. It also shows a command a chat's last reply hands you to run yourself: that card says it
+  comes from the reply's text, and where the dashboard terminal is on, its **Run in terminal**
+  opens the same confirm dialog as in the chat and the card goes once the command ran. Without
+  the terminal it offers **Copy**; after you run the copy elsewhere, put the card away yourself.
+  Only you see it, not a teammate in a chat you share.
 - **Kiro Managed Environments**: Adds Kiro-managed remote machines to Add Crew in Settings →
   Remote Crew. While you use their company sign-in, chats on this computer can't use Kiro Agent.
 - **Give each bot its own Slack app and full Slack tools**: Slack under Messaging Channels is one
@@ -647,6 +656,8 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
   one connection all Bots share. With this on, you can enter a separate Bot ID for each Bot.
 - **Bot messaging**: Channels and DMs where your bots and people talk. Restart Kiro Crew after
   turning it on or off.
+- **Channels tab on a Bot's card**: A Bot's chat app connections move from its Profile tab to a
+  Channels tab, with a page for each one. Nobody can reach a new connection until you add a person.
 - **Explore**: Adds Explore to the top bar: features to try and your progress. A new chat can also
   show a Try today card. Both also need the Explore switch under Settings → General.
 - **Ask Kiro Crew**: Lets the Mac desktop app open a small panel over the app you are using, where
@@ -688,7 +699,15 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Use Kiro Workflows**: Turns on Kiro Workflows: the Workflows tab, the Task Runner, workflows
   started from a chat, and recovery of interrupted runs when the gateway starts. It is saved for
   the whole gateway, not for one device. A chat picks up a change when its next session starts. It
-  has no effect until the agent backend is Kiro Agent.
+  has no effect until the agent backend is Kiro Agent. With it on, a chat's live Kiro Agent runs
+  show in a dock above the message box. A run the agent started with its `run_workflow` tool
+  also gets a card in the transcript; one started with `/workflow-run` or the launch form has
+  its controls in the dock only. The dock is not drawn with no live run, or when the only live
+  run's card is already in the transcript. The side panel's Workflows tab lists the chat's runs
+  and opens a run's steps, each with its own chat: you can read it, reply while the step waits
+  for input, and mark it done or failed when the step offers that. The message box offers `/workflow-run`,
+  `/workflow-resume`, `/workflow-status` and `/workflow-cancel`, and shows a run's permission
+  requests.
 - **Artifact Deploy**: Publishes an artifact to a public HTTPS URL in your own AWS account. Off by
   default: a deploy can cost money in your account, and anyone on the internet can open the page.
 - **MCP sign-in by Kiro Crew**: Chats on a supported harness, such as Kiro Agent, Claude or
@@ -735,10 +754,17 @@ in a pop-out window or in a chat inside an app, some of it does not apply.
 - **Messages from other programs wait safely for a busy chat**: A webhook message is one another
   program, such as a build server, sends to Kiro Crew. On, one that waits for a busy chat or Bot
   survives a restart. Off, a restart loses it. A change takes effect after a restart.
-- **Keep a chat's Loop check-ins running through a restart**: A Loop check-in is a chat waking
-  itself when quiet. A change takes effect after a restart. Running ones can move then. Only plain
-  check-ins move, not PR, gated, judged, work-ledger, patrol or channel loops. Turning it off
-  changes new ones. Moved ones keep running.
+  - **Keep waiting messages with the chat's scheduled wake-ups** (under it, the owner's only): a
+    choice of where those messages wait. On, with the switch above on too, they wait in the same
+    inbox as the chat's schedules instead of a separate store; a restart keeps the same messages
+    either way. It needs a chat inbox on this computer, and the row says when one is missing.
+    With either switch off, nothing new waits there, and what already does still runs. A change
+    takes effect after a restart.
+- **Keep a chat's loops running through a restart**: A loop is the check-in Start loop in the
+  Loop popover sets: the chat waking itself when quiet. A change takes effect after a restart.
+  Running loops can switch then. Only plain loops switch, not PR, gated, judged, work-ledger,
+  patrol or channel loops. Off, a restart can pause a new loop until you press Resume loop in the
+  Loop popover; loops that already switched keep running.
 - **Recheck scheduled messages that wait**: These are messages a chat scheduled for itself. On,
   each is checked again when it reaches the chat, also while the chat is closed, and one that is
   no longer allowed does not run. Off, they are checked only when they are sent. A change takes

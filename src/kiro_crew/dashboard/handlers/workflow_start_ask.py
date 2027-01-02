@@ -195,18 +195,9 @@ def read_arrival(request: web.Request) -> Arrival:
 
 def _rung(manager: Any, session_key: str, arrival: Arrival) -> str:
     """The spawn rung that starts this request now, read as the spawn gate reads it."""
-    from kiro_crew.subagent_manager.admission.start_rungs import admitting_rung, lineage_root
+    from kiro_crew.subagent_manager.admission.start_rungs import session_rung
 
-    admission = getattr(manager, "_admission", None)
-    run_id = admission.taskq_parent_id_for(session_key) if admission is not None else ""
-    return admitting_rung(
-        manager,
-        session_key,
-        lineage_root(manager, session_key, run_id),
-        owner_grants=not arrival.withheld,
-        follows=arrival.launch.follows_now,
-        job_answers=lambda: arrival.launch.answer().with_no_chat,
-    )
+    return session_rung(manager, session_key, arrival.launch, owner_grants=not arrival.withheld)
 
 
 async def _decide(
@@ -368,6 +359,9 @@ async def model_start_refusal(
 
     fingerprint = _fingerprint(request, body)
     manager = getattr(state, "subagents", None)
+    from kiro_crew.dashboard import answering_mode
+
+    await answering_mode.refresh_job(arrival.launch.lender or "", state)
     rung = _rung(manager, session_key, arrival) if manager is not None else ""
     if rung:
         await _audit(session_key, tool, "auto_approved_workflow_start", rung)

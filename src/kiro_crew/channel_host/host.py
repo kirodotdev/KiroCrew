@@ -35,7 +35,12 @@ from kiro_crew.atomic_write import atomic_write
 from kiro_crew.channel_host.mcp_http import ChannelServerError, McpHttpClient
 from kiro_crew.channel_host.proof_channel import PROOF_FD_ENV, ProofChannel, open_channel
 from kiro_crew.channel_host.routing import Delivery, Routes
-from kiro_crew.channel_host.settings import BotSpec, ServerSpec
+from kiro_crew.channel_host.settings import (
+    GROUPS_NEED_LIST,
+    BotSpec,
+    ServerSpec,
+    is_direct_message,
+)
 from kiro_crew.channel_host.shim import DROPPED, SECRET_BYTES, CursorStore, EventsShim, Joined
 from kiro_crew.http_proxy import _PROXY_ENV_VARS
 from kiro_crew.owner_only_files import ensure_directory
@@ -439,10 +444,28 @@ class ServerProcess:
                 ),
             }
         )
-        if self.spec.shared:
+        if self.spec.routes:
             env["CHANNEL_CONVERSATIONS"] = json.dumps(
                 {b.name: list(b.allow_conversations) for b in self.spec.bots}
             )
+        if self.spec.policy_member in GROUPS_NEED_LIST:
+            # The Bot's group list, so the server fetches and keeps nothing from a
+            # group it does not take (``settings.GROUPS_NEED_LIST``).
+            env["CHANNEL_GROUP_LISTS"] = json.dumps(
+                {
+                    b.name: [
+                        c
+                        for c in b.allow_conversations
+                        if not is_direct_message(c, self.spec.policy_member)
+                    ]
+                    for b in self.spec.bots
+                }
+            )
+        # Only a bot the gateway reads by listening rules (switch on, a Slack entry of
+        # its own app): the relay path clears them first (``listen_rights.off_relay``).
+        listen = {b.name: b.listen.as_json() for b in self.spec.bots if b.listen is not None}
+        if listen:
+            env["CHANNEL_LISTEN"] = json.dumps(listen)
         env.update(self.host_env)
         return env
 
@@ -738,6 +761,14 @@ class ServerProcess:
                 await asyncio.shield(asyncio.to_thread(self._drop_key_files))
 
 
+def _kind(event: dict[str, Any]) -> dict[str, str]:
+    """A Stop's Slack conversation kind for the gateway's Stop checks, as ``kind=``: a
+    group DM goes to the bot that takes direct messages on a shared server
+    (``ServerSpec.direct``). Passed only when the event names one."""
+    kind = str(event["data"].get("channel_kind") or "")
+    return {"kind": kind} if kind else {}
+
+
 class ChannelHost:
     def __init__(
         self,
@@ -747,14 +778,14 @@ class ChannelHost:
         resolve_env: Callable[[dict[str, str]], dict[str, str]],
         permitted: Callable[[str], Awaitable[bool]] | None = None,
         bot_permitted: Callable[[str, str], Awaitable[bool]] | None = None,
-        stop: Callable[[str, str, str, str], Awaitable[None]] | None = None,
+        stop: Callable[..., Awaitable[None]] | None = None,
         routed: dict[str, Routes] | None = None,
         pre_route: Callable[[str, dict[str, Any]], Awaitable[bool | str]] | None = None,
         turn: Callable[[str], asyncio.Future[Any] | None] | None = None,
         host_env: dict[str, dict[str, str]] | None = None,
         builtin: bool = False,
         bot_id_outside: Callable[[str], str] | None = None,
-        may_stop: Callable[[str, str, str], Awaitable[bool]] | None = None,
+        may_stop: Callable[..., Awaitable[bool]] | None = None,
         deliver_group: (
             Callable[[str, str, str, list[dict[str, Any]]], Awaitable[Joined]] | None
         ) = None,
@@ -779,7 +810,8 @@ class ChannelHost:
         now (the built-in WeCom channel), ``""`` for nothing: no server starts on it.
 
         *may_stop(server, bot, conversation)* answers whether *stop* would act on a Stop
-        from there, for the one that takes a waiting message off the queue instead.
+        from there, for the one that takes a waiting message off the queue instead. Both
+        also get ``kind=`` (Slack's conversation kind) when the Stop names one.
 
         *deliver_group(server, bot, session, events)* starts one turn with the front of
         the messages that waited (``boot.deliver_group``), and *join(server)* is how
@@ -878,6 +910,7 @@ class ChannelHost:
                         bot,
                         session_key,
                         str(event["data"].get("conversation_id") or ""),
+                        **_kind(event),
                     )
                 except Exception:  # noqa: BLE001 - the Stop stays unacked and is tried again
                     logger.exception("channel host: stop in %r failed", session_key)
@@ -924,7 +957,9 @@ class ChannelHost:
 
         async def may_stop(event: dict[str, Any]) -> bool:
             conversation = str(event["data"].get("conversation_id") or "")
-            return self.may_stop is None or await self.may_stop(server.spec.name, bot, conversation)
+            return self.may_stop is None or await self.may_stop(
+                server.spec.name, bot, conversation, **_kind(event)
+            )
 
         async def take_group(events: list[dict[str, Any]]) -> Joined:
             if not server.ready.is_set() or self.deliver_group is None:

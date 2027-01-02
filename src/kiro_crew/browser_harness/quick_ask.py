@@ -296,6 +296,17 @@ class QuickAsk:
     claimed: bool = False
     #: The tab (CDP target) the card streamed when the ask was bound.
     target_id: str = ""
+    #: The ending the page showed on the last looks (``quick_ask_watch``), and how many in a
+    #: row showed it: a form redrawn in between ends nothing.
+    ending: str = ""
+    looks: int = 0
+    #: The sign-in walk: ``(session, frame, backendNodeId)`` of each field the page showed
+    #: when the ask was made. While one is drawn, the sign-in is not over.
+    seen: list[tuple[str, str, int]] = field(default_factory=list)
+    #: With nothing *seen*: the page has shown a sign-in field since, so its going counts.
+    drew: bool = False
+    #: The sign-in walk: the page's address then, for a page that goes on without loading.
+    href: str = ""
     #: One answer at a time: a double-clicked Fill runs once.
     lock: asyncio.Lock = field(default_factory=asyncio.Lock)
     #: The sign-in walk: whether the sheet asks for a username (``required``: the
@@ -586,6 +597,8 @@ _FOCUSED_JS = """function () {
 
 _WORLD = "kirocrew_quick_ask"
 
+HREF_JS = "location.href"
+
 
 class PageProbe:
     """The CDP calls an ask makes, on the live stream's own session for the tab."""
@@ -725,10 +738,11 @@ class PageProbe:
         node, frame_id = found.get("backendNodeId"), found.get("frameId")
         return (node if isinstance(node, int) else 0, frame_id if isinstance(frame_id, str) else "")
 
-    async def evaluate(self, ctx: int, expression: str) -> Any:
+    async def evaluate(self, ctx: int, expression: str, *, wait: bool = False) -> Any:
+        """Evaluate in *ctx* by value. With *wait*, return a promise's settled value."""
+        params = {"expression": expression, "contextId": ctx, "returnByValue": True}
         out = await self._send(
-            "Runtime.evaluate",
-            {"expression": expression, "contextId": ctx, "returnByValue": True},
+            "Runtime.evaluate", {**params, "awaitPromise": True} if wait else params
         )
         if out.get("exceptionDetails"):
             raise AskError("cdp_failed")
@@ -1099,6 +1113,16 @@ async def bind_ask(
     )
 
 
+#: Whether a field is still marked as it was when the ask was made (*asking*), kept in our
+#: world of its document: a page can turn the same box into one for a new password.
+MARKED_NEW_JS = """function (asking) {
+  const first = globalThis.kcAskedNewPassword ??= new WeakMap();
+  const isNew = (this.getAttribute('autocomplete') || '').toLowerCase().split(/\\s+/).includes('new-password');
+  if (asking || !first.has(this)) first.set(this, isNew);
+  return first.get(this) || !isNew;
+}"""
+
+
 async def _bind_sign_in(
     top: PageProbe,
     spec: AskSpec,
@@ -1118,12 +1142,22 @@ async def _bind_sign_in(
     The region is the box a takeover zooms on.
     """
     origin, mode = top_origin, "optional"
+    seen: list[tuple[str, str, int]] = []
     login = await _find_login(top, top_origin, top_origin, frames, any_origin=True)
     if login is not None:
         origin = login.origin
         mode = "required" if login.user else "none"
+        nodes = (login.user, login.password)
+        seen = [(login.probe.session_id, login.frame_id, node) for node in nodes if node]
+        for _session, _frame, node in seen:
+            try:
+                ctx = await login.probe.world(login.frame_id)
+                await login.probe.call(node, ctx, MARKED_NEW_JS, True)
+            except AskError:
+                pass  # a field that went away meanwhile: the watch sees that by itself
     if not await asyncio.to_thread(url_allowed, origin):
         raise AskError("frame_unverified")
+    href = str(await top.evaluate(top_ctx, HREF_JS))
     found = await top.evaluate(top_ctx, _REGION_JS)
     if not isinstance(found, dict):
         raise AskError("cdp_failed")
@@ -1148,6 +1182,8 @@ async def _bind_sign_in(
         top_loader_id=top_loader,
         frame_session=top.session_id,
         username_mode=mode,
+        seen=seen,
+        href=href,
     )
 
 
@@ -1478,11 +1514,13 @@ async def takeover_rect_now(probe: PageProbe, ask: QuickAsk) -> tuple[float, flo
 
 async def page_moved(probe: PageProbe, ask: QuickAsk) -> bool:
     """Whether the top frame committed another document since the ask (the sign-in
-    takeover hands back on it). A read that fails counts as moved."""
-    try:
-        return await probe.top_frame() != (ask.top_frame_id, ask.top_loader_id, ask.top_origin)
-    except AskError:
-        return True
+    takeover hands back on it). A read that fails twice counts as moved."""
+    for _ in range(2):
+        try:
+            return await probe.top_frame() != (ask.top_frame_id, ask.top_loader_id, ask.top_origin)
+        except AskError:
+            continue
+    return True
 
 
 async def human_check_passed(probe: PageProbe, ask: QuickAsk) -> bool:

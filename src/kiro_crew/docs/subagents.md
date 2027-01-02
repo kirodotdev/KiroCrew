@@ -29,7 +29,8 @@ The grammar is `spawn <task>` (or `bg <task>`) — there is no `run` subcommand;
 
 The `spawn_run` tool accepts:
 - `task` — single task description
-- `tasks` — array of tasks for parallel execution. Give `task` or `tasks`, never both: a call whose `task` holds text and whose `tasks` is not empty is refused and starts nothing, so write what every task needs into each entry of `tasks`
+- `tasks` — array of tasks for parallel execution. Give `task` or `tasks`, never both: a call whose `task` holds text and whose `tasks` is not empty is refused and starts nothing
+- `shared_brief` — what every sub-agent of the call must know (the goal, the rules, the paths), written once. Each sub-agent reads it after its own task, and the two together keep to the length limit of one task. `spawn_sub_agents` takes it too
 - `agent` / `agents` — optional agent name(s) for each task
 - `include_memory` / `include_lessons` / `include_project` — booleans (default `true`) switching off a context group the sub-agent would otherwise inherit. An unset `include_memory` follows `agent.subagent_memory`: `full` (default) keeps memory, `shadow` keeps it and logs what `withhold` would drop, `withhold` drops it. The same setting covers a workflow `ctx.agent()` node (`memory=True` always keeps memory) and a `task_run` step; a spawn or task a person starts and a crew delegation are not changed
 - `max_turns` — per-spawn tool-call budget override (0 = unset, max 1000)
@@ -102,6 +103,19 @@ them yet:
   the setting off every spawn starts with the context it always has.
 
 #### When to delegate
+
+The agent sizes each request before it starts. It counts the long parts that can run
+at the same time and, for two or more, starts them all together: it does one itself and
+gives each of the others to its own sub-agent.
+Short parts stay with the agent: a sub-agent takes time and credits to start. A
+decision model can help it judge the size (see
+[Sizing a request](decisions.md#sizing-a-request)). Where one reply is the whole result,
+the agent gives out every part and waits for its sub-agents in the same turn. That is
+a scheduled job, a webhook, a task or workflow step, and a turn another program asked
+for through the API. Nobody is there to approve a sub-agent, so such a run splits its work
+only when its sub-agents start without asking: a job on Trust, YOLO, or
+`hooks.auto_approve_subagent_spawn` set to `true`. A run that can start no sub-agent is
+not told to size its work: a heartbeat check, for example.
 
 Do focused work directly: one task is faster done in the parent, even a
 multi-step one. Spawn when the work splits into two or more independent tasks,

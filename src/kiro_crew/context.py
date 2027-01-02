@@ -23,7 +23,8 @@ methods are composed from ``session_start`` (``build_session_context``),
 and the agent-spec reads), ``delivery_records`` (what each session was already sent)
 and ``member_gates`` (the member desk and dispatch gates and the member entry
 points). Their names stay importable from here, and the names callers rebind on
-this module are read through it at call time.
+this module are read through it at call time. ``sizing`` holds how a turn
+sizes its request.
 """
 
 from __future__ import annotations
@@ -92,6 +93,8 @@ from kiro_crew.context_assembly import replay as _replay
 from kiro_crew.context_assembly import scratch_moved as _scratch_moved  # noqa: F401
 from kiro_crew.context_assembly import sections as _sections  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import session_start as _session_start  # noqa: F401
+from kiro_crew.context_assembly import session_tools as _session_tools  # noqa: F401
+from kiro_crew.context_assembly import sizing as _sizing  # noqa: F401
 from kiro_crew.context_assembly import store_admission as _store_admission  # noqa: F401
 from kiro_crew.context_assembly import tool_names as _tool_names  # noqa: F401 - loaded eagerly
 from kiro_crew.context_assembly import turn as _turn  # noqa: F401 - loaded eagerly
@@ -1005,10 +1008,8 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
     cannot start withholds the block.
     """
     try:
-        from kiro_crew.acp_backends import (
-            ACP_BACKENDS_MEMBER_DISPATCH,
-            resolve_selected_backend,
-        )
+        from kiro_crew.acp_backends import resolve_selected_backend
+        from kiro_crew.agent_sdk.backends import member_dispatch_backends
         from kiro_crew.crewmate_harness import pinned_backend
 
         if cfg is None:
@@ -1016,7 +1017,7 @@ def _member_backend_can_dispatch(cfg: "KiroCrewConfig | None" = None, crew: str 
 
             cfg = KiroCrewConfig.load()
         backend = pinned_backend(cfg, crew, resolve_selected_backend(cfg.agent.member_acp_backend))
-        return backend in ACP_BACKENDS_MEMBER_DISPATCH
+        return backend in member_dispatch_backends()
     except Exception:
         logger.debug("member backend capability check failed", exc_info=True)
         return False

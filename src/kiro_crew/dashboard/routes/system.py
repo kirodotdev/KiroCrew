@@ -115,6 +115,7 @@ def register(app: web.Application) -> None:
     # path, so it needs no place before a pattern.
     app.router.add_get(NOTIFICATION_INBOX_PATH, _lazy_notification_inbox)
     app.router.add_post("/api/notifications/inbox/dismiss", handlers.api_notification_inbox_dismiss)
+    app.router.add_post("/api/notifications/mute", handlers.api_notification_mute)
     # A Bot's note: an answer, and the rules those answers made.
     app.router.add_post("/api/notifications/feedback", handlers.api_notification_feedback)
     app.router.add_get("/api/notifications/bot-rules", handlers.api_notification_bot_rules_get)
@@ -311,6 +312,7 @@ def register(app: web.Application) -> None:
     app.router.add_get("/api/security/tool-grants", handlers.api_tool_grants_list)
     app.router.add_post("/api/security/tool-grants", handlers.api_tool_grant_add)
     app.router.add_post("/api/security/tool-grants/remove", handlers.api_tool_grant_remove)
+    app.router.add_post("/api/security/tool-grants/later", handlers.api_tool_grants_later)
     # Read-only governance policy viewer — effective Level-1 ∩ Level-2 ceiling
     # across every governed scope (no write path; the ceiling is file-authored).
     app.router.add_get("/api/governance/policy", handlers.api_governance_policy)

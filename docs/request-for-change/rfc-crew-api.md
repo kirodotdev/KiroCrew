@@ -191,7 +191,7 @@ reads and changes what waits there under `/v1/crew/chats/{chat_id}/queue` (amend
 
 #### 3.1 The Public endpoints
 
-There are 49 Public operations, counted by method and path, and sixteen more below (`POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, `POST /v1/crew/chats`, proposed amendment, 2026-12-23, `PATCH /v1/crew/chats/{chat_id}`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/messages`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/cancel`, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831, the four `/v1/crew/inbound-webhooks` operations, proposed amendment, 2026-12-25, `POST /v1/crew/chats/{chat_id}/close` and `POST /v1/crew/chats/{chat_id}/reopen`, amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545, and `GET /v1/crew/chats/{chat_id}/queue`, `DELETE /v1/crew/chats/{chat_id}/queue/{message_id}` and `POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090). Each belongs to one phase:
+There are 49 Public operations, counted by method and path, and seventeen more below (`POST /v1/crew/chats/{chat_id}/continue`, amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built, `POST /v1/crew/github/commands/{command_id}`, amendment, 2026-12-12, accepted by maintainer buluoray on 2026-12-16, as recorded in https://github.com/kirodotdev/KiroCrew/pull/52595#issuecomment-7778219111, `GET /v1/crew/chats/{chat_id}/items`, proposed amendment, 2026-12-15, `GET /v1/crew/chats/{chat_id}/stream`, proposed amendment, 2026-12-15, `POST /v1/crew/chats`, proposed amendment, 2026-12-23, `PATCH /v1/crew/chats/{chat_id}`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/messages`, proposed amendment, 2026-12-23, `POST /v1/crew/chats/{chat_id}/cancel`, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831, the four `/v1/crew/inbound-webhooks` operations, proposed amendment, 2026-12-25, `POST /v1/crew/chats/{chat_id}/close` and `POST /v1/crew/chats/{chat_id}/reopen`, amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545, and `GET /v1/crew/chats/{chat_id}/queue`, `DELETE /v1/crew/chats/{chat_id}/queue/{message_id}` and `POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`, amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090). Each belongs to one phase:
 
 1. **Phase 1a** (18 operations): what every integration needs. Turns, conversations, events,
    approvals, `/v1/models`, capabilities, instance information and the app's own grant.
@@ -230,12 +230,13 @@ There are 49 Public operations, counted by method and path, and sixteen more bel
 | GET | `/v1/crew/bots/{id}/reports` | `bots:read` | — | 1b, preview | A Bot's weekly and monthly reports |
 | POST | `/v1/crew/bots/{id}/wake` | `bots:wake` | — | 1b, preview | Wake a Bot; the body carries only a reference number |
 | GET | `/v1/crew/chats` | `chats:list` | — | 1b, preview | The user's chats on this Kiro Crew, metadata only (proposed amendment, 2026-12-06). Also served to a Shared Crew teammate, with titles ([teammate reads of chats](#36-teammate-reads-of-chats-amendment-2026-12-23), amendment, 2026-12-23). A grant holding `chats:write` is also listed the chats it created that are still open, whatever its memory setting (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
-| POST | `/v1/crew/chats` | machine owner only (no scope yet) | — | 1b, preview | Creates an empty chat in the owner's own dashboard. The default folder, approval mode, memory mode, Crew Mode, previous chat's working directory and default color the owner set for new chats are not applied. When the gateway cannot tell that a request comes from the machine owner, so that `GET /v1/crew/chats` would leave the chat out, the answer is 403 `owner_only` and nothing is made. For example, with `dashboard.tailscale.trust_identity` on, the gateway does not currently recognize the owner on a request Tailscale names as the owner's own login. A request made on the gateway's own computer, directly to its loopback address, works. While Shared Crew is on, a create is 422 `capability_unavailable` and makes nothing. When Shared Crew is turned on later, an empty chat made here before stays in the dashboard's chat list, but `GET /v1/crew/chats` can leave it out, and its id is then 404 until Shared Crew is off again. The chat starts on Normal, the strictest approval mode. It is a persistent chat, whatever default memory mode the owner set. It reads and writes memory. The body is empty or `{}`; any field is 400 `invalid_request`. The answer is 201 with the chat's `ChatSummary`; its id works at once on the other chat routes. Accepts `Idempotency-Key` (proposed amendment, 2026-12-23). An app whose grant holds `chats:write` creates one too: its body is `bot` and `title`, both required; any other field is 400. A Bot the grant may not run is 404 `model_not_found`, as on `POST /v1/responses`. That chat's turns read and write memory only as the grant's memory setting allows (10.3 item 1) (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
+| POST | `/v1/crew/chats` | machine owner only (no scope yet) | — | 1b, preview | Creates an empty chat in the owner's own dashboard. The default folder, approval mode, memory mode, Crew Mode, previous chat's working directory and default color the owner set for new chats are not applied. When the gateway cannot tell that a request comes from the machine owner, so that `GET /v1/crew/chats` would leave the chat out, the answer is 403 `owner_only` and nothing is made. For example, with `dashboard.tailscale.trust_identity` on, the gateway does not currently recognize the owner on a request Tailscale names as the owner's own login. A request made on the gateway's own computer, directly to its loopback address, works. While Shared Crew is on, a create is 422 `capability_unavailable` and makes nothing. When Shared Crew is turned on later, an empty chat made here before stays in the dashboard's chat list, but `GET /v1/crew/chats` can leave it out, and its id is then 404 until Shared Crew is off again. The chat starts on Normal, the strictest approval mode. It is a persistent chat, whatever default memory mode the owner set. It reads and writes memory. The body is empty or `{}`; any field is 400 `invalid_request`. The answer is 201 with the chat's `ChatSummary`; its id works at once on the other chat routes. Accepts `Idempotency-Key` (proposed amendment, 2026-12-23). An app whose grant holds `chats:write` creates one too: its body is `bot` and `title`, both required; any other field is 400. A Bot the grant may not run is 404 `model_not_found`, as on `POST /v1/responses`. That chat's turns read and write memory only as the grant's memory setting allows (10.3 item 1) (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400). The choice of an agent (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built; until it is built, the sentences above say what the route does). The machine owner's body may be empty, or hold `model`: the agent or Bot that runs the chat, by an id `GET /v1/models` lists; without it the chat runs the default agent. A `model` that is not listed is 404 `model_not_found`, and the default agent does not take its place. The body never carries the content of an agent, only its name. It may hold `llm`, the language model; one the chat's engine is known not to serve is 400 `model_unavailable`. It may hold `reasoning_effort`: `low`, `medium`, `high`, `xhigh` or `max`; an empty string follows the default, and on a language model without effort levels it has no effect. Any other field is 400 `invalid_request`, and a refused create makes no chat. A chat whose `model` is a Bot takes that Bot's own approval mode at its first turn, as in the dashboard: when the Bot sets none, that is Trust, which asks the owner less than Normal. Every other chat starts on Normal |
 | PATCH | `/v1/crew/chats/{chat_id}` | machine owner only (no scope) | — | 1b, preview | Changes one thing about a chat. The body holds exactly one of `title` and `llm` (the language model; an empty string follows the default). A `title` is 1 to 200 characters once the spaces around it are removed, with no control character; a longer one is refused, not cut. Each change takes the dashboard's own path, and what the dashboard refuses is refused here. The answer is the chat's `ChatSummary` with `crew.llm`, the language model it is set to, and `crew.deferred`, true while a running turn still uses the one it started with. The 200 comes only once the change is saved; when the save is not confirmed the answer is 503 `instance_unavailable`; the change can already show in the dashboard, and a retry with the same body is safe. Of two changes at once the last one stands. An id the chat list would not list to the caller, a closed chat's included, is answered as an unknown id. A chat whose transcript is not a file of its own name, such as a scheduled job's or the chat opened on a task's result, is 409 `chat_read_only`. So is a chat with no saved file, which was never saved or was deleted: nothing is changed and no file is started, and a new chat can be changed once a message in it is saved. A chat `POST /v1/crew/chats` made is saved from the start. The agent that runs the chat and the approval mode are not changed here (proposed amendment, 2026-12-23) |
 | GET | `/v1/crew/chats/{chat_id}/items` | machine owner or a Shared Crew teammate (no scope yet; teammate: amendment, 2026-12-23) | — | 1b, preview | A chat's messages as `message` items and its tool calls as `mcp_call` items, an approval shown on its call, the texts redacted as the dashboard sends them. While a turn runs, its own rows are left out until it ends. An id the chat list would not list to the caller is answered as an unknown id, and a chat whose running turn's rows cannot be told apart is answered 409 `chat_busy` (proposed amendment, 2026-12-15, amended 2026-12-16). Each item names its row's time in `crew.ts`, and a tool call its `crew.tool_call_id` (proposed amendment, 2026-12-17). A tool call also carries the engine's `crew.kind` and `crew.status` (`pending`, `in_progress`, `completed` or `failed`); its input object, edits, files and output size are only in the chat's stream and null here ([tool call details](#35-tool-call-details-amendment-2026-12-23), amendment, 2026-12-23, accepted by a maintainer on 2026-12-23). With `chats:write`, an app gets only the items of the turns it started, on its own chat, whatever its memory setting. The Bot has the whole chat, so a reply may repeat what the owner wrote there (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
 | GET | `/v1/crew/chats/{chat_id}/stream` | machine owner only (no scope yet) | — | 1b, preview | The running turn of a dashboard chat as Server-Sent Events of the Responses subset, one `message` item per text segment and, between them in turn order, one `mcp_call` item per tool call and one `mcp_approval_request` item, with its `apr_` id, per approval the turn raises (proposed amendment, 2026-12-17). `sequence_number` counts within the run of the turn; `response_id` (the id in `response.created`) with `starting_after=N` resumes that run after event N, and a `response_id` that is not the running turn's is 410 `response_ended`. Nothing is stored: when no turn runs the answer is 404 `turn_not_running`, and the chat's items hold the reply. An id the chat list would not list to the caller is answered as an unknown id (proposed amendment, 2026-12-15). Each `mcp_call` item carries what the engine said of the call: `crew.kind`, `crew.status`, `crew.input`, `crew.diffs`, `crew.locations`, `crew.output_truncated` and `crew.output_bytes`, all but the first two given nowhere else; each `mcp_approval_request` item names its call and the options the engine offered, and the last event's `Response` says in `crew.stop_reason` why the engine ended the turn ([tool call details](#35-tool-call-details-amendment-2026-12-23), amendment, 2026-12-23, accepted by a maintainer on 2026-12-23). With `chats:write`, an app gets only a turn it started, on its own chat; while another turn runs the answer is 404 `turn_not_running` (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
-| POST | `/v1/crew/chats/{chat_id}/messages` | machine owner only (no scope yet) | — | 1b, preview | Sends a message to a dashboard chat, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. It takes the same path as a message typed in the dashboard: the chat's own agent, model and approval mode apply. It never creates a chat: an id the chat list would not list to the caller is 404 `not_found`. While a turn runs the message joins that turn (`steered`), which also declines an approval the turn is waiting on; when it cannot join, it waits in the chat's queue for a later turn (`queued`), which can also be the answer when no turn runs but something else holds the queue. In a Bot's own chat, as in the dashboard, a message the running turn cannot take stops that turn at once, and one its agent does not confirm within 3 seconds stops it then; the next turn takes the message. A turn there that waits on an approval or a question is not stopped: the message is `queued` and the approval or question stays open. The answer is 202 with the message's id and, when its turn is known, the turn's `response_id`; read the reply on the chat's stream. It waits at most 30 seconds for the turn to open, a number we chose and did not measure, and then answers `accepted`: the message was taken, and no turn is confirmed to have opened for it; one can still open. `response_id` is then null: wait on the chat's stream for the turn whose `crew.message_ids` hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. `no_turn` says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself (`/clear` on most engines), or its turn failed before it started. It is given only when that is certain; otherwise the answer is `accepted`. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. A retry with the same key gets that same answer. A client reads a status it does not know as `accepted`. A queued message's id is in `crew.message_ids` of the Response on the chat's stream for the turn that takes it: every id that turn took, in order. `files` attaches 1 to 20 files the owner uploaded with `POST /v1/files`, as the dashboard attaches them, and travels with the message; an id that is not a stored file of the owner is 404 `not_found`, and nothing is sent. Accepts `Idempotency-Key` (amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529). `when_busy: queue` in the body asks that the message wait instead: it never joins, stops or answers for the running turn, in a Bot's own chat too. When the gateway takes the send, it looks once whether a scheduled job holds the chat's session while the chat has no turn of its own. If so, the message cannot wait: the answer is 409 `chat_busy` with `Retry-After`, nothing is sent, and the same key can send it later. The gateway can miss a job that starts during the send: the message is then sent, and while that job has the session the message's turn waits for the job's run to end (amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090). With `chats:write`, an app sends to its own chat, an exception to "machine owner only" and to the sentences above in these ways. In an app's chat the chat's approval mode does not apply: every call that acts waits for the owner, unless the app started the turn and `turns.unattended` lists the call's tool, within the limits 10.3 item 2 sets. The app's body is `text` and, optionally, `when_busy: queue`; `files` and `when_busy: steer` are 400. While another turn runs the app's message is `queued`, and never joins that turn. Once the chat is closed, by the owner or by the app, the answer is 409 `chat_closed`, not 404 (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
+| POST | `/v1/crew/chats/{chat_id}/messages` | machine owner only (no scope yet) | — | 1b, preview | Sends a message to a dashboard chat, so another client of the owner's own, such as an editor or a terminal, continues a chat the owner opened in the dashboard. It takes the same path as a message typed in the dashboard: the chat's own agent, model and approval mode apply. It never creates a chat: an id the chat list would not list to the caller is 404 `not_found`. While a turn runs the message joins that turn (`steered`), which also declines an approval the turn is waiting on; when it cannot join, it waits in the chat's queue for a later turn (`queued`), which can also be the answer when no turn runs but something else holds the queue. In a Bot's own chat, as in the dashboard, a message the running turn cannot take stops that turn at once, and one its agent does not confirm within 3 seconds stops it then; the next turn takes the message. A turn there that waits on an approval or a question is not stopped: the message is `queued` and the approval or question stays open. The answer is 202 with the message's id and, when its turn is known, the turn's `response_id`; read the reply on the chat's stream. It waits at most 30 seconds for the turn to open, a number we chose and did not measure, and then answers `accepted`: the message was taken, and no turn is confirmed to have opened for it; one can still open. `response_id` is then null: wait on the chat's stream for the turn whose `crew.message_ids` hold the message's id, or read the chat's items once that turn has ended. Do not send the message again as a new one, or the chat gets it twice. `no_turn` says that the message is settled and no turn will ever open for it: Kiro Crew answered it itself (`/clear` on most engines), or its turn failed before it started. It is given only when that is certain; otherwise the answer is `accepted`. The status is what was true when the gateway looked at the chat, right after its last save of the message; the chat's stream and items tell what happens later. A retry with the same key gets that same answer. A client reads a status it does not know as `accepted`. A queued message's id is in `crew.message_ids` of the Response on the chat's stream for the turn that takes it: every id that turn took, in order. `files` attaches 1 to 20 files the owner uploaded with `POST /v1/files`, as the dashboard attaches them, and travels with the message; an id that is not a stored file of the owner is 404 `not_found`, and nothing is sent. Accepts `Idempotency-Key` (amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-29, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62312#issuecomment-8192953529). `when_busy: queue` in the body asks that the message wait instead: it never joins, stops or answers for the running turn, in a Bot's own chat too. When the gateway takes the send, it looks once whether a scheduled job holds the chat's session while the chat has no turn of its own. If so, the message cannot wait: the answer is 409 `chat_busy` with `Retry-After`, nothing is sent, and the same key can send it later. The gateway can miss a job that starts during the send: the message is then sent, and while that job has the session the message's turn waits for the job's run to end (amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090). With `chats:write`, an app sends to its own chat, an exception to "machine owner only" and to the sentences above in these ways. In an app's chat the chat's approval mode does not apply: every call that acts waits for the owner, unless the app started the turn and `turns.unattended` lists the call's tool, within the limits 10.3 item 2 sets. The app's body is `text` and, optionally, `when_busy: queue`; `files` and `when_busy: steer` are 400. While another turn runs the app's message is `queued`, and never joins that turn. Once the chat is closed, by the owner or by the app, the answer is 409 `chat_closed`, not 404 (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400). The mark of text that a program wrote (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built). The machine owner's body may hold `written_by: "software"`, which says that no person typed the text; any other value is 400 `invalid_request`. As an exception to "the same path as a message typed in the dashboard", Kiro Crew does not take such a text as words the owner typed: the path of a picture in it stays text. The agent is not told of the mark. A command at the start of the text, such as `/clear`, still runs when the text starts a turn; when a running turn reads the text, the agent takes it as words. A text that the turn ends without reading starts a turn of its own, and its command runs. The mark gives no permission, and the chat's approval rules stay as they are. With `written_by`, a picture in `files` is 400 `invalid_request` and nothing is sent, an exception to "`files` attaches 1 to 20 files"; a text file is accepted |
 | POST | `/v1/crew/chats/{chat_id}/cancel` | machine owner only (no scope yet) | — | 1b, preview | Stops the one turn that `response_id` names, as Stop in the dashboard does. An approval or a question the turn waits on is closed. Queued messages stay queued, so the next one then starts; the turn's sub-agents keep running, and their reports wait for the chat's next turn. When the agent does not confirm the stop in time, its session is restarted, as in the dashboard, and the sub-agents that share its process end with it. When `response_id` is not the running turn, because it ended or another one runs, the answer is 410 `response_ended`, as on the chat's stream, and nothing is stopped. While the chat compacts, a typed `/compact` included, it is 409 `chat_busy`, and the turn runs on. A scheduled run is cancelled as on the Schedule page, and a message that waits behind it still runs. A stopped turn's stream ends with `response.incomplete` and the status `cancelled`. Repeating the call is safe: it never restarts the session or empties the queue, as a second press in the dashboard does. Once a stop was taken, a repeat answers 200 and does not stop the turn again, also when the turn hangs while it finishes up. Whether the turn ended is on `GET /v1/crew/chats/{chat_id}/stream` with its `response_id`: 200 while it has not, 410 `response_ended` once it has (amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831). With `chats:write`, an exception to "machine owner only" and to the 410 rule above, an app stops only a turn it started, and not while the owner's steer is being sent to it; any other `response_id`, or that one then, is 410 `response_ended` even while that turn runs, and nothing is stopped (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
+| POST | `/v1/crew/chats/{chat_id}/continue` | machine owner only (no scope) | — | 1b, preview | Continues a chat as Continue in the dashboard does: a turn that was cut off is picked up, and a chat whose last turn ended goes on. The turn runs under the approval rules Continue in the dashboard has; no field changes them: the body is empty or `{}`, and any field is 400 `invalid_request`. The answer is 202 with `status: "accepted"` and no `response_id`; the turn is normally the chat's next one, and it and its id are on the chat's stream. It can still fail to open, so a client that needs certainty reads the chat's items. While a turn of the chat runs, waits for an approval, waits to be tried again by itself, or is being stopped, it is 409 `chat_busy` with `Retry-After`. It is 409 with the dashboard's own code, and no turn starts, while a message waits in the queue (`slot_queue_pending`), a sub-agent of the chat still works or waits (`slot_subagents_running`), an approval that a turn waits on is still open although no turn runs (`slot_approval_pending`), or Pause all holds the chat (`crew_paused`). An approval whose turn went on without the answer does not stop the Continue. Two of these differ by case. When a restart cut the turn, messages that waited through the restart do not stop the Continue: the turn is picked up and they keep waiting. And where Continue in the dashboard hands back a worker that Pause all stopped, this route does not: the owner does that in the dashboard. A chat with nothing to continue is 409 `slot_empty`, one whose session failed to start twice in a row is 409 `session_start_repeat` until a new message is sent, one whose last request came from an app and may not run again is 409 `app_message_replay_refused` until the owner or the owner's own program sends a new message, and one that only shows a finished record is 409 `chat_read_only`; waiting does not help. A turn that a usage limit ended, or that a rate limit ended once the gateway stopped trying it again, leaves the chat idle, and the chat can be continued; before the limit resets, the new turn can end the same way. Accepts `Idempotency-Key` (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built) |
 | POST | `/v1/crew/chats/{chat_id}/close` | machine owner only (no scope yet) | — | 1b, preview | Close an open chat as the dashboard's close button does: a running turn is cancelled, the conversation is kept, and the workers the chat manages close with it (amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545). With `chats:write`, an exception to "machine owner only" and to "a running turn is cancelled", an app closes only its own chat, and only while no turn runs and nothing the owner queued waits there; otherwise 409 `chat_busy`, and nothing is stopped (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
 | POST | `/v1/crew/chats/{chat_id}/reopen` | machine owner only (no scope yet) | — | 1b, preview | Open a closed chat again with its history, under the same id (amendment, 2026-12-23, accepted by maintainer bolichen97 on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58017#issuecomment-8073070545) |
 | GET | `/v1/crew/chats/{chat_id}/queue` | machine owner only (no scope yet) | — | 1b, preview | The messages that wait in a chat, in queue order: those sent with `POST /v1/crew/chats/{chat_id}/messages`, each with its `id`, its text (an attached file by its name, never its path), `held` (it waits for the owner after a restart; on a Shared Crew gateway with Fair Admission on, a waiting message normally runs by itself) and `deletable` (false when the chat already shows it, or while it is being run). `other_waiting` only counts everything else that waits there (amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090). With `chats:write`, an exception to "machine owner only", an app sees only the messages it queued; `other_waiting` counts the rest (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
@@ -310,6 +311,8 @@ none of it is accepted text.
    operations under `/v1/crew/chats/{chat_id}/queue` accept it
    too (proposed amendment, 2026-12-23; the stop: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831), and so
    does the `target` of `POST /v1/crew/inbound-webhooks` (proposed amendment, 2026-12-25).
+   `POST /v1/crew/chats/{chat_id}/continue` accepts a chat id too; an id the chat list would not list to
+   the caller is 404 `not_found` (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built).
 5. The chat list is newest first by default, by `created_at` and then `id`. One ETag covers the
    whole list the caller may see, after every filter.
 6. Before the owner gives `chats:list`, the consent page shows up to three titles of the newest chats
@@ -419,6 +422,7 @@ while its chat closes does not open it again: it is 404 `not_found` until the cl
 | `approvals:answer` | Answer approvals | **No** | — |
 | `questions:answer` | Read and answer the questions the user's chats wait on, with no dashboard (proposed amendment, 2026-12-23) | **No** | — |
 | `cards:answer` | Apply, undo or dismiss the change cards Bots propose, with no dashboard (proposed amendment, 2026-12-18) | **No** | — |
+| `decision-cards:answer` | Read and answer the decision cards of the user's Bots, with no dashboard (amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154) | **No** | — |
 | `bots:manage`, `memory:write`, `knowledge:write` | Change Bots, write memory and lessons, add documents | **No** | — |
 | `grants:manage`, `instance:manage` | Manage grants and the instance | **No** | — |
 
@@ -727,9 +731,10 @@ concurrency or wake limit was hit).
 |---|---|---|---|
 | 400 | `invalid_request_error` | `invalid_request` | Malformed field |
 | 400 | `invalid_request_error` | `unsupported_parameter`, `unsupported_tool_type` | A refused field or tool type |
-| 400 | `invalid_request_error` | `model_unavailable`, `model_switch_refused` | Proposed, 2026-12-23: on `PATCH /v1/crew/chats/{chat_id}`, the chat's agent engine does not serve the language model in `llm`, or refused it |
+| 400 | `invalid_request_error` | `model_unavailable`, `model_switch_refused` | Proposed, 2026-12-23: on `PATCH /v1/crew/chats/{chat_id}`, the chat's agent engine does not serve the language model in `llm`, or refused it. `model_unavailable` also on `POST /v1/crew/chats`, for `llm`; no chat is made (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built) |
 | 400 | `invalid_request_error` | `invalid_scope` | Owner tier only: the `scopes` of an approval on `POST /v1/crew/owner/grant-requests/{request_id}/decision` are empty, repeat a scope, or name a scope the app did not ask for |
 | 400 | `invalid_request_error` | `invalid_answer` | Owner tier only, proposed amendment, 2026-12-23: on `POST /v1/crew/owner/questions/{question_id}/answer`, the answer does not fit the question, which goes on waiting |
+| 400 | `invalid_request_error` | `decision_final_unconfirmed`, `decision_answer_invalid` | Owner tier only, amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154: on `POST /v1/crew/owner/decision-cards/{card_id}/answer`, the answer is final and `confirm_final` is not `true`, or the card has no such answer; nothing is sent and the card stays open |
 | 400 | `invalid_request_error` | `setting_not_available` | Owner tier only, accepted amendment, 2026-12-29: a key sent to `PATCH /v1/crew/owner/settings` is not on the list; `param` names it and nothing is saved |
 | 401 | `authentication_error` | `invalid_token` | Missing credential, or a bad signature or expiry. Refresh the token and retry once |
 | 401 | `authentication_error` | `token_revoked`, `third_party_disabled` | The grant was revoked, or the user turned off third-party access. Accepted, 2026-12-22: also the grant of a [remote owner credential](#remote-owner-credential) that was paused, renewed or ended while the request was read; the next request gets its own code |
@@ -754,21 +759,26 @@ concurrency or wake limit was hit).
 | 403 | `permission_error` | `not_bound` | Planned, proposed amendment, 2026-12-16: a worker reported on a work-ledger item it is not bound to |
 | 403 | `permission_error` | `lts_gate_closed` | Proposed, 2026-12-28: an LTS build whose Kiro sign-in was lost while it runs refuses every method on every path under `/v1/` until the owner signs in again. `/v1/chat/completions` is refused too, and answers in its own shape |
 | 403 | `permission_error` | `locked_by_policy` | Owner tier only, accepted amendment, 2026-12-29: on `PATCH /v1/crew/owner/settings`, this machine's policy does not allow the harness, or this build fixes the setting; nothing is saved |
-| 403 | `permission_error` | `origin_not_allowed` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, `POST /v1/crew/chats/{chat_id}/messages`, `POST /v1/crew/chats/{chat_id}/cancel` and the `DELETE` and `POST` under `/v1/crew/chats/{chat_id}/queue`, the `Host` header, or the `Origin` of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object (`/cancel` here: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831) |
+| 403 | `permission_error` | `origin_not_allowed` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, `POST /v1/crew/chats/{chat_id}/messages`, `POST /v1/crew/chats/{chat_id}/cancel` and the `DELETE` and `POST` under `/v1/crew/chats/{chat_id}/queue`, the `Host` header, or the `Origin` of a request that a bearer token alone does not carry, is not one this Kiro Crew serves. On the web address of an app or of a relayed Crew, and for a request the HTTP server itself refuses, the answer is not this error object (`/cancel` here: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831). On `POST /v1/crew/chats/{chat_id}/continue` too (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built) |
 | 404 | `not_found_error` | `not_found`, `model_not_found` | Missing, or the caller may not know it exists |
 | 404 | `not_found_error` | `idempotency_result_gone` | Proposed, 2026-12-03: the first result of this `Idempotency-Key` is no longer kept; it is not run again. Proposed, 2026-12-25: on the two `POST`s under `/v1/crew/inbound-webhooks` it is never kept, since it holds a secret |
 | 404 | `not_found_error` | `message_not_waiting` | Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090: on the operations that name a message under `/v1/crew/chats/{chat_id}/queue`, no such message waits: a turn took it, it was taken back, or it was never there. To an app with `chats:write` it also answers a message that waits but that the app did not queue (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
+| 404 | `not_found_error` | `decision_card_not_found` | Owner tier only, amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154: under `/v1/crew/owner/decision-cards`, no open card has that id, or the card was opened again since, or it names no such picture |
 | 405 | `invalid_request_error` | `method_not_supported` | A method this API does not support |
 | 409 | `conflict_error` | `response_in_progress` | The conversation already has a turn running |
 | 409 | `conflict_error` | `chat_read_only` | Proposed, 2026-12-23: on `POST /v1/crew/chats/{chat_id}/messages` and `POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`, the chat shows a finished record and takes no message |
 | 409 | `conflict_error` | `message_already_in_chat` | Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090: on `DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`, the chat already shows the message, among those the gateway holds in memory, so it can no longer be taken back |
 | 409 | `conflict_error` | `chat_busy` | Amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62923#issuecomment-8231503090, for these three operations; the request can work after `Retry-After` seconds. On `POST /v1/crew/chats/{chat_id}/messages` with `when_busy: queue`, a scheduled job holds the chat's session and the chat has no turn of its own; nothing was sent. On `DELETE /v1/crew/chats/{chat_id}/queue/{message_id}`, the message is being run by `POST /v1/crew/chats/{chat_id}/queue/{message_id}/run`; it was not taken back. On that `POST`, the chat compacts, a typed `/compact` included, a stop is already under way, or the chat changed during the request; no turn of the chat was stopped. It also answers an app with `chats:write`: on `POST /v1/crew/chats/{chat_id}/close`, a turn runs in its chat or a message the owner queued waits there; on that `POST` of run, a turn the app did not start runs, or the owner's steer is being sent to the app's turn; nothing was stopped (amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400) |
+| 409 | `conflict_error` | `chat_busy` | Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built: on `POST /v1/crew/chats/{chat_id}/continue`, a turn of the chat runs, waits for an approval, waits to be tried again by itself, or is being stopped; no turn was started, and the request can work after `Retry-After` seconds |
+| 409 | `conflict_error` | `slot_queue_pending`, `slot_subagents_running`, `slot_approval_pending`, `crew_paused` | Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built: on `POST /v1/crew/chats/{chat_id}/continue`, a message waits in the chat's queue, a sub-agent of the chat works or waits, an approval that a turn waits on is open although no turn runs, or Pause all holds the chat; no turn was started, and the request can work once that is over |
+| 409 | `conflict_error` | `slot_empty`, `session_start_repeat`, `app_message_replay_refused`, `chat_read_only` | Amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built: on `POST /v1/crew/chats/{chat_id}/continue`, the chat has nothing to continue, its session failed to start twice in a row, its last request came from an app and may not run again, or it only shows a finished record; waiting does not help |
 | 409 | `conflict_error` | `chat_closed` | Amendment, 2026-12-31, accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400: on `POST /v1/crew/chats/{chat_id}/messages`, an app sends to its own chat after it was closed; nothing is sent |
 | 409 | `conflict_error` | `schedule_running` | Proposed, 2026-12-16: on `POST /v1/crew/schedules/{schedule_id}/run`, a run of the schedule has not ended yet |
 | 409 | `conflict_error` | `turn_in_flight`, `slot_subagents_running`, `session_rebound` | Proposed, 2026-12-23: on `PATCH /v1/crew/chats/{chat_id}`, a turn or a sub-agent runs in the chat, or something else changed it at the same time; nothing was changed, and the same request can work later |
 | 409 | `conflict_error` | `crewmate_harness_unavailable`, `chat_read_only` | Proposed, 2026-12-23: on `PATCH /v1/crew/chats/{chat_id}`, the engine of the Bot's chat cannot run, or the chat has no saved file of its own: it continues another transcript, only shows a saved run, was never saved, or was deleted. Waiting does not help; a new chat that was never saved needs a message first |
 | 409 | `conflict_error` | `approval_already_resolved` | Someone answered first; the body's `final` carries the result |
 | 409 | `conflict_error` | `question_already_resolved` | Owner tier only, proposed amendment, 2026-12-23: the question no longer waits; the body carries its `state` and, when there is one, `ended_reason` |
+| 409 | `conflict_error` | `decision_card_answering`, `decision_card_answered` | Owner tier only, amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154: under `/v1/crew/owner/decision-cards`, an answer to the card is being sent, or the chat has another answer to it |
 | 409 | `conflict_error` | `changed_since_preview`, `changed_since_apply`, `stale_revision`, `card_busy`, `file_pending_review`, `undo_incomplete` | Proposed, 2026-12-18: on `POST /v1/crew/owner/cards/{card_id}/decision`, what the card changes is no longer what it showed (nothing was written), what it wrote was changed afterwards (its undo is refused), the card was revised after the revision sent, another step of it is running, a step's write waits on a settings-file edit the owner has not reviewed, or an undo ran but what it removes is still there. `file_pending_review` also on `PATCH /v1/crew/owner/settings` (accepted amendment, 2026-12-29), for the same wait; nothing is saved |
 | 409 | `conflict_error` | `inbound_webhook_expired` | Proposed, 2026-12-25: on `POST /v1/crew/inbound-webhooks/{webhook_id}/rotate`, its `expires_at` has passed. Nothing is changed; delete it and make another. A retry gains nothing |
 | 409 | `conflict_error` | `settings_changed` | Owner tier only, accepted amendment, 2026-12-29: on `PATCH /v1/crew/owner/settings`, a listed setting changed since the `version` sent; read again before you retry. Nothing is saved |
@@ -785,7 +795,7 @@ concurrency or wake limit was hit).
 | 409 | `conflict_error` | `name_taken`, `stale_revision` | Owner tier only, amendment, 2026-12-29, accepted by maintainer buluoray on 2026-12-30, as recorded in https://github.com/kirodotdev/KiroCrew/pull/62755#issuecomment-8224953918: on a write under `/v1/crew/owner/bots/{slug}/mcp-servers`, the server name is used, or the Bot's file changed since the read. Nothing was written |
 | 410 | `resync_required_error` | `resync_required` | The event cursor is stale or untrustworthy; the body carries `oldest_seq` and `latest_seq` |
 | 413 | `invalid_request_error` | `payload_too_large` | Input too large |
-| 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, `POST /v1/crew/chats/{chat_id}/messages` and `POST /v1/crew/chats/{chat_id}/cancel`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}` (proposed, 2026-12-25: and on the `POST`s under `/v1/crew/inbound-webhooks`), the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json`. (`/cancel` here: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831). On `POST /v1/crew/owner/questions/{question_id}/answer` too, where the answer to a compressed body is not this error object |
+| 415 | `invalid_request_error` | `unsupported_media_type`, `unsupported_content_encoding` | Proposed, 2026-12-23: on `POST /v1/crew/chats`, `POST /v1/crew/chats/{chat_id}/messages` and `POST /v1/crew/chats/{chat_id}/cancel`, a body whose `Content-Type` is not JSON, or a compressed body; on `PATCH /v1/crew/chats/{chat_id}` (proposed, 2026-12-25: and on the `POST`s under `/v1/crew/inbound-webhooks`), the first only; on `POST /v1/crew/owner/bots/{slug}/wake` (Owner tier; amendment, 2026-12-23, accepted by maintainer Bolin Chen on 2026-12-24, as recorded in https://github.com/kirodotdev/KiroCrew/pull/57681#issuecomment-8026302713), a body not declared `application/json`. (`/cancel` here: amendment, 2026-12-23, accepted by maintainer buluoray on 2026-12-25, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8084420224, and by maintainer Bolin Chen on 2026-12-27, as recorded in https://github.com/kirodotdev/KiroCrew/pull/58448#issuecomment-8137010831). On `POST /v1/crew/owner/questions/{question_id}/answer` too, where the answer to a compressed body is not this error object. On `POST /v1/crew/chats/{chat_id}/continue` too, for both (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built) |
 | 422 | `invalid_request_error` | `idempotency_key_reused` | The same `Idempotency-Key` with a different body |
 | 422 | `capability_error` | `capability_unavailable` | The agent or this Kiro Crew cannot do it |
 | 422 | `invalid_request_error` | `entitlement_not_requested`, `entitlement_not_held` | Owner tier only, proposed amendment, 2026-12-07: a decision gives an entitlement the app did not ask for, or an update adds one the grant does not hold |
@@ -945,6 +955,11 @@ On `POST /v1/crew/chats`, a retry with the same key gets the same chat only with
 request's arrival and while the gateway has not stopped. After 24 hours the same key makes another chat. A
 gateway that stops before it keeps the answer can leave an empty chat, and a retry after the restart makes
 another (proposed amendment, 2026-12-23).
+
+On `POST /v1/crew/chats/{chat_id}/continue`, one key continues the chat at most once within its 24
+hours, a gateway restart included, and a retry whose first result is not known is 404
+`idempotency_result_gone` and starts no turn. `GET /v1/crew/capabilities` reports the route as
+`chat_continue`, which is false to an app (amendment, 2027-01-02, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/64007#issuecomment-8302197901, not built).
 
 On `POST /v1/crew/bots/{bot_id}/wake`, one key wakes the Bot at most once within its 24 hours, a gateway
 restart included: the key is on disk before the turn starts or the ref waits. When the gateway stopped
@@ -1192,6 +1207,113 @@ ran out. The owner's own client can now show them and answer them.
    step runs (`js`, `cdp`, `http_get`, `upload`). That card approves a step, so it stays with the
    dashboard: no read of the list opens it, and with no dashboard open a step that needs it is refused.
 
+**Decision cards without the dashboard** (amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154).
+
+A decision card is a Bot's
+question with one to four answers ([RFC: Decision cards](rfc-decision-cards.md)). Only the dashboard
+can show one. With these routes the owner can read and answer the cards from a client of their own.
+They are not the change cards of `/v1/crew/owner/cards`.
+
+| Method | Path | What it does |
+|---|---|---|
+| GET | `/v1/crew/owner/decision-cards` | The open cards of every Bot, oldest first |
+| GET | `/v1/crew/owner/decision-cards/{card_id}` | One open card, with its page and its drawings |
+| GET | `/v1/crew/owner/decision-cards/{card_id}/pictures/{name}` | One picture file the card names |
+| POST | `/v1/crew/owner/decision-cards/{card_id}/answer` | Answers it |
+
+*Who*
+
+1. Only the machine owner lists, reads and answers decision cards here. A Shared Crew
+   teammate, an app credential and a remote owner credential get 403 `owner_only` before a card is
+   read, and are sent no decision-card event. A teammate goes on answering cards in the dashboard.
+
+*Read*
+
+2. The list holds every Bot's cards that wait for an answer, in the list envelope, with
+   `limit` (1 to 100, 20 when left out) and `after`. A card is listed also while its Bot's chat is not
+   open, so `GET /v1/crew/chats` may not show the chat its `chat` names.
+3. A card carries `id`, `object` (`decision_card`), `open_id`, `chat`, `bot`, `kind`,
+   `title`, `answers`, `has_page`, `created_at` and `expires_at`, and `subtitle`, `chart`, `big`,
+   `images` and `look` when it has them. Each answer carries `id`, `label`, `recommended`, `final` and
+   `has_picture`, and `effect` and `hint` when it has them.
+4. A read of one card adds `page` (`html` and `drawn`), `art` and `answer_pictures` when
+   the card has them. The picture route gives only a file that this open card names.
+5. A read of a card that is unknown, a draft its Bot has not opened yet, answered,
+   withdrawn or expired is 404 `decision_card_not_found`. While its answer is being sent, or waits in
+   the chat's queue, the card is in no list and a read is 409 `decision_card_answering`.
+
+*Draw*
+
+6. Everything but `page.html` is plain data or an image. A client shows an SVG of `art`
+   or of an answer's picture as an image, never as markup of its own page.
+7. `page.html` is a whole document with a content policy of its own, and it holds no link
+   to press. A browser that keeps that policy runs no script of the page, asks nothing of the network
+   for it and sends no form.
+8. A client still shows `page.html` only in a locked frame or web view that runs no
+   script, loads nothing and follows no link. A client that cannot do so leaves the page out and says
+   that the card has a page it does not show.
+
+*Answer*
+
+9. The body holds `chat` and `open_id` as the card gave them, and one `action`:
+   `{"action": "choose", "answer_id": "…"}`, `{"action": "reply", "text": "…"}` or
+   `{"action": "decline"}`.
+10. The answer goes through the code the dashboard's answer goes through, on the caller's
+    own verified request. So both get the same checks and leave the same message in the Bot's chat.
+11. When the Bot's chat is not open in the gateway, the route opens it first, and only for
+    a card that still waits.
+12. An answer with `final` true needs `"confirm_final": true`. Without it the request is
+    400 `decision_final_unconfirmed`, nothing is sent and the card stays open. A client sets the field
+    only after the person confirmed that answer in a step of its own.
+13. `when_busy` is `steer` (when left out) or `queue`, as on
+    `POST /v1/crew/chats/{chat_id}/messages`. `steer` joins a running turn only where the dashboard's
+    answer may; else the answer waits in the chat's queue.
+14. The first answer wins, from here or from the dashboard. Another one sends nothing. It is
+    409 `decision_card_answering` while the first is being sent, 409 `decision_card_answered` while the
+    first is among the chat's loaded messages or in its queue, and 404 later.
+15. The same answer sent again for the same `open_id` is 200 with `"already": true` and
+    sends nothing, while the gateway has the answer among the chat's loaded messages or in its queue.
+    Later it is 404 and sends nothing either. So a client that got no reply sends the same body again, and
+    after a 404 looks for the answer in the chat's items. `Idempotency-Key` is not read.
+16. A 200 is `{"object": "decision_card.answer", "card_id": "…", "state": "answered",
+    "already": false}`. It is sent once the answer is saved, and says nothing of what the Bot does
+    with it.
+17. An answer is a message in that Bot's own chat, never the answer to a tool approval, a
+    permission prompt or a question. The command cards of the dashboard's tray are never in this list. A
+    tool approval stays on `/v1/crew/owner/approvals`.
+
+*Events*
+
+18. The owner's instance stream carries `decision_card.requested` with `chat`, `card_id`
+    and `open_id` when a card joins the list, and `decision_card.resolved` with the same and `state`
+    when it leaves. They hold ids and a state word, never a text of the card, an answer or a person.
+19. `state` is `answered` (also for a declined card), `withdrawn` (also when the card's chat
+    was deleted) or `expired`. A client reads a word it does not know as no longer open.
+20. A card whose answer could not be sent, or was dropped before the Bot read it, joins the
+    list again, and `decision_card.requested` is sent again, perhaps with a new `open_id`. A client
+    creates or replaces the card by `card_id`.
+21. A client reads the list each time it connects and again after 410 `resync_required`.
+    There is no push notification: a client that is not connected learns of a card when it connects.
+
+*Who answered*
+
+22. In `GET /v1/crew/chats/{chat_id}/items` the machine owner reads `crew.decision_card`
+    on the message that answered a card: `card_id`, `open_id`, `title`, `action`, `answer_id`, `label`
+    and `answered_by`. Its texts pass the same redaction as the message's own.
+23. `answered_by` is the person the gateway recorded as the message's author (`id` and
+    `name`), or `null` when it recorded none. It gives nobody a right to answer, and does not say which
+    client was used.
+
+*Off, and cost*
+
+24. The feature `decision_cards` of `GET /v1/crew/capabilities` is `true` only to the
+    machine owner and only while the `decision_cards` Feature Preview is on. While it is off, the four
+    routes answer the owner 422 `capability_unavailable`, the stored cards are not read and no event is
+    sent. `crew.decision_card` stays, as part of the chat's history.
+25. A list or a read opens no chat file. In a chat that is open and was saved since it was
+    opened, what an answer reads and writes does not grow with the chat. In any other chat, an answer
+    costs what opening that chat and answering in the dashboard cost.
+
 ### 7. Webhooks
 
 Webhooks are phase 3. The callback address comes **only** from `callbacks.webhook_url` in the app's
@@ -1323,6 +1445,12 @@ sign-off, and can be withdrawn.
 7. Checks in front of the route (`Host`, cross-site, compressed body, relay) still answer in the
    gateway's older shapes, not the contract's error body. The route's description lists each one.
 
+Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; not built yet: a
+[remote owner credential](#remote-owner-credential) with `bots:wake` may call the Owner route too,
+through the entry port, for the Bots it made. "Waking and restarting its own Bots" there says what
+differs. Every other forwarded request stays 403 `owner_only`.
+
 **What a wake used** (amendment, 2026-12-27, accepted by maintainer buluoray on 2026-12-27, as
 recorded in https://github.com/kirodotdev/KiroCrew/pull/60827#issuecomment-8132690549). This
 replaces "The event does not say what the turn used" in item 4 above.
@@ -1353,9 +1481,9 @@ replaces "The event does not say what the turn used" in item 4 above.
    are there again. A gateway that meets a field here that it does not know leaves out that field
    alone.
 
-**What the workers of a wake used** (proposed amendment, 2027-01-01). Not built yet: no gateway sends
-these fields. Waiting for a maintainer's acceptance; until then every sentence here is a proposal. It
-adds to "What a wake used" and changes none of its sentences.
+**What the workers of a wake used** (amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01,
+as recorded in https://github.com/kirodotdev/KiroCrew/pull/63664#issuecomment-8286146519). It adds
+to "What a wake used" and changes none of its sentences.
 
 1. In the answer of `GET /v1/crew/owner/bots/{slug}/goals`, `spend` gets `wakes`, `wakes_omitted`
    and `no_wake_credits`. `wakes` has one row for each wake of
@@ -1442,6 +1570,7 @@ listed here so the count is not read as "everything the gateway exposes":
 | Reading one request and ending a local grant: `GET /v1/crew/owner/grant-requests/{request_id}`, `DELETE /v1/crew/owner/grants/{id}` for a grant made through local authorization (amendment, 2026-11-20; accepted by a maintainer on 2026-12-02) | The host owner reads how one request was answered and which grant it led to, and revokes that grant | Host-owner credential; Shared Crew teammates and app credentials get 403 `owner_only`, by rule 5 | 1a | In `crew-owner.yaml` (amendment) |
 | Tool approvals without a dashboard: `GET /v1/crew/owner/approvals`, `GET /v1/crew/owner/approvals/{approval_id}`, `POST /v1/crew/owner/approvals/{approval_id}/decision` (amendment, 2026-11-20; accepted by a maintainer on 2026-11-24, as recorded in [#42226](https://github.com/kirodotdev/KiroCrew/issues/42226)) | The host owner lists tool approvals, reads one and answers one with `allow` or `deny`. Each request gets one `apr_` id. The id, its state, its times, why it expired (`expired_reason`) and its session are kept on disk; the tool's name, the reason the tool gave and its arguments are not (amendment, 2026-11-24; accepted by a maintainer on 2026-11-25, on [#41999](https://github.com/kirodotdev/KiroCrew/pull/41999#issuecomment-7154845995)). After a restart an old approval is still there to read. A row still `pending` on disk reads `expired` with reason `gateway_restart`, whether its request was still waiting or had ended without its ending being written. An ending written to the file keeps its state. Neither can be answered. A one-request `POST /v1/responses` turn is not recorded for restart recovery. `POST /api/restart` and Slack's `/kirocrew restart` record other chat slots with a running turn before closing sessions. `POST /api/restart` remains available on a headless gateway under its existing caller checks. Plain `kirocrew restart` uses the service manager or stops the gateway and starts a replacement; it does not write this record. `kirocrew restart --when-idle` checks and holds idle admission before using that same CLI restart path; it does not record running turns. `POST /api/update` arms an update for the next start without restarting the gateway. Scheduled update checks stage a managed-venv update or announce an update without restarting the gateway. On the next start, with or without a dashboard, the gateway reads and deletes the restart record it finds, and resumes only from a valid one no older than 30 minutes. It attempts to resume the recorded chats through Resume-all, subject to that path's eligibility checks and refusals. Without a valid record, this startup recovery path resumes no chats. If a resumed chat needs another tool approval, the first Owner route that observes it gives it a new `apr_` id. The old pending approval stays `expired` with reason `gateway_restart` and cannot be answered. The host owner finds the new approval through `GET /v1/crew/owner/approvals`, using its `conversation` query parameter to select the same session key returned in the approval's `conversation` response field. Where this differs from the States row of the Approvals table: when the turn that waited is cancelled, the approval reads `expired` with reason `timeout`, not `turn_cancelled`; when a Stop rejects a chat turn's own waiting prompt, it reads `denied`. Only one of the two approval paths records that a turn was cancelled, and reporting `turn_cancelled` on both needs a change to the shared `interaction_coordinator`, which a later PR makes. Proposed and not in this amendment: the Timeout row's limit of 4 minutes 30 seconds (these routes set no limit of their own; a request keeps the wait the gateway already gives it), an approval that stays answerable across a gateway restart, a pointer from an old approval to the request that asks again, `allow_always`, an answer from a Shared Crew teammate, `expires_at`, the `final` field of the 409 body, and `conv_` ids (`conversation` is the session's key until the conversation operations exist) | Host-owner credential, including authenticated remote access; Shared Crew teammates, app credentials and loopback internal callers get 403 `owner_only` | 1a | In `crew-owner.yaml` (amendment) |
 | Questions without a dashboard: `GET /v1/crew/owner/questions`, `GET /v1/crew/owner/questions/{question_id}`, `POST /v1/crew/owner/questions/{question_id}/answer` (proposed amendment, 2026-12-23) | The host owner lists the questions the chats wait on, reads one and answers one ("Questions without a dashboard" in section 6) | Host-owner credential; Shared Crew teammates and app credentials get 403 `owner_only`, by rule 5 | 1b | In `crew-owner.yaml` (amendment) |
+| Decision cards without the dashboard: `GET /v1/crew/owner/decision-cards`, `GET /v1/crew/owner/decision-cards/{card_id}`, `GET /v1/crew/owner/decision-cards/{card_id}/pictures/{name}`, `POST /v1/crew/owner/decision-cards/{card_id}/answer` (amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154) | The host owner lists the open decision cards, reads one and answers one ("Decision cards without the dashboard" in section 6) | Host-owner credential; Shared Crew teammates, app credentials and remote owner credentials get 403 `owner_only`, by rule 5 | 1b | In `crew-owner.yaml` (amendment) |
 | Embed page: `GET /embed` and its sign-in routes | The embedded page where the user signs in and answers approvals; `/embed?approval=<id>` shows one approval. Proposed amendment, 2026-12-16, for an app of local authorization in phase 1a: the page signs in through a small window on the gateway's own address, `GET /embed/sign-in?approval=<id>`, where the host owner's own sign-in lets the page answer the approvals of that one conversation for 15 minutes; the window is a static page that names neither the app nor the tool; its `POST /embed/sign-in`, made with that sign-in, gives a one-time code (with no sign-in, the window asks the owner to sign in to the dashboard and try again), which it passes to the page with `postMessage` aimed at the gateway's own origin; the page trades it for the embed credential at `POST /embed/session`, keeps it in its own memory and sends it in the `X-Crew-Embed-Credential` header, never in a cookie (a cookie of a loopback host is sent to every port of that host, an app's own server included), and reads the waiting approval (tool, reason, arguments) at `GET /embed/approval?id=<id>`. The page sends a Deny itself; an Allow is confirmed in another small window, `GET /embed/confirm?approval=<id>`, which no page can frame, so the app cannot cover the button; an approval whose arguments were cut is shown with how much was kept, and its Allow is refused (403 `approval_requires_dashboard`), so the owner allows it on the dashboard. Only a direct request from the same machine is served, the page may be framed only by a page on this machine (a loopback address, `kirocrew.localhost`, or an installed app's own `<app>.apps.localhost` origin), and the credential stops working when its grant does. Until a maintainer accepts this amendment, `POST /v1/crew/approvals/{approval_id}/decision` is labelled preview | Reachable without a token; reads no conversation data. The sign-in window's code needs the host owner's own sign-in, and the approval read needs the embed credential | 2 (the routes in the amendment: 1a) | No OpenAPI yet |
 | Site connection: `GET /connect/start`, `GET /connect/callback` | Connects the user's account at an app's site when the app's MCP server needs it | Reachable without a token; accepts only a one-time code and `state` | 2 | No OpenAPI yet |
 | `POST /v1/chat/completions` | Frozen transition route | The owner and local apps | Exists today | Not specified here |
@@ -1732,6 +1861,7 @@ port and answer nothing, because every Owner route is 403 there.
    | `approvals:answer` | `GET /v1/crew/owner/approvals`, `GET /v1/crew/owner/approvals/{approval_id}`, `POST /v1/crew/owner/approvals/{approval_id}/decision` |
    | `bots:manage` | `GET`, `PUT`, `PATCH` and `DELETE /v1/crew/owner/bots/{slug}` |
    | `owner:read` | `GET /v1/crew/owner/bots`, `GET /v1/crew/owner/bots/{slug}` and its `goals`, `GET /v1/crew/info` |
+   | `bots:restart` | `POST /v1/crew/owner/bots/{slug}/restart`, `GET /v1/crew/owner/bots/{slug}/health` |
 
    For this credential the table replaces the scopes that
    [The Public endpoints](#31-the-public-endpoints) names for the same routes.
@@ -1782,6 +1912,132 @@ then the tool is declined, the approval reads `expired` and the turn goes on wit
 the turn has too little time left to wait at all, the tool is declined at once and no approval is
 listed.
 
+**Waking and restarting its own Bots** (amendment, 2027-01-01, accepted by maintainer buluoray on
+2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525). `bots:restart` is
+built. `bots:wake` is not built yet: no credential can hold it, and the wake route and the event
+stream answer this credential 403 `owner_only`. A program of the owner's in another container or on
+another machine can make a Bot, see whether it is stuck and restart it, but it cannot wake it.
+
+1. **Two more scopes.**
+   - `bots:wake`: `POST /v1/crew/owner/bots/{slug}/wake`, `GET /v1/crew/owner/bots/{slug}/health`, and
+     `GET /v1/crew/events` for its own instance stream.
+   - `bots:restart`: `POST /v1/crew/owner/bots/{slug}/restart` and
+     `GET /v1/crew/owner/bots/{slug}/health`.
+
+   Each is given only together with `bots:manage`; a create that names one without it is 400
+   `invalid_request`. A credential made before does not gain them, and a renewal does not add them:
+   the host owner makes a new credential. They open no route under `mcp-servers`.
+2. **Only the Bots it made.** On these routes any other Bot is 403 `insufficient_scope`. A new
+   credential has a new id, so it does not reach the Bots an older one made.
+3. **A wake** is the one that "Waking a Bot in its own chat" describes, with these differences:
+   - Its refs wait under a name of their own. They never share a turn with the owner's refs, an App's
+     or another credential's. The limits of 20 wakes in any 5 minutes and 10 waiting refs are counted
+     for each credential and Bot.
+   - Whether the credential works, holds the scope and made the Bot is checked again before the turn
+     starts. A ref that fails the check ends `cancelled` and runs nothing.
+   - The `bot.turn.completed` of a ref goes to the credential's instance stream, not to the owner's.
+   - A turn that has started does not always run to its end: item 6 stops it.
+4. **Its events.** The credential reads its own instance stream alone. A `chat` or `conversation`
+   parameter is 403 `owner_only`. An open stream ends when the access token it was opened with ends, and
+   when the credential stops working or is renewed. The program then connects again with a new token.
+   After the gateway starts again, an old position is answered 410 `resync_required` when the stop lost
+   a ref that waited or ran, or when the gateway stopped without its shutdown step. After any other stop
+   the position goes on working.
+   The stream is deleted after a revoke, so the program does not read the end of a ref that the revoke
+   cancelled.
+5. **What the woken Bot may do.** The turn follows the Bot's approval mode and the owner's Trust and
+   YOLO, as above. It can open workers and give them work, and its workers can start Crew sub-agents.
+   So can a Bot whose own chat may start them today. The start of a sub-agent asks for the approval it
+   asks for today. A turn of `POST /v1/responses` can do neither. Item 6 stops all of them.
+   - Except for a background job of the engine (below), what item 6 does not stop, they cannot start.
+     They are refused the same tools as a turn of `POST /v1/responses` (`LEAVES_WORK` in
+     `src/kiro_crew/remote_turn.py`), such as the ones for a workflow, a task, a schedule, a monitor, a
+     resource subscription, a hook, a webhook or a pod. The only exceptions are the tools for Crew
+     sub-agents and for the Bot's own workers. They cannot release a worker or hand it to another
+     session. Such a call is refused, and the refusal names the remote credential as the reason. As
+     today, they cannot control a session outside the Bot and its workers.
+   - They can start a background job of the engine, such as a shell command. Item 6 stops it too when
+     the engine lets the gateway stop one: the default engine does, Claude Code and Codex do not today.
+     With those two, the job can go on until it ends. Its end starts no turn.
+   - This limit covers the turns of the Bot's chat, all the Bot's workers and every sub-agent of that
+     chat and of those workers. It starts with the credential's first wake of the Bot and ends
+     when item 6 has been applied. It is not for the woken turn alone, because a worker's report starts
+     a new turn.
+   - It does not cover a turn that the owner starts by sending a message in the Bot's chat, until text
+     from anyone else enters that turn. A worker or a sub-agent that such a turn started is covered: a
+     limited turn could give it work too.
+   - A schedule that the owner made for the Bot runs as before. While the Bot is paused, a schedule
+     that runs as this Bot alone is skipped, as with every Pause.
+6. **When the credential ends.** A revoke, a pause or the credential's own end cancels its waiting
+   refs, which run nothing, and pauses each Bot that it woke. This is the Pause of the Bot's profile,
+   and it stops more than that Pause does:
+   - It stops the turns of the Bot and of its workers, one that the owner started included. The
+     approvals that a turn waits for are declined and its questions withdrawn; a turn that is
+     compacting its context is stopped after that. A Pause on the profile lets a turn go on that waits
+     for an approval or an answer, or is compacting.
+   - It stops every sub-agent of the Bot and of its workers, one that waits to start and one that
+     another sub-agent started included.
+
+   Only what the owner typed stays, with one exception, described below. In the chats of the Bot and of
+   its workers, these are void: every other queued message, every worker report that the Bot has
+   not read, every other stopped turn, and what an earlier Pause had stopped. Resume runs none of it.
+   - What the owner typed is known by a mark that the gateway itself puts on the message, never by its
+     text. A message without that mark is void, whoever sent it.
+   - Before it stops anything, the gateway writes to disk that the credential ended and which queued
+     messages the owner typed. A restart in the middle changes nothing: what is void does not run after
+     it. A message that the owner typed before an earlier start of the gateway has lost its mark. When
+     the end finds it still queued, it is void too.
+   - Resume continues a stopped turn that the owner's message had started. There are exceptions, and for
+     these the owner sends the message again: a turn that was waiting for an approval or an answer, one
+     that was compacting its context, one that text from anyone else had entered, one that Resume or a
+     restart had itself continued, and one that was cut when the gateway stopped.
+   - The owner's answer to a decision card has no such mark today. So an answer that waits in the queue is
+     void, and its card opens again. A turn that an answer started is void too.
+   - The exception: a wake of the owner's own program on the gateway's machine or of an App that still
+     waits stays, and runs after Resume. It is a request of its own sender. The gateway knows the sender
+     by the name under which it keeps the wake, and asks again before the turn starts whether that
+     sender may wake the Bot. A wake whose sender it cannot tell is void. So is one that was running.
+     The gateway's own notices to the Bot, such as the one after an upgrade, also stay. They carry no
+     work of the credential.
+   - What arrives while the Bot is paused, and the owner did not type, is dropped at Resume and counted
+     in a further row. When the gateway started again meanwhile, a message from that time, the owner's
+     included, is not dropped and not sent: it waits in the chat until the owner sends it.
+   - The cost: work that the owner had the Bot give to a worker, and that is not finished, is void too.
+     The gateway cannot tell it from the credential's work.
+
+   The Bot shows as paused. When something was dropped, a row in the Bot's own chat says that the
+   credential ended and how many messages, reports and turns were dropped, so that the owner can ask for
+   the work again. It does not count the cancelled refs or the sub-agents. The Sessions page shows that
+   row too, and one more that says why the Bot was paused. Neither row starts a turn. A closed chat gets
+   none.
+
+   The Bot's work goes on only when the owner resumes the Bot: with Resume in the dashboard or, on a
+   gateway without one, with a new command on the gateway's own machine,
+   `kirocrew grants resume-bot`. An agent's shell is refused that command, as it is refused
+   `kirocrew grants create-remote`. The credential cannot resume the Bot, and resuming or renewing the
+   credential does not. The owner can also press Continue in one worker's own chat, which continues that
+   worker alone. This can continue a void turn too, because the owner asks for it.
+
+   Until everything above has stopped, Resume is answered 503 `still_stopping`, and the owner tries
+   again. The gateway goes on trying to stop what is left. If something never stops, the owner restarts
+   the gateway.
+
+   An end that passed while the gateway was down is applied when the gateway starts. A renewal before
+   the end stops nothing. As item 7 of the accepted list above says, a shell command that was allowed
+   can do what the owner's shell can, so a process it left running can go on.
+7. **A restart** means what it means for the owner, so it stops a turn that the owner started in that
+   Bot too.
+8. **The risk the owner takes.** `bots:wake` alone is enough to have tools used without asking: nearly
+   every tool while YOLO is on, and every ordinary tool on a Bot in `trust`. That can include running
+   commands and reading files. A credential that also holds `approvals:answer` can wake a Bot and then
+   allow the tools it asks for. The command that makes a credential says both before the owner
+   confirms.
+9. **What its wakes used.** When "What the workers of a wake used" above is built, a wake of this
+   credential gets a row there too. The row names the credential in `grant_id`; a row of the owner's own
+   wake has no such field. As item 1 there says, the two never share a row: an equal ref of the owner
+   and of a credential gives two rows.
+
 #### 8.1 A Bot that is stuck (amendment, 2026-12-23)
 
 Accepted by maintainer rayrayxu on 2026-12-24, as recorded in
@@ -1830,6 +2086,12 @@ turn ran.
 
 It is the machine owner's alone; an app reads the feature `bot_health` of `GET /v1/crew/capabilities`
 as `false`.
+
+Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525; built for
+`bots:restart`, not yet for `bots:wake`: a
+[remote owner credential](#remote-owner-credential) with `bots:wake` or `bots:restart` may read it
+for the Bots it made.
 
 #### 8.2 Restarting a stuck Bot (amendment, 2026-12-24)
 
@@ -1885,6 +2147,11 @@ what was said.
    paused the Bot.
 
 It is the machine owner's alone.
+
+Amendment, 2027-01-01, accepted by maintainer buluoray on 2027-01-01, as recorded in
+https://github.com/kirodotdev/KiroCrew/pull/63634#issuecomment-8286368525: a
+[remote owner credential](#remote-owner-credential) with `bots:restart` may call it for the Bots it
+made.
 
 ### 9. Versioning and compatibility
 

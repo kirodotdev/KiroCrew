@@ -210,6 +210,10 @@ class CdpError(RuntimeError):
         self.error = error
 
 
+class UpstreamRefused(RuntimeError):
+    """The program at the other end of the connection is not the browser it was made for."""
+
+
 class RelayClosed(RuntimeError):
     """The upstream connection is gone; no request can be answered."""
 
@@ -462,14 +466,17 @@ class CdpRelay:
 
     # ── lifecycle ──
 
-    async def start(self, upstream: str | Upstream) -> str:
+    async def start(
+        self, upstream: str | Upstream, check: Callable[[Any], str] | None = None
+    ) -> str:
         """Connect to the browser and serve the relay; return the daemon's HTTP URL.
 
         *upstream* is a CDP websocket URL or an already-open :class:`PipeUpstream`.
         A URL blocks for as long as the browser holds the handshake -- on the
         user's Chrome that is until the person clicks Allow, with no deadline on
         purpose: a deadline would drop the sheet and the retry would raise a
-        second one.
+        second one. *check* is asked who is at the other end of that connection, and
+        no command goes out on one it gives a reason to refuse (:class:`UpstreamRefused`).
 
         The returned URL carries the per-start secret; it goes to the daemon and
         nowhere else.
@@ -477,7 +484,7 @@ class CdpRelay:
         self._up_lock = asyncio.Lock()
         if isinstance(upstream, str):
             self.upstream_url = upstream
-            self._up = await _connect_ws(upstream)
+            self._up = await _connect_ws(upstream, check)
         else:
             self.upstream_url = "pipe"
             self._up = upstream
@@ -1364,7 +1371,9 @@ async def _reply_error(ws: web.WebSocketResponse, request_id: Any, message: str)
         )
 
 
-async def _connect_ws(upstream_ws_url: str) -> _WsUpstream:
+async def _connect_ws(
+    upstream_ws_url: str, check: Callable[[Any], str] | None = None
+) -> _WsUpstream:
     # No total or connect timeout: the Allow sheet has none either.
     timeout = aiohttp.ClientTimeout(total=None, connect=None, sock_connect=None)
     session = aiohttp.ClientSession(timeout=timeout)
@@ -1375,6 +1384,10 @@ async def _connect_ws(upstream_ws_url: str) -> _WsUpstream:
             autoping=False,
             heartbeat=None,
         )
+        # This connection's own holder: the port can have changed hands since it was looked at.
+        why = await asyncio.to_thread(check, ws.get_extra_info("socket")) if check else ""
+        if why:
+            raise UpstreamRefused(f"the browser's debugging port was not attached: {why}")
     except BaseException:
         await session.close()
         raise

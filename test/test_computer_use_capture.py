@@ -72,6 +72,9 @@ def spool(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
     target = tmp_path / SCREENSHOT_DIR_NAME
     monkeypatch.setattr(macos_ffi, "shots_dir_default", lambda: str(target))
+    # The fallback cases here answer ``os.confstr`` themselves.
+    monkeypatch.delenv(capture_macos.spool.HARNESS_USER_TEMP_ENV, raising=False)
+    monkeypatch.setattr(os, "confstr", lambda _n: "", raising=False)
     return target
 
 
@@ -240,6 +243,76 @@ def test_unchmodable_dir_warns_but_still_captures(spool: Path, monkeypatch: pyte
     monkeypatch.setattr(capture_macos.platform_compat, "chmod_safe", _boom)
     assert capture_macos.ensure_shots_dir() == str(spool)
     assert spool.is_dir()
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="links and owners are POSIX here")
+def test_a_spool_held_as_a_link_is_not_used(
+    spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Another account can hold the fixed name first: a link is never followed, and the
+    spool moves to the per-user Darwin temp folder."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.symlink_to(elsewhere, target_is_directory=True)
+    user_temp = tmp_path / "user-temp"
+    user_temp.mkdir(mode=0o700)
+
+    def _confstr(name: object) -> str:
+        assert name == capture_macos.spool.CS_DARWIN_USER_TEMP_DIR
+        return str(user_temp)
+
+    monkeypatch.setattr(capture_macos.os, "confstr", _confstr)
+
+    created = capture_macos.ensure_shots_dir()
+
+    assert created == str(user_temp / spool.name)
+    assert Path(created).is_dir() and not Path(created).is_symlink()
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="links and owners are POSIX here")
+def test_with_no_private_fallback_a_held_spool_degrades_the_capture(
+    spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    spool.parent.mkdir(parents=True, exist_ok=True)
+    spool.symlink_to(elsewhere, target_is_directory=True)
+    monkeypatch.setattr(capture_macos.os, "confstr", lambda _n: "")
+
+    with pytest.raises(OSError):
+        capture_macos.ensure_shots_dir()
+    assert capture_macos.persist_jpeg(_JPEG) == ""
+    assert list(elsewhere.iterdir()) == []
+
+
+@pytest.mark.skipif(not platform_compat.IS_POSIX, reason="modes say this on POSIX only")
+def test_a_spool_under_a_shared_folder_with_no_sticky_bit_is_not_used(
+    spool: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """Another account could swap the folder between the check and the write there."""
+    spool.parent.chmod(0o777)
+    user_temp = tmp_path / "user-temp"
+    user_temp.mkdir(mode=0o700)
+    monkeypatch.setattr(capture_macos.os, "confstr", lambda _n: str(user_temp))
+    try:
+        assert capture_macos.ensure_shots_dir() == str(user_temp / spool.name)
+    finally:
+        spool.parent.chmod(0o700)
+
+
+def test_with_no_confstr_a_failed_spool_degrades_the_capture(
+    spool: Path, monkeypatch: pytest.MonkeyPatch
+):
+    """``os.confstr`` is POSIX only: its absence is no fallback, not an error."""
+
+    def _boom(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(capture_macos.os, "makedirs", _boom)
+    monkeypatch.delattr(capture_macos.os, "confstr", raising=False)
+    assert capture_macos.persist_jpeg(_JPEG) == ""
 
 
 # ── file persistence ──

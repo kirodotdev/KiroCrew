@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew.browser_harness import html_read, ops, ops_walker
+from kiro_crew.browser_harness import html_read, media, ops, ops_walker
 
 #: asyncio's default ``StreamReader`` limit, which the Harness daemon reads with.
 HARNESS_LINE_LIMIT = 2**16
@@ -53,8 +53,12 @@ def test_the_walker_call_leaves_room_under_the_harness_line_limit() -> None:
 
 @pytest.mark.parametrize(
     ("path", "source"),
-    [(ops.WALKER_PATH, ops.WALKER_SOURCE), (html_read.HTML_PATH, html_read.INSTALL)],
-    ids=["walker", "html reader"],
+    [
+        (ops.WALKER_PATH, ops.WALKER_SOURCE),
+        (html_read.HTML_PATH, html_read.INSTALL),
+        (media.MEDIA_PATH, media.INSTALL),
+    ],
+    ids=["walker", "html reader", "media"],
 )
 def test_dropping_comment_lines_and_indents_cannot_change_the_walker(
     path: Path, source: str
@@ -91,9 +95,12 @@ def test_dropping_comment_lines_and_indents_cannot_change_the_walker(
     assert not any(line.startswith(("//", " ", "\t")) or not line for line in source.split("\n"))
 
 
-def test_an_html_read_sends_its_reader_apart_and_each_line_leaves_the_room() -> None:
+def test_the_html_reader_and_the_media_half_go_apart_and_each_line_leaves_the_room() -> None:
     assert "function readHtml(" not in ops.WALKER_SOURCE
     assert html_read.INSTALL.count("function readHtml(") == 1
-    for expression in (f'{ops.WALKER_SOURCE}.read("e12345", "html")', html_read.INSTALL):
+    assert "function mediaEnds(" not in ops.WALKER_SOURCE
+    assert media.INSTALL.count("function mediaEnds(") == 1
+    parts = (html_read.INSTALL, media.INSTALL)
+    for expression in (f'{ops.WALKER_SOURCE}.read("e12345", "html")', *parts):
         line = _harness_line(expression, token=True)
         assert len(line) <= HARNESS_LINE_LIMIT - ARGUMENT_ROOM, (len(line), expression[-40:])

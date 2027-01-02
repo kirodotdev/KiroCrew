@@ -233,9 +233,9 @@ from kiro_crew.session_storage_parts.trash_restore import (  # noqa: F401
 # import this module. New work goes to the owner of its responsibility:
 #   ``store_layout`` -- names and limits, the data types, the trash and transcript roots
 #   ``batch_manifest`` -- a batch's manifest: write, read under a cap, summarize, sync
+#   ``pinned_delete`` -- deleting a batch's listed files by descriptor, or coarsely
 #   ``crew_staging`` -- a session's crew logs in the trash, and their holds
 #   ``store_inventory`` -- the scan, its caches, measure, co-tenants, list_trash
-#   ``pinned_delete`` -- deleting a batch's listed files by descriptor, or coarsely
 #   ``file_moves`` -- the mutation lock, moving one file in or out, origins, rollback
 #   ``batch_removal`` -- staged_targets, empty_trash, removing an emptied batch
 #   ``trash_reclaim`` -- move_to_trash
@@ -244,9 +244,9 @@ from kiro_crew.session_storage_parts.trash_restore import (  # noqa: F401
 _OWNERS = (
     "kiro_crew.session_storage_parts.store_layout",
     "kiro_crew.session_storage_parts.batch_manifest",
+    "kiro_crew.session_storage_parts.pinned_delete",
     "kiro_crew.session_storage_parts.crew_staging",
     "kiro_crew.session_storage_parts.store_inventory",
-    "kiro_crew.session_storage_parts.pinned_delete",
     "kiro_crew.session_storage_parts.file_moves",
     "kiro_crew.session_storage_parts.batch_removal",
     "kiro_crew.session_storage_parts.trash_reclaim",

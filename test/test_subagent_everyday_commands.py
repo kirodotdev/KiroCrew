@@ -172,6 +172,9 @@ gh pr diff 12
 gh pr status
 gh auth status
 gh api repos/o/r/pulls/12/files
+gh api repos/$R/pulls/12 --jq .head.sha
+gh api "${BASE}/pulls/12" --jq "$Q"
+gh api graphql -f query='query($n:Int!){viewer{login}}' -F n=$N
 python3 --version
 python3 -V
 python3 app.py
@@ -648,6 +651,10 @@ watch -n 2 'kubectl get pods'
 screen -ls
 tmux ls
 tmux capture-pane -p
+fuser 3000/tcp
+docker logs drain
+npm run drain
+kubectl create configmap x --from-file=a --dry-run=client -o yaml
 sqlite3 app.db 'select * from users where deleted_at is null'
 sqlite3 app.db 'select id, updated_at from posts order by id desc limit 5'
 sqlite3 app.db 'select count(*) from requests'
@@ -730,6 +737,101 @@ php -r 'var_dump(json_decode(file_get_contents("a.json")));'
 deno eval 'console.log(1)'
 bun -e 'console.log(1)'
 lua -e 'print(1)'
+git -C $(git rev-parse --show-toplevel) status --short
+git -C $(git rev-parse --show-toplevel) log --oneline -5
+git -C "$(pwd)" diff $(git merge-base origin/main HEAD)
+git diff $(git merge-base main HEAD) --stat
+git diff $(git merge-base main HEAD)..HEAD -- src
+git checkout -b fix-$(date +%s)
+git log $(git describe --tags --abbrev=0)..HEAD --oneline
+git show $(git rev-list -1 HEAD -- a.py):a.py
+git add $(git diff --name-only)
+git commit -m fix-$(date +%F) -a
+git blame $(git ls-files | head -1)
+git switch $(git branch --list 'fix*' | head -1)
+git worktree add ../w-$(date +%s) origin/main
+docker run --rm -v $(pwd):/w -w /w node:20 npm test
+docker run --rm -v `pwd`:/w -w /w python:3.12 pytest -q
+docker build -t app:$(git rev-parse --short HEAD) .
+docker build --build-arg V=$(cat VERSION) -t app . && docker images
+docker logs $(docker ps -q | head -1)
+docker exec $(docker ps -qf name=web) ls /app
+docker inspect $(docker ps -q)
+docker compose -p $(basename $PWD) ps
+docker compose -p $(basename $(pwd)) up -d
+docker compose -f $(git rev-parse --show-toplevel)/compose.yml logs web
+kubectl -n $(cat ns) get pods
+kubectl get pod $(kubectl get pods -o name | head -1) -o yaml
+kubectl logs $(kubectl get pods -l app=web -o name | head -1) --tail=50
+kubectl config use-context $(kubectl config current-context)
+make -j$(nproc) test
+make -C $(git rev-parse --show-toplevel) build
+cmake --build build -j$(nproc)
+cargo build -j $(nproc) --release
+pytest -n $(nproc) -q
+pytest $(git diff --name-only main | grep test_)
+ruff check $(git diff --name-only --diff-filter=d main -- '*.py')
+black --check $(git ls-files '*.py')
+mypy $(git ls-files '*.py' | head -20)
+npx eslint $(git diff --name-only | grep ts$)
+npx prettier --check $(git diff --name-only)
+npm --prefix $(pwd)/web run build
+npm --prefix $(pwd)/web ci
+npm --prefix $(git rev-parse --show-toplevel)/web test -- --run
+npm config get $(echo registry)
+pip install -r $(ls requirements*.txt | head -1)
+pip show $(pip freeze | cut -d= -f1)
+uv run --project $(pwd) pytest -q
+export X=$(cat a) Y=$(cat b); python a.py
+VER=$(cat VERSION) npm run build
+V=$(git describe); echo $V
+for f in $(git ls-files '*.py'); do python -m py_compile $f; done
+for f in $(ls *.json); do jq . $f > /dev/null; done
+while read l; do echo $l; done < <(git ls-files)
+diff <(git show main:a.py) a.py
+comm -23 <(sort a) <(sort b)
+cp $(ls -t dist/*.whl | head -1) out/
+cp -r $(pwd)/src $(mktemp -d)
+mkdir -p $(dirname out/a/b.txt) && touch out/a/b.txt
+tar czf b-$(date +%F).tgz src
+tar -C $(mktemp -d) -xzf a.tgz
+ls -la $(which python3)
+cat $(find . -name pyproject.toml | head -1)
+echo $((1+2)) > n.txt
+wc -l $(git ls-files | grep delete)
+grep -rn delete $(git rev-parse --show-toplevel)/src
+rg -n push $(git rev-parse --show-toplevel)/docs
+find $(pwd) -name '*.py' -newer a.txt
+gh pr view $(git branch --show-current) --json state
+gh pr diff $(gh pr list --json number -q '.[0].number')
+gh run view $(gh run list -L1 --json databaseId -q '.[0].databaseId') --log-failed
+gh api repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/pulls
+gh api repos/$(gh repo view --json nameWithOwner -q .nameWithOwner)/issues/1/comments --jq '.[].body'
+gh api /repos/`gh repo view --json nameWithOwner -q .nameWithOwner`/pulls/3/files --paginate
+aws --region $(aws configure get region) s3 ls
+aws --region $(aws configure get region) ec2 describe-instances
+aws sts get-caller-identity --profile $(cat p)
+aws logs describe-log-groups --region $(aws configure get region) --query 'logGroups[].logGroupName'
+gcloud --project $(gcloud config get-value project) compute instances list
+gcloud compute instances describe $(hostname) --zone $(cat z)
+terraform -chdir=$(pwd)/infra plan
+terraform -chdir=$(pwd)/infra validate
+helm -n $(cat ns) list
+psql -d $(cat db) -c 'select 1'
+python3 $(pwd)/tools/list.py --since $(date +%F)
+python3 -m venv $(pwd)/.venv
+python3 -c 'print(1)' $(pwd)
+node $(npm root)/.bin/vitest run
+source $(pwd)/.venv/bin/activate && pytest -q
+. $(brew --prefix)/opt/nvm/nvm.sh
+chmod +x $(git ls-files '*.sh')
+open -a Preview $(ls *.png | head -1)
+echo "built at $(date)" >> log.txt
+echo done # don't push $(pwd)
+ls # it's `pwd`
+case $(uname) in Linux) echo a;; Darwin) echo b;; esac
+if [ $(git status --porcelain | wc -l) -gt 0 ]; then echo dirty; fi
+[[ $(node -v) == v20* ]] && echo ok
 """.strip().splitlines()
 
 

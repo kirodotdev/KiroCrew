@@ -4,7 +4,7 @@
  */
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { ChevronDown, ChevronRight, FolderOpen, Loader2, MessageSquare, Play } from 'lucide-react'
+import { ChevronDown, ChevronRight, FolderOpen, Loader2, Play } from 'lucide-react'
 
 import { KAS_EFFORT_LEVELS, type KasRecipe } from '../../../api/client'
 import { Btn, Input } from '../../../components/ui'
@@ -13,10 +13,12 @@ import { useAvailableModels } from '../../../hooks/useAvailableModels'
 import ErrorNotice from '../../../components/ErrorNotice'
 import ProjectPicker from '../../../components/ProjectPicker'
 import { i18nT } from '../../../i18n/t'
-import { cleanInputs, useKasLaunch, type KasLaunchResult } from './launchKasWorkflow'
+import { cleanInputs, useKasLaunch } from './launchKasWorkflow'
 import { effortLabel, humanizeInputName } from './kasModel'
-import { useOpenChat } from './KasRunView'
+import { useOpenChat } from '../../../hooks/useOpenChat'
 import { useImeGuard } from '../../../hooks/useImeGuard'
+import { useAppStore } from '../../../store'
+import { captureForkOrigin, forkMayOpen, type ForkOrigin } from '../../../store/chatSlice'
 import { useDiscardGuard } from './useDiscardGuard'
 import { KAS_QUERY_PREFIX } from './useKasWorkflows'
 import type { LaunchFormHold } from './useRecipePick'
@@ -103,10 +105,14 @@ const sameDraft = (a: LaunchDraft, b: LaunchDraft) => {
 }
 
 /**
- * Collect a recipe's inputs and launch it into a new chat in the "Workflows"
- * folder. After a launch it says so and offers Open chat; the run itself shows
- * up in the run list below as soon as KAS reports it. Whatever takes the form
- * off the screen is asked about first while it holds text no run has taken.
+ * Collect a recipe's inputs and launch it: the form creates a chat in the
+ * "Workflows" folder, starts the run there and opens that chat, where the run's
+ * card and its Started row show. The chat opens only while the person is still
+ * where they launched, by the rule a create or a fork follows (`forkMayOpen`);
+ * one who left the form, opened another chat or typed on in the form meanwhile
+ * stays there, and the new chat is listed in its folder. A refused launch keeps
+ * the form and its inputs. Whatever takes the form off the screen is asked about
+ * first while it holds text no run has taken.
  */
 export function KasLaunchForm({
   recipe,
@@ -114,7 +120,6 @@ export function KasLaunchForm({
   idPrefix,
   gone = false,
   hold,
-  onLaunched,
 }: {
   recipe: KasRecipe
   project: string
@@ -123,10 +128,10 @@ export function KasLaunchForm({
   gone?: boolean
   /** Given by a surface that can put another recipe in this one's place. */
   hold?: LaunchFormHold
-  onLaunched?: (result: KasLaunchResult) => void
 }) {
   const launch = useKasLaunch()
   const openChat = useOpenChat()
+  const store = useAppStore()
   const [typedDraft, setDraft] = useState(EMPTY_DRAFT)
   // Only what the form shows is launched or asked about: an input the recipe
   // dropped since it was typed has no field left to clear it in.
@@ -141,13 +146,11 @@ export function KasLaunchForm({
   const queryClient = useQueryClient()
   const mutation = useMutation({
     mutationFn: (sent: LaunchDraft) => launch({ recipe, project, inputs: sent.inputs, ...sent.options }),
-    onSuccess: result => {
+    onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
-      onLaunched?.(result)
     },
   })
   const pending = mutation.isPending
-  const launched = mutation.data ?? null
   const error = mutation.error ? (mutation.error instanceof Error ? mutation.error.message : String(mutation.error)) : null
   // Every declared input is required: a run must not start missing one,
   // and a blank would otherwise be dropped and the run fail after its chat was
@@ -155,7 +158,10 @@ export function KasLaunchForm({
   const missingInputs = recipe.inputs.filter(input => !typedInput(inputs, input.name).trim())
   const launchable = recipe.launchable && !gone
   const blocked = !!recipe.validationError || !project.trim() || missingInputs.length > 0 || !launchable
+  // Where the person was at the last launch, until that launch has settled.
+  const launchedFrom = useRef<ForkOrigin | null>(null)
   const submit = () => {
+    launchedFrom.current = captureForkOrigin(store.getState())
     hold?.onLaunch()
     mutation.mutate(draft)
   }
@@ -170,6 +176,14 @@ export function KasLaunchForm({
     return () => { heldAsk.current = null }
   })
   useEffect(() => { onUnsaved?.(unsaved) }, [unsaved, onUnsaved])
+  // After the guards above: they then know the launched text is a run's.
+  const startedIn = mutation.data?.slot
+  useEffect(() => {
+    const origin = launchedFrom.current
+    if (!startedIn || !origin) return
+    launchedFrom.current = null
+    if (!unsaved && forkMayOpen(store.getState(), origin)) openChat(startedIn)
+  }, [startedIn, unsaved, store, openChat])
 
   return (
     <form
@@ -224,14 +238,6 @@ export function KasLaunchForm({
         ) : missingInputs.length > 0 ? (
           <span className="text-[12px] text-muted" data-testid="kas-inputs-required-hint">
             {i18nT('apps.workflows.kas.inputs_required')}
-          </span>
-        ) : null}
-        {launched ? (
-          <span className="flex items-center gap-2 text-[12px] text-ok" role="status">
-            {i18nT('apps.workflows.kas.launched')}
-            <Btn type="button" onClick={() => openChat(launched.slot)}>
-              <MessageSquare className="lucide-inline" /> {i18nT('apps.workflows.kas.open_chat')}
-            </Btn>
           </span>
         ) : null}
       </div>

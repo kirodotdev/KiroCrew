@@ -403,8 +403,8 @@ on this platform, so it takes the same no-backend path as the other harnesses
 below. It can read your home directory, including `.aws` and `.ssh`. A saved
 `"acp_backend": "kiro"` runs on that same engine, so it now runs unconfined on
 KAS too: no kiro-cli sandbox applies to a chat, and the one-time removal notice
-says so. Refusing these chats is tracked in
-[#55680](https://github.com/kirodotdev/KiroCrew/issues/55680). A fresh desktop install still needs no config
+says so. Kiro Crew does not refuse these chats, because that would block normal
+use. A fresh desktop install still needs no config
 edit before the first chat. With the opt-out below declared, a KAS chat is refused
 with a message naming `sandbox_allow_unsandboxed_exec`. To keep agent chat from
 running unconfined on Windows, declare that opt-out, which refuses chat instead of
@@ -744,6 +744,13 @@ they are.
 The WSL gateway listens on port 5476, the same default as the Windows desktop
 app. Quit the desktop app first, or start the WSL gateway on another port with
 `KIROCREW_PORT=5477 kirocrew gateway`.
+
+Each install keeps its own data home by default. If you point both at one folder on a
+Windows drive with `KIROCREW_HOME`, only one gateway can run at a time. The second one
+does not start, and says which system has the folder. Stop the first gateway to change
+over, or give each install its own folder. A WSL service that gave up while Windows had
+the folder stays stopped until you start it again. Update both installs: an older one does not
+check. This was tested with WSL 2 on Windows Server 2025, not on Windows 11.
 
 ### Windows interop in the WSL install
 

@@ -659,9 +659,11 @@ def test_a_savepoint_from_before_reason_and_answered_rebuilds() -> None:
     resuming one would miscount ``needs_you``; one at the spender cap refused bound
     workers' charges, one at the task cap holds a board's first tasks, one may hold
     a verdict an earlier bar earned, one may hold a board a report ``mirror``
-    minted, and one may hold an earlier worker's status past a bind. The bumped
-    version retires it."""
-    assert projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 9
+    minted, one may hold an earlier worker's status past a bind, and one has no
+    spending by wake. The bumped version retires it."""
+    assert (
+        projection._FOLDS["workstreams"].state_version == projection._FOLD_STATE_VERSION_BASE + 10
+    )
 
 
 def _asked(item_id: str, status: str, reason: str | None) -> list[Entry]:

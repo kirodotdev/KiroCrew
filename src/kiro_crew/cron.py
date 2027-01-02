@@ -1257,6 +1257,9 @@ class CronService:
                         or (enabled and record.schedule.kind == "at")
                     ):
                         record.user_pause_generation += 1
+                    if enabled and not record.enabled:
+                        # Turned from off to on: in the same save as ``enabled``.
+                        record.enabled_at = time.time()
                     record.user_paused = not enabled
                     record.user_pause_requested = not enabled
                     record.enabled = enabled

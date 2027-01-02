@@ -24,6 +24,7 @@ from kiro_crew.decisions.points import (
     model_route,
     nudge_wake,
     skills_select,
+    work_size,
 )
 
 
@@ -141,6 +142,7 @@ POINTS = {
     "running turn, tool": _running_turn("tool"),
     "new message, steer": _message(message_steer),
     "new message, route": _message(model_route),
+    "new message, size": _message(work_size),
     "compaction message": _compaction("message"),
     "compaction tool title": _compaction("tool"),
     "compaction tool input": _compaction("input"),

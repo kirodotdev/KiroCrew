@@ -16,6 +16,7 @@ import reducer, {
   patchSlotSourceLinks,
   fetchSlots,
   addSlotOptimistic,
+  removeSlotOptimistic,
   sseSlotListHolds,
   selectUnreadByMode,
 } from '../store/dashboardSlice'
@@ -496,6 +497,83 @@ describe('a fetchSlots reply cannot drop a slot whose creation raced it', () => 
     const renamed = reducer(added, sseSlotTitle({ key: 'a', title: 'renamed' }))
     const settled = reducer(renamed, reply([mk('a', { title: 'old' }), mk('b')], 'r1'))
     expect(rowOf(settled, 'a')?.title).toBe('renamed')
+  })
+})
+
+describe('a fetchSlots reply that a list frame overtook', () => {
+  const keys = (state: ReturnType<typeof loaded>) => state.slots.map(s => s.key)
+  const frame = (state: ReturnType<typeof loaded>, ...slots: ChatSlot[]) => reducer(state, sseSlots(wire(...slots)))
+
+  it('keeps each row as the frames last changed it', () => {
+    let state = reducer(loaded(mk('a', { title: 'old' }), mk('b', { title: 'old' })), started('slow'))
+    state = frame(state, mk('a', { title: 'new' }), mk('b', { title: 'old' }))
+    state = frame(state, mk('a', { title: 'new' }), mk('b', { title: 'new' }))
+    state = reducer(state, reply([mk('a', { title: 'old' }), mk('b', { title: 'old' })], 'slow'))
+    expect(state.slots.map(s => s.title)).toEqual(['new', 'new'])
+  })
+
+  it('holds for each reply it overtook', () => {
+    let state = reducer(reducer(loaded(mk('a', { title: 'old' })), started('one')), started('two'))
+    state = frame(state, mk('a', { title: 'new' }))
+    for (const id of ['one', 'two']) {
+      state = reducer(state, reply([mk('a', { title: 'old' })], id))
+      expect(rowOf(state, 'a')?.title).toBe('new')
+    }
+  })
+
+  it('still applies to a row the frame only repeated', () => {
+    // The reply may have been serialized after the frame.
+    let state = reducer(loaded(mk('a'), mk('b')), started('slow'))
+    state = frame(state, mk('a', { title: 'new' }), mk('b'))
+    state = reducer(state, reply([mk('a'), mk('b', { messages: 2 })], 'slow'))
+    expect(rowOf(state, 'a')?.title).toBe('new')
+    expect(rowOf(state, 'b')?.messages).toBe(2)
+  })
+
+  it('tells who is drafting in a row the frame changed', () => {
+    let state = reducer(reducer(loaded(mk('a', { title: 'old' })), started('one')), started('two'))
+    state = frame(state, mk('a', { title: 'new' }))
+    for (const [id, drafting] of [['one', true], ['two', false]] as const) {
+      state = reducer(state, reply([mk('a', { title: 'old', owner_drafting: drafting })], id))
+      expect(rowOf(state, 'a')?.title).toBe('new')
+      expect(rowOf(state, 'a')?.owner_drafting ?? false).toBe(drafting)
+    }
+  })
+
+  it('does not bring back a chat the frame dropped', () => {
+    let state = reducer(loaded(mk('a'), mk('b')), started('slow'))
+    state = frame(state, mk('b'))
+    state = reducer(state, reply([mk('a'), mk('b')], 'slow'))
+    expect(keys(state)).toEqual(['b'])
+  })
+
+  it('keeps a chat the frame added as the frame sent it', () => {
+    let state = reducer(loaded(mk('a')), started('slow'))
+    state = frame(state, mk('a'), mk('c', { title: 'new' }))
+    state = reducer(state, reply([mk('a'), mk('c', { title: 'old' })], 'slow'))
+    expect(rowOf(state, 'c')?.title).toBe('new')
+  })
+
+  it('shows a chat only the reply lists', () => {
+    let state = reducer(loaded(mk('a')), started('slow'))
+    state = frame(state, mk('a', { title: 'new' }))
+    state = reducer(state, reply([mk('a'), mk('d')], 'slow'))
+    expect(keys(state)).toEqual(['a', 'd'])
+  })
+
+  it('restores a chat whose close failed, though a frame had changed its row', () => {
+    let state = reducer(loaded(mk('a'), mk('b')), started('slow'))
+    state = frame(state, mk('a', { title: 'new' }), mk('b'))
+    state = reducer(state, removeSlotOptimistic('a'))
+    state = reducer(state, reply([mk('a', { title: 'new' }), mk('b')], 'slow'))
+    expect(keys(state)).toEqual(['a', 'b'])
+  })
+
+  it('holds only for the replies the frame overtook', () => {
+    let state = frame(loaded(mk('a', { title: 'old' })), mk('a', { title: 'new' }))
+    state = reducer(state, started('later'))
+    state = reducer(state, reply([mk('a', { title: 'newest' })], 'later'))
+    expect(rowOf(state, 'a')?.title).toBe('newest')
   })
 })
 

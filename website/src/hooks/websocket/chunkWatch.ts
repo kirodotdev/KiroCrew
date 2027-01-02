@@ -13,7 +13,8 @@
  *  embed. A hidden tab keeps only the active slot: voice auto-speak reads its
  *  streaming row while the window is in the background. The frame is sent on every open and on every
  *  change; a gateway that predates the capability ignores it and keeps sending
- *  everything, so nothing waits on an answer.
+ *  everything, so nothing waits on an answer until one has come
+ *  (`returnProof.ts`).
  *
  *  A slot that joins the set mid-turn has missed the chunks the gateway held
  *  back. The gateway's `chunk_watch_ack` names such slots under `catchup`, after

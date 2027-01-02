@@ -24,6 +24,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 from kiro_crew import session_cleanup_leftovers as _leftovers
 from kiro_crew import session_cleanup_spare as _spare
 from kiro_crew import session_cleanup_token_sweep as _token_sweep
+from kiro_crew.computer_use import spool_sweep as _shots
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.metrics.events import SESSION_RUNTIME_RECONCILE
 from kiro_crew.process_identity import (
@@ -798,7 +799,8 @@ class SessionCleanup:
         now = self._deps.monotonic()
 
         # A session with a turn in flight is never recycled; it is only reported
-        # (``session_cleanup_leftovers.report_busy_sessions``).
+        # (``session_cleanup_leftovers.report_busy_sessions``). One whose recorded pid
+        # names another process is left out; an unknown one is kept but never measured.
         candidates: list[tuple[str, int, SessionEntry]] = []
         busy: list[tuple[str, int, SessionEntry]] = []
         persistent_keys = self._deps.get_persistent_keys()
@@ -806,6 +808,8 @@ class SessionCleanup:
         async with self._owner._lock:
             for key, pid, session in self.session_runtime_pids():
                 if key in persistent_keys or key.startswith(channel_prefix):
+                    continue
+                if _leftovers.holds_own_runtime(pid, session) is False:
                     continue
                 (busy if session.semaphore.locked() else candidates).append((key, pid, session))
         prune_rss_records(self.state, now, {pid for _key, pid, _session in candidates + busy})
@@ -824,33 +828,29 @@ class SessionCleanup:
         if candidates and measure is not None:
             released = last_release_by_pid((pid, s.last_used) for _k, pid, s in candidates)
             for key, pid, session in candidates:
-                rss = rss_by_pid.get(pid)
+                rss = await _leftovers.own_tree_mb(self, pid, session, measure, rss_by_pid, loop)
                 if rss is None:
-                    executor = self._deps.get_maintenance_executor()
-                    rss = await loop.run_in_executor(executor, measure, pid)
-                    rss_by_pid[pid] = rss
-                    _spare.note_rss_measured(pid, rss)
+                    continue
                 ceiling, quiet = _spare.rss_limit_for(self, pid), now - released[pid]
                 if reading_settling(key, quiet, rss, ceiling, self._deps.logger):
                     continue
                 limit = _spare.rss_limit_for(self, pid, rss)
                 # ``None`` leaves the session running: it is under the ceiling, its
                 # runtime's own footprint is over it, or recycling it cannot help.
-                notify, log = self._owner.on_rss_hold, self._deps.logger
-                tick = self.MAX_TICK_INTERVAL_SECS
+                tell, log = self._owner.on_rss_hold, self._deps.logger
+                state, tick = self.state, self.MAX_TICK_INTERVAL_SECS
+                start = _leftovers.spawned_start_id(session)
                 rebounds = judge_rss_reading(
-                    self.state, key, pid, rss, limit, now=now, tick=tick, logger=log, notify=notify
+                    state, key, pid, rss, limit, start, now=now, tick=tick, logger=log, notify=tell
                 )
                 if rebounds is not None:
                     victims.append((key, pid, rss, limit, session, rebounds))
 
-        # One RECLAIM per runtime per tick. The threshold was crossed by a
-        # process, and every session on it reads the same figure, so recycling
-        # all of them would discard N sessions' work for one process -- which
-        # survives anyway while any tenant remains, so the next tick would find
-        # the same crossing with fewer sessions left to spend. Budgeted on a
-        # reset that actually happened, not on an attempt: a victim the guards
-        # below decline has reclaimed nothing, so a co-tenant is still eligible.
+        # One RECLAIM per runtime per tick. Every session on a process reads the same
+        # figure, so recycling all of them would discard N sessions' work for one
+        # process, which survives anyway while any tenant remains. Budgeted on a reset
+        # that happened, not on an attempt: a declined victim has reclaimed nothing,
+        # so a co-tenant is still eligible.
         recycled_pids: set[int] = set()
         for key, pid, rss, limit, session, rebounds in victims:
             if pid in recycled_pids:
@@ -862,7 +862,7 @@ class SessionCleanup:
                 )
                 continue
             try:
-                before = await _leftovers.snapshot(self, pid, loop)
+                before = await _leftovers.snapshot(self, pid, session, loop)
                 # A free semaphore only proves the parent's OWN turn is over.
                 # Sub-agents spawned by that turn keep running on this session's
                 # runtime, so a reset here discards their work. reset() only
@@ -892,21 +892,21 @@ class SessionCleanup:
                         key,
                     )
                     continue
+                # The runtime can exit, and its pid be reused, during the awaits above.
+                if not _leftovers.holds_own_runtime(pid, session):
+                    continue
                 # A chat with a running job keeps its session; one job stops instead.
                 if self._deps.rss_job_relief(key, rss, limit, pid):
                     recycled_pids.add(pid)  # this runtime's one reclaim for the tick
                     self._deps.logger.warning("RSS recycle: %s stopped a job instead", key)
                     continue
-                # The harness's own background work, which neither the
-                # semaphore nor the sub-agent probe can see: Claude Code keeps a
-                # backgrounded command or Workflow running in this tree after
-                # the prompt returned. A launch inside the hold keeps the
-                # session; an older one recycles with the plain memory-limit
-                # notice (letting it through presumes the work finished).
-                # The hold yields to the hard ceiling: every new launch
-                # refreshes the hold's clock, so without a memory bound of its
-                # own, a session that keeps launching work would keep this
-                # check off forever while its tree grows without limit.
+                # The harness's own background work, which neither the semaphore nor the
+                # sub-agent probe can see: Claude Code keeps a backgrounded command or
+                # Workflow running in this tree after the prompt returned. A launch
+                # inside the hold keeps the session; an older one is presumed finished.
+                # The hold yields to the hard ceiling: every new launch refreshes its
+                # clock, so a session that keeps launching work would otherwise keep
+                # this check off while its tree grows without limit.
                 # Synchronous, so the no-suspend window to ``reset`` holds.
                 launch = self._harness_background_launch(session)
                 hold = background_hold_secs(self._owner._cfg)
@@ -936,6 +936,7 @@ class SessionCleanup:
                     expect_session=session,
                     skip_if_busy=True,
                     skip_if_injecting=True,
+                    refuse_if=lambda: not _leftovers.holds_own_runtime(pid, session),
                 )
                 if not recycled:
                     continue
@@ -1201,23 +1202,21 @@ class SessionCleanup:
     async def _cleanup_loop(self) -> None:
         interval = self._adopt_idle_policy()
 
-        # One reclaim pass at START, and deliberately NOT awaited here. Every
-        # other sweep in this loop is housekeeping that can wait an interval, but
-        # this one reclaims the runtime-tmpfs entries whose exhaustion makes
-        # `systemd-run --scope` fail, and a host in that state cannot spawn an
-        # agent AT ALL -- so an update that installs the fix must apply it now,
-        # not in 5-10 minutes. Fire-and-forget for two reasons: the loop's other
-        # sweeps (idle sessions, PIDs, MCPs) must not queue behind it, and a pass
-        # slowed by a pathological pile or a stalled filesystem must not be able
-        # to keep this loop from ever starting. The work itself is bounded twice
-        # over: it runs in the maintenance executor (never on the event loop) and
-        # the sweep enforces its own wall-clock budget per pass, resuming on the
-        # next tick. Cancelled on shutdown with the loop.
+        # Two passes at START, deliberately NOT awaited here. The sandbox one
+        # reclaims the runtime-tmpfs entries whose exhaustion makes `systemd-run
+        # --scope` fail, and a host in that state cannot spawn an agent AT ALL, so
+        # an update that installs the fix must apply it now, not in 5-10 minutes.
+        # The other removes screenshots that expired while no gateway ran. The
+        # loop's other sweeps must not queue behind them, and a slow pass must not
+        # keep this loop from starting. Both run in the maintenance executor,
+        # never on the event loop. Cancelled on shutdown with the loop.
         boot_reclaim = asyncio.create_task(self._sweep_sandbox_artifacts())
+        boot_shots = asyncio.create_task(_shots.sweep(self))
         try:
             await self._run_cleanup_ticks(interval)
         finally:
             boot_reclaim.cancel()
+            boot_shots.cancel()
 
     async def _run_cleanup_ticks(self, interval: float) -> None:
         # The sleep is chopped into short waits so a config write that shortens
@@ -1256,6 +1255,7 @@ class SessionCleanup:
             await self._sweep_member_pid_bindings()
             await self._sweep_session_staging_temps()
             await self._sweep_shell_audit_log()
+            await _shots.sweep(self)
             await self._maybe_prune_pycache()
             await self._sweep_periodic_pids()
             await self._sweep_untracked_mcps()

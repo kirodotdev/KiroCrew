@@ -24,6 +24,7 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_retryable_stderr_line``,
+``_running_leftovers``,
 ``_sandbox_cleanup``,
 ``_scope_unit``, ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_id``,
 ``_session_key``,
@@ -940,6 +941,11 @@ def _reset_state(self: AcpClient) -> None:
                 saved_pid,
             )
     self._child_pids = {}
+    # A job left in the session that the stop could not end is no tracked child: nothing
+    # signals it later, but the tree is not gone while it runs. Not probed again here, on
+    # the loop: the close retry does that in a worker thread.
+    leftovers, self._running_leftovers = getattr(self, "_running_leftovers", ()), ()
+    survivors += [p for p in leftovers if p not in survivors]
     # A reset with no process behind it (already reaped by an earlier reset) keeps
     # the verdict that reset wrote, so a tree confirmed dead is not re-read as
     # unconfirmed and an unconfirmed one is not read as dead.
@@ -1111,6 +1117,10 @@ async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) ->
     ``child_pids``), captured before that await: the session read and the kill then
     target that process alone, through the class's ``_kill_process``, and the idle
     reader is cancelled only while that process is still this client's.
+
+    A job that could not be ended is kept in ``_running_leftovers`` for ``_reset_state``,
+    which writes the verdict on the process after this, unless a replacement has taken
+    the process's place: the verdict is then the replacement's.
     """
     captured = kill_kwargs.get("process")
     kill: Callable[[], Awaitable[None]]
@@ -1130,10 +1140,16 @@ async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) ->
             await type(self)._kill_process(self, **kill_kwargs)
 
         kill = kill_captured
+
+    def note_running_leftovers(pids: tuple[int, ...]) -> None:
+        if process is getattr(self, "_process", None):
+            self._running_leftovers = pids
+
     await kill_ending_session_leftovers(
         process.pid if process is not None and process.returncode is None else None,
         start_id,
         kill,
+        note_running_leftovers,
     )
 
 

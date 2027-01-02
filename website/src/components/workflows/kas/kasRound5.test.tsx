@@ -12,11 +12,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api, type KasRunRow } from '../../../api/client'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
 import { useKasRunControls, type KasRunControlsOptions } from './KasRunControls'
+import { KasChatDockView } from './KasChatDock'
 import { KasRunCard, KasRunList } from './KasRunView'
+import { extractKasWorkflowId, kasWorkflowToolKind } from './kasChatParts'
+import type { ChatMessage } from '../../../types'
 
 let control: ReturnType<typeof vi.spyOn>
 
@@ -122,6 +126,21 @@ describe("a confirm a run's ⋯ menu opens", () => {
   })
 })
 
+describe('which run a confirm is about', () => {
+  const ended = (): KasRunRow => ({ ...finished(), actions: ['restart', 'delete'] })
+
+  it.each([
+    ['Stop run', running, 'apps.workflows.kas.stop_run'],
+    ['Delete', ended, 'apps.workflows.kas.delete'],
+    ['Run again', ended, 'apps.workflows.kas.run_again'],
+  ] as const)('%s names the run and when it began', async (_name, row, item) => {
+    renderWithProviders(<IconControls row={row()} buttons={0} withDelete />)
+    fireEvent.pointerDown(screen.getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(within(await screen.findByRole('menu')).getByRole('menuitem', { name: i18nT(item) }))
+    expect(within(await screen.findByRole('dialog')).getByTestId('kas-confirm-run')).toHaveTextContent(`Review and fixStarted ${fmtTimeNumeric('2026-10-16T10:00:00Z')}`)
+  })
+})
+
 describe("Stop's look", () => {
   it.each(['icon', 'labeled'] as const)('%s controls: Stop is plain at rest, red only under the pointer, and never animates', look => {
     // Given: a running run's controls as a card header or the dock (icon) or a run list row (labeled) draws them
@@ -155,6 +174,25 @@ describe("Stop's words", () => {
     expect(within(dialog).getAllByRole('button').map(b => b.textContent?.trim())).toEqual(expect.arrayContaining(['Cancel', 'Stop run']))
     expect(control).not.toHaveBeenCalled()
   })
+
+  it('each row of the open dock has its own Stop run, under its "..."', async () => {
+    // Given: two live runs in one chat's dock
+    renderWithProviders(
+      <KasChatDockView runs={[kasRow(), kasRow({ workflowId: 'wf-2', name: 'Docs pass' })]} slotKey="chat-abc" mode="combined" />,
+    )
+    // When: the person opens the dock
+    fireEvent.click(screen.getByTestId('kas-dock-toggle'))
+    // Then: every row's menu carries a Stop that reads "Stop run"
+    const rows = screen.getAllByTestId('kas-dock-row')
+    expect(rows).toHaveLength(2)
+    for (const row of rows) {
+      fireEvent.pointerDown(within(row).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+      const menu = await screen.findByRole('menu')
+      expect(within(menu).getByRole('menuitem', { name: 'Stop run' })).toHaveTextContent(/^\s*Stop run$/)
+      fireEvent.keyDown(menu, { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByRole('menu')).toBeNull())
+    }
+  })
 })
 
 describe('gap 22 — the run list keeps the chat panel order', () => {
@@ -175,5 +213,19 @@ describe('gap 22 — the run list keeps the chat panel order', () => {
     const titles = Array.from(list.children).map(li => li.textContent ?? '')
     expect(titles[0]).toContain('Live run')
     expect(titles[1]).toContain('Done run')
+  })
+})
+
+describe('gap 26 — an MCP-served lookalike is never drawn as a KAS workflow tool', () => {
+  const tool = (over: Partial<ChatMessage>): ChatMessage => ({ role: 'tool', content: '', cls: '', ...over }) as ChatMessage
+  it('a GitHub-style "Check Workflow" or "Run Workflow" MCP call keeps the generic line', () => {
+    const output = JSON.stringify({ workflowId: 'wf_0123abcd', status: 'running' })
+    expect(kasWorkflowToolKind(tool({ content: '🔧 Inspect Workflow', meta: { mcp_server: 'github' } }))).toBeNull()
+    expect(extractKasWorkflowId(tool({ content: '🔧 Run Workflow', meta: { mcp_server: 'github', output } }))).toBeNull()
+  })
+  it('the same rows with no MCP identity still classify as KAS tools', () => {
+    const output = JSON.stringify({ workflowId: 'wf_0123abcd', status: 'running' })
+    expect(kasWorkflowToolKind(tool({ content: '🔧 Inspect Workflow', meta: {} }))).toBe('inspect')
+    expect(extractKasWorkflowId(tool({ content: '🔧 Run Workflow', meta: { output } }))).toBe('wf_0123abcd')
   })
 })

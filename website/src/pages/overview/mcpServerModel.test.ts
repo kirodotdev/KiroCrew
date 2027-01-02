@@ -39,6 +39,9 @@ const STATES: [string, McpServer, McpStatusKind, string][] = [
   ['asks for OAuth and nobody signed in', remote({ ...challenged, authGrantPresent: false }), 'sign_in_needed', ''],
   ['asks for OAuth and a grant exists', remote({ ...challenged, authGrantPresent: true }), 'signed_in', ''],
   ['asks for OAuth and refused the grant Crew holds', remote({ ...challenged, authGrantPresent: true, authCrewHeld: true, authGrantRefused: true }), 'sign_in_needed', 'Your sign-in expired.'],
+  ['refused an anonymous check with no challenge, and the grant Crew holds', remote({ status: 'needs_auth', tools: [], authCrewHeld: true, authGrantRefused: true }), 'sign_in_needed', 'Your sign-in expired.'],
+  ['refused the grant Crew holds and has an old reading', remote({ status: 'outdated', probedAt: minutesAgo(120), authCrewHeld: true, authGrantRefused: true }), 'sign_in_needed', 'Your sign-in expired.'],
+  ['refused the grant Crew holds and is off', remote({ status: 'disabled', enabled: false, disabledIn: 'kirocrew', authCrewHeld: true, authGrantRefused: true }), 'off', '2 tools'],
   // Silence is not "no grant": the owner of a working server is not told to sign in.
   ['asks for OAuth, grant unknown', remote(challenged), 'not_checked', 'It asks for a sign-in. Try it in a chat.'],
   ['refused an anonymous check with no challenge', remote({ status: 'needs_auth', authGrantPresent: false }), 'not_checked', 'It asks for a sign-in. Try it in a chat.'],

@@ -311,6 +311,65 @@ def keyword_only(answer: dict[str, Any] | None) -> bool:
     return str(content[0].get("text", "")).split("\n", 1)[0].endswith(KEYWORD_ONLY_NOTE)
 
 
+#: The ``recall_notice`` a recall carries when it wanted the question's vector and got
+#: none (``vector_memory_runtime/recall.py``).
+WORDS_ONLY_NOTICE = "Vector path unavailable; keyword results only."
+
+
+def recall_words_only(answer: dict[str, Any] | None) -> dict[str, bool]:
+    """A memory_recall answer's flags, empty for any other reply.
+
+    ``words_only``: the recall's own ``recall_notice`` says it had no vector.
+    ``words_only_est``: at least one row and none with a cosine, the estimate for an
+    older target that sends no notice. ``recall_empty``: no rows at all."""
+    result = (answer or {}).get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return {}
+    try:
+        decoded, _ = json.JSONDecoder().raw_decode(str(content[0].get("text", "")))
+    except ValueError:
+        return {}
+    if not isinstance(decoded, dict) or "retrieval" not in decoded:
+        return {}
+    retrieval = decoded.get("retrieval") or {}
+    rows = list(retrieval.get("facts") or []) + list(retrieval.get("episodes") or [])
+    cosines = [(row.get("retrieval") or {}).get("cosine") for row in rows if isinstance(row, dict)]
+    return {
+        "words_only": WORDS_ONLY_NOTICE in str(decoded.get("recall_notice") or ""),
+        "words_only_est": bool(cosines) and all(value is None for value in cosines),
+        "recall_empty": not rows,
+    }
+
+
+#: ``mcp_tools.learn.ASKED_TWICE``, written out so the stand-in imports no tool module;
+#: ``test_tool_concurrency_questions`` pins the two equal.
+ASKED_TWICE = "Asked twice: the first search ran out of time."
+
+
+def recall_first_try_timeout(answer: dict[str, Any] | None) -> bool:
+    """Whether a memory_recall's first ask ran out of time.
+
+    The tool asks once more after a timeout, so a slow recall can still answer:
+    an ``auto`` reply then carries ``asked_twice``, a text reply (a mode, ``open``)
+    the :data:`ASKED_TWICE` line. A reply that timed out on both asks, or from a
+    tool that does not ask again, is an error naming the timeout."""
+    result = (answer or {}).get("result")
+    content = result.get("content") if isinstance(result, dict) else None
+    if not isinstance(content, list) or not content or not isinstance(content[0], dict):
+        return False
+    text = str(content[0].get("text", ""))
+    try:
+        decoded, _ = json.JSONDecoder().raw_decode(text)
+    except ValueError:
+        if ASKED_TWICE in text.splitlines():
+            return True
+        return text.startswith("Error") and "timed out" in text.split("\n", 1)[0]
+    if not isinstance(decoded, dict):
+        return False
+    return decoded.get("asked_twice") is True or "timed out" in str(decoded.get("error") or "")
+
+
 def questions(spec: dict[str, Any]) -> list[str]:
     """The question each of a caller's calls asks, or none for a tool that takes no
     question. A tool's calls ask ``queries[first]`` onward, one each, so no call asks
@@ -400,6 +459,8 @@ def run(spec_path: str, session_id: str, servers: list[dict[str, Any]], cwd: str
                 "reason": reason,
                 "late_ms": late,
                 "keyword_only": keyword_only(answer),
+                "first_try_timeout": recall_first_try_timeout(answer),
+                **recall_words_only(answer),
             }
         )
     temp = out.with_suffix(".tmp")

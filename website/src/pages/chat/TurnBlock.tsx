@@ -12,6 +12,7 @@ import { attachUserScrollIntent } from '../../utils/searchScroll'
 import { useSearchHighlight } from '../../hooks/SearchHighlightContext'
 import { ExpandStepsContext } from '../../hooks/useToolCallsStartExpanded'
 import { isWorkflowRunTool } from './WorkflowRunCard'
+import { isKasRunWorkflowTool } from '../../components/workflows/kas/kasChatParts'
 import { isSpawnRunTool } from './SubagentRunCard'
 import { isWorkflowCompletionMessage } from '../../lib/workflowCompletion'
 import { isSubagentCompletionMessage } from '../../lib/subagentCompletion'
@@ -25,8 +26,9 @@ import { findOptionMarkers, stripOptionMarkers } from '../../app-sdk/protocol/op
 import { extractSteeringAcks } from '../../app-sdk/protocol/steering'
 import { hasKeepVisibleMarker } from '../../app-sdk/protocol/keepVisibleMarker'
 import { i18nT } from '../../i18n/t'
-import BrowserLiveCard, { browserLiveAnchor, isBrowserToolMessage } from './BrowserLiveCard'
-import ComputerUseLiveCard, { SubagentLiveCard, isComputerUseToolMessage } from './ComputerUseLiveCard'
+import { browserLiveAnchor, isBrowserToolMessage } from './browserLiveRow'
+import { isComputerUseToolMessage } from './computerUseRow'
+import { BrowserLiveCard, ComputerUseLiveCard, SubagentLiveCard, liveCardLoading } from './lazyLiveCards'
 import { desktopLiveAnchor, itemOfRun, turnHoldsCall, type PlacedCard, type TurnLive } from './turnLiveCards'
 import { useDismissedSpecHooksNotice } from './SpecHooksNotice'
 import { isToolCallRow } from '../../lib/toolRowContract'
@@ -73,7 +75,7 @@ function desktopPlacements(items: TurnItem[], placed: readonly PlacedCard[] | un
 // (WorkflowRunCard), so it must never be folded into the collapsible tool-call
 // group — treat it as a non-tool, always-visible item.
 const isWorkflowRunItem = (it: TurnItem) =>
-  it.kind === 'single' && it.msg.role === 'tool' && isWorkflowRunTool(it.msg)
+  it.kind === 'single' && it.msg.role === 'tool' && (isWorkflowRunTool(it.msg) || isKasRunWorkflowTool(it.msg))
 // Same for a spawn_run launch (SubagentRunCard): folding it into "Worked
 // through N steps" would leave a spawned wave with no visible record in
 // scrollback.
@@ -900,7 +902,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
     if (browserLive && browserLiveSessionKey && i === browserLive.after) {
       out.push(
         <div key={`browser-live-${browserLive.anchor.key}`}>
-          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} />
+          <BrowserLiveCard sessionKey={browserLiveSessionKey} anchorKey={browserLive.anchor.key} anchorTs={browserLive.anchor.ts} running={!turn.complete} loading={!turn.complete ? liveCardLoading : null} />
         </div>,
       )
     }
@@ -911,7 +913,7 @@ function TurnBlock({ turn, renderItem, collapseAll = false, appToolCallIds = EMP
       const running = k === desktopCards.length - 1 && ((!turn.complete && turnHoldsCall(items, isComputerUseToolMessage)) || !!live?.desktopHeld)
       out.push(
         <div key={`computer-use-live-${anchor.key}`}>
-          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} />
+          <ComputerUseLiveCard sessionKey={desktopKey} anchorKey={anchor.key} anchorTs={anchor.ts} running={running} loading={running ? liveCardLoading : null} />
         </div>,
       )
     })

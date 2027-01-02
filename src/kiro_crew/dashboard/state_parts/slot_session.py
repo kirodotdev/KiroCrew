@@ -499,6 +499,7 @@ def init_session_fields(self: _ChatSlot) -> None:
     # covers every app-owned slot no human has ever touched, which is what
     # a crew, a cron worker and an app-spawned session all are.
     self._human_seen = False
+    self._grant_stop = ""
     # Deliberately "" (not USER): a slot built outside get_or_create_slot
     # matches NO slots:* scope, so it stays invisible to app tokens rather
     # than being silently classified as user-initiated. Deny-by-default.

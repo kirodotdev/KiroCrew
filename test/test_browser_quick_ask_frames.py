@@ -393,6 +393,10 @@ class _SameProcessRelay:
             return {"backendNodeId": 99}
         if method == "DOM.getBoxModel":
             return {"model": {"content": [100, 200, 500, 200, 500, 500, 100, 500]}}
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
+        if method in ("DOM.enable", "DOM.discardSearchResults", "DOM.disable"):
+            return {}
         raise AssertionError(f"unexpected {method} {params}")
 
 
@@ -772,6 +776,8 @@ class _FocusRelay:
             return {"frameTree": {"frame": {"id": "F1"}}}
         if method == "Page.createIsolatedWorld":
             return {"executionContextId": 3}
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
         if method == "Runtime.evaluate" and sid == "TOP":
             return {"result": {"objectId": "o1"}}
         if method == "DOM.describeNode":

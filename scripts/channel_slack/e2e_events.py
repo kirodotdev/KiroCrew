@@ -7,6 +7,7 @@ schema (``test/fixtures/mcp_events_schema/schema.json``), plus this server's own
 rules: only the events key is offered the extension, a cursor a poll or a stream
 opens with is the ack, ``message.stop`` acks nothing, a message the server read
 itself is marked live and a Stop is not, and a request with no host nonce gets no MAC.
+Last, Kiro Crew's line for one person: its own key writes it, and no bot reads or edits it.
 
 Run with the Rust build (``SERVER_COMMAND`` is its argv as a JSON list):
 
@@ -50,7 +51,7 @@ ENVELOPE = {
     "io.modelcontextprotocol/clientCapabilities": {"extensions": {EVENTS: {}}},
     "io.modelcontextprotocol/clientInfo": {"name": "e2e-events", "version": "1"},
 }
-EV_KEY, ACT_KEY = "ev-momo", "act-momo"
+EV_KEY, ACT_KEY, UI_KEY = "ev-momo", "act-momo", "ui-crew"
 PAGE = 50
 
 
@@ -99,7 +100,7 @@ class Wire:
         }
         if self.key is not None:
             headers["Authorization"] = f"Bearer {self.key}"
-        if method in ("events/poll", "events/stream"):
+        if method in ("events/poll", "events/stream", "tools/call"):
             headers["Mcp-Name"] = (
                 name_header if name_header is not None else str(params.get("name", ""))
             )
@@ -188,6 +189,7 @@ def main(out: Path) -> int:
         "SLACK_BOT_USER_ID": "UBOT",
         "CHANNEL_ACTION_KEYS": json.dumps({ACT_KEY: "momo"}),
         "CHANNEL_EVENT_KEYS": json.dumps({EV_KEY: "momo"}),
+        "CHANNEL_UI_KEYS": json.dumps({UI_KEY: "crew-api"}),
         "CHANNEL_ALLOW_SENDERS": json.dumps({"momo": ["alice"]}),
     }
     log = (out / "server.log").open("wb")
@@ -199,6 +201,7 @@ def main(out: Path) -> int:
         if not up:
             return 1
         _run(Wire(port, EV_KEY), port, base, checks)
+        _private_line(port, fake, checks)
     except Exception as exc:  # a failed assertion names the check it was in
         checks["error"] = f"{type(exc).__name__}: {exc}"[:2000]
     finally:
@@ -393,6 +396,55 @@ def _run(ev: Wire, port: int, base: str, checks: dict[str, Any]) -> None:
     check(page_clean[-1], "StreamEventsResultResponse")
     page_events = [m for m in page_clean if m.get("method") == "notifications/events/event"]
     checks["stream_page_end_ok"] = len(page_events) == PAGE and "id" in page_clean[-1]
+
+
+def _private_line(port: int, fake: FakeSlack, checks: dict[str, Any]) -> None:
+    tool, line = "post_private_line", "open this first: https://crew.example/start/one-time"
+
+    def use(key: str, name: str, **args: Any) -> tuple[bool, str]:
+        """Whether the call went through, and its text."""
+        _, answer = Wire(port, key).call("tools/call", {"name": name, "arguments": args})
+        result = answer["result"]
+        return not result.get("isError"), result["content"][0]["text"]
+
+    listed = {
+        key: {t["name"] for t in Wire(port, key).call("tools/list", {})[1]["result"]["tools"]}
+        for key in (UI_KEY, ACT_KEY, EV_KEY)
+    }
+    checks["line_audience_ok"] = (
+        tool in listed[UI_KEY]
+        and not listed[UI_KEY] & (listed[ACT_KEY] | listed[EV_KEY])
+        and not any(use(key, tool, conversation="D1", text=line)[0] for key in (ACT_KEY, EV_KEY))
+    )
+    before = len(fake.messages)
+    wrote = use(UI_KEY, tool, conversation="D1", text=line)[0]
+    wrote = wrote and use(UI_KEY, tool, conversation="C1", user="alice", text=line)[0]
+    nobody = use(UI_KEY, tool, conversation="C1", text=line)[0]
+    posted = fake.messages[before:]
+    checks["line_posted_ok"] = (
+        wrote
+        and not nobody
+        and [(m["channel"], m["blocks"][0]["text"]["text"]) for m in posted] == [("D1", line)]
+        and line not in posted[0]["text"]
+        and fake.ephemeral == [{"channel": "C1", "user": "alice", "text": line}]
+    )
+    use(EV_KEY, "set_posting", allowed=True)
+    # ``posted_blocks`` is the fake's own record; Slack answers no such key.
+    read = [
+        (m["text"], m["blocks"])
+        for m in json.loads(use(ACT_KEY, "read_history", conversation="D1")[1])["messages"]
+    ]
+    mark = posted[0]["blocks"][0]["block_id"]
+    sent = json.loads(use(ACT_KEY, "send_message", conversation="D1", text=f"about {mark}")[1])
+    edited = {
+        ts: use(ACT_KEY, "update_message", conversation="D1", message_id=ts, text="changed")[0]
+        for ts in (posted[0]["ts"], sent["message_id"])
+    }
+    checks["line_kept_from_the_bot_ok"] = (
+        read == [(posted[0]["text"], [])]
+        and list(edited.values()) == [False, True]
+        and posted[0]["blocks"][0]["text"]["text"] == line
+    )
 
 
 if __name__ == "__main__":

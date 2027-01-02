@@ -324,6 +324,7 @@ def _is_message_flag_command(text: str) -> bool:
     return True
 
 
+@once_per_call(fresh=list)
 def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
     """Return substitution bodies, not the unrelated commands after their closers.
 
@@ -370,7 +371,7 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
     message_inert = message_shaped and _is_message_flag_command(text)
     live_openers = (
         {
-            step.offset
+            step.offset: step.state == 2
             for step in _iter_shell_chars(text)
             if step.char == "`"
             and step.text == "`"  # unescaped: ``\``` is a literal backtick
@@ -395,10 +396,12 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
         if text[i] == "`" and (live_openers is None or i in live_openers):
             end, proven = _matching_close_backtick(text, i + 1)
             body = text[i + 1 : end - 1] if proven else text[i + 1 :]
-            if message_shaped:
+            if live_openers is not None:
                 # Inside backticks bash drops the backslash before ``\``, ``` and
                 # ``$`` before it runs the body, so ``\\`` + newline is a continuation.
+                readings = _backtick_body_readings(body, live_openers[i])
                 body = _BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body)
+                bodies += [reading for reading in readings if reading != body]
             bodies.append(body)
             i = end
         else:
@@ -411,6 +414,23 @@ def _substitution_bodies(text: str, *, raw_source: bool = False) -> "list[str]":
 
 
 _BACKTICK_BODY_ESCAPE_RE = re.compile(r"\\([\\`$])")
+_QUOTED_BACKTICK_BODY_ESCAPE_RE = re.compile(r"\\([\\`$\"])")
+
+
+def _backtick_body_readings(body: str, quoted: bool) -> "list[str]":
+    """*body* as bash enters it, for each way that can change the words it runs.
+
+    The walk's one rule for what bash un-escapes on entering a backtick body: a backslash
+    before ``\\``, a backtick or ``$``, and before ``"`` too when the opener is *quoted*,
+    that is, inside double quotes. The caller adds these beside the body as written. A
+    body whose only escape is ``\\$`` gets none: its words are the same either way.
+    """
+    readings = []
+    if "\\\\" in body or "\\`" in body:
+        readings.append(_BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body))
+    if quoted and '\\"' in body:
+        readings.append(_QUOTED_BACKTICK_BODY_ESCAPE_RE.sub(r"\1", body))
+    return readings
 
 
 # A shell removes ``backslash + newline`` while lexing (line continuation), so
@@ -658,15 +678,16 @@ def _iter_shell_chars(
     """
     i = start
     n = len(text)
+    made = _ShellChar._make  # the constructor without its keyword handling
     dollar_run = 0  # consecutive LITERAL ``$`` immediately before this char
     while i < n:
         ch = text[i]
         if ch == "\\" and (state != 1 or ansi):
             dollar_run = 0  # an escaped ``$`` is data and introduces nothing
             if i + 1 >= n:
-                yield _ShellChar(i, ch, ch, False, state, ansi, True)
+                yield made((i, ch, ch, False, state, ansi, True))
                 return
-            yield _ShellChar(i, text[i : i + 2], text[i + 1], False, state, ansi, False)
+            yield made((i, text[i : i + 2], text[i + 1], False, state, ansi, False))
             i += 2
             continue
         was_unquoted = state == 0
@@ -691,7 +712,7 @@ def _iter_shell_chars(
         elif ch == '"':
             state = 0
         dollar_run = dollar_run + 1 if was_unquoted and ch == "$" else 0
-        yield _ShellChar(i, ch, ch, was_unquoted, state, ansi, False)
+        yield made((i, ch, ch, was_unquoted, state, ansi, False))
         i += 1
 
 

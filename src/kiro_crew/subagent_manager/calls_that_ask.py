@@ -29,6 +29,7 @@ from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
+from kiro_crew.security.shell_outer_words import SPAN, outer_readings
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +44,8 @@ _ASKS_ANYWHERE = frozenset(
     " -delete --delete --remove-files --remove-source-files"
     # Ends a process or the machine.
     " kill pkill killall taskkill stop-process shutdown reboot halt poweroff"
+    # Deletes a database, or a user of one.
+    " dropdb dropuser"
     # Talks to another machine. A plain curl or wget does too: its address can carry data.
     " curl wget scp sftp rsync ftp lftp tftp nc ncat netcat socat telnet ssh mosh mail mailx mutt"
     " sendmail msmtp swaks rclone s3cmd s5cmd gsutil azcopy http https xh aria2c lynx w3m wscat"
@@ -57,6 +60,13 @@ _VERBS = frozenset(
     "delete destroy terminate remove rmi uninstall purge prune drop wipe publish upload push"
     " send deploy apply stop restart down".split()
 )
+#: More words of one program that ask.
+_ALSO_ASKS = {
+    "fuser": frozenset({"-k", "-km", "-kn", "--kill"}),
+    "kubectl": frozenset({"drain"}),
+    "npm": frozenset({"unpublish"}),
+    "tmux": frozenset({"kill-pane", "kill-server", "kill-session", "kill-window"}),
+}
 #: Programs whose words name files or text, so no word of theirs is a program or a subcommand
 #: (``mkdir -p build/ssh``), but for what :func:`_options_ask` reads.
 _TAKES_NAMES = frozenset(
@@ -535,6 +545,14 @@ class _Filled(str):
     """A word the shell fills in (``"$X"``): what it holds then is not written there."""
 
 
+class _Span(str):
+    """A word with a part that is read on its own (``$(pwd)/a``), which stands in it as ``_``."""
+
+
+def _as_word(word: str) -> str:
+    return _Span(word.replace(SPAN, "_")) if SPAN in word else word
+
+
 class _Given(_Filled):
     """A word that holds what ``xargs`` reads (``xargs -I{} sh {}``)."""
 
@@ -560,23 +578,29 @@ def _asks(event: Any, runs_in: str) -> bool:
 
     command = event_command(event)
     if command:
-        return command_asks(command, _folder(event, runs_in))
+        return command_asks(command, folder_of(event, runs_in))
     kind = str(getattr(event, "tool_kind", "") or "")
     if kind == "delete" or tool == "delete_file" or getattr(event, "is_shell", False):
         return True
     return not tool and kind not in _QUIET_KINDS
 
 
-def _folder(event: Any, runs_in: str) -> str:
-    """The folder the command of *event* runs in: the one the call names, or *runs_in*. Empty
-    when the call cannot be read."""
+def arguments_of(event: Any) -> dict[str, Any] | None:
+    """The arguments of the call *event*, or ``None`` when they cannot be read."""
     call = getattr(event, "raw_tool_params", None)
     if not isinstance(call, dict):
         try:
             call = json.loads(getattr(event, "tool_input", ""))
         except (TypeError, ValueError):
-            return ""
-    named = (call.get("cwd") or "") if isinstance(call, dict) else None
+            return None
+    return call if isinstance(call, dict) else None
+
+
+def folder_of(event: Any, runs_in: str) -> str:
+    """The folder the command of *event* runs in: the one the call names, or *runs_in*. Empty
+    when the call cannot be read."""
+    call = arguments_of(event)
+    named = None if call is None else call.get("cwd") or ""
     return os.path.join(runs_in, named) if isinstance(named, str) else ""
 
 
@@ -621,20 +645,37 @@ def command_asks(command: str, folder: str = "") -> bool:
         return True
     if would_deny(command) or matching_rows(command):
         return True
-    return not is_read_only_bash(command) and _line_asks(_as_switches(command, folder), 0)
+    return not is_read_only_bash(command) and _line_asks(command, 0, folder)
 
 
-def _line_asks(line: str, depth: int) -> bool:
+def _line_asks(line: str, depth: int, folder: str = "") -> bool:
+    """Whether the shell line *line* does, read as it is and with each word that the shell fills
+    in kept in its command (``git -C $(pwd) status``)."""
     if depth > _MAX_NESTING:
         return True
-    text = _shell._fold_line_continuations(line) if "\\\n" in line else line
+    here = _PWD.sub(".", _folded(line))
+    if outer_readings(_folded(line)) is None:
+        return True
+    readings = dict.fromkeys((line, here, *(outer_readings(here) or ())))
+    return any(_reading_asks(_folded(_as_switches(r, folder)), depth) for r in readings)
+
+
+#: The folder a line runs in, as the shell writes it.
+_PWD = re.compile(r"\$\(pwd\)|`pwd`")
+
+
+def _folded(line: str) -> str:
+    return _shell._fold_line_continuations(line) if "\\\n" in line else line
+
+
+def _reading_asks(text: str, depth: int) -> bool:
     piped = False
     for cmd in _shell_commands.read_commands(text, heredocs=True):
         words: list[str] = []
         for word in cmd.argv:
             filled = _shell_fills(word)
             read = _shell._shell_tokens(text[word.start : word.end])
-            words += map(_Filled, read) if filled else read
+            words += map(_Filled if filled else _as_word, read)
         stdin = [
             doc.body if doc.quoted else _ESCAPED_BODY.sub(r"\1", doc.body) for doc in cmd.heredocs
         ]
@@ -676,7 +717,7 @@ def _name(word: str) -> str:
 
 
 def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> bool:
-    if words[0] in ("case", "for"):
+    if words[0] == "case" or words[0] == "for" and "do" not in words:
         return False  # what it runs is read on its own (``for t in gh jq``)
     at = _argv_rules._program_index(words)
     # ``env '-Sx y'`` names no program of its own.
@@ -741,6 +782,8 @@ def _command_asks(words: list[str], stdin: list[str], fed: bool, depth: int) -> 
         return True
     if at is None or known:
         return False
+    if not _ALSO_ASKS.get(name, frozenset()).isdisjoint(rest):
+        return True
     return any(w.lower().partition("-")[0] in _VERBS or _ADDRESS.match(w) for w in rest)
 
 
@@ -1108,7 +1151,7 @@ def _git_does(subcommand: str, rest: list[str]) -> bool:
             rest = rest[1:]
     form, named = subcommand, rest
     if subcommand in _GIT_OWN and rest:
-        if isinstance(rest[0], _Filled):
+        if isinstance(rest[0], (_Filled, _Span)):
             return True  # ``git stash "$X"``
         if re.fullmatch(r"[a-z][a-z-]*", rest[0]):
             form = f"{subcommand} {rest[0]}"
@@ -1158,6 +1201,12 @@ def _gh_asks(words: list[str]) -> bool:
         elif not (form and word in _GH_NESTED):
             form.append(word)
     if form[:1] == ["api"]:
+        for before, word in zip(words, words[1:]):
+            # The shell fills in the method or the query.
+            if isinstance(word, _Filled) and (
+                before in ("-X", "--method") or re.match(r"-X|--method=|query=", word)
+            ):
+                return True
         return cli_writes(["gh", *words[1:]])
     if form[:1] and form[0] in _GH_COMMANDS:
         return False

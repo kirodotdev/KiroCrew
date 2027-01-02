@@ -413,7 +413,13 @@ async def permission_pre_tool_block(
             return f"{r.hook_name}: {r.stderr[:HOOK_DENY_REASON_MAX_CHARS] if r.stderr else 'hook denied'}"
         if r.refused and on_policy_refused is not None:
             on_policy_refused()
-        return f"{r.hook_name}: {r.failure_detail}"
+        why = f"{r.hook_name}: {r.failure_detail}"
+        if r.refused:
+            return why
+        # It crashed or timed out, so nothing judged the call.
+        from kiro_crew.deny_notice import DENY_CAUSE_CHECK_FAILED, HostSaid
+
+        return HostSaid(why, DENY_CAUSE_CHECK_FAILED)
     return None
 
 

@@ -129,6 +129,8 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
   // the frame before also said off (YOLO went on and off between two frames).
   if (yoloRefused && status !== refusedFrame && !gatewayYolo) setRefusedFrame(undefined)
   const blocked = refused(current)
+  // config.local.json sets the default: the gateway refuses a pick and the switch alike.
+  const pinned = config.data?.default_approval_mode_pinned === true
   const apply = useMutation({
     mutationFn: (m: StartMode) => api.chatAllChatsMode(m, '', shown),
     onSuccess: (reply, m) => {
@@ -204,17 +206,19 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
       <SettingsSelect
         label={i18nT('settings.chat.defaultApprovalMode.label')}
         hint={i18nT('settings.chat.defaultApprovalMode.description')}
+        description={pinned ? i18nT('pages.settings.privacyPanel.recordMetricsOverlayPinned') : undefined}
         value={value}
         options={options}
         optionLabels={options.map(modeLabel)}
         optionSublines={options.map(segmentLine)}
         onChange={v => {
-          if (refused(v as StartMode)) return
+          // A list opened before the pin was read still offers its modes.
+          if (pinned || refused(v as StartMode)) return
           // A new default never rides the switch: it goes back off, so open chats keep their mode.
           setOnFor(null)
           save.mutate(v as StartMode)
         }}
-        disabled={disabled || !loaded || !statusKnown || pressPending}
+        disabled={disabled || !loaded || !statusKnown || pressPending || pinned}
         busy={save.isPending}
         // A literal: the settings-search extractor reads it from the source.
         configKey="dashboard.default_approval_mode"
@@ -245,7 +249,7 @@ export function DefaultApprovalModeSetting({ disabled }: { disabled?: boolean })
                 id={switchId}
                 checked={applyOn}
                 onChange={setApplyToOpenChats}
-                disabled={disabled || !statusKnown || save.isPending || gatewayYolo}
+                disabled={disabled || !statusKnown || save.isPending || gatewayYolo || pinned}
                 busy={pressPending}
                 label={i18nT('settings.chat.defaultApprovalMode.apply_to_open_chats')}
               />

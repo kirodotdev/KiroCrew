@@ -6,7 +6,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { applyBackgroundTaskMessage, clearWakeTurn, refetchAllBackgroundTasks } from '../pages/chat/backgroundTasks/backgroundTasksData'
 import { useAppDispatch } from '../store'
 import { sseTodoUpdate, sseMcpReportUpdate, sseSlotTitle, triggerRefresh, triggerRefreshExceptCatalog, triggerLiveRefresh, triggerCronRefresh, fetchSlots, remoteSlotRead } from '../store/dashboardSlice'
-import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
+import { addInboxDismissed, addNotification, ackNotificationByTs, setNotificationFeedback, noteRepeated, unackNotificationByTs, applyNotificationDismiss, clearAllNotifications, refetchFullRing } from '../store/notificationsSlice'
 import { NOTIFICATION_BOT_RULES_KEY } from '../api/noteFeedback'
 import { refreshDashboardReads } from '../api/dashboardRefresh'
 import { dispatchLiveNotification } from './notificationEvent'
@@ -68,6 +68,7 @@ import { useStreamBuffers } from './websocket/streamBuffers'
 import { useVoicePlayback } from './websocket/voicePlayback'
 import { useRowDeliveryWatchdog } from './websocket/rowDeliveryWatchdog'
 import { attachReturnResync } from './websocket/paneResync'
+import { attachReturnProof, type ReturnProof } from './websocket/returnProof'
 import { useApprovalRegistry } from './websocket/approvals'
 import { useComposerCards } from './websocket/composerCards'
 import { useAutomationSeed } from './websocket/automationSeed'
@@ -111,6 +112,7 @@ import { ackRead } from '../lib/readOutbox'
 import { noteShownHere } from '../lib/slotReadRelay'
 import { noteCrewSteerReceipt } from '../lib/crewSteerNotice'
 import { noteSocketSettled } from '../lib/firstScreen'
+import { attachSkillListRefresh } from '../lib/skillsCache'
 
 /* The dashboard's single multiplexed WebSocket. `useWebSocket` composes the
    owners under ./websocket — connection, stream buffers, voice, approvals,
@@ -159,9 +161,12 @@ export {
   takeFoldedSlotProjection,
 } from './websocket/slotProjection'
 
+export { reReadPane } from './websocket/paneResync'
 export { ROW_STALL_MS, ROW_STALL_TICK_MS } from './websocket/rowDeliveryWatchdog'
 export { RECONNECT_HEALTHY_MS } from '../utils/reconnectBackoff'
 export { RECONNECT_SNAPSHOT_WAIT_MS } from './websocket/reconnectCatchUp'
+export { RETURN_RESYNC_MIN_HIDDEN_MS } from './websocket/paneResync'
+export { RETURN_PROOF_MS } from './websocket/returnProof'
 
 // The silence-watchdog timing constants are owned by the shared helper so the
 // dashboard socket and the two app sockets cannot drift. Re-exported here
@@ -193,6 +198,8 @@ export function useWebSocket() {
       onDead: () => silenceHostRef.current.onDead(),
     })
   }
+  // A return to the page asks the socket for an answer (`websocket/returnProof`).
+  const returnProofRef = useRef<ReturnProof | null>(null)
   // The reconnect catch-up window, closed by the new socket's connect snapshot.
   const reconnectSnapshotRef = useRef<ReconnectSnapshotWait | null>(null)
   if (reconnectSnapshotRef.current === null) {
@@ -266,6 +273,7 @@ export function useWebSocket() {
       // The desktop view's live stream: a later socket asks a watching panel to join
       // again, so the gateway tells it the stream's state again.
       computerUseLiveStore.opened()
+      returnProofRef.current?.noteOpen()
       // The gateway scopes stream frames per socket, so a new one starts empty.
       chunkWatchRef.current?.onOpen()
       // A fold revision is minted by the gateway process that folded, so numbers
@@ -335,6 +343,7 @@ export function useWebSocket() {
     ws.onmessage = (e) => {
       if (socket.wsRef.current === ws) {
         silenceRef.current?.markFrame()
+        returnProofRef.current?.noteFrame()
         if (socket.noteFrame()) markGatewayConnected(dispatch)
         decisionCardsFrame()
       }
@@ -589,6 +598,9 @@ export function useWebSocket() {
           case 'notification_feedback':
             // The machine owner's or an admitted teammate's answer was stored: {ts, feedback}.
             dispatch(setNotificationFeedback({ ts: data?.ts, feedback: data?.feedback }))
+            break
+          case 'notification_repeat':
+            dispatch(noteRepeated({ ts: data?.ts, repeats: data?.repeats, repeated_at: data?.repeated_at }))
             break
           case 'notification_bot_rules':
             // A learned rule was made, replaced or undone; the frame is empty.
@@ -930,17 +942,6 @@ export function useWebSocket() {
               window.dispatchEvent(new CustomEvent(APP_STATE_EVENT, { detail: { app: d.app, enabled: d.enabled, seq: d.seq, boot: d.boot } }))
             }
             window.dispatchEvent(new Event('mc:apps-changed'))
-            // The app's skills come and go with it, and an open chat keeps its `$` list for minutes.
-            // A read in flight may bring the list from before this frame, so the lists turn stale again
-            // when it lands. It is not cancelled: that would fail a palette search waiting for it.
-            // Only the page's copy is handled here. The gateway lets simultaneous reads share one scan,
-            // so an answer may still come from a scan begun before the switch: that is left as it is,
-            // because the gateway's own list is not part of this.
-            const staleSkills = () => queryClient.invalidateQueries({ queryKey: ['skills'] }, { cancelRefetch: false })
-            for (const read of queryClient.getQueryCache().findAll({ queryKey: ['skills'], fetchStatus: 'fetching' })) {
-              void read.promise?.then(staleSkills, staleSkills)
-            }
-            void staleSkills()
             break
           }
           case 'subagent_computer_use':
@@ -1031,6 +1032,7 @@ export function useWebSocket() {
             break
           }
           case 'chunk_watch_ack':
+            returnProofRef.current?.noteAnswer()
             // Slots that joined this tab's watch set mid-turn: their earlier
             // chunks were held back, so re-read them now that every later one
             // reaches this socket. The same pair the reconnect catch-up uses,
@@ -1459,8 +1461,17 @@ export function useWebSocket() {
     }
     const watchdog = silenceRef.current
     watchdog?.start()
+    const returnProof = attachReturnProof({
+      isOpen: () => silenceHostRef.current.isOpen(),
+      // `chunk_watch` is acknowledged even when the set is the one it replaces.
+      ask: () => chunkWatchRef.current?.onOpen(),
+      onDead: () => silenceHostRef.current.onDead(),
+      onClosed: () => { if (!socket.sessionEnded()) forceReconnect() },
+    })
+    returnProofRef.current = returnProof
     return () => {
       watchdog?.stop()
+      returnProof.detach()
     }
   }, [dispatch, socket, forceReconnect, voice, connect])
 
@@ -1498,6 +1509,7 @@ export function useWebSocket() {
     // A page that comes back may hold a socket that died while it was frozen;
     // re-read what is on screen over HTTP rather than wait for the watchdog.
     const detachReturnResync = attachReturnResync(dispatch, queryClient)
+    const detachSkillLists = attachSkillListRefresh(queryClient)
     connect()
     const detachQuestionRetirements = store.subscribe(cards.onQuestionStateChange)
     const detachVoice = voice.attachWindowEvents()
@@ -1523,6 +1535,7 @@ export function useWebSocket() {
       document.removeEventListener('visibilitychange', chunkWatch.sync)
       chunkWatch.dispose()
       detachReturnResync()
+      detachSkillLists()
       if (chunkWatchRef.current === chunkWatch) chunkWatchRef.current = null
     }
   }, [socket, connect, voice, buffers, cards, queryClient, reconnectSnapshot, dispatch, slotList])

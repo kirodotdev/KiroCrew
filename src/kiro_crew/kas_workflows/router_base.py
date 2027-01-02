@@ -368,13 +368,16 @@ def _tool_call_text(tool_call: Mapping[str, Any]) -> str | None:
     return "\n\n".join(parts) or None
 
 
-def _reject_result(params: Mapping[str, Any]) -> dict[str, Any]:
-    from kiro_crew.agent_sdk.kas_workflows_driver import reject_option_id
+def _reject_result(params: Mapping[str, Any], reason: str, cause: str) -> dict[str, Any]:
+    """Crew's own refusal of a step's request; *reason* and *cause* reach the step's model."""
+    from kiro_crew.agent_sdk.kas_workflows_driver import host_reject_meta, reject_option_id
 
     option_id = reject_option_id(dict(params))
     if option_id is None:
         return {"outcome": {"outcome": "cancelled"}}
-    return {"outcome": {"outcome": "selected", "optionId": option_id}}
+    meta = host_reject_meta(dict(params), option_id, reason, cause)
+    outcome = {"outcome": {"outcome": "selected", "optionId": option_id}}
+    return {**outcome, "_meta": meta} if meta else outcome
 
 
 #: A teammate's answer whose access ended while it waited: nothing was recorded or sent.

@@ -34,7 +34,6 @@ Each answer and each refusal is audited without the text.
 from __future__ import annotations
 
 import asyncio
-import getpass
 import json
 import logging
 import uuid
@@ -216,17 +215,14 @@ def _create_fields(raw: bytes) -> tuple[str, str | None]:
     return _redact(text), parent_id
 
 
-def _owner_login() -> str:
-    try:
-        return getpass.getuser()
-    except Exception:
-        return ""
-
-
 def _create_one(
-    grant_id: str | None, artifact_id: str, text: str, parent_id: str | None
+    grant_id: str | None,
+    artifact_id: str,
+    text: str,
+    parent_id: str | None,
+    author: tuple[str, str],
 ) -> ArtifactComment:
-    """Add the comment when this caller may. File IO."""
+    """Add the comment when this caller may, by *author* (label, id). File IO."""
     store = _store()
     meta = judged(store, grant_id, artifact_id)
     try:
@@ -248,7 +244,8 @@ def _create_one(
             id=comment_id,
             origin="local",
             scope="private",
-            author=APP_AUTHOR if grant_id is not None else _owner_login(),
+            author=author[0],
+            author_id=author[1],
             is_agent=False,
             body=text,
             thread_id=comment_id,
@@ -310,8 +307,16 @@ async def _added(
     request: web.Request, grant_id: str | None, artifact_id: str, text: str, parent_id: str | None
 ) -> web.Response:
     op = CREATE_OPERATION
+    from kiro_crew.dashboard.handlers.artifacts import _person_author
+
+    author = (APP_AUTHOR, "")
+    if grant_id is None:
+        # Off the loop: the login of a one-person Crew can be a directory lookup.
+        author = await asyncio.to_thread(_person_author, request)
     try:
-        comment = await asyncio.to_thread(_create_one, grant_id, artifact_id, text, parent_id)
+        comment = await asyncio.to_thread(
+            _create_one, grant_id, artifact_id, text, parent_id, author
+        )
     except _NoSuchArtifact:
         return await _refused(request, op, 404, "not_found", "no such artifact")
     except _NoSuchParent:

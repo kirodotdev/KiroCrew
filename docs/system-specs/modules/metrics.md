@@ -838,7 +838,7 @@ not PATCH-writable; the config view masks it).
 | `kirocrew.crew_log.write.lost` | observable gauge (lifetime total) | `cause` (`dropped` / `overflowed` / `wake_dropped` / `other`) | `metrics/crew_log_health.py::register_crew_log_health_instruments`; entries the crew log never got, and fold wakes its queue could not hold. Every cause is detected on the crew log's APPEND thread or on a producer's own thread, and is already counted there (`WriterStats.dropped` / `.overflowed`, `crew_log/eager.py::dropped_wakes`), so this adds no call at those sites: one observable callback runs on the metrics reader's ticker thread, reads the three counters through `sys.modules` (importing nothing) and folds each delta into a monotonic total. A GAUGE whose reading is that process-lifetime total, not a counter, and for the reason the process CPU and GC readings became gauges: reading a total this module does not own can only be an async instrument, an observable counter would export CUMULATIVE, and `test_no_instrument_exports_cumulative` allows no cumulative series anywhere because one forces every consumer into stateful whole-hour aggregation. Declaring DELTA for it instead is the move `metrics/temporality.py` records as tried and reverted, since the delta baseline lives in the provider and a consent change rebuilds it. The loss RATE is the consumer's difference between two readings. The first live registration takes the BASELINE (it folds one reading through `write_lost_totals`, whose first accrual of a cause is the baseline, so a rebuilt provider adds nothing a collection would not), so losses accrued before telemetry was first enabled in this process are not reported while a loss before the reader's first collection is, and the totals are in memory only, so a restart re-counts nothing. `dropped` and `overflowed` are real holes in the log (a stuck disk vs a saturated one); `wake_dropped` is not, because the next read carries the fold forward, so it only means a dashboard saw the value late. |
 | `kirocrew.crew_log.fold.apply` | counter | `scope` (`slot` / `session` / `other`), `fold` (the crew log's fold catalogue, `crew_log/projection_catalogue.py::FOLD_NAMES`: `status` / `usage` / `timeline` / `tools` / `approvals` / `subagents` / `class` / `outline` / `otel_usage` / `otel_session_tree` / `ledger` / `work` / `panel` / `agentic` / `mistakes` / `workstreams` / `worktree` / `custom` / `goal` / `objects` / `waiting` / `worker` / `workers` / `other`), `bucket` (`lt_10ms` / `lt_100ms` / `lt_1s` / `ge_1s`, bounds exclusive, so exactly 10ms is `lt_100ms`) | `crew_log/eager.py::_advance` and `::_advance_session` close each pass through `metrics/crew_log_health.py::note_fold_pass`. One point per fold the eager worker's own pass ADVANCED over one coalesced batch, on that worker's thread and nowhere else: every record site is a thread-local check that returns at once on another thread, so the same fold code reached from a dashboard read records nothing. A session pass walks one unit's file once for every session fold, so the duration is the pass's and is attributed to each fold that moved. A pass that advanced nothing records no apply, whether an unchanged live cell answered it, the read path refused it, or it raised, so `fold.start` above `fold.apply` is the share of eager folding that produced no value. READ THIS BEFORE READING THAT RATIO: when a dashboard read reaches a growing cell first, the read does the folding and the worker's pass behind it finds nothing changed, so that fold counts as a start and not as an apply; the pair describes eager folding, not all folding. The bucket measures the pass end to end, INCLUDING any wait for the per-cell fold lock, because a pass held up behind a reader is slow eager folding. The clock is read once when the pass closes, before any point is recorded, so every fold of one pass lands in the same bucket and a first recorder build is not part of the duration. A `bucket` counter rather than a histogram, per the no-new-histogram rule: the edges live in `crew_log_health.bucket_for` (shared with `savepoint.write`) and in this row, nowhere else. The `fold` catalogue has ONE owner, `crew_log/projection_catalogue.py::FOLD_NAMES`, read into a frozen set at import, so a fold the crew log gains is labelled with no edit here and the names above are the catalogue as it stands rather than a second copy that could drift. A second literal copy with a check that raised on drift would be reached through the fold surface's module-scope import of the metrics module, which would turn a forgotten label edit into a failed import of every dashboard read and session fold. |
 | `kirocrew.crew_log.fold.start` | counter | `scope` (as above), `origin` (`warm` / `savepoint` / `cold` / `other`) | The branches that decide where a fold's starting state comes from, which are `crew_log/projection_session.py::_fold_attempt` and `crew_log/projection_slot_memo.py::_fold_slot_warm_locked`, leave a thread-local mark (`crew_log_health.note_fold_origin`), and the eager worker turns it into a point when it closes the pass. A mark rather than a record because two of those branches hold a per-cell fold lock and a first `get_recorder()` builds the telemetry provider synchronously, which would hold that lock against a waiting reader; the marks are keyed by scope because resolving a slot fold's units can fold a session log. Exactly one point per eager pass: a pass that folded twice after the file changed identity under it reports the origin it finally folded from, and a pass that raised before choosing one records nothing at all. Eager fold worker thread only, as `fold.apply` is. A rising `cold` share is what a savepoint that is no longer being kept looks like from the outside; `warm` includes a pass an unchanged live cell answered without folding anything, which is the case `fold.apply` leaves out. |
-| `kirocrew.embed.queue_wait` / `.inference` | histograms (ms) | queue wait: none; inference: `chars_bucket` (`<=128` / `<=512` / `<=2000` / `<=6000` / `>6000`) | `embeddings_llama.py::_emit_embed_timing`; separates time waiting behind another embed from model inference time. |
+| `kirocrew.embed.queue_wait` / `.inference` | histograms (ms) | both: `priority` (`interactive` / `normal` / `bulk`, the class the caller asked at, `embeddings_settings.py::_priority_label` over `PRIORITY_*`); inference also: `chars_bucket` (`<=128` / `<=512` / `<=2000` / `<=6000` / `>6000`) | `embeddings_llama.py::_emit_embed_timing`, a failed embed that reached the queue included; separates time waiting behind another embed from model inference time. `priority` splits a bulk sweep's wait, which is by design, from a person's query waiting behind it. |
 | `kirocrew.telegram.api.duration` | histogram (ms) | `method` (Bot API method), `outcome` (`ok` / `timeout` / `rate_limited` / `error`) | `telegram/client_http.py::_record_api_duration`; awaited Bot API round-trip latency. |
 | `kirocrew.mcp.backend.acquire.duration` | histogram (ms) | `warm` (bool — `not was_spawned`) | `mcp_gateway/daemon/diagnostics.py::_emit_backend_acquire_metric` — ensure_backend pre-flight + lazy-spawn paths; acquire-only duration captured before attach_stub/create_task overhead. |
 | `kirocrew.mcp.lazy_load.count` / `.duration` | counter + histogram (ms) | `transport` (`stdio`) | `mcp_gateway/daemon/diagnostics.py::_emit_lazy_load_metrics` — legacy lazy-spawn path (also emits backend.acquire). |
@@ -2095,10 +2095,24 @@ that write site must stamp too. Same independence from the
 **One chat's spend since its first turn.** `handlers/telemetry_chat_spend.py` serves
 `GET /api/usage/chat-spend?slot=<session key>` to the Crew log tab's Spend section
 (`pages/chat/ChatSpendSection.tsx`). It reads the same per-turn rows with no window,
-through `usage_rows.slot_rows` (the walk under `slot_turn_rows`): from one day before
+through `usage_row_tail.tail_slot_rows` over `usage_rows.slot_rows` (the walk under
+`slot_turn_rows`): from one day before
 the second a `chat-<seq>-<epoch>` key names, or ten years back for a key that names
 none, so a total covers every turn since the chat began, across resets, model switches
-and compactions, which the crew-log `usage` fold does not. `slot_rows` passes each
+and compactions, which the crew-log `usage` fold does not. The first read of a chat reads
+those shards whole; a later one reads only the lines added since. `usage_row_tail` keeps,
+per chat (its key, linked key and transcript) and shard, the stat of the file's path, the position
+after the last whole line, that line's digest and the chat's own rows. A shard with the
+same stat is not opened. One that grew is read from that position once the last line is
+found where it was; any other change (truncated, rewritten, replaced, deleted) drops what
+was kept of it and reads it whole. A last line with no newline yet is counted when it
+parses and read again next time, and a shard whose read failed is not kept. The totals are
+added up from the kept rows on every request, in the full walk's order, so the answer is the
+one a full read gives. What can change without a new row is read every time: the sub-agent
+part, and whether a cron run has its own tab. At most 64 chats and 32 MiB are kept, rows,
+positions and keys counted; the least recently read chat is dropped first, and a chat over
+the limit alone is read whole each time. Nothing is read at gateway start, and the read runs
+in a worker thread. `slot_rows` passes each
 whole row to its predicate so the reader also matches the persisted `transcript`
 identity, using the live tab's `slot_history_key` when available and falling back to
 name-only resolution by `slot_transcript_key` only when it is absent. The tab's
@@ -2151,7 +2165,40 @@ half is the drill-down.
 
 `usage.cost_breakdown(days)` is the second reader, same cache contract, serving
 the `cost` block of the same endpoint. It answers "where did the credits go"
-from fields the row store already carries — no new instrumentation:
+from fields the row store already carries — no new instrumentation.
+
+**A closed day is reduced once.** A shard named for a usage day before today never
+grows again, so `usage_cost._shard_tables` reduces it once to `DayTable` chunks
+(`telemetry_spend_day_table.py`): one entry per turn that counts in some unit, in file
+order, as columns (stamp, amount per unit, context, flags) and small ids into per-table
+name lists (session, model, channel, category, purpose, app, transcript), at most
+`CHUNK_ROWS` rows to a chunk. The chunks are kept in
+`<data home>/usage/tokens-derived/<day>.bin` (`telemetry_spend_day_cache.py`): a fixed
+header, then one compressed frame per chunk, so the writer appends a frame and the reader
+holds one, and no step holds a day. Every open adds the chunks' columns up
+(`telemetry_spend_day_table.replay`) instead of parsing the shard. The pass adds row by
+row in shard order and file order, as the raw pass did, so the totals are equal to the
+last bit, and it serves the credits view and the dollar view beside it from the same
+rows. The dollar mode that also counts turns no unit billed is added to only until a row
+of the window bills credits, because only a window with no credits reads it. The open
+day's shard, and any shard not named for a day, is parsed on every open, chunk by chunk,
+and never kept. The file is derived and never the source of a number: it is used only
+while its header parses and carries `SCHEMA_VERSION` and this build's `build_id`
+(release, `HIGH_CONTEXT_TOKENS`, a digest of what the channel, category, purpose and model
+classifiers answer for fixed probe keys and of the code that reduces a row, the process
+zone), the shard still has the size and modification time it recorded, and the body has
+the length and CRC-32 it recorded. Anything else is rebuilt from that one shard, never by
+a scan wider than the window. A frame that fails after those checks (`CacheFault`: it does
+not decode within `MAX_FRAME_BYTES`, or its table does not validate) drops the file and
+repeats the pass, that day now from its shard; a failed write leaves the answer as before.
+A nested dollar view handed the credits view's sums is neither looked up in nor kept in the
+answer memo. A window of `days` reads the shards of `2 * days`, so the first open after an
+upgrade, or of a wider range, builds the missing days once. Delete the directory at any
+time. Bump `SCHEMA_VERSION` when a change alters a file's layout or what a row adds; an
+edit to a classifier rule the probe keys do not reach needs the directory deleted. Tests:
+`test/metrics/test_cost_day_partials.py` holds the answer equal to
+`test/metrics/cost_breakdown_reference.py` (a frozen copy of the raw pass) over varied
+stores, cold and warm, in small chunks, and through the startup route.
 
 | sub-block | derivation |
 |-----------|-----------|
@@ -2783,7 +2830,7 @@ There are now **five independent** telemetry paths. Keep them straight:
 | Path | Purpose | Data | Egress | Switch |
 |------|---------|------|--------|--------|
 | OTEL metrics (`metrics/`) | Ops observability and product usage | DELTA histograms / counters / gauges | Local JSONL always; the `PRODUCT_METRICS` subset to the built-in `kiro-telemetry` destination (not in an LTS build or on CI); an operator's own OTLP collector only after an explicit opt-in | `telemetry.enabled` (**on**) |
-| Token row store (`usage/tokens/`) | Cost + context analytics | One row per model-spending turn | **Never** | always on |
+| Token row store (`usage/tokens/`; derived per-day tables in `usage/tokens-derived/`) | Cost + context analytics | One row per model-spending turn | **Never** | always on |
 | Injection receipts (`usage/injections/`) | Lesson precision scoring | One line per admitted turn that rendered a lesson tier: memory keys and counts, no text | **Never** | always on; skipped for incognito and temporary sessions |
 | **Beacon (`beacon.py`)** | **Product analytics** | One anonymous ping per install per day | **Yes — to the Kiro Crew endpoint** | `telemetry.beacon_enabled` (**on**) |
 | **Install receipt (`apps/install_receipt.py`)** | **Official app adoption** | One anonymous receipt after a successful official-catalog install/update | **Yes — to the same endpoint** | `telemetry.beacon_enabled` (**on**) |

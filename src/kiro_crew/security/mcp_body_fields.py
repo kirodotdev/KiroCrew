@@ -374,6 +374,7 @@ _CATCH_ALL_TOKEN_ROWS = frozenset(
         "huggingface.token",
         "docker.pat",
         "openai.legacy_key",
+        "openai.vendor_key",
         "shopify.token",
         "hashicorp.vault",
         "slack.app_token",

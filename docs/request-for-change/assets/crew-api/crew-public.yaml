@@ -20,9 +20,10 @@ info:
     - Ownership: a delegated credential sees and changes only the conversations, artifacts, files,
       schedules and workflow runs tagged with its own grant, and the chats its grant created with
       chats:write (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). Anything else is 404, so the app cannot
-      learn that it exists. The 403 owner_only answers and x-crew-available-to owner of the
-      /v1/crew/chats routes say what is served while no grant can hold chats:write; once one can,
-      an app with it on its own chat is an exception to them, as each route says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). Two scopes read something of the user's that no grant created: bots:read
+      learn that it exists. Only an installed App's grant holds chats:write, when the owner
+      ticked it on the install card; the 403 owner_only answers of the /v1/crew/chats routes
+      hold for every other caller, and an app with it on its own chat is an exception to them,
+      as each route says (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). Two scopes read something of the user's that no grant created: bots:read
       reads the Bots the user ticked, and chats:list lists the user's chats as metadata.
     - Quota: every response to a delegated-credential request, success or failure, carries
       X-Crew-Quota-*. Operations that spend credits share one grant quota and are watched by the
@@ -1605,6 +1606,8 @@ paths:
               - chat.turn.started
               - question.requested
               - question.resolved
+              - decision_card.requested
+              - decision_card.resolved
               - response.completed
               - response.failed
               - response.incomplete
@@ -1917,6 +1920,11 @@ paths:
         read that list. An open stream or wait does not itself let a question card open: only one GET whose
         answer holds the whole pending list does. A client skips an event type it does not know. A gateway that
         stops while a question waits leaves the streams that announced it to resync (410).
+        Decision cards amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: decision_card.requested is sent to the machine owner''s
+        instance stream when a Bot''s card joins the list at /v1/crew/owner/decision-cards, and
+        decision_card.resolved when it leaves it. They carry ids and a state word only. A card whose answer could
+        not be sent, or was dropped before the Bot read it, is requested again, perhaps with another open_id, so a client reads requested as create or
+        replace by card_id. It lists the cards each time it connects and after 410.
         Channel events amendment, 2026-12-16, proposed, planned: (1) The events of every channel a caller is a
         member of are also sent on its instance stream, the same events GET /v1/crew/channels/{channel_id}/events
         sends, each carrying `channel`: on the owner''s stream for every channel of this Kiro Crew, and on a
@@ -2631,6 +2639,8 @@ paths:
       security:
       - delegatedCredential:
         - chats:list
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -2796,7 +2806,9 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/InstanceUnavailable
       x-crew-tier: public
-      x-crew-scope: chats:list
+      x-crew-scope:
+      - chats:list
+      - chats:write
       x-crew-phase: 1b
       x-crew-status: available
       x-crew-available-to:
@@ -2843,6 +2855,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -3135,10 +3149,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/OwnerUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The dashboard's own create, POST /api/chat/slots.
       x-crew-coverage: done
@@ -3342,6 +3358,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -3429,11 +3447,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/InstanceUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
       x-crew-available-to:
       - owner
+      - app
       - teammate
       x-crew-reuses:
       - src/kiro_crew/dashboard/chat_api/slot_detail.py (the chat's transcript, the window and the rows kept on disk
@@ -3443,8 +3462,8 @@ paths:
       x-crew-stability: preview
       description: 'Amendment, 2026-12-15, proposed; items (1), (3) and (6) amended 2026-12-16, proposed; item (7)
         added 2026-12-17, proposed: (1) The machine owner reads one chat''s messages as message items, the user''s and the assistant''s text, and
-        its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. Once a grant can hold chats:write, which none can yet,
-        that scope serves it to an app, on its own chat only (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now;
+        its tool calls as mcp_call items, oldest first in asc and newest first in desc, the default. chats:write
+        serves it to an app, on its own chat only (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change). (2) The chat ids are exactly the ones GET /v1/crew/chats lists to the caller now;
         any other id, an incognito or temporary chat''s included, except an app''s own chat, read by that app (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change), is 404 not_found, the same answer as an id
         nobody made. (3) While a turn runs, its own rows are left out: the answer lists the rows up to and
         including the last one the chat held when the turn opened, its prompt as a rule, and the reader reads
@@ -3488,6 +3507,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -3603,10 +3624,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/InstanceUnavailableNoQuota
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The Responses stream events of POST /v1/responses.
       x-crew-coverage: done
@@ -3657,6 +3680,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -3735,11 +3760,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/InstanceUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
       x-crew-available-to:
       - owner
+      - app
       x-crew-reuses:
       - src/kiro_crew/dashboard/chat_api/conductor_close.py (close_as_person, the dashboard's own close)
       x-crew-coverage: done
@@ -3856,6 +3882,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -4094,10 +4122,12 @@ paths:
                       param: null
                       request_id: req_01JBXQ4K7Y2M
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The dashboard's own send, POST /api/chat.
       x-crew-coverage: done
@@ -4204,6 +4234,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -4257,10 +4289,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/OwnerUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The dashboard's own view of a chat's queue.
       x-crew-coverage: done
@@ -4273,6 +4307,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -4349,10 +4385,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/OwnerUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The dashboard's own cancel of a queued message.
       x-crew-coverage: done
@@ -4365,6 +4403,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -4461,10 +4501,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/OwnerUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The dashboard's own Run now of a queued message.
       x-crew-coverage: done
@@ -4477,6 +4519,8 @@ paths:
       tags:
       - chats
       security:
+      - delegatedCredential:
+        - chats:write
       - firstPartySession: []
       parameters:
       - $ref: ./components.yaml#/components/parameters/CrewApiVersion
@@ -4625,10 +4669,12 @@ paths:
         '503':
           $ref: ./components.yaml#/components/responses/OwnerUnavailable
       x-crew-tier: public
-      x-crew-scope: []
+      x-crew-scope: chats:write
       x-crew-phase: 1b
       x-crew-status: available
-      x-crew-available-to: owner
+      x-crew-available-to:
+      - owner
+      - app
       x-crew-reuses:
       - The dashboard's own Stop, POST /api/chat/slots/{slot}/stop.
       x-crew-coverage: done
@@ -10679,7 +10725,8 @@ x-crew-scopes:
     maintainer Bolin Chen on 2026-12-22, as recorded in https://github.com/kirodotdev/KiroCrew/pull/56721#issuecomment-7940580569)
   chats:list: List the user's chats, metadata only, never message text. Incognito and temporary chats, other apps'
     chats and channel chats are never listed, except an app's own chats, listed to that app (amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change) (unchecked by default)
-  chats:write: 'Amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change, not offered to any grant yet (10.3 item 1 of the RFC). Create chats
+  chats:write: 'Amendment, 2026-12-31, a refinement of the RFC amendment accepted by maintainer buluoray on 2026-12-31, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63411#issuecomment-8273555400; the detail here is proposed by this change (10.3 item 1 of the RFC). Only a grant of kind installed holds it,
+    and only when the owner ticked it on the install card; no consent page offers it. Create chats
     in the user''s dashboard that the user sees, filed in the app''s folder, and use only those: send to them, read
     the turns the app started, cancel those turns, take back or run now its own queued messages, close them. It
     needs bots:chat for the Bot the chat runs. Every tool call that acts there waits for the user''s approval,
@@ -10706,6 +10753,7 @@ x-crew-scopes:
 x-crew-owner-only-scopes:
 - approvals:answer
 - questions:answer
+- decision-cards:answer
 - cards:answer
 - grants:manage
 - instance:manage

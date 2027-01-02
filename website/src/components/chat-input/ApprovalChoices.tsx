@@ -41,15 +41,32 @@ export function useApprovalCall(approval: ReturnType<typeof useToolApproval>) {
   return { softConfirm, siteKey, kindLabel, command, shownCommand, payload }
 }
 
+/** The classes the row's buttons wear. A look changes how a button is painted and never which there are. */
+export interface ApprovalButtonLook {
+  /** Trust, the override, Allow once on a soft-confirm card: all that is not one of the two below. */
+  quiet: string
+  reject: string
+  /** The one filled Allow once. */
+  primary: string
+}
+
+/** The chat card's own. */
+const chatLook = (): ApprovalButtonLook => ({
+  quiet: approvalBtnClass,
+  reject: clsx(approvalBtnClass, 'hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]'),
+  primary: approvalPrimaryBtnClass,
+})
+
 /**
  * Every way to answer a pending tool approval: Reject, Trust and Allow once, or
  * what an override or a soft-confirm card has in their place. The chat's card
- * (`ToolApprovalCard`) draws it.
+ * (`ToolApprovalCard`) and the decision tray's draw this one row, so the two can
+ * never offer different choices.
  *
  * Each menu here is `modal`: it opens over the request, so on touch an outside
  * tap only closes it and never also lands on Allow once.
  */
-export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, held = false, heldId }: {
+export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, held = false, heldId, look = chatLook(), trustInMenu, chatNote }: {
   approval: ReturnType<typeof useToolApproval>
   activeSlot: string | null
   memoryWritable?: boolean
@@ -57,6 +74,12 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
   held?: boolean
   /** The line that says why. */
   heldId?: string
+  /** Another view's own buttons. Without one, the chat card's. */
+  look?: ApprovalButtonLook
+  /** Trust stays a menu when one grant is left (`TrustDropdown`'s `alwaysMenu`). */
+  trustInMenu?: boolean
+  /** Which chat the menus' "this chat" is, where the row stands outside it. */
+  chatNote?: string
 }) {
   const {
     approvalKey, approvalSubmitting, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason,
@@ -79,7 +102,7 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
   // A call with no command is named by its kind and tool chips, also under the menu.
   const pendingCall = { command: shownCommand ?? '', input: payload, tool: { kind: kindLabel, name: approvalToolName } }
   // Keyed per card row, as Trust and Reject are: a menu left open never acts for the next request.
-  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || held} className={approvalBtnClass} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} onAction={(action) => { handleApprovalAction(action) }} />
+  const denyAllow = <DenyOverrideDropdown key={`override:${activeSlot}:${approvalKey}`} modal disabled={approvalSubmitting || held} className={look.quiet} family={approvalDenyFamily} only={approvalDenyOnly} covers={approvalDenySession} pendingCall={pendingCall} chatNote={chatNote} onAction={(action) => { handleApprovalAction(action) }} />
   return (
     <>
       {approvalDenyRule && !approvalDenyOnly && denyAllow}
@@ -90,7 +113,7 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
         // The lesson names the call by its trusted identity: the exact command
         // when present, otherwise the MCP grant ref or standalone tool name.
         lessonCall={canKeepLesson && activeSlot ? lessonCall : undefined}
-        className={clsx(approvalBtnClass, 'hover:!text-danger hover:!bg-[color-mix(in_srgb,var(--danger)_10%,transparent)]')}
+        className={look.reject}
         onAction={(action, reason, lesson) => { handleApprovalAction(action, undefined, undefined, reason, true, lesson) }}
       />
       {/* A card with one allow keeps the other cards' order: Reject, then the allow. */}
@@ -99,7 +122,7 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
           primary, and so not where the focus-approval chord lands: a command
           that cannot be undone is never one keystroke from running. */}
       {softConfirm && (
-        <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || held} className={approvalBtnClass} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
+        <SoftConfirmActions modal rule={approvalSoftConfirm} always={approvalSoftConfirmAlways} exact={approvalSoftConfirmExact} root={approvalSoftConfirmRoot} ruleLabel={approvalSoftConfirmRule} sessionAllow={approvalSessionAllow} disabled={approvalSubmitting || held} className={look.quiet} onAllowOnce={() => handleApprovalAction('approved')} onAlwaysSaved={() => handleApprovalAction('approved', undefined, undefined, undefined, false)} onError={showApprovalError} />
       )}
       {!approvalDenyRule && !softConfirm && <>
         {/* One dropdown carries every standing grant (trust-reads is a tier in it), and a card with none
@@ -123,20 +146,22 @@ export function ApprovalChoices({ approval, activeSlot, memoryWritable = true, h
             trustReadsLabelKey={approvalIsReadOnly ? 'components.chatInput.trust_reads' : undefined}
             showTrustAll={approvalTrustAllGrantable || approvalTrustCommandGrantable}
             disabled={approvalSubmitting || held}
-            className={approvalBtnClass}
+            className={look.quiet}
             timedGrants={!siteKey}
             modal
+            alwaysMenu={trustInMenu}
             pendingCall={pendingCall}
+            chatNote={chatNote}
             alwaysAllowTool={approvalAlwaysAllowRef}
             alwaysAllowRefusal={approvalAlwaysAllowRefusal}
             commandNoun={approvalIsShell ? 'command' : 'call'}
             onAction={(action, pattern, ttlSeconds) => { handleApprovalAction(action, pattern, ttlSeconds) }}
           />
-        ) : <TrustUnavailable className={approvalBtnClass} coversSession={!!approvalSessionAllow} />}
+        ) : <TrustUnavailable className={look.quiet} coversSession={!!approvalSessionAllow} />}
         {/* The one filled control, last in the row and so nearest the
             composer. `data-approval-primary` is where the focus-approval
             chord lands; a trust grant is never one keystroke from it. */}
-        <Btn data-approval-primary disabled={approvalSubmitting || held} aria-describedby={held ? heldId : undefined} className={approvalPrimaryBtnClass} onClick={() => handleApprovalAction('approved')}>{allowLabel(approvalSessionAllow)}</Btn>
+        <Btn data-approval-primary disabled={approvalSubmitting || held} aria-describedby={held ? heldId : undefined} className={look.primary} onClick={() => handleApprovalAction('approved')}>{allowLabel(approvalSessionAllow)}</Btn>
       </>}
     </>
   )

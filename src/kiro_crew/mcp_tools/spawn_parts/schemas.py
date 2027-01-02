@@ -55,6 +55,16 @@ _MAX_ROSTER_NAMES = 8
 # bound before it writes, not by a refusal.
 _BRIEF_LIMIT = f" HARD LIMIT: {MAX_LONG_STRING} characters; put a longer brief in a file."
 
+#: The same property on both tools that take several sub-agents in one call.
+_SHARED_BRIEF_PROP: dict[str, Any] = {
+    "type": "string",
+    "maxLength": MAX_LONG_STRING,
+    "description": (
+        "What every sub-agent must know (goal, rules, paths), added to its own text "
+        "within that text's limit."
+    ),
+}
+
 #: The import path and patch surface of the identity resolver and the agent scan. Importing
 #: it loads every tool handler, so the two names are read from it only once it is loaded.
 _CORE = "kiro_crew.mcp_core"
@@ -389,12 +399,14 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "name": "spawn_run",
             "description": (
                 "Run subagent task(s) in the background. "
-                "One task is almost always faster done yourself: spawn for two or more "
-                "independent tasks, or when a step would flood your context with bulk output. "
+                "One task, or a few short ones, is almost always faster done yourself: spawn "
+                "for two or more long independent parts (keep one for yourself), or when a "
+                "step would flood your context with bulk output. "
                 "Returns immediately; results arrive as [Subagent completion event] "
                 "messages. If you are a subagent, none reach you: use spawn_sub_agents, "
                 "which returns results in your turn. "
-                "Parallel work goes in `tasks` (one wave; past the cap it queues)."
+                "Parallel work goes in `tasks`, one entry per part, in one call (past the cap "
+                "it queues)."
                 + _cap_hint
                 + " Follow the returned parent-work boundary; do not poll or duplicate child"
                 " work. Validate all results before declaring the user task complete."
@@ -449,14 +461,16 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                             "additionalProperties": False,
                         },
                         "description": (
-                            "Tasks for one parallel wave, whose results arrive together: "
-                            "each a prompt string, or an object of only these fields, "
+                            "Tasks for one parallel wave, whose results arrive together. Each "
+                            "sub-agent sees only its entry and `shared_brief`: "
+                            "a prompt string, or an object of only these fields, "
                             "{task, model?, reasoning_effort?, backend?, label?, light?, "
                             "task_kind?}, which override this call's batch-wide value for "
                             "that task (e.g. one review prompt on two models or two "
                             "backends). Give `task` or `tasks`, never both."
                         ),
                     },
+                    "shared_brief": _SHARED_BRIEF_PROP,
                     "agent": {
                         "type": "string",
                         "description": "Agent name, from this tool's description or spawn_list.",
@@ -799,8 +813,9 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                 "each runs in its own session with full tool access, and the reply collects "
                 "their results (one the spawn gate deferred is reported with why it waits; "
                 "its result arrives later as a completion event). Use spawn_run instead "
-                "unless you are a subagent or the user explicitly asks to wait for the "
-                "results: it keeps the chat responsive and shows a task card." + _cap_hint
+                "unless you are a subagent, no person reads this turn, or the user explicitly "
+                "asks to wait for the results: it keeps the chat responsive and shows a task "
+                "card." + _cap_hint
             ),
             "inputSchema": {
                 "type": "object",
@@ -830,6 +845,7 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
                         },
                         "description": "Array of sub-agents to spawn in parallel",
                     },
+                    "shared_brief": _SHARED_BRIEF_PROP,
                     "cwd": {
                         "type": "string",
                         "description": (

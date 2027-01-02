@@ -260,6 +260,7 @@ if TYPE_CHECKING:
         _spec_failure_kind,
         _unreadable_spec_remedy,
         _warn_unreadable_spec_once,
+        _with_command_picture,
     )
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
@@ -318,6 +319,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_discovery import plain_markdown_document  # noqa: F401
     from kiro_crew.agent_discovery import read_agent_spec_strict  # noqa: F401
     from kiro_crew.agent_discovery import spec_by_declared_name  # noqa: F401
+    from kiro_crew.agent_sdk import background_tasks as bt  # noqa: F401
     from kiro_crew.agent_sdk import kas_bundle as _kas_bundle  # noqa: F401
     from kiro_crew.agent_sdk.mcp_problems import mcp_server_state  # noqa: F401
     from kiro_crew.agent_sdk.mcp_refs import per_tool_grants  # noqa: F401
@@ -363,6 +365,8 @@ if TYPE_CHECKING:
     from kiro_crew.history import transcript_stem  # noqa: F401
     from kiro_crew.history import transcript_stems  # noqa: F401
     from kiro_crew.history import transcript_withholds_derivation  # noqa: F401
+    from kiro_crew.history_listing_async import list_sessions_indexed  # noqa: F401
+    from kiro_crew.history_listing_async import run_on_listing_pool  # noqa: F401
     from kiro_crew.history_search import SearchRows  # noqa: F401
     from kiro_crew.history_search import _has_user_content  # noqa: F401
     from kiro_crew.history_search import search_candidate_cap  # noqa: F401

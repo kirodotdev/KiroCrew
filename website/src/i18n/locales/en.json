@@ -1628,6 +1628,8 @@
       "member_pinned_hint": "Bound to this member. The job runs as that member.",
       "approval": "Approval",
       "approval_normal_desc": "Read-only commands run on their own. Tools that make changes ask on an approval card. A job a Bot made while its Profile was on Trust runs without asking while that Profile stays on Trust.",
+      "approval_normal_asks_desc": "Read-only commands run on their own. Tools that make changes ask on an approval card.",
+      "approval_normal_bot_trust_desc": "Tools run without asking while {{bot}}'s Profile is on Trust. Safety rules still apply. Pick Reads to make changes ask.",
       "approval_reads_desc": "Runs read-only commands and searches memory, past chats, skills and knowledge without asking. Changes ask.",
       "approval_trust_desc": "Every tool runs without asking. Safety rules still apply.",
       "approval_afm_unavailable": "Not for scheduled runs",
@@ -1833,9 +1835,16 @@
       "remote_media_sites": "Sites: <host/>",
       "remote_media_gateway_refused": "This media's address goes through this dashboard's own server. The site it would reach can't be shown here.",
       "refused_link_destination": "Link not active: its destination can't be opened here.",
+      "source_title_tip": "{{label}}: {{title}}",
+      "source_title_failed": "Couldn't load this link's title.",
       "closed_session_open_failed": "Couldn't open {{name}}.",
       "closed_session_try_again": "Try again",
-      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff."
+      "unclosed_diff_warning": "The formatting broke here. The rest of the reply may appear inside this diff.",
+      "callout_note": "Note",
+      "callout_tip": "Tip",
+      "callout_important": "Important",
+      "callout_warning": "Warning",
+      "callout_caution": "Caution"
     },
     "markdownToc": {
       "contents": "Contents",
@@ -1926,6 +1935,21 @@
       "crewmateNoteFace": {
         "roster_load_failed": "Couldn't load bot details.",
         "retry": "Retry"
+      },
+      "muteKind": {
+        "button": "Don't remind me about this",
+        "covers": "Turns off every “{{kind}}” note.",
+        "covers_crew": "Turns off every “{{kind}}” note on {{crew}}.",
+        "covers_like": "Turns off every notification of this kind, like “{{title}}”. Settings lists it as {{kind}}.",
+        "covers_like_crew": "Turns off every notification of this kind on {{crew}}, like “{{title}}”. Its Settings list it as {{kind}}.",
+        "done": "You won't be reminded about “{{kind}}” again. Turn it back on in Settings > Notifications.",
+        "done_crew": "You won't be reminded about “{{kind}}” from {{crew}} again. Turn it back on in {{crew}}'s own Settings > Notifications.",
+        "done_like": "You won't get notifications like “{{title}}” again. Turn them back on in Settings > Notifications, under {{kind}}.",
+        "done_like_crew": "You won't get notifications like “{{title}}” from {{crew}} again. Turn them back on in {{crew}}'s own Settings > Notifications, under {{kind}}.",
+        "failed": "Couldn't turn off this kind of reminder. Try again.",
+        "crew_old": "{{crew}} needs an update before you can turn this off from here.",
+        "repeated_one": "{{n}} time · {{time}}",
+        "repeated_other": "{{n}} times · {{time}}"
       },
       "notificationInbox": {
         "crew_and_bot": "{{crew}} · {{bot}}",
@@ -2268,7 +2292,9 @@
     "runInTerminalConfirm": {
       "body_copy": "The command is copied for you to paste into the terminal.",
       "body_multi": "{{lines}} lines will run in a new terminal tab, in this chat's working directory.",
+      "body_multi_elsewhere": "{{lines}} lines will run in a new terminal tab, in the working directory of the chat they come from.",
       "body_single": "This will run in a new terminal tab, in this chat's working directory.",
+      "body_single_elsewhere": "This will run in a new terminal tab, in the working directory of the chat it comes from.",
       "cancel": "Cancel",
       "copy": "Copy",
       "flagged": "Flagged:",
@@ -3457,10 +3483,10 @@
       "reason_blank": "Live view paused: window looks blank",
       "reason_denied_app": "Live view paused: app not allowed",
       "reason_observation_withheld": "Live view stopped: screenshots denied",
-      "reason_no_desktop_session": "Live view stopped: can't reach a desktop",
+      "reason_no_desktop_session": "Live view stopped: can't reach a desktop. Run {{productName}} in a signed-in desktop, or start a private desktop on Linux.",
       "reason_screen_locked": "Live view paused: screen locked",
       "reason_not_responding": "Live view paused: window not responding",
-      "reason_not_driving": "Live view paused: agent idle",
+      "reason_not_driving": "Live view paused: window not in use",
       "reason_consent_pending": "Live view waits for the agent's first screenshot",
       "reason_stalled": "Live view paused: capture too slow",
       "reason_busy": "Live view starts when another one ends.",
@@ -4421,6 +4447,8 @@
         "safety_policy_told_in_turn": "safety policy blocked the call · the agent was told why, in this turn",
         "invalid_name_told_in_turn": "tool name validation blocked the call · the agent was told why, in this turn",
         "hook_fault_told_in_turn": "a hook faulted before the call · the agent was told why, in this turn",
+        "gateway_refused_continuing": "gateway refused the call, not a safety policy · continuation sent automatically",
+        "gateway_refused_told_in_turn": "gateway refused the call, not a safety policy · the agent was told why, in this turn",
         "session_busy_continuing": "session busy · continuation sent automatically",
         "subagents_finished": "Sub-agents finished",
         "summarized_mid_turn_continuing": "summarized mid-turn · continuation sent automatically",
@@ -4890,6 +4918,19 @@
         "stop_until": "Fast mode finished: the end it watched for showed up.",
         "stop_user_in_control": "Fast mode stopped because you took over."
       },
+      "browserLiveEdit": {
+        "copy": "Copy",
+        "copy_failed": "Could not copy. Your browser may not let this page use the clipboard.",
+        "copy_too_long": "Too long to copy: at most {{max}} characters. Select a shorter part.",
+        "label": "Edit the page",
+        "nothing_selected": "Nothing is selected",
+        "not_taken": "The page did not take the text",
+        "nothing_to_paste": "No text to paste",
+        "paste": "Paste",
+        "paste_here": "Paste here",
+        "select_all": "Select all",
+        "too_long": "Too long to paste: at most {{max}} characters. Paste a shorter part."
+      },
       "browserLiveHandback": {
         "choice_didnt_work": "Didn't work",
         "choice_done": "Done",
@@ -5129,6 +5170,8 @@
       "opened_by_session": "Opened by {{slot}}",
       "opened_by_closed_named": "Opened by {{name}} (closed)",
       "opened_by_closed_session": "Opened by a closed session",
+      "opened_by_app": "Opened by {{name}}",
+      "opened_by_an_app": "Opened by an App",
       "no_conductor_sessions_yet": "No conductor sessions yet",
       "needs_your_answer": "Needs your answer",
       "new_incognito_chat": "New incognito chat",
@@ -6197,6 +6240,7 @@
       "filter_status_patrolling": "Scheduled check-ins",
       "filter_status_patrolling_description": "Bots that run automatically on a schedule",
       "roster_load_failed": "Could not load your bots.",
+      "roster_refresh_failed": "Couldn't refresh your bots. This is the last list loaded.",
       "search_members": "Search bots…",
       "add_member": "New bot",
       "slug_collision": "This bot shares its short name with “{{name}}”, whose chat already uses it. Renaming keeps the short name, so delete “{{self}}” and create it again under a name with a different short name. Keep “{{name}}”.",
@@ -6219,6 +6263,10 @@
       "pill_compacting": "Compacting…",
       "pill_stopping": "Stopping…",
       "pill_idle": "Idle",
+      "pill_tasks_running_one": "{{count}} task running",
+      "pill_tasks_running_other": "{{count}} tasks running",
+      "sessions_task_tag": "task",
+      "sessions_task_stop_failed": "Couldn't stop \"{{name}}\"",
       "pill_idle_since": "Idle · {{when}}",
       "pill_app_turn": "Working for {{app}}",
       "notes_tab": "Notes",
@@ -9929,7 +9977,8 @@
       "dictation_panel": "Dictation panel",
       "max_tree_nodes": "Max tree nodes",
       "slide_to_send": "Slide up and right to send",
-      "streaming": "Streaming"
+      "streaming": "Streaming",
+      "loop_check_ins": "Keep a chat's Loop check-ins running through a restart"
     }
   },
   "uiLocations": {
@@ -10393,7 +10442,7 @@
       "needs_computer_use": "Needs Computer Use",
       "step_shortcut": "Shortcut",
       "shortcut_off": "Off",
-      "screenshots": "Screenshots in Ask {{productName}}",
+      "screenshots": "Screenshots and live view in Ask {{productName}}",
       "speak_replies": "Speak replies",
       "start_mode": "Approval mode for new chats",
       "start_mode_capped": "Off while {{setting}} is stricter.",
@@ -10432,6 +10481,26 @@
     }
   },
   "decisionCards": {
+    "command_allow_title": "Allow this command?",
+    "command_allowed": "Allowed",
+    "command_hidden": "Command, secrets hidden",
+    "command_lines": "{{n}} lines",
+    "command_locked": "Exact command",
+    "command_more": "{{n}} more waiting",
+    "command_more_below": "More below",
+    "command_open_chat": "Open chat",
+    "command_ran": "Sent to your terminal",
+    "command_reading": "Reading this request",
+    "command_rejected": "Rejected",
+    "command_run_title": "Run this command yourself",
+    "command_said": "{{name}} says: <words/>",
+    "command_trusted": "Trusted",
+    "command_this_chat": "This chat: {{name}}",
+    "command_written": "Command from a reply in {{name}}'s chat",
+    "command_written_chat": "Command from a reply in the chat “{{name}}”",
+    "tool_allow_title": "Allow this tool call?",
+    "tool_locked": "Exact request",
+    "tool_request": "Request",
     "all_answered": "All answered",
     "change_after": "After",
     "change_before": "Now",
@@ -10479,6 +10548,10 @@
     "type_reply": "Type a reply",
     "typed_placeholder": "Your reply…",
     "viewing": "Viewing",
-    "your_reply": "Your reply"
+    "your_reply": "Your reply",
+    "command_asks": "{{name}} wants to run",
+    "tool_asks": "{{name}} wants to do",
+    "command_hands": "For you to run, from {{name}}",
+    "tool_hidden": "Request, secrets hidden"
   }
 }

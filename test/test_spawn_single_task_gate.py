@@ -53,8 +53,9 @@ def test_schema_no_longer_advertises_a_reason_vocabulary(tool: str) -> None:
 
 def test_spawn_run_description_states_the_single_task_default() -> None:
     desc = _tools()["spawn_run"]["description"]
-    assert "One task is almost always faster done yourself" in desc
-    assert "two or more independent tasks" in desc
+    assert "One task, or a few short ones, is almost always faster done yourself" in desc
+    assert "two or more long independent parts (keep one for yourself)" in desc
+    assert "`tasks`, one entry per part, in one call" in desc
     assert "Returns immediately" in desc
     assert "[Subagent completion event]" in desc
     assert "capacity is a ceiling, not a target" in desc

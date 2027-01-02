@@ -34,6 +34,8 @@ import NotificationClearButton from './NotificationClearButton'
 import { LEAVE_BTN_CLASS } from './leaveButton'
 import { inboxRow, inboxRowToggle } from './inboxRow'
 import { MutedToggle } from './MutedToggle'
+import { KindMutedNotice, MuteKindButton } from './MuteKindButton'
+import { repeatText } from './noteRepeat'
 import { DEFAULT_META, KIND_META, decisionFailedCopy, noteActionLabel, noteLinkLabel, noteText, safeInternalUrl, stripMd } from './notifMeta'
 import { inboxItemForNote, isMutedItem, waitingItemCount, type InboxItem } from './notificationInboxModel'
 import { inboxBriefParts, offeringText, type InboxItemExtra } from './inboxBriefModel'
@@ -98,8 +100,9 @@ function describe(item: InboxItem, t: (key: string, opts?: Record<string, unknow
 
 function describeBase(item: InboxItem, t: (key: string, opts?: Record<string, unknown>) => string, slotByKey: ReadonlyMap<string, ChatSlot>): { tint: Tint; title: string; summary: string } {
   if (item.kind === 'remote') {
-    const { what, title, summary, approval, questions } = item.remote
+    const { what, title, summary, approval, questions, crewCount } = item.remote
     const waiting = t('components.notifications.notificationInbox.waiting_title')
+    if (crewCount !== undefined) return { tint: APPROVAL_TINT, title: t('commandCenter.crew_approval_waiting', { count: crewCount }), summary: '' }
     if (what === 'approval') return { tint: APPROVAL_TINT, title: (approval && approvalTitle({ id: item.remote.id, ...approval })) || title || t('commandCenter.approval_needed'), summary: approval?.tool_purpose.trim() || summary }
     // As this gateway's own rows: a choice is titled with its reply, and says what to pick from.
     if (what === 'choice') return { tint: REPLY_TINT, title: summary || title || waiting, summary: questions[0]?.options.length ? fmtList(questions[0].options.map(o => o.label), { type: 'disjunction' }) : '' }
@@ -249,8 +252,10 @@ function NoteBody({ n }: { n: Notification }) {
  *  the arrow, so it never reads as doing the thing itself. Mark read only takes the note
  *  off the list, and a line in the same foot says the work still waits, if any does. Past two, the
  *  rest are in one menu. */
-function NoteAnswer({ n, chatSlot, ackable, onSettle, onOpenChat, onOpenUrl }: {
+function NoteAnswer({ n, chatSlot, ackable, onSettle, mute, onOpenChat, onOpenUrl }: {
   n: Notification; chatSlot: string | null; ackable: boolean; onSettle: (n: Notification) => void
+  /** Stops reminders of this note's kind; absent for a viewer who may not. */
+  mute: ReactNode
 } & Pick<NotificationInboxProps, 'onOpenChat' | 'onOpenUrl'>) {
   const { t } = useTranslation()
   const reminder = isOneShotNote(n)
@@ -267,7 +272,9 @@ function NoteAnswer({ n, chatSlot, ackable, onSettle, onOpenChat, onOpenUrl }: {
   const [first, ...rest] = reminder ? [...settle, ...own] : [...way, ...settle]
   if (!first) return null
   const face = (action: typeof first) => <>{action.label}{action.leaves && <ArrowUpRight size={14} aria-hidden="true" />}</>
-  return <div data-answer-actions>
+  return <>
+    {mute}
+    <div data-answer-actions>
     {/* Read before the buttons, where an open menu does not cover it. Not for a notice this tab made. Nor for a job's result or a run that is not paused: that work is over. */}
     {ackable && !reminder && !n._local && !n.result_ts && (n.kind !== 'taskrunner' || n.run_paused === true) && <p className="mb-2 text-[12px] text-muted">{t('components.notifications.notificationInbox.mark_read_leads_to')}</p>}
     <div className="flex gap-2">
@@ -284,7 +291,8 @@ function NoteAnswer({ n, chatSlot, ackable, onSettle, onOpenChat, onOpenUrl }: {
         </DropdownMenuContent>
       </DropdownMenu>}
     </div>
-  </div>
+    </div>
+  </>
 }
 
 /** What a row and its card say about an item: its icon, title, the chat and time,
@@ -295,7 +303,9 @@ function useItemFace(item: InboxItem, extra: InboxItemExtra | undefined, slotByK
   const { tint, title, summary } = describe(item, t, slotByKey, parts.whyYou)
   const note = item.kind === 'attention' || item.kind === 'remote' ? undefined : item.note
   const chat = item.kind === 'remote' ? item.remote.chatTitle : chatName(item.slot, slotByKey, note)
-  const time = ago(item.at, now)
+  // One said again shows how often and when last: its own time is when it was first heard.
+  const repeated = repeatText(item.kind === 'remote' ? item.remote.note : note, now)
+  const time = repeated || ago(item.at, now)
   const meta = chat && time ? t('components.notifications.notificationInbox.row_meta', { chat, time }) : chat || time
   // A Crew Mode or Bot notice carries its own link, to the card that decides it.
   const ownLink = item.kind === 'attention' && (item.attention.crewCard || item.attention.mateChat)
@@ -509,7 +519,7 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
       </Btn>}
       </div>}
     </header>
-    {onBack && <div className="px-5 pt-3 max-h-[30vh] overflow-y-auto shrink-0 empty:hidden" data-testid="notification-inbox-card-failures"><InboxFailures inbox={inbox} /></div>}
+    {onBack && <div className="px-5 pt-3 max-h-[30vh] overflow-y-auto shrink-0 empty:hidden" data-testid="notification-inbox-card-failures"><InboxFailures inbox={inbox} /><KindMutedNotice muted={inbox.kindMuted} onDismiss={() => inbox.setKindMuted(null)} /></div>}
     <div
       data-inbox-card-body
       // The card has room, so an approval's command wraps whole instead of scrolling sideways.
@@ -530,7 +540,7 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
       <ErrorNotice variant="inline" impact={noButton ? 'blocking' : 'partial'} message={readFailed} />
       {/* Keyed on the item, so the next item never inherits this one's answered state or choices. */}
       {item.kind === 'remote'
-        ? <RemoteInboxAnswer key={item.id} item={item} onAnswer={() => inbox.markAnswered(item.id)} onAnswerFailed={() => inbox.answerFailed(item.id)} onOpenCrew={leaveForCrew!} />
+        ? <RemoteInboxAnswer key={item.id} item={item} onAnswer={() => inbox.markAnswered(item.id)} onAnswerFailed={() => inbox.answerFailed(item.id)} onOpenCrew={leaveForCrew!} onKindMuted={inbox.setKindMuted} />
         : item.kind === 'attention'
         ? <AttentionCard
           key={item.id}
@@ -546,7 +556,9 @@ export function NotificationInboxCard({ item, inbox, onOpenChat, onOpenUrl, onOp
           beforeActions={consequences}
         />
         : item.kind === 'approval_row' ? <ApprovalRowAnswer key={item.id} n={item.note} onAnswer={() => inbox.markAnswered(item.id)} onAnswerFailed={() => inbox.answerFailed(item.id)} onOpenChat={onOpenChat} onHandoff={onHandoff} />
-        : <NoteAnswer key={item.id} n={item.note} chatSlot={chatSlot} ackable={item.note._local === true || inbox.extras.get(item.id)?.ackable === true} onSettle={n => { inbox.markAnswered(item.id); inbox.settleNote(n, item.id) }} onOpenChat={onOpenChat} onOpenUrl={onOpenUrl} />}
+        : <NoteAnswer key={item.id} n={item.note} chatSlot={chatSlot} ackable={item.note._local === true || inbox.extras.get(item.id)?.ackable === true} onSettle={n => { inbox.markAnswered(item.id); inbox.settleNote(n, item.id) }}
+          mute={inbox.extras.get(item.id)?.ackable === true && <MuteKindButton n={item.note} onPress={() => inbox.markAnswered(item.id)} onFailed={() => inbox.answerFailed(item.id)} onMuted={inbox.setKindMuted} />}
+          onOpenChat={onOpenChat} onOpenUrl={onOpenUrl} />}
       {item.kind !== 'attention' && consequences}
       <div className="h-1" aria-hidden="true" />
     </div>
@@ -764,6 +776,7 @@ export default function NotificationInbox({ inbox, revealTs = null, openId = nul
     {/* No hand-off: the open card can hold an unsent answer draft. */}
     {inbox.stale && <ErrorNotice className="mb-2" message={t('commandCenter.stale')} />}
     <InboxFailures inbox={inbox} />
+    <KindMutedNotice muted={inbox.kindMuted} onDismiss={() => inbox.setKindMuted(null)} />
     {/* Notices are not items, so they sit above the list, not in it. Open
         session leaves through the bell's guarded exit and closes the sheet. */}
     {inbox.restoredQuestionNotices.map(notice => (

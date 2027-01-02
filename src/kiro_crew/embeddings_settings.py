@@ -293,6 +293,13 @@ _LARGE_HOST_EMBED_THREADS = 6
 # One shared model and worker serve every store within this queue budget.
 _MAX_PENDING_EMBEDS = 8
 _INTERACTIVE_QUEUE_RESERVE = 2
+# Interactive jobs (a recall's question) wait in the queue up to this many, first
+# come first served, and their caller's own deadline ends the wait. 32 is the
+# recall waiter pool (recall_pool_v2._WAITERS), so each recall waiting on a busy
+# model keeps its place instead of answering by words. A queued job holds one text
+# and its caller's thread, which already waits for its answer. Other work still
+# stops at _MAX_PENDING_EMBEDS - _INTERACTIVE_QUEUE_RESERVE.
+_MAX_INTERACTIVE_PENDING_EMBEDS = 32
 _MAX_EMBED_BATCH_TEXTS = 8
 # Bulk corpus loops (the post-migration re-embed sweep above all) run for as long
 # as the corpus takes: measured 429 ms/row at 4 threads on ~500-character rows,
@@ -353,6 +360,20 @@ PRIORITY_NORMAL = 1  # bounded explicit write (one lesson, one preference)
 PRIORITY_BULK = 2  # corpus loops: backfill, migration, ingestion, consolidation
 # Shutdown outranks everything so close() is not stuck behind a queued sweep.
 _PRIORITY_SENTINEL = -1
+
+
+def _priority_label(priority: int) -> str:
+    """The scheduling class an embed was asked at, as a bounded metric label.
+
+    Read the way the queue reads it (at or below ``PRIORITY_INTERACTIVE``, at or
+    above ``PRIORITY_BULK``, normal between), so no int adds a fourth value.
+    """
+    if priority <= PRIORITY_INTERACTIVE:
+        return "interactive"
+    if priority >= PRIORITY_BULK:
+        return "bulk"
+    return "normal"
+
 
 # Embed roles. A document is embedded as given. A query is prefixed with the
 # instruction below, the asymmetric form Qwen3-Embedding was trained with: on the

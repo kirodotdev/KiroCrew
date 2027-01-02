@@ -329,7 +329,7 @@ shared `mentionTokenRegex`), skipping any spot where a still-picked token
 that extends it begins (`@report final.pdf` survives removing `@report`); a
 folder's token stays text. The `/` menu leaves out
 the commands the main chat runs in the browser (`/side`, `/btw`, `/fork`,
-`/onboarding`, `/kb`). The embed's `@` rows use `FilePickerMenu`'s `pathTail`
+`/onboarding`, `/kb`, and while Kiro Workflows is on the four `/workflow-*` commands). The embed's `@` rows use `FilePickerMenu`'s `pathTail`
 (`ComposerPickerMenus` `filePathTail`): each row shows its root-relative
 folder cut from the start, so same-named results stay apart in the narrow
 menu. Both menus are opt-in and fail closed per path: a host that declares
@@ -3563,7 +3563,8 @@ lifecycle lock and the one step that can safely refuse runs FIRST:
    beneath the opened folder. On Windows, `platform_compat.rmtree_force` clears
    a read-only entry copied from the source. `remove_with_retry` then waits out
    a file another process holds open. An app folder that is a link or junction
-   is unlinked, never traversed. An install over a folder left with no record
+   is unlinked, never traversed; one that holds `data` refuses a keep-data uninstall,
+   since unlinking it would strand the data. An install over a folder left with no record
    clears read-only entries the same way.
 6. Resume pointers dropped for every conversation the app owned, on success only.
 7. For a registry-sourced app, its clone under `app-sources/<registry-name>` is
@@ -7089,8 +7090,8 @@ no host to reload, so it listens too, through `useAppInstalledElsewhere`: an
 announcement naming its app fires `mc:apps-changed`, so the shell re-reads the
 installed-apps list, and `AppPage` also re-reads the app's record. An install made
 from the CLI or another tab then shows there without a reload or a focus change.
-Apart from those views, an announcement for an app the document never imported
-changes nothing.
+Apart from those views and the cached skill lists, which turn stale, an announcement
+for an app the document never imported changes nothing.
 The boot-time adoption swap (§33) sends no frame: it runs
 before any route is registered, so no dashboard socket is open to hear one.
 
@@ -8869,9 +8870,9 @@ Writers: `apps/backend.py`, `apps/backend_runtime/`.
 
 Two root entries of an installed app directory belong to the gateway, not to the
 app that shipped the tree: `.app_secret`, the per-app credential
-`write_app_secret` generates, and `data/`, which an install puts back from the
-preserved previous directory (an update's own, a default uninstall's leftover, or
-a crashed sibling's `.{name}-data-tmp`). The install copy (`_copy_app_tree`)
+`write_app_secret` generates, and `data/`, which an install keeps from the
+previous directory (an update's own, a default uninstall's leftover, or
+what a killed older version left at `.{name}-data-tmp`). The install copy (`_copy_app_tree`)
 carries whatever the source put under those names — it keeps an in-tree symlink
 AS a link — so the install **removes its own entries from the copy without
 following them** (`_remove_any_shape`: a link is unlinked, a directory removed, a
@@ -8879,7 +8880,7 @@ file deleted) before it writes or restores its own. The order is the contract:
 `write_app_secret` opens the path it is given, so a shipped
 `.app_secret -> ui/leak.js` that was still standing would receive the secret in
 a file the unauthenticated `/apps/{name}/ui/` route serves; a shipped `data`
-link that was still standing would fail the preserved directory's move.
+goes from the staged copy before the rest moves in beside the kept one.
 
 The install-time desktop gate judges a preview copy of the checkout
 (`copy_app_tree_as_installed`) and applies this same removal to it, so what the
@@ -8888,15 +8889,13 @@ not by a prediction of it. A first install with nothing preserved carries the
 source's `data/` as itself, in both.
 
 What stands at `data` once the gateway's part is done must be something the
-app's data directory can be — and something the gateway can keep or move whole:
-`app_data_dir` is `mkdir(exist_ok=True)` at that name, every update leaves that
-directory where it is while it replaces the app's other root entries, and an
-install over kept data moves it aside to `.<name>-data-tmp` beside the app
-directory and puts it back after the copy. A real directory satisfies both. A
+app's data directory can be — and something the gateway can keep whole:
+`app_data_dir` is `mkdir(exist_ok=True)` at that name, and an update, an install
+over kept data and a keep-data uninstall leave that directory where it is while
+they replace or remove the app's other root entries. A real directory satisfies both. A
 link at that name is refused whatever it resolves to: `mkdir` may follow a link
 to a directory, but an in-tree directory it names is retired — and deleted —
-with the old entries on the update's own success path, and a relative link
-relocated out of its tree dangles. A shipped FILE named `data` and a
+with the old entries on the update's own success path. A shipped FILE named `data` and a
 dangling link are refused for the `mkdir` alone. That question is asked of the
 copied tree **before `installed.json` is written**
 (`gateway_data_dir_obstruction`): `install_app` refuses and removes its copy,
@@ -8920,8 +8919,22 @@ preview asks the same question and raises the install's own refusal
 (`InstalledTreeRefused`), which the registry transaction reports as a refusal —
 never as the desktop code, since a browser install refuses the same tree — so
 the gate turns the tree away before any copy into the app directory is made.
-With a preserved `data/` awaiting, the shipped entry is replaced by the
-directory that is put back, and the same source installs.
+With a preserved `data/` awaiting, the shipped entry is dropped, the kept
+directory stays, and the same source installs.
+
+**Kept data stays in place.** A keep-data uninstall removes every other root entry of
+`apps/<name>/`, `installed.json` last (`_rmtree_app_dir(keep_data=True)`, which knows
+`data` by `lstat` identity, and on Windows by name), and never renames the folder or its `data/`. It holds the
+app's dependency lock from the purge of the generated package folders until the app's
+files are gone, so a provisioning that waited for the lock finds no `requirements.txt`.
+An install over kept data builds the new files in a `-update-new-` tree of the sealed
+staging folder and moves them in beside `data/` through the update's pins. The folder keeps
+its own mode and access list, as it does across an update, except that a read-only one
+becomes writable by its owner when an uninstall removes files from it. Its cleanup
+after a failure removes that tree and every root entry but `data`. So a sandbox already
+running keeps its masks and seals on the data across both. An install killed part-way
+leaves the tree in the staging folder; the next install over the kept data removes it
+before it copies. An uninstall that deletes data removes the whole folder.
 
 **What a power cut leaves.** A file system may commit a new file's name long before
 its bytes, so files that were only written can come back empty, the record included,
@@ -8994,7 +9007,7 @@ whose version drops `ui.startup`. Once the new record stands, the sweep below
 drops the UI script copy the update set aside together with the old tree. The gateway acts only on that record: an
 install and an uninstall remove it before they remove any file, so an older killed update
 never comes back over them. An install refused before it replaces the files puts the record
-and the set-aside `data/` back, and forgets what the owner decided for the earlier app
+back, leaves `data/` in the app folder, and forgets what the owner decided for the earlier app
 (memory consent, ticked Bots, browser sites) only as its last steps before that. A swap of the
 earlier shape, which moved the whole tree and set `data/` aside (no app
 directory, or `.<name>-data-tmp` / `.<name>-secret-tmp` beside an `-update-old-`
@@ -9027,23 +9040,21 @@ aside (no `-update-out-` or `-update-old-` tree, `.<name>-data-tmp` or
 `recover_interrupted_adoption` and `register_builtin_apps` acting on a killed
 swap's files. `.<name>-data-tmp` and `.<name>-secret-tmp` are never touched.
 
-**Moved by rename only.** Every move of `data/` or `.app_secret` to or from
-`.<name>-data-tmp` / `.<name>-secret-tmp` (an install over kept data, a keep-data
+**Moved by rename only.** Nothing sets `data/` aside any more. Every move of `data/` or
+`.app_secret` that an earlier version's killed step left at
+`.<name>-data-tmp` / `.<name>-secret-tmp` (an install, an update, a keep-data
 uninstall, an adoption's recovery) is one rename on the apps folder's volume
 (`atomic_write.rename_with_retry`), never a copy. Windows refuses to rename a folder
 while a file in it is open; the rename retries that short window, then the step fails
-with the folder where it was. `install_app` sets kept data aside before its
-transaction opens, so a refusal returns before the cleanup that removes a failed
-install's directory; a keep-data uninstall's refusal says to stop the app's backend or
-close the program using the file.
+with the folder where it was, before it removes any file.
 
 **Data in two places.** An earlier version's install or uninstall whose move-aside
 fell back to a copy and stopped part-way (a file held open on Windows), or an update
 of the earlier shape, leaves `data/` partial beside a `.<name>-data-tmp` that may be
-the only complete copy. A failed install whose cleanup (`rmtree_force`, which clears
-read-only entries) cannot remove the copied `data/` leaves the kept data set aside
-beside it the same way. `install_app` and `update_app` refuse that state before their
-transaction opens, naming both paths, with an SEL `data_in_two_places` record: neither
+the only complete copy. `install_app` and `update_app` refuse that state before their
+transaction opens, naming both paths, with an SEL `data_in_two_places` record, and a
+keep-data uninstall refuses it (`kept_data_refusal`, asked by the dashboard route and
+the CLI before they remove a job or run a hook): none
 deletes either copy, and the user moves what they need back into `data/`. With no
 `data/`, the copy is what the install or update puts back.
 
@@ -11451,9 +11462,18 @@ gains `unattended` (`apps/agent_turn_unattended.py`, on the level-43 controls).
   and `execute_bash`; on kiro-cli, which runs `fs_read`, `grep`, `glob`, `code`,
   `introspect`, `todo_list` and `goal` inside the session's folder unasked,
   `execute_bash`, `fs_write`, `knowledge`, `use_aws`, `web_fetch`, `web_search` and
-  `use_subagent`. Any other harness, by its positive identity, refuses, as does a spec
-  that declares every built-in; the refusal is one "refused by task limits" row before a
-  session opens. The spec judged is the one the task runs, and an MCP server entry Kiro
+  `use_subagent`. A cold claim whose selected harness is neither (Claude Code, Codex,
+  OpenCode, ...) is sent to KAS instead (`unattended_backend_override`, passed to the
+  launch plan, the judgment and `get_or_create` as one `backend_override`), so the
+  owner's `agent.acp_backend` keeps every chat and the task still runs, and the owner is
+  told by one bell note per data home, right before the first such claim
+  (`apps/unattended_harness_notice.py`, the `announced-unattended-tasks-on-kas` marker,
+  written only once the note is stored, so a failed write is tried again; it has no key, so
+  no agent's keyed publish or dismiss reaches it); a live
+  session under the key is reused as it is, and any other harness it names, by its positive
+  identity, refuses, as does a spec that declares every built-in; the refusal is one
+  "refused by task limits" row before a session opens.
+  The spec judged is the one the task runs, and an MCP server entry Kiro
   Crew wrote into the registered file (one carrying its authorship marker,
   `mcp_provenance.is_marked`, such as a server an edition adds to app agents) is not what
   the app declared, so neither holds it or a `tools` ref to it
@@ -13395,8 +13415,10 @@ requires the shell bridge naming that app and window, reads the app row, and mou
 declared `entry` through `AppHost` (§18) with `onFailure`, so a bundle that fails or
 throws renders nothing and closes the window. A browser tab on the same path has no
 bridge and renders nothing. A window is shown only when its page calls `ready()`, and a
-main-frame error document or transport failure is latched hidden (§6) until a later
-answered tick reloads it. A crashed page is closed; an `openOnEnable` one is reopened at
+main-frame error document, transport failure or refused redirect of a page not shown yet
+is latched hidden (§6) until a later answered tick reloads it. The redirect is what a
+crew's gateway answers on `127.0.0.1` when the window's sign-in failed: it sends the
+signed-out page to `localhost`. A crashed page is closed; an `openOnEnable` one is reopened at
 tick cadence. A background page that dies, or closes itself, is reopened at once while
 its app still declares it, at most once per tick interval; one that dies again sooner is
 reopened by the next tick, `openOnEnable` or not, unless it was closed on purpose in
@@ -13785,15 +13807,14 @@ reads it, so a manifest that installs never declares less here. A retained recor
 the installed manifests. A declaration applies whether the app is enabled or not, because a disabled
 app's credential is still on disk.
 
-**Wherever the data is.** The lifecycle moves `data/` to `apps/.<name>-data-tmp/` while an
-install over kept data or a keep-data uninstall replaces the app's files (an update leaves
-`data/` in place and only replaces the app's other root entries), and a default uninstall
-removes `app.json` and keeps `data/`. So every entry is declared at both
+**Wherever the data is.** The lifecycle leaves `data/` in place (§22). An earlier version
+set it aside at `apps/.<name>-data-tmp/`, where a killed step can have left it, and a
+default uninstall removes `app.json` and keeps `data/`. So every entry is declared at both
 `apps/<name>/data/<entry>` and `apps/.<name>-data-tmp/<entry>`, and
 `credential_masks.remember_declaration` keeps the declaration in
 `apps/.<name>-credential-masks.json` beside the app directory. It runs on every
 `manager_records._write_installed` (best-effort) and, strictly, before `update_app`
-moves the old `app.json` out and before a keep-data `uninstall_app` moves the data: a record that cannot be
+moves the old `app.json` out and before a keep-data `uninstall_app` removes it: a record that cannot be
 written refuses the update or uninstall before anything moves. Only a manifest that reads
 cleanly (`_clean_declaration`: a regular file under the size cap, a JSON object with the
 right `name` and a valid declaration) changes the record, and one declaring nothing
@@ -13822,9 +13843,9 @@ that spawn, but on disk the leaf then sits at a name no mask covers, so the next
 read it there. One of those pins moves to the end of the stages: the folder of each app
 that declares a mask, `apps/<app>`, is taken out of `parent_pins` and bound over itself
 after every mask (`mask_parent_pins`, `pin_mask_parents`, the last mask stage), so the set
-of pinned folders is unchanged. A keep-data uninstall, and an install over the data it
-kept, replace that folder from the gateway's namespace and rename `data/` into the new one
-(an update leaves the folder in place), and a mount stays on the mount it was
+of pinned folders is unchanged. The lifecycle leaves that folder and its `data/` in place
+(§22). Were the folder replaced and `data/` renamed into the new one, as an earlier
+version's uninstall did, a mount would stay on the mount it was
 placed through: a mask or a `data/` pin placed through a pin of the old folder would be
 left with the retired folder, and a running session would read the restored credential
 plain. With the app folder unpinned while the rest are placed, they sit on the mount the
@@ -13833,9 +13854,9 @@ matched to an app folder by the folder it resolves to, so a linked data-home spe
 one reached by walking a seal through its link, moves too, while a link entry, pinned as
 itself, stays with the pins placed first; one spelling per folder is bound, none above
 another, so the mount count does not compound. The limit, stated:
-the replacement `apps/<app>` either one creates comes after the spawn, so a session
-already running can
-rename it until its next spawn; closing that needs a layout change, not another pin.
+an `apps/<app>` made after the spawn (a first install, or one after an uninstall that
+deleted the data) can be renamed by a session already running until its next spawn;
+closing that needs a layout change, not another pin.
 `test_seal_parent_pin_real_sandbox.py` checks the refusals and the mask across that move
 in a real namespace. No seal or keystone disposition reads a declaration, the
 tool gate reads it only as more refusals (below), and the one carve-out that does (the
@@ -13918,11 +13939,10 @@ directory, and an entry at or beneath a directory entry is refused (`_overlap_er
 runtime `valid_entries` drops the covered one and keeps the directory). Before each Linux
 spawn `sandbox_staging._materialize_declared_mask_dirs` creates every absent declared
 directory (0700) in each of the app's data directories that is a real directory:
-`apps/<name>/data/` and the move-aside `apps/.<name>-data-tmp/`, which holds the data while
-an install over kept data or a keep-data uninstall replaces the tree and is moved back as a whole.
-It never creates `apps/<name>` or a data directory itself: the lifecycle moves the data
-aside and back by rename, and a `data/` made while it is away would block the move back
-(a keep-data uninstall restores by rename once the app tree is gone). An app tree on disk
+`apps/<name>/data/` and the move-aside `apps/.<name>-data-tmp/`, where a killed step of an
+earlier version can have left the data.
+It never creates `apps/<name>` or a data directory itself: the next install or uninstall
+puts that data back by rename, and a `data/` made before it would block that. An app tree on disk
 with a data directory at neither spelling refuses the spawn,
 because the `data/` it gets next would hold the directory unmasked for that agent's whole
 session. `install_app` calls `app_data_dir` right after publishing the tree, before any
@@ -14078,7 +14098,7 @@ per-manifest cache, the two spellings (`apps/<name>/data/<entry>` and the lifecy
 `apps/.<name>-data-tmp/<entry>`) and the retained record are §37's, unchanged. The
 lifecycle refreshes the record at the same three points (`_write_installed`
 best-effort, `update_app` and a keep-data `uninstall_app` strictly, before the old
-manifest or the data moves). `AppManifest.validate` refuses a bad entry, `signing_payload` covers a non-empty
+manifest leaves). `AppManifest.validate` refuses a bad entry, `signing_payload` covers a non-empty
 declaration (sorted; absent when empty) and `to_dict` and the built-in snapshot keep it.
 The two declarations never read each other's records. One cross-check joins them: an
 entry at or beneath one of the same manifest's `credentialMasks` entries is refused
@@ -14141,24 +14161,22 @@ installed tree, the retained records included, is sandbox-writable. A file insid
 declared directory that already had a second hard link elsewhere before the seal is
 writable through that other name, as for a core `READONLY` directory. A link at a
 component below the data home refuses every sandboxed spawn on the host until it is
-replaced with a real directory, as for a credential mask. An update or an adoption never moves
-`apps/<name>`, its `data/` or its `.app_secret` (§22), so a Linux sandbox already running
+replaced with a real directory, as for a credential mask. An update, an adoption, a
+keep-data uninstall and an install over kept data never move
+`apps/<name>` or its `data/` (§22), so a Linux sandbox already running
 keeps its seals and masks on them across one, except in the cases below. Seals and masks
 are mounts: one placed through a folder that is later replaced, or on a spelling the data
-later leaves, can be missed where the data is then reached. So a step that moves the
-app's data or replaces `apps/<name>` can leave a Linux sandbox that was already running
-without the seals and masks it placed, until it respawns: a keep-data uninstall or an
-install over kept data (each replaces `apps/<name>` and moves the data aside and back),
-any step that puts data found at the move-aside name back into an `apps/<name>` that stood
-at the sandbox's spawn (an update, an adoption, an install once its copy has made the new
-folder, a failure restore), and the recovery of a killed adoption whose old entries had all
+later leaves, can be missed where the data is then reached. So the steps that put back what
+an earlier version's killed step left can leave a Linux sandbox that was already running
+without the seals and masks it placed, until it respawns:
+any step that puts data found at the move-aside name back into `apps/<name>`
+(an update, an adoption, an install, a keep-data uninstall), and the recovery of a killed adoption whose old entries had all
 moved out (an `old` tree) and that finds anything at a move-aside name (it puts the retired
 tree in place of `apps/<name>`). New spawns seal what
 they find, and a Linux spawn made while
 `apps/<name>/data` is absent (the data held aside, or never created) finds an absent
 declared directory it does not create, so the tool gate is its only fence there until
 the data is back.
-Tracked in #33612, with `credentialMasks`' move-aside spelling.
 
 **Built-ins.** Meetings declares `notes` (its per-meeting user notes). Its wheel copy
 is deleted, so the declaration comes from its pin row's `deletedCopy` (§ 33, row 9), which
@@ -17107,11 +17125,12 @@ and a queued `session_set_model` pick (`_pending_model_pick`) answers `"pick pen
 each with nothing written. Otherwise `slot.model` is written, `_model_pick_gen` bumped
 (the model-fallback restore leaves a deliberate pick alone, and an app that records the
 generation still tells a person's later pick from its own),
-`session_control.arm_model_switch_reset` armed, so the next turn consumes the deferred
-reset and resumes the conversation on the new model while a running session is never
-cut, and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
+the switch owed to the next turn (`session_control.owe_model_switch`), which consumes the
+deferred reset and resumes the conversation on the new model, so neither a running session
+nor a background job of it is cut (while a job holds the session, it takes the model in
+place), and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
 pick ends "Auto (decision model)" routing (`slot.jev_route = False`) whether or not the
-model moves, and a pick equal to the pin still writes and arms the reset while a fallback
+model moves, and a pick equal to the pin still writes and owes the switch while a fallback
 model serves the session (`_active_fallback_model`, `_refusal_fallback_primary`). The same
 model with neither writes nothing. Before any of it, a
 slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel
@@ -17763,7 +17782,8 @@ names, its transcript still on disk by `session_map.session_files_resumable`, re
 loop), and a key that holds nothing (`fresh_key_reason`: no slot under it, the person's
 own included, no session map entry for `dashboard:<key>`, no live or starting session in
 `sessions.session_keys()`, and no saved transcript, a lone record line included), else
-`key_taken`. `prepare` writes nothing to the session map: it answers the record's id for
+`key_taken`, and last a chat on the record's harness (`other_harness_reason`), else
+`harness_differs`. `prepare` writes nothing to the session map: it answers the record's id for
 the create. Each refusal writes one `_audit_app_denial` row under `chat_launch` before
 `ChatLaunchRefused` (a `PermissionError` with a `code`). Last, a declared `folder` is found
 or created in one `state.mutate_folders` transaction: a hidden folder of that name is shown
@@ -17780,7 +17800,9 @@ refuse it as an undeclared create option. Then, in the create's order:
 - **The gate** (`resume_refusal`, the last check of `app_launch_refusal`) asks for a
   persistent memory mode, a key that holds nothing as above (the saved transcript read off
   the loop), and the same record through `resolve_resume`, whose agent must be the body's
-  `agent`; it leaves the checked record on the request.
+  `agent` and whose harness the chat would start on (`other_harness_reason`: the labels
+  `detect_provider_switch` compares), so a refused resume keeps its record; it leaves the
+  checked record on the request.
 - **The mint** (`live_slot_refusal`, which runs with no await before the mint, calls
   `resume_live_refusal`) asks the in-memory half of a key that holds nothing again, so a
   resume never merges into a chat that exists. In the same step it raises the session
@@ -17800,7 +17822,11 @@ refuse it as an undeclared create option. Then, in the create's order:
   for every page's chat. For a resume the line must be this create's
   (`_is_this_creates_line`: the newborn's own `tab_id`, minted fresh for each slot, the
   launching app's `embed_app` and no owning `app`, never the key); a line another writer
-  put there refuses the resume with a denial row and the create's retryable 503.
+  put there refuses the resume with a denial row and the create's retryable 503. A resumed
+  chat keeps the record's harness as its own pick (`slot.backend`, on the line and in
+  `note_session_backend_pick`, as `session_create(backend=...)` does), so a later change of
+  `agent.acp_backend` cannot make its first claim drop the session; the rollback clears the
+  pick, and any other launch takes the pick its saved line holds, so a deleted chat's ends.
 - **The seed** (`seed_launched_resume`) is the last step of the create that can refuse it,
   after the owner's member assignment and before the folder's un-hide and claim, which are
   written only for a create that stands; when it refuses, the newborn's retraction undoes

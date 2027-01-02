@@ -142,9 +142,15 @@ class Client:
     token: str
     revoke: str | None
     iss_param: bool
+    #: The scopes it was registered with, kept only when the user's entry named them.
+    scope: str | None = None
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), separators=(",", ":"))
+        doc = asdict(self)
+        if self.scope is None:
+            # An older build refuses a key it does not know.
+            del doc["scope"]
+        return json.dumps(doc, separators=(",", ":"))
 
     @classmethod
     def from_json(cls, raw: str) -> Client | None:
@@ -487,8 +493,23 @@ async def _register(
     }
 
 
-async def prepare(slug: str, store: ClientStore | None = None) -> Plan:
-    """Discover, then reuse or register Crew's client for *slug*. Raises a coded error."""
+def _own_scope(own: list[str], scope: str) -> str:
+    """*own*, the entry's scopes, in place of the discovered *scope*.
+
+    They win over a challenge's: the user's app grants those. ``offline_access``
+    stays when discovery added it, since without it no refresh token comes back.
+    """
+    extra = ["offline_access"] if "offline_access" in scope.split() else []
+    return " ".join(dict.fromkeys([*own, *extra]))
+
+
+async def prepare(
+    slug: str, store: ClientStore | None = None, scopes: list[str] | None = None
+) -> Plan:
+    """Discover, then reuse or register Crew's client for *slug*. Raises a coded error.
+
+    *scopes* are the ones the user's entry names (``crew_oauth_entry.entry_scopes``).
+    """
     provider = get_provider(slug)
     if provider is None:
         raise CrewOAuthError("client_not_configured")
@@ -505,9 +526,19 @@ async def prepare(slug: str, store: ClientStore | None = None) -> Plan:
             raise CrewOAuthError("discovery_failed") from None
         except ValueError:
             raise CrewOAuthError("discovery_failed") from None
+        if scopes:
+            scope = _own_scope(scopes, scope)
         redirect = await asyncio.to_thread(redirect_uri)
         return await _reuse_or_register(
-            slug, dict(provider), doc, issuer, scope, endpoints, redirect, store
+            slug,
+            dict(provider),
+            doc,
+            issuer,
+            scope,
+            endpoints,
+            redirect,
+            store,
+            own=bool(scopes),
         )
 
 
@@ -521,6 +552,7 @@ async def _reuse_or_register(
     redirect: str,
     store: ClientStore,
     stage: bool = False,
+    own: bool = False,
 ) -> Plan:
     """Reuse *slug*'s stored registration, or register a new one.
 
@@ -529,7 +561,10 @@ async def _reuse_or_register(
     refused or abandoned sign-in leaves the working client and pair in place.
     A client registered because the stored one went unanswered is staged the
     same way for a card, so the pair that client issued keeps working until
-    the new sign-in succeeds.
+    the new sign-in succeeds. So is one registered because the stored one does not
+    cover *scope*: a server can hold a client to the scopes it registered. *own* says
+    the user's entry named them, so the registration records them. What one without a
+    record was made with is not known, so the first own list registers again.
     """
     async with _refresh_locks.setdefault(slug, asyncio.Lock()):
         held, revision = await asyncio.to_thread(store.read, slug)
@@ -556,17 +591,26 @@ async def _reuse_or_register(
                 raise CrewOAuthError("client_raced")
             return Plan(client, scope, registered=True)
 
-        if usable is not None and not unanswered:
+        made_with = usable.scope if usable is not None else None
+        if made_with is None:
+            uncovered = usable is not None and own
+        else:
+            uncovered = usable is not None and not set(scope.split()) <= set(made_with.split())
+        if usable is not None and not unanswered and not uncovered:
             return await _reuse(usable)
         try:
-            client = Client(**await _register(provider, doc, scope, redirect), **endpoints)
+            client = Client(
+                **await _register(provider, doc, scope, redirect),
+                **endpoints,
+                scope=scope if own else None,
+            )
         except CrewOAuthError:
-            if usable is None:
+            if usable is None or (uncovered and made_with is not None):
                 raise
             # The server took no new registration: the stored client may still sign in.
             logger.info("Crew OAuth for %s: registration refused, reusing the stored client", slug)
             return await _reuse(usable)
-        if stage or unanswered:
+        if stage or unanswered or uncovered:
             _audit("connections_crew_oauth_register", "staged", slug)
             return Plan(client, scope, registered=True, staged=True)
         if await asyncio.to_thread(store.commit, slug, client, revision) is None:
@@ -660,10 +704,7 @@ async def prepare_custom(
         except (asyncio.TimeoutError, ValueError):
             raise CrewOAuthError("discovery_failed") from None
         if provider["recommended_scopes"]:
-            # The owner's own scopes win over a challenge's: their app grants those.
-            asked = provider["recommended_scopes"]
-            extra = ["offline_access"] if "offline_access" in scope.split() else []
-            scope = " ".join(dict.fromkeys([*asked, *extra]))
+            scope = _own_scope(provider["recommended_scopes"], scope)
         given = oauth.get("redirectUri")
         if given is not None and _loopback_redirect(given) is None:
             # A redirect Crew cannot receive would strand the code at the vendor.
@@ -671,7 +712,16 @@ async def prepare_custom(
         redirect = given if isinstance(given, str) else await asyncio.to_thread(redirect_uri)
         if not client_id:
             return await _reuse_or_register(
-                key, provider, doc, issuer, scope, endpoints, redirect, store, stage=True
+                key,
+                provider,
+                doc,
+                issuer,
+                scope,
+                endpoints,
+                redirect,
+                store,
+                stage=True,
+                own=bool(provider["recommended_scopes"]),
             )
     secret = oauth.get("clientSecret")
     secret = secret if isinstance(secret, str) and secret else None

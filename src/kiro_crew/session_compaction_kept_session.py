@@ -19,7 +19,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
 from kiro_crew.agent_sdk import TURN_STOP_REASON_END_TURN
@@ -45,6 +46,49 @@ def keeps_session_on_unhelpful_compaction(provider: Any) -> bool:
     backend takes.
     """
     return capabilities_of(provider).keeps_session_on_unhelpful_compaction is True
+
+
+#: What a harness says when it refuses a ``/compact`` because it has nothing to
+#: summarize. Pi answers the prompt with an error carrying one of these: every entry
+#: is recent enough to keep, or nothing was added since the last compaction.
+_NOTHING_TO_COMPACT = ("nothing to compact", "already compacted")
+
+
+def nothing_to_compact(exc: BaseException) -> bool:
+    """Whether *exc* is the harness refusing a ``/compact`` it has no work for.
+
+    Only the harness's own error answer counts. A subclass is another fault, such as a
+    dead process, whose text can quote an earlier refusal from stderr.
+    """
+    # circular import: the ACP package eagerly recreates the providers/session cycle.
+    from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError
+
+    if type(exc) is not AcpError:
+        return False
+    text = str(exc).lower()
+    return any(phrase in text for phrase in _NOTHING_TO_COMPACT)
+
+
+async def settle_refused(coordinator: Any, key: str, session: Any, stop_gen: int) -> str:
+    """Settle an automatic ``/compact`` the harness refused: nothing failed.
+
+    The session is healthy, so it is kept, and no failure is announced. The cooldown
+    stops a ``/compact`` at every turn end. A critical reading resets nothing either,
+    since a reset would lose the conversation.
+    shortcut: a chat whose recent tool output fills a small window stays full and its
+    next turn can end on an error; restart it on a confirmed overflow if that is common.
+    A message queued behind the ``/compact`` has
+    no turn end coming to run it, so its channel is woken. A Stop during the
+    ``/compact`` (*stop_gen* is its count at the start) settles as any cancelled one.
+    """
+    if coordinator._stop_generation(key) > stop_gen:
+        return await coordinator._settle_cancelled(key, session.provider.context_usage_pct())
+    coordinator.state.cooldown_until[key] = (
+        time.monotonic() + coordinator._deps.compact_failure_cooldown_secs
+    )
+    coordinator._deps.logger.info("Session %s has nothing to compact; kept, cooldown", key)
+    coordinator._wake_drains(key)
+    return "nothing_to_compact"
 
 
 def task_compaction_outcome(provider: Any, result: dict[str, Any], threshold: float) -> str:
@@ -118,7 +162,8 @@ class OwnCompactTurn:
     """The coordinator's automatic ``/compact`` on one session, and what became of it.
 
     ``cancelled``: Crew cancelled the turn at its budget. ``still_running``: that
-    cancel did not end it within the bound.
+    cancel did not end it within the bound. ``refused``: the harness had nothing to
+    compact (:func:`nothing_to_compact`).
     """
 
     def __init__(self, provider: Any, logger: logging.Logger, key: str) -> None:
@@ -128,6 +173,17 @@ class OwnCompactTurn:
         self.keeps_session = keeps_session_on_unhelpful_compaction(provider)
         self.cancelled = False
         self.still_running = False
+        self.refused = False
+
+    async def stream(self) -> AsyncIterator[Any]:
+        """The ``/compact`` turn's events; a refusal ends them and sets ``refused``."""
+        try:
+            async for event in self._provider.stream_command("/compact"):
+                yield event
+        except Exception as exc:
+            if not nothing_to_compact(exc):
+                raise
+            self.refused = True
 
     async def run(self, run: Callable[[], Awaitable[None]], budget: float) -> None:
         """:func:`run_then_end_own_turn`, recording what it did. For a member only."""

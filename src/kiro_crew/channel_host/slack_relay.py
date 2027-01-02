@@ -40,6 +40,7 @@ from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import parse_qsl
 
+from kiro_crew.channel_host.private_line import without_lines
 from kiro_crew.channel_host.settings import ServerSpec
 from kiro_crew.owner_only_files import ensure_directory
 
@@ -375,9 +376,12 @@ class BotRelay:
 
         Raises :class:`JournalFull` (an ``OSError``) at the pending or total retained
         row cap: the caller asks the relay to have Slack send it again.
+
+        A person can forward a private line out of a direct message, and an agent can read
+        the journal, so the body is kept without it.
         """
         journal = self.journals[self.claims[channel]]
-        await asyncio.to_thread(journal.take, kind, body, channel)
+        await asyncio.to_thread(journal.take, kind, without_lines(body), channel)
         journal.wake()
 
     def _client(self) -> Any:

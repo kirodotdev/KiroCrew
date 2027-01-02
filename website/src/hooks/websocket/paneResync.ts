@@ -60,7 +60,7 @@ export function relayLandedRead(slot: string): void {
  *  active slot takes the plain refresh the reconnect catch-up takes: an
  *  `onlyIfUnchanged` read would also be dropped when older history pages in
  *  meanwhile, which says nothing about whether the socket delivers. */
-async function reRead(dispatch: AppDispatch, slot: string): Promise<boolean> {
+export async function reReadPane(dispatch: AppDispatch, slot: string): Promise<boolean> {
   // Land chunks held while hidden before a finished page can replace them.
   drainPendingChunks()
   if (slot === store.getState().chat.activeSlot) {
@@ -78,16 +78,13 @@ export function resyncOnScreenPanes(dispatch: AppDispatch, queryClient: QueryCli
   const active = store.getState().chat.activeSlot
   const slots = new Set<string>(observedPaneSlots(queryClient))
   if (active) slots.add(active)
-  for (const slot of slots) void reRead(dispatch, slot)
+  for (const slot of slots) void reReadPane(dispatch, slot)
 }
 
-/** Listen for the page coming back and re-read what is on screen then.
- *  Returns the detach. `now` is injectable for tests. */
-export function attachReturnResync(
-  dispatch: AppDispatch,
-  queryClient: QueryClient,
-  now: () => number = Date.now,
-): () => void {
+/** Call `back` when the page comes back after a hide long enough to have lost a frame, or
+ *  out of the back-forward cache, with its timers and sockets as they were. Returns the
+ *  detach. `now` is injectable for tests. */
+export function onPageReturn(back: () => void, now: () => number = Date.now): () => void {
   let hiddenAt = document.hidden ? now() : 0
   const onVisibility = (): void => {
     if (document.hidden) {
@@ -96,12 +93,12 @@ export function attachReturnResync(
     }
     const since = hiddenAt
     hiddenAt = 0
-    if (since && now() - since >= RETURN_RESYNC_MIN_HIDDEN_MS) resyncOnScreenPanes(dispatch, queryClient)
+    if (since && now() - since >= RETURN_RESYNC_MIN_HIDDEN_MS) back()
   }
   const onPageShow = (event: PageTransitionEvent): void => {
     if (!event.persisted) return
     hiddenAt = 0
-    resyncOnScreenPanes(dispatch, queryClient)
+    back()
   }
   document.addEventListener('visibilitychange', onVisibility)
   window.addEventListener('pageshow', onPageShow)
@@ -109,6 +106,11 @@ export function attachReturnResync(
     document.removeEventListener('visibilitychange', onVisibility)
     window.removeEventListener('pageshow', onPageShow)
   }
+}
+
+/** Listen for the page coming back and re-read what is on screen then. */
+export function attachReturnResync(dispatch: AppDispatch, queryClient: QueryClient, now?: () => number): () => void {
+  return onPageReturn(() => resyncOnScreenPanes(dispatch, queryClient), now)
 }
 
 /** Per slot, the row reading a behind-the-server re-read was sent for, so a
@@ -152,7 +154,7 @@ export function reReadPanesBehindServer(
     behindReads.set(slot, reading)
     // A read that failed or was declined applied nothing: drop its record so
     // the next frame naming the same row tries again.
-    void reRead(dispatch, slot).then((applied) => {
+    void reReadPane(dispatch, slot).then((applied) => {
       if (!applied && behindReads.get(slot) === reading) behindReads.delete(slot)
     })
     sent.push(slot)

@@ -1127,13 +1127,14 @@ class TestARealUpdate:
         store, gid, _token = live_grant
         manager.app_data_dir("crew-app")
 
-        def held_open(src, dst, *args, **kwargs):
-            # A running backend holds a file in the data directory (Windows).
+        def held_open(dest, **kwargs):
+            # A running backend holds a file in the app directory (Windows).
             raise OSError("the file is in use")
 
         # The facade propagates this patch to every manager owner that binds it.
-        monkeypatch.setattr(manager, "rename_with_retry", held_open)
-        assert not manager.uninstall_app("crew-app", keep_data=True).ok
+        monkeypatch.setattr(manager, "_rmtree_app_dir", held_open)
+        result = manager.uninstall_app("crew-app", keep_data=True)
+        assert not result.ok and "the file is in use" in result.error
         assert manager.get_app("crew-app") is not None
         # The App stays, so its grant stays, with the id its conversations are bound to.
         assert crew_api_grant.installed_grant_id("crew-app") == gid
@@ -1362,12 +1363,16 @@ class TestARealUpdate:
         self.sent = Mock(spec=["log_api_access"])
         monkeypatch.setattr("kiro_crew.sel.sel", lambda: self.sent)
 
-        def register(version, scopes):
+        def register(version, scopes, crew_api_consent=()):
             manifest = json.loads(
                 (self._source(tmp_path, version, *scopes) / "app.json").read_text(encoding="utf-8")
             )
             return manager.register_external_app(
-                "crew-app", version, "Crew App", manifest_data=manifest
+                "crew-app",
+                version,
+                "Crew App",
+                manifest_data=manifest,
+                crew_api_consent=crew_api_consent,
             )
 
         def change(how, version, scopes):
@@ -1382,11 +1387,13 @@ class TestARealUpdate:
             return asyncio.run(on_the_loop())
 
         def run(how, left):
+            # A card that listed every entry, so the ticked-only ones are approved too.
             if how == "update_app":
                 assert manager.install_app(self._source(tmp_path, "1.0.0", *EVERYTHING)).ok
+                assert manager.enable_app("crew-app", grants_consent={"crewApi": EVERYTHING}).ok
             else:
-                assert register("1.0.0", EVERYTHING).ok
-            assert manager.enable_app("crew-app").ok
+                assert register("1.0.0", EVERYTHING, crew_api_consent=EVERYTHING).ok
+                assert manager.enable_app("crew-app").ok
             ticked["crew-app"] = ["m-alpha"]
             store = la.gateway_local_authorization()
             (gid,) = _record(store)["grants"]

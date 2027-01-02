@@ -1218,7 +1218,7 @@ SUGGEST_FOLLOWUP_GUIDANCE = (
 #: in the system prompt alone, far above the request, it was read by fewer turns, and said
 #: once the thing runs (a tool result), it comes too late. An interactive turn carries it in
 #: its rules block, a run no person reads (a cron job, a sub-agent, a webhook, a task step)
-#: on its own (``build_message``).
+#: on its own (:func:`plan_guidance`).
 SLOW_WORK_GUIDANCE = (
     "\n\n(Slow work: before you start something that takes minutes or wait for it (a job, CI, "
     "a review, an approval, a deploy, another person), go through each later step of this "
@@ -1227,6 +1227,16 @@ SLOW_WORK_GUIDANCE = (
     "the report or note and leave the result's line open. Start independent slow commands "
     "together, each in its own call. Never pass a gate early.)"
 )
+
+
+def plan_guidance(size_rule: str) -> list[str]:
+    """How a turn plans its work: size it first, and go on while something slow runs.
+
+    *size_rule* is ``sizing.size_rule``'s answer: ``""`` for a turn that can hand
+    no part of its work out.
+    """
+    return [size_rule, SLOW_WORK_GUIDANCE] if size_rule else [SLOW_WORK_GUIDANCE]
+
 
 #: Added to the ``[OPTIONS:]`` paragraph while Smart notification is
 #: on (``notifications.inbox``), after its last sentence and before its closing ")".
@@ -1271,8 +1281,9 @@ def interactive_guidance(
     project: str | None = None,
     provider_type: str | None = None,
     dispatch_mounted: bool | None = None,
+    size_rule: str = "",
 ) -> list[str]:
-    """The ``[OPTIONS:]``, slow-work and dashboard-tool guidance paragraphs of a turn.
+    """The ``[OPTIONS:]``, size, slow-work and dashboard-tool guidance paragraphs of a turn.
 
     Every built message carries them. Whether the engine is sent them again is
     the provider's call at the wire (``build_message`` binds the block as the
@@ -1296,6 +1307,8 @@ def interactive_guidance(
     *provider_type* names the harness serving the session: a Bot's own chat with the
     decision card preview on is told how that harness loads the card tools
     (``decision_cards_note``).
+
+    *size_rule* is the turn's own size paragraph (``sizing.size_rule``).
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
@@ -1314,7 +1327,7 @@ def interactive_guidance(
             if inbox.enabled()
             else OPTIONS_REMINDER
         )
-        _interactive_guidance.append(SLOW_WORK_GUIDANCE)
+        _interactive_guidance.extend(plan_guidance(size_rule))
         if conductor_thread:
             from kiro_crew import agent as agent_mod
 

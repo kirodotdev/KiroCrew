@@ -820,7 +820,7 @@ two reasons:
 
 | Reason | Actions |
 |---|---|
-| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `change_card.widen_press` (applying a change card that widens what an agent may do; every other card, the restart card included, a teammate presses), `job_deny_rules.allow`, `routines.start` (a job that works in the owner's apps: start it, resume it, set it on Trust; the agent of a turn that runs a teammate's words is refused too, and any other job is open), `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `web_push.subscribe` (storing a browser's Web Push subscription; reading the public key and taking a subscription out are open), `api_access.manage`, `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `gateway_settings.access` (reading, too, the gateway-wide settings through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
+| A security setting: who reaches the Crew, what an agent may do, which credentials exist, which code and account the host runs with | `people.manage`, `phone.connect`, `remote_control.write`, `slack_access.write`, `connected_computers.*`, `channels.connect`, `bot_channels.connect`, `webhooks.switch`, `webhooks.connections` (reading the list is open), `config.access`, `config.security`, `security_policy.write`, `config_pending.resolve`, `bots_missing.resolve`, `credential_redaction.write`, `computer_use.write`, `data_sharing.consent`, `project_code.trust`, `app_bot_grants.write`, `owner_actions.grant` (making a standing grant; ending one is open), `owner_credentials.consent`, `members.dashboard_summary_on` (turning a page summary on; turning it off is open), `saved_credentials.write`, `yolo.acknowledge`, `change_card.widen_press` (applying a change card that widens what an agent may do; every other card, the restart card included, a teammate presses), `job_deny_rules.allow`, `routines.start` (a job that works in the owner's apps: start it, resume it, set it on Trust; the agent of a turn that runs a teammate's words is refused too, and any other job is open), `soft_confirm.allow`, `workflow_apps.allow`, `cron_secrets.grant`, `start_now.use`, `crew_backup.transfer`, `web_push.subscribe` (storing a browser's Web Push subscription; reading the public key and taking a subscription out are open), `api_access.manage`, `decision_cards_api.answer` (a teammate answers in the dashboard), `chat_questions.answer` (reading, too, a question a chat waits on, through the Crew API), `gateway_settings.access` (reading, too, the gateway-wide settings through the Crew API), `terminal.use`, `managed_environments.use`, `hosts.attach`, `gateway.cutover`, `desktop.watch`, `kiro_memory.read`, `kiro_account.write`, `pod_sign_in.write`, `subagent.steer_keeps_chat_mode` (a steer stays open; the run it steers stops following its chat's mode, since a dashboard steer names no session the run belongs to) |
 | It destroys something of the owner's that nothing here can restore | `session.delete`, `sessions.clear`, `session_trash.empty`, `bot.delete`, `artifact.delete`, `artifact_folder.delete_contents`, `library.delete` (skills, prompts, steering files, agent templates, knowledge), `app_data.delete` (an uninstall with `purge_data`), `remote_crew.delete` |
 
 An action with no row is a teammate's too. The second reason covers work and history: a
@@ -867,7 +867,11 @@ request on both servers, innermost, so a row holds whatever its handler checks (
 session delete routes make no owner check of their own). It answers 403 `owner_only`, in
 the Crew API's error shape under `/v1/crew`, and audits the refusal under the row's
 action. The owner gate reads the same table (`teammate_access.is_owner_only_for_teammates`),
-so a handler that asks it gets the same answer. Two kinds of request pass on:
+so a handler that asks it gets the same answer. Outside `/v1/crew` the owner gate's 403
+(`_shared_access._owner_denial_response`) repeats its `code` in an `X-Crew-Refusal`
+header, and the dashboard carries that on `ApiError.refusal`: a run's job list hides on
+it even when its read deadline cut the body, while a 403 that names neither (a proxy's
+sign-in page) stays a failed read. Two kinds of request pass on:
 
 * a row with `held_in`, whose handler refuses a teammate itself because the path cannot
   decide it: `routes_invites._owner_refusal` also admits this machine's own tailnet user,
@@ -1500,9 +1504,10 @@ whenever one exists, so a later message by someone else never changes the creato
 
 The slot holds it on `_attribution` (`attribution.slot_attribution`).
 `attribution.stamp_creator` records the creating actor where a session is
-created; `stamp_creator_if_fresh` records the sender of the first accepted user
+created, a person's fork included; `stamp_creator_if_fresh` records the sender of the first accepted user
 message of a slot no creation path stamped, and only when the slot holds no user
-turn yet. The metadata codec's `attribution` row writes it on both save forms and
+turn yet. A stored session that names no creator stays so, and it
+puts no command to run oneself in the decision tray. The metadata codec's `attribution` row writes it on both save forms and
 reads it back on every hydration purpose. No writer lists the key as owned, so a
 save that does not write it carries the stored value through
 `history.carry_unowned_metadata`, and the whole line is replaced atomically by the
@@ -2706,7 +2711,8 @@ session_key, revision, last}` and every accepted send pushes the same body as a
 running turn too, so a frame that lands after the press never raises it. A tab reads
 the send state for every open session whatever the capabilities, and a send whose
 revision was unknown at the press joins that read (`ensureSendRevision`, up to 1.5 s), then goes without a
-base. Since a send can wait for it, a session's first send-state read is a front read
+base. A composer send whose revision was known posts in the same run as the press: an `await`
+there lets React draw the whole page before the POST leaves. Since a send can wait for it, a session's first send-state read is a front read
 (`api/readGate.ts`): a page load has about thirty reads in line, and in line order a message
 sent in the first seconds left only after them, or after the 1.5 s. A session the send itself creates starts at revision 0. A frame or a read
 only raises the tab's revision; a `send_race` conflict answer replaces it with the
@@ -3246,15 +3252,16 @@ through `tailscale serve` (preferred) or the tailnet address directly (only when
 `dashboard.tailscale.trust_identity` on and `dashboard.tailscale.allowed_logins`
 listing each person (section 2). Without that opt-in every remote caller is Unknown.
 Per-person containment needs Linux with cgroup v2, a `systemd --user` session and the
-cpu, memory and pids controllers delegated to the user slice; anything else runs with
-admission counts only and reports it.
+memory and pids controllers delegated to the user manager; anything else runs with
+admission counts only and reports it. Without the cpu controller the CPU limits alone are
+not enforced, and the report says so.
 
 Supported profiles.
 
 | Profile | Admission | Containment | `hard_limits` |
 |---|---|---|---|
 | macOS, Windows, Linux without delegation | counts and queues | `unavailable` | refuses all work, by design |
-| Linux, cgroup v2, delegated user slice | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
+| Linux, cgroup v2, delegated user manager | counts and queues | `best_effort` (CPU, memory, pids) | allowed |
 | Unrestricted host root | counts and queues | `best_effort` | not adversarial containment |
 
 Start, stop and configure. Start with `kirocrew gateway` (or the installed service)

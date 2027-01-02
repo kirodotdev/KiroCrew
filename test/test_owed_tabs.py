@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import os
 import threading
 
@@ -24,6 +25,8 @@ from restore_window_helpers import no_pause_between_tries
 from kiro_crew.dashboard import boot_tabs, chat_persistence, owed_tabs
 from kiro_crew.dashboard import ws as ws_mod
 from kiro_crew.dashboard.chat_utils import slot_transcript_key
+from kiro_crew.history_metadata_line import METADATA_LINE_CORRUPT, METADATA_LINE_TRANSIENT
+from kiro_crew.testing.clock import ManualClock
 from kiro_crew.testing.wait import (
     FALLBACK_TIMEOUT_SECS,
     async_wait_until,
@@ -283,6 +286,80 @@ async def test_a_tab_with_a_damaged_first_line_does_not_load_for_ever(tmp_path, 
             assert answer == (404, "slot_not_found")
         # Its file still holds the person's messages: "delete all closed" leaves it.
         assert owed_tabs.unread(state, "chat-2-b")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("damaged", [True, False])
+async def test_a_reader_that_asks_again_reads_an_unread_chat_only_when_due(
+    tmp_path, monkeypatch, damaged
+):
+    """A changed file is read at once, a failed read again after the pause, and a damaged
+    line never again: a goals read that polls does not read the whole file each time."""
+    state = _home(tmp_path, monkeypatch)
+    log, transcript = state.conversation_log, slot_transcript_key("chat-2-b")
+    clock = ManualClock()
+    clock.install(monkeypatch, owed_tabs)
+    reads: list[str] = []
+
+    def unreadable(key):
+        reads.append(key)
+        return {}, False
+
+    monkeypatch.setattr(log, "get_metadata_status", unreadable)
+    line = METADATA_LINE_CORRUPT if damaged else METADATA_LINE_TRANSIENT
+    monkeypatch.setattr(log, "metadata_line_state", lambda _key: line)
+    owed = owed_tabs._owed_of(state)
+    owed.unread = {"chat-2-b"}
+
+    async def asked() -> int:
+        owed_tabs.read_again_if_due(state, "chat-2-b")
+        if look := owed.checking.get("chat-2-b"):
+            await await_until(look, what="the look at the file")
+        if task := owed.rereading.get("chat-2-b"):
+            await await_until(task, what="the read behind the caller")
+        return len(reads)
+
+    assert [await asked() for _ in range(3)] == [1, 1, 1]
+    with open(log._path(transcript), "ab") as file:
+        file.write(b"\n")
+    assert [await asked() for _ in range(3)] == [2, 2, 2]
+    clock.advance(owed_tabs.REREAD_PAUSE_SECONDS)
+    assert [await asked() for _ in range(3)] == ([2, 2, 2] if damaged else [3, 3, 3])
+    owed_tabs.let_go(state, "chat-2-b")
+    with open(log._path(transcript), "ab") as file:
+        file.write(b"\n")
+    assert await asked() == (2 if damaged else 3)
+
+
+@pytest.mark.asyncio
+async def test_a_look_at_the_file_that_fails_is_a_read_that_failed(tmp_path, monkeypatch, caplog):
+    _home(tmp_path, monkeypatch)
+    state = _make_state(tmp_path / "sessions")  # no restore runs: it has ended
+    clock = ManualClock()
+    clock.install(monkeypatch, owed_tabs)
+    owed = owed_tabs._owed_of(state)
+    owed.unread = {"chat-2-b"}
+    owed.tried["chat-2-b"] = (None, math.inf)
+    looks: list[str] = []
+
+    def broken(transcript):
+        looks.append(transcript)
+        raise RuntimeError("no look")
+
+    async def asked() -> int:
+        owed_tabs.read_again_if_due(state, "chat-2-b")
+        for tasks in (owed.checking, owed.rereading):
+            if task := tasks.get("chat-2-b"):
+                await await_until(task, what="the work behind the caller")
+        return len(looks)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(state.conversation_log, "file_identity", broken)
+        assert [await asked() for _ in range(3)] == [1, 1, 1]
+        assert caplog.text.count("was not looked at") == 1
+    clock.advance(owed_tabs.REREAD_PAUSE_SECONDS)
+    await asked()
+    assert owed_tabs._built(state, "chat-2-b") and not owed_tabs.unread(state, "chat-2-b")
 
 
 @pytest.mark.asyncio

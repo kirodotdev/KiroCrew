@@ -994,6 +994,7 @@ def _strands_node_choice(
         cwd=session._spawn_work_dir,
         wrap=wrap,
         label="The Strands CLI",
+        pathext=env.get("PATHEXT", ""),
     )
 
 
@@ -1523,7 +1524,7 @@ class StrandsLaunch(ProcessAdapter):
         # Node by directory), with each ``node --version`` confined in the session's
         # sandbox. A Node that meets the floor beside the install or later on PATH
         # runs the script by path, otherwise a refusal names the Node found and the
-        # floor. Windows' ``strands.cmd`` picks its own.
+        # floor. On Windows it is the Node npm's ``strands.cmd`` would run, by path.
         choice = await asyncio.to_thread(
             _strands_node_choice,
             session,

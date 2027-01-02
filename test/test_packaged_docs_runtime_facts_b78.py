@@ -62,6 +62,7 @@ _DECISIONS_NOT_LABELS = {
     "What a mid-turn message does.",
     "Whether a watching loop should wake its session.",
     "Which step comes next in a short desktop task.",
+    "How big a request is.",
     "Its default is `2000`, about the last two or three turns.",
     "ceiling",
     'Every level starts empty, which means "leave it alone".',

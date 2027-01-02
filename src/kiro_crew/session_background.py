@@ -43,13 +43,16 @@ from kiro_crew.metrics.sessions import (
 )
 from kiro_crew.session_allocation_parts.companions import sandbox_tier_tightened
 from kiro_crew.session_cleanup import SessionCleanup
+from kiro_crew.session_cleanup_leftovers import spawned_start_id
 from kiro_crew.session_rss_rebound import (
     RSS_SETTLE_SECS,
     RssFootprint,
     RssRecycle,
     judge_rss_reading,
+    own_footprint,
     prune_rss_records,
 )
+from kiro_crew.ssh_auth_sock_consent import coder_env_outdated
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
 if TYPE_CHECKING:
@@ -954,7 +957,7 @@ class BackgroundSessionRuntime:
     ) -> object:
         """Return the shared provider-backed background-session adapter.
 
-        An entry spawned under a looser ``agent.sandbox`` than is now configured is
+        An entry with a looser sandbox tier or an outdated Coder variables grant is
         replaced first, so no turn streams on it. One the recycle cannot replace (a dead
         process no claim validates, or a failed start) is ended and started afresh; a
         turn through the handle refuses once it holds the permit while the entry is
@@ -969,17 +972,18 @@ class BackgroundSessionRuntime:
             )
         await self._owner._ensure_background(start_priority=start_priority)
 
-        def spawned_looser() -> bool:
+        async def needs_recycle() -> bool:
             entry = self._owner._sessions.get(self._deps.background_key)
-            return entry is not None and sandbox_tier_tightened(
-                entry.provider.sandbox_mode, self._configured_bg_tier()
+            return entry is not None and (
+                sandbox_tier_tightened(entry.provider.sandbox_mode, self._configured_bg_tier())
+                or await asyncio.to_thread(coder_env_outdated, entry.provider)
             )
 
-        if spawned_looser():
+        if await needs_recycle():
             # The recycle takes the turn permit, so a running turn finishes first.
             await self.recycle_background()
             entry = self._owner._sessions.get(self._deps.background_key)
-            if entry is not None and spawned_looser():
+            if entry is not None and await needs_recycle():
                 await self._owner._evict_stale_session(self._deps.background_key, entry)
                 await self._owner._ensure_background(start_priority=start_priority)
         sess = self._owner._sessions.get(self._deps.background_key)
@@ -1072,6 +1076,11 @@ class BackgroundSessionRuntime:
                         mark_identity_parked(runtime, time.monotonic())
                         await self._detach_bg_runtime_locked(
                             runtime, "agent.sandbox is stricter than its spawn tier", park_only=True
+                        )
+                    elif await asyncio.to_thread(coder_env_outdated, runtime):
+                        mark_identity_parked(runtime, time.monotonic())
+                        await self._detach_bg_runtime_locked(
+                            runtime, "the owner changed the Coder variables grant", park_only=True
                         )
                     else:
                         # Age AND RSS are probed whether or not co-tenant
@@ -1338,7 +1347,8 @@ class BackgroundSessionRuntime:
             return None
         now = time.monotonic()
         prune_rss_records(self.state, now, {pid})
-        footprint = self.state.rss_footprints.get(pid)
+        start_id = spawned_start_id(self._owner._sessions.get(background_key))
+        footprint = own_footprint(self.state, pid, start_id)
         if (
             footprint is not None
             and not footprint.settled
@@ -1351,6 +1361,7 @@ class BackgroundSessionRuntime:
             pid,
             rss,
             ceiling,
+            start_id,
             now=now,
             tick=SessionCleanup.MAX_TICK_INTERVAL_SECS,
             logger=self._deps.logger,
@@ -1433,6 +1444,8 @@ class BackgroundSessionRuntime:
             post_compaction = pct == 0.0 and self._deps.context_pct_is_unknown(provider)
             if sandbox_tier_tightened(provider.sandbox_mode, self._configured_bg_tier()):
                 reason = "agent.sandbox is stricter than its spawn tier"
+            elif await asyncio.to_thread(coder_env_outdated, provider):
+                reason = "the owner changed the Coder variables grant"
             elif overflowed:
                 reason = f"prompt too long for the model window (context reported at {pct:.0f}%)"
             elif pct >= self._deps.bg_recycle_pct:

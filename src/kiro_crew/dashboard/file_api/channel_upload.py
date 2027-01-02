@@ -215,7 +215,20 @@ def _gate_upload_file(
             None,
         )
     fold = platform_compat.strip_extended_length_prefix
-    unfolded = Path(file_path).resolve()
+    try:
+        unfolded = platform_compat.resolve_refusing_loops(Path(file_path))
+    except (OSError, RuntimeError, ValueError):
+        # An embedded null or a link loop leaves no root to check against.
+        # Omit the path from the audit row: escaping it can hide secrets from redaction.
+        _audit_denial("path_unresolvable")
+        return (
+            web.json_response(
+                {"error": "file_path could not be resolved", "code": "path_not_allowed"},
+                status=403,
+            ),
+            None,
+            None,
+        )
     # The folded path is the one read, so a name only the ``\\?\`` spelling
     # reaches (a trailing dot, a DOS device) is refused: its plain spelling
     # names a different file.

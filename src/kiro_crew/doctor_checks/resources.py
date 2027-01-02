@@ -201,6 +201,9 @@ def _doctor_memory_pressure(issues: list[str]) -> None:
         print(line)
     for line in _windows_commit_lines():
         print(line)
+    wsl_note = cli_doctor.resource_status.wsl_memory_note()
+    if wsl_note:
+        print(f"  {wsl_note}")
     if not sys.platform.startswith("linux"):
         print(
             f"  freeze risk: ⏹ not applicable ({sys.platform} — the swap/OOM-killer "

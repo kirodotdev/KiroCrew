@@ -19,7 +19,9 @@ import math
 from dataclasses import dataclass, replace
 from typing import Any
 
+from kiro_crew.browser_harness import page_edit
 from kiro_crew.browser_harness.screencast import Relay
+from kiro_crew.platform_compat import IS_MACOS
 
 #: The owner the card claims as. The only claimant the routes ever pass.
 USER = "user"
@@ -131,6 +133,8 @@ MAX_DELTA = 16_384
 MAX_CLICKS = 3
 MAX_KEY_CHARS = 32
 MAX_TEXT_CHARS = 64
+#: Largest paste. A long document fits; the route bounds the body to match.
+MAX_PASTE_CHARS = 100_000
 #: Alt | Ctrl | Meta | Shift, the four CDP modifier bits.
 MAX_MODIFIERS = 15
 
@@ -192,6 +196,9 @@ class InputEvent:
     #: Width of the frame the card measured ``x``/``y`` in (``w`` on the wire), or 0
     #: when the card did not say. See :func:`frame_scale`.
     frame_w: int = 0
+    #: The chord is the person's own shortcut key (Cmd on their Mac, Ctrl elsewhere), so
+    #: it goes out as the shortcut key of the computer the browser runs on.
+    primary: bool = False
 
 
 def frame_scale(event: InputEvent, device_width: float, fallback: float) -> float:
@@ -232,13 +239,38 @@ def _str_field(event: dict[str, Any], name: str, *, max_len: int) -> str:
     return value
 
 
+def _field_name(raw: dict[str, Any]) -> str:
+    """The card's own name for a field: a ``focus`` gives it, a menu's ``paste`` asks for it."""
+    name = raw.get("id", "")
+    if not isinstance(name, str) or len(name) > MAX_TEXT_CHARS:
+        raise InputEventError("invalid_input_event", "id must be a short string")
+    return name
+
+
 def parse_input_event(raw: Any) -> InputEvent:
     """Bound every field of a card event; refuse anything outside the contract."""
     if not isinstance(raw, dict):
         raise InputEventError("invalid_input_event", "event must be an object")
     kind = raw.get("type")
-    if kind not in ("mouse", "wheel", "key"):
-        raise InputEventError("invalid_input_event", "type must be mouse, wheel or key")
+    if kind not in ("mouse", "wheel", "key", "paste", "cut", "focus"):
+        raise InputEventError(
+            "invalid_input_event", "type must be mouse, wheel, key, paste, cut or focus"
+        )
+    if kind == "cut":
+        # Names the selection that was copied (``page_edit.selected_text``).
+        wanted = raw.get("id")
+        if not isinstance(wanted, str) or not 0 < len(wanted) <= MAX_TEXT_CHARS:
+            raise InputEventError("invalid_input_event", "a cut needs the id of a selection")
+        return InputEvent(type="cut", action="press", key="Cut", code=wanted)
+    if kind == "paste":
+        text = raw.get("text")
+        if not isinstance(text, str) or not text:
+            raise InputEventError("invalid_input_event", "a paste needs text")
+        if len(text) > MAX_PASTE_CHARS:
+            raise InputEventError(
+                "paste_too_long", f"too long to paste: at most {MAX_PASTE_CHARS} characters"
+            )
+        return InputEvent(type="paste", action="paste", text=text, code=_field_name(raw))
     modifiers = _int_field(raw, "modifiers", lo=0, hi=MAX_MODIFIERS)
     if kind == "key":
         action = raw.get("action", "press")
@@ -250,11 +282,20 @@ def parse_input_event(raw: Any) -> InputEvent:
         if not key and not text:
             raise InputEventError("invalid_input_event", "key event needs key or text")
         return InputEvent(
-            type="key", action=str(action), key=key, code=code, text=text, modifiers=modifiers
+            type="key",
+            action=str(action),
+            key=key,
+            code=code,
+            text=text,
+            modifiers=modifiers,
+            primary=raw.get("primary") is True,
         )
     x = _int_field(raw, "x", lo=0, hi=MAX_COORD)
     y = _int_field(raw, "y", lo=0, hi=MAX_COORD)
     frame_w = _int_field(raw, "w", lo=0, hi=MAX_COORD)
+    if kind == "focus":
+        name = _field_name(raw)
+        return InputEvent(type="focus", action="focus", x=x, y=y, frame_w=frame_w, code=name)
     if kind == "wheel":
         return InputEvent(
             type="wheel",
@@ -302,7 +343,35 @@ def _css(value: int, scale: float) -> float:
     return round(value / scale, 2) if scale > 0 else float(value)
 
 
-def cdp_calls(event: InputEvent, scale: float = 1.0) -> list[tuple[str, dict[str, Any]]]:
+#: The CDP modifier bits of the two shortcut keys.
+_CTRL, _META = 2, 4
+#: What a Cmd chord does on a Mac. There an editing shortcut comes from the system menu,
+#: which a CDP key never reaches, so the key carries its command by name. Not copy or cut:
+#: those would write the clipboard of the browser's computer, which is not the person's.
+_MAC_COMMANDS = {"a": "selectAll", "z": "undo", "y": "redo"}
+#: The Ctrl chords of a PC that become Cmd on a browser's Mac: editing shortcuts only. Any
+#: other one means Ctrl there too (Ctrl+C or Ctrl+D in a web terminal).
+_MAC_KEYS = frozenset({*_MAC_COMMANDS, "b", "i", "u", "enter"})
+
+
+def _chord(event: InputEvent, mac: bool) -> tuple[int, list[str]]:
+    """The modifiers *event* carries on the browser's computer, and its Mac editing command."""
+    if not event.primary:
+        return event.modifiers, []
+    if mac and not event.modifiers & _META and event.key.lower() not in _MAC_KEYS:
+        return event.modifiers, []
+    modifiers = (event.modifiers & ~(_CTRL | _META)) | (_META if mac else _CTRL)
+    if not mac:
+        return modifiers, []
+    command = _MAC_COMMANDS.get(event.key.lower(), "")
+    if modifiers & ~_META:  # with Shift or Alt it is another shortcut
+        command = "redo" if command == "undo" and modifiers == _META | 8 else ""
+    return modifiers, [command] if command else []
+
+
+def cdp_calls(
+    event: InputEvent, scale: float = 1.0, *, mac: bool = IS_MACOS
+) -> list[tuple[str, dict[str, Any]]]:
     """The CDP commands one validated event becomes, in order. Pure.
 
     *scale* is the stream's frame-pixels-per-CSS-pixel: the card measures in
@@ -348,7 +417,8 @@ def cdp_calls(event: InputEvent, scale: float = 1.0) -> list[tuple[str, dict[str
         # Text with no key behind it: what a phone's soft keyboard or an IME
         # commits. It goes in as typed, the way a paste would.
         return [] if event.action == "up" else [("Input.insertText", {"text": event.text})]
-    base_key: dict[str, Any] = {"modifiers": event.modifiers}
+    modifiers, commands = _chord(event, mac)
+    base_key: dict[str, Any] = {"modifiers": modifiers}
     if event.key:
         base_key["key"] = event.key
     if event.code:
@@ -368,6 +438,8 @@ def cdp_calls(event: InputEvent, scale: float = 1.0) -> list[tuple[str, dict[str
         down["unmodifiedText"] = text
     else:
         down["type"] = "rawKeyDown"
+    if commands:
+        down["commands"] = commands
     up = {"type": "keyUp", **base_key}
     if event.action == "down":
         return [("Input.dispatchKeyEvent", down)]
@@ -460,15 +532,25 @@ async def dispatch_input(
     *,
     scale: float = 1.0,
     held: HeldInput | None = None,
+    frames: Any = None,
 ) -> int:
     """Validate one card event and send it to the page. Returns the CDP calls made.
 
     *scale* is the stream's frame-to-CSS ratio (see :func:`cdp_calls`). Raises
     :class:`InputEventError` for a malformed event before anything is sent. Each
     command the page acknowledges is noted on *held* as it lands, so a failure
-    part way through a click or a key press leaves *held* matching the page.
+    part way through a click or a key press leaves *held* matching the page. *frames*
+    (the stream's frame registry) lets a paste reach a field in a cross-origin frame.
     """
     parsed = parse_input_event(event)
+    if parsed.type == "paste":
+        text, into = parsed.text, parsed.code
+        return int(await page_edit.paste(relay, session_id, text, frames, into=into))
+    if parsed.type == "cut":
+        return int(await page_edit.cut(relay, session_id, parsed.code, frames))
+    if parsed.type == "focus":
+        at = _css(parsed.x, scale), _css(parsed.y, scale)
+        return int(await page_edit.focus_at(relay, session_id, *at, frames, name=parsed.code))
     calls = cdp_calls(parsed, scale)
     for method, params in calls:
         await relay.send(method, params, session_id)
@@ -506,7 +588,7 @@ _FOCUS_KINDS = frozenset(
 _INPUT_MODES = frozenset({"text", "decimal", "numeric", "tel", "search", "email", "url", "none"})
 
 
-async def focused_field(relay: Relay, session_id: str) -> dict[str, Any]:
+async def focused_field(relay: Relay, session_id: str, frames: Any = None) -> dict[str, Any]:
     """Whether the page's focused element takes typing, and what kind it is.
 
     The card asks after a press so a phone can raise its keyboard only for a
@@ -518,6 +600,11 @@ async def focused_field(relay: Relay, session_id: str) -> dict[str, Any]:
             "Runtime.evaluate", {"expression": _FOCUS_JS, "returnByValue": True}, session_id
         )
         value = reply.get("result", {}).get("value")
+        if isinstance(value, dict) and value.get("kind") == "frame" and frames is not None:
+            # The field is in a frame this document cannot look into: a password box there
+            # needs the password keyboard too.
+            inner = await page_edit.focused_in_frames(relay, session_id, frames, _FOCUS_JS)
+            value = value if inner is None else inner
     except Exception:  # noqa: BLE001 - a focus probe never fails the input it follows
         value = None
     if not isinstance(value, dict):

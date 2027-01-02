@@ -34,7 +34,10 @@ from kiro_crew.computer_use.linux_driver_texts import (
     _named,
 )
 from kiro_crew.computer_use.types import (
+    ERR_CLICKS_SENT,
+    ERR_PARTLY_SENT,
     READBACK_MATCHED,
+    READBACK_TIMED_OUT,
     TOOL_PRESS_KEY,
     TOOL_TYPE_TEXT,
     AppRef,
@@ -59,15 +62,18 @@ class _Moves:
     The driver records it here and reports it on the call's result, a refusal
     included; ``service`` words it. Focus is ``None`` (it may have moved) from
     just before it is asked for, and ``True`` once it is seen to hold. The pointer
-    counts as moved once XTest's first motion of a ``global`` gesture is out.
+    counts as moved once XTest's first motion of a ``global`` gesture is out. And how many
+    clicks went out, or the press of a drag: whatever fails after that, a lost connection
+    or the answer to an earlier request included, the refusal says so.
     """
 
-    __slots__ = ("held", "maybe", "pointer")
+    __slots__ = ("held", "maybe", "pointer", "sent")
 
     def __init__(self) -> None:
         self.held = False
         self.maybe = False
         self.pointer = False
+        self.sent = 0
 
     def asked(self) -> None:
         """Called just before focus is asked for: from then on it may have moved."""
@@ -77,15 +83,26 @@ class _Moves:
         """Called once the real pointer's first motion is out."""
         self.pointer = True
 
-    def report(self, result: DriverResult) -> DriverResult:
-        """*result* carrying what this call moved; an ok result needs no pointer flag."""
+    def went_out(self) -> None:
+        """Called once a click of this call, or the press of its drag, is out."""
+        self.sent += 1
+
+    def report(self, result: DriverResult, *, clicks: int = 0) -> DriverResult:
+        """*result* carrying what this call moved; an ok result needs no pointer flag.
+
+        *clicks* is how many clicks the call is for, 0 for a drag.
+        """
         took_focus: bool | None = False
         if self.held:
             took_focus = True
         elif self.maybe:
             took_focus = None
         moved_pointer = result.moved_pointer or (self.pointer and not result.ok)
-        return replace(result, took_focus=took_focus, moved_pointer=moved_pointer)
+        text = result.text
+        if self.sent and not result.ok:
+            said = ERR_CLICKS_SENT if clicks else ERR_PARTLY_SENT
+            text = said.format(why=text.rstrip("."), sent=self.sent, count=clicks, gesture="drag")
+        return replace(result, text=text, took_focus=took_focus, moved_pointer=moved_pointer)
 
 
 def _focus_for_keys(
@@ -129,6 +146,7 @@ def _focus_for_keys(
         clock=self._clock,
         sleep=self._sleep,
         refuse_secure=True,
+        late=atspi_actions.shows_late(refs.toolkit, refs.surfaces[index]),
     )
     if not held:
         return False
@@ -196,6 +214,7 @@ def _type(
                     return _fail(
                         _ERR_UNITS_UNKNOWN.format(app=label, toolkit=_toolkit_label(refs.toolkit))
                     )
+                surface = refs.surfaces[rec.index]
                 # One insert, never retyped and never sent again by XTest: a
                 # partial insert is reported, not repaired, and a removed
                 # selection is named in the refusal.
@@ -208,15 +227,16 @@ def _type(
                     index=rec.index,
                     app_label=label,
                     deadline=deadline,
+                    late=atspi_actions.shows_late(refs.toolkit, surface),
+                    sleep=self._sleep,
                 )
-                if result.inserted == result.expected:
+                if result.inserted == result.expected or result.unseen:
                     # The character count read back through the field is the readback.
+                    readback = READBACK_TIMED_OUT if result.unseen else READBACK_MATCHED
                     return DriverResult(
                         ok=True,
                         text=_RESULT_TYPED.format(n=len(text), index=rec.index) + left_out,
-                        effect=EffectFact(
-                            READBACK_MATCHED, same_handle=True, surface=refs.surfaces[rec.index]
-                        ),
+                        effect=EffectFact(readback, same_handle=True, surface=surface),
                     )
                 short = atspi_actions.short_insert_refusal(result, index=rec.index, app_label=label)
                 counted = line_breaks.counted(given, text)

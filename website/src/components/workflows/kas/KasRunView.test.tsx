@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api, type KasOptionGrant } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
+import { stepName } from './kasModel'
 import { KasRunCard } from './KasRunView'
 import { kasApproval, kasControls, kasFailedRow, kasLoopExhaustedRow, kasRow, mapKasNodes } from '../../../test/kasFixtures'
 
@@ -175,20 +177,19 @@ describe('KasRunCard — Stop is always confirmed', () => {
 })
 
 describe('KasRunCard — approvals', () => {
-  it('renders the command, its first allow as the one button and the rest under More answers; rejects answer like any other', async () => {
+  it('renders the command, Allow once beside Reject and the rest under More answers; rejects answer like any other', async () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[kasApproval()]} />)
     const card = screen.getByTestId('kas-approval')
     expect(within(card).getByText('npm test -- --run').tagName).toBe('CODE')
     const options = within(card).getAllByRole('button')
-    expect(options.map(b => b.textContent)).toEqual(['Allow once', ''])
-    fireEvent.pointerDown(within(card).getByRole('button', { name: /more answers/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    const reject = await screen.findByRole('menuitem', { name: /^reject$/i })
+    expect(options.map(b => b.textContent)).toEqual(['', 'Allow once', 'Reject'])
+    const reject = within(card).getByRole('button', { name: /^reject$/i })
     expect(reject).toHaveAttribute('data-option-kind', 'reject_once')
     fireEvent.click(reject)
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-reject'))
   })
 
-  it('an approval with three options shows one button and answers another from More answers', async () => {
+  it('an approval with three options answers the third from More answers', async () => {
     // Given: an approval offering Allow once, Always allow and Reject
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[kasApproval()]} />)
     const card = screen.getByTestId('kas-approval')
@@ -205,6 +206,32 @@ describe('KasRunCard — approvals', () => {
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[read, kasApproval()]} />)
     // Then: each card says what its Allow would let the step do
     expect(screen.getAllByTestId('kas-approval-subject').map(e => e.textContent)).toEqual(['docs/note.txt', 'npm test -- --run'])
+  })
+
+  it('says which step asks and what kind of request it is, and says it once', () => {
+    // Given: a run waiting on two requests of its Review step, one titled with its own command
+    const row = kasRow({ blocking: { nodeId: 'review', label: 'Review', kind: 'permission', sessionId: null, toolCallId: null } as never })
+    const shell = kasApproval({ title: 'npm test -- --run' })
+    const read = kasApproval({ key: 'ap-2', title: 'Read File', command: null, path: 'docs/note.txt' })
+    renderWithProviders(<KasRunCard row={row} approvals={[shell, read]} />)
+    // Then: each title names the step, and the line under it the kind of request, not the command again
+    const step = stepName(row.nodes, 'review')
+    const shellCard = screen.getByRole('region', { name: `Needs your approval: ${step} · npm test -- --run` })
+    expect(within(shellCard).getByTestId('kas-approval-detail')).toHaveTextContent('Shell command')
+    const readCard = screen.getByRole('region', { name: `Needs your approval: ${step} · Read File · docs/note.txt` })
+    expect(within(readCard).getByTestId('kas-approval-detail')).toHaveTextContent('Read File')
+    expect(screen.getAllByText('npm test -- --run')).toHaveLength(1)
+    // And: the run's own line does not say it a third time
+    expect(screen.getAllByText(`Needs your approval: ${step}`)).toHaveLength(2)
+  })
+
+  it('gives two shell requests of one step a name each for a screen reader', () => {
+    // Given: two runs whose Review steps ask to run different commands
+    const ask = (key: string, command: string) => [kasApproval({ key, title: command, command })]
+    renderWithProviders(<><KasRunCard row={kasRow()} approvals={ask('ap-1', 'npm test')} /><KasRunCard row={kasRow({ workflowId: 'wf-2' })} approvals={ask('ap-2', 'npm publish')} /></>)
+    // Then: each region is named with its own command
+    expect(screen.getByRole('region', { name: /Needs your approval: .+ · npm test$/ })).toBeInTheDocument()
+    expect(screen.getByRole('region', { name: /Needs your approval: .+ · npm publish$/ })).toBeInTheDocument()
   })
 
   it('a plan approval lists its plan steps', () => {
@@ -255,6 +282,18 @@ describe('KasRunCard — reconnect and chat', () => {
     renderWithProviders(<KasRunCard row={kasRow({ driven: false })} approvals={[]} />)
     fireEvent.click(button(/reconnect/i))
     await waitFor(() => expect(reconnect).toHaveBeenCalledWith('chat-abc'))
+  })
+
+  it("a Reconnect refused because Pause all holds the chat shows the route's sentence under the controls", async () => {
+    // Given: the reconnect route answers 409 crew_paused, as it does for a chat Pause all holds
+    const paused = 'This crew is paused. Resume it from the Board.'
+    reconnect.mockRejectedValue(new ApiError(409, paused, JSON.stringify({ error: paused, code: 'crew_paused' })))
+    renderWithProviders(<KasRunCard row={kasRow({ driven: false })} approvals={[]} />)
+    // When: the person presses Reconnect
+    fireEvent.click(button(/reconnect/i))
+    // Then: the card's failure notice, titled as a failed workflow request, says why
+    expect(await screen.findByText(paused)).toBeInTheDocument()
+    expect(screen.getByText('Workflow request failed')).toBeInTheDocument()
   })
 
   it('hides Reconnect while a live process drives the run', () => {
@@ -353,7 +392,7 @@ describe('KasRunCard: two permission requests of one run, each with its own answ
   const A = kasApproval({ key: 'ap-a', title: 'Request A' })
   const B = kasApproval({ key: 'ap-b', title: 'Request B' })
   const card = (approvals = [A, B]) => <KasRunCard row={kasRow()} approvals={approvals} />
-  const request = (title: string) => within(screen.getByRole('region', { name: title }))
+  const request = (title: string) => within(screen.getByRole('region', { name: new RegExp(title) }))
   const allow = (title: string) => request(title).getByRole('button', { name: 'Allow once' })
   const FAILED = 'Could not send that decision.'
 
@@ -468,6 +507,6 @@ describe('KasRunCard: an allow names what it covers past the call', () => {
     approval.options.splice(1, 0, { optionId: 'o-always', kind: 'allow_always', name: 'Always allow', grant: { ...SESSION, scope: 'step', match: 'command' } })
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[approval]} />)
     fireEvent.pointerDown(button(/more answers/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
-    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow', 'Deny'])
+    expect((await screen.findAllByRole('menuitem')).map(item => item.textContent)).toEqual(['Always allow'])
   })
 })

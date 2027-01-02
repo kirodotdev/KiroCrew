@@ -12,6 +12,10 @@ prompt gets handled: the agent stops, you do the step, it carries on. While you
 hold the browser, the agent waits. If you take longer than ten minutes, it says so and stops;
 when you hand back later, it goes on by itself, with nothing for you to write.
 
+Your own clipboard works there: paste and copy with your usual keys, or right-click the page
+(on a phone, press and hold) for Paste, Copy and Select all. If your browser does not let the
+dashboard read the clipboard, Paste opens a small box: paste into that.
+
 As you hand back, a bar under the page lets you **tell the agent what you did**:
 pick one of a few answers (the agent's own, such as "I signed in", or Done,
 Didn't work, Wrong site, Stop) and add a line of your own, then press Enter. The
@@ -29,6 +33,9 @@ next chat message.
 | Windows without Chrome | Edge | same |
 | A server, no display, or a remote gateway | Kiro's own Chromium, headless | none |
 | Chrome's remote-debugging policy is off | Kiro's own Chromium | none |
+
+On Windows, Chrome or Edge is found in the usual install folders, in any other folder
+Windows has it registered in, and in the folders of your `PATH`.
 
 The agent acts only on tabs it opened; it never touches the ones you have open.
 Kiro's own Chromium keeps its own profile (so a login you did during a takeover
@@ -127,11 +134,12 @@ The agent reads the words with the ordinary text read.
 When the agent reads a page, what a field marked as secret holds is left out: a
 password box, and a field whose name, id or autocomplete says it takes a password,
 passcode, one-time code, card code or token. The agent still sees that the field is
-there. A button, a link or a heading keeps its text whatever it is called (a hidden
+there. While such a field holds something, a text box the page built itself included, the
+agent takes no screenshot and its select and copy keys are refused; an empty one stops
+neither. A button, a link or a heading keeps its text whatever it is called (a hidden
 `value` on it is left out), and so do the choices a page's own select offers; the one it
 marks as chosen is left out, wherever the page lists the choices. It can miss a field: one the page does not mark this way is read like the
-rest of the page, and a script the agent runs with `js`, or a screenshot of a field
-the page built itself, can still show what it holds.
+rest of the page, and a script the agent runs with `js` can still show what it holds.
 
 An app's own agent works only on the pages you approved for that app. A frame from
 another page inside one of them is off limits too: the agent's clicks, scrolls, drags,
@@ -350,8 +358,10 @@ count, for that chat, until you close it or Kiro Crew restarts. What you write o
 or a quote. Only you, on your own computer, can name one. A page, a file, a scheduled job, a
 teammate, an app or the agent itself cannot do it for you: when
 the message field holds text you did not write, such as an option you clicked or a draft brought
-back, the agent asks you to write the address yourself. It asks too when you wrote the address while
-it was still working; answer once it has stopped.
+back, the agent asks you to write the address yourself. It asks too when your words went into the
+turn that was still running (Steer); answer once it has stopped. Once named, the address is open to every turn of
+that chat, also one that a teammate, a linked Slack chat or a scheduled job starts, and to the turn
+that already runs while your message waits.
 
 Otherwise the agent cannot navigate to `localhost`, a loopback address, or a literal
 private-network, link-local or cloud metadata IP address. Those are where your own control

@@ -107,7 +107,7 @@ def test_the_guard_reads_the_notifiers_fall_watch() -> None:
     state = _state({})
     state.sessions._memory_guard = session_memory_guard.MemoryGuardState()
 
-    def fall_continues() -> bool:
+    def fall_continues(_last: bool = True) -> bool:
         return False
 
     state.resource_pressure_notifier.fall_continues = fall_continues

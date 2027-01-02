@@ -26,6 +26,8 @@ DELETES = [
     "find . -name '*.log' -exec rm {} +",
     "find old -type f -exec rm {} \\;",
     "find . -name cat -exec sh -c 'rm \"$1\"' _ {} +",
+    "for x do rm $x; done",
+    "dropdb shop",
     "fd -e log -x rm",
     "sudo -u cat rm -rf old",
     "systemd-run -M cat rm -rf old",
@@ -151,6 +153,11 @@ SENDS = [
     "gh pr merge 12 --squash",
     "gh pr comment 12 --body hi",
     "gh api -X DELETE repos/o/r",
+    'gh api -X "$M" repos/o/r/issues/1',
+    "gh api --method=$M repos/o/r/issues/1",
+    'gh api graphql -f query="$Q"',
+    'gh api graphql -f query="$(cat close.graphql)"',
+    "npm unpublish shop@1.0.0",
     "gh repo delete o/r --yes",
     "gh -R o/r issue delete 12 --yes",
     "gh issue -R o/r delete 12 --yes",
@@ -366,7 +373,17 @@ SENDS += [
     "npm install git@example.com:o/ana.git",
 ]
 
-ENDS = ["kill -9 123", "pkill node", "docker stop web", "systemctl stop nginx", "sudo reboot"]
+ENDS = [
+    "kill -9 123",
+    "pkill node",
+    "docker stop web",
+    "systemctl stop nginx",
+    "sudo reboot",
+    "tmux kill-session -t dev",
+    "tmux kill-server",
+    "fuser -k 3000/tcp",
+    "kubectl drain node-1",
+]
 
 WORK = [
     "ls -la src",
@@ -623,6 +640,70 @@ def test_ordinary_work_follows_the_mode(command):
     assert not command_asks(command)
 
 
+#: How a line writes a word that the shell fills in.
+FILLED_IN = [
+    "$(pwd)",
+    "`pwd`",
+    "$(git rev-parse --show-toplevel)",
+    "$(dirname $(pwd))",
+    "$(echo `pwd`)",
+    "$((1 + 2))",
+    "<(pwd)",
+    "${X:-$(pwd)}",
+    "a/$(pwd)/b",
+    '"$(pwd)"',
+]
+
+
+@pytest.mark.parametrize("word", FILLED_IN)
+@pytest.mark.parametrize(
+    "command",
+    [
+        # Deletes.
+        "git -C {} clean -fdx",
+        "find {} -name '*.pyc' -delete",
+        "kubectl -n {} delete pod x",
+        # Uploads and sends.
+        "git -C {} push",
+        "npm --prefix {} publish",
+        "gh api repos/{}/issues/1/comments -f body=hi",
+        "rsync -a {} box:/srv",
+        # Ends.
+        "docker compose -p {} down -v",
+        "docker -H {} stop web",
+        # The command stands inside another one.
+        "echo $(git -C {} clean -fd)",
+        'echo "$(git -C {} clean -fd)"',
+        "bash -c 'git -C {} clean -fd'",
+        "cat > a.md <<'EOF'\nit's done\nEOF\ngit -C {} push",
+        "ls # it's here\ngit -C {} push",
+    ],
+)
+def test_the_words_after_a_filled_in_word_belong_to_its_command(command, word):
+    assert command_asks(command.replace("{}", word))
+
+
+@pytest.mark.parametrize("word", ["$(cat a)", "`cat a`", '"$(cat a)"', "$X", '"$X"', "dr$(cat a)"])
+@pytest.mark.parametrize("command", ["git stash {}", "git remote {} origin", "git worktree {} x"])
+def test_a_filled_in_subcommand_of_git_asks(command, word):
+    assert command_asks(command.replace("{}", word))
+
+
+@pytest.mark.parametrize("word", FILLED_IN[:6])
+@pytest.mark.parametrize(
+    "command",
+    [
+        "git -C {} status",
+        "git -C {} log -3",
+        "ls {}",
+        "make -C {} test",
+        "docker run -v {}:/w a ls",
+    ],
+)
+def test_a_filled_in_word_alone_does_not_ask(command, word):
+    assert not command_asks(command.replace("{}", word))
+
+
 #: Nobody can tell from the command what these run.
 NOT_READ = [
     'git stash "$X"',
@@ -766,6 +847,9 @@ def test_a_command_too_long_or_too_deep_to_read_asks():
     for _ in range(6):
         line = "bash -c " + __import__("shlex").quote(line)
     assert command_asks(line)
+    assert command_asks("ls " + "$(ls " * 9 + ")" * 9)
+    assert command_asks("ls " + "$(dirname " * 8 + "$(pwd)" + ")" * 8)
+    assert command_asks("ls $(pwd")
 
 
 @pytest.mark.parametrize(
@@ -825,6 +909,8 @@ def repo(tmp_path):
         ("git fetch && git checkout main 2>&1 | tail -3", False),
         ("cd src && git checkout develop && git status", False),
         ("git -C src checkout develop", False),
+        ("git -C $(pwd) checkout main", False),
+        ("git -C $(pwd)/src checkout main", True),
         ("cd src && git checkout main", True),
         ("cd 'src' && git checkout main", True),
         ("cd src; cd ..; git checkout main", True),

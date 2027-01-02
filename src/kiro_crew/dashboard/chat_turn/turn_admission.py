@@ -24,7 +24,7 @@ from kiro_crew.dashboard.claude_project_settings_notice import (
     offer_settings_for_refused_start,
     surface_claude_project_settings,
 )
-from kiro_crew.dashboard.crew_api_app_turn import grant_of, runs_listed_bot
+from kiro_crew.dashboard.crew_api_app_turn import grant_of
 from kiro_crew.dashboard.effort_overlay_mark import (
     effort_overlay_clear_kwargs,
     settle_effort_overlay_clear,
@@ -72,6 +72,7 @@ if TYPE_CHECKING:
         reproject_claimed_session,
         resolve_agent_bindings,
         resolve_session_agent_bindings,
+        runs_listed_bot,
         sel,
         slot_switch_session_lock,
         subprocess_executor,
@@ -449,8 +450,15 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     _local_turn_marker_generation = _local_turn_generation_for(slot)
     turn._local_turn_marker_generation = _local_turn_marker_generation
     # The row the dispatcher started this turn from, when it handed one over.
+    # ``0`` for a turn whose prompt carries worker reports the record still keeps: a restart
+    # gives those again, so it has no cut turn to show before they are sent.
+    from kiro_crew.dashboard import mate_limited_reports
+
     await _begin_local_turn_marker(
-        state, slot, _local_turn_marker_generation, getattr(turn, "_current_message", None)
+        state,
+        slot,
+        0 if mate_limited_reports.carries_unsent(turn) else _local_turn_marker_generation,
+        getattr(turn, "_current_message", None),
     )
 
     # Resolve agent bindings early so we pass the correct kiro-cli
@@ -972,6 +980,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             person_projection=False,
             require_binding=functools.partial(_require_current_binding, turn),
             switch_background=not _workflow_turn,
+            reads_agent_turn=turn._agent_started,
         )
     ).default_model
     # The model this turn SELECTS for the session: the slot's own pin, then the

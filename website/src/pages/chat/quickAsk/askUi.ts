@@ -24,6 +24,7 @@ class AskUi {
   private collapsed = new Set<string>()
   private answered = new Set<string>()
   private unsaved = new Set<string>()
+  private signIns = new Map<string, string>()
   private listeners = new Set<Listener>()
   private version = 0
 
@@ -64,6 +65,16 @@ class AskUi {
   markAnswered(askId: string): void { this.answered.add(askId); this.notify() }
   isAnswered(askId: string): boolean { return this.answered.has(askId) }
 
+  /** A sign-in's values are on their way (`''`), or were refused, with the reason. Kept by
+   *  ask, so a surface that takes the sheet over meanwhile shows the same. Never a value. */
+  markSignIn(askId: string, refusal: string | null): void {
+    if (refusal === null) this.signIns.delete(askId)
+    else this.signIns.set(askId, refusal)
+    this.notify()
+  }
+  isSigningIn(askId: string): boolean { return this.signIns.get(askId) === '' }
+  refusal(askId: string): string { return this.signIns.get(askId) ?? '' }
+
   /**
    * A sign-in the person asked to save landed, but the save did not: the sheet
    * is gone with the ask, so the session's live surfaces say so until dismissed.
@@ -73,7 +84,7 @@ class AskUi {
   isUnsaved(sessionKey: string): boolean { return this.unsaved.has(sessionKey) }
 
   __resetForTests(): void {
-    this.surfaces.clear(); this.claimed.clear(); this.collapsed.clear(); this.answered.clear(); this.unsaved.clear(); this.notify()
+    this.surfaces.clear(); this.claimed.clear(); this.collapsed.clear(); this.answered.clear(); this.unsaved.clear(); this.signIns.clear(); this.notify()
   }
 }
 

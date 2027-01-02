@@ -125,8 +125,15 @@ These modes list only rows ordinary recall could show the session: retired,
 superseded and blocked rows, and lessons scoped to another project, are left out.
 Each mode reads every such row before it answers, so "none" means none of them.
 When a list is cut, its last line says, where the order makes it true, whether the rows not shown are older or newer than the ones shown.
-On a very large memory, or a busy computer, that read can run out of time; the
-call then fails with "Memory recall timed out" and says nothing about the rows.
+On a very large memory, or a busy computer, that read can run out of time. Any
+`memory_recall` that runs out of time is asked once more after a pause of up to
+2 seconds; the reply to that second ask, an error included, ends with the line "Asked twice: the
+first search ran out of time." (an `auto` reply carries `asked_twice`). When the second
+ask runs out of time too, the call fails with "Memory recall timed out twice:
+memory search is busy or slow", says nothing about the rows, and tells the agent
+that this does not mean there is no memory and to call again in a minute. Such a
+call takes about 20 seconds instead of 9. When the tool's own wait for the
+gateway runs out first, it is not asked again and says the same, once.
 
 Every `memory_recall` result that came back from the search says how many
 seconds the call took: a mode's reply ends with a line such as "Took 0.4 s.",
@@ -514,7 +521,10 @@ Kiro Crew automatically consolidates conversations into memory:
 - **Preferences/projects**: every 30 messages per session. The pass writes
   `pref.*`, `user.*` and `project.*` facts; only an install whose memory is not
   yet migrated also rewrites `preferences.md` and `projects.md`
-- **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)
+- **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`).
+  A chat that never goes idle, such as a Bot with a heartbeat, gets it once its oldest
+  message not read yet is that old. The next pass goes on from where the last one
+  that finished stopped
 
 No manual action needed — it happens in the background. The manual trigger
 (**Summarize now** on the Memory page, **Settings → Memory**, or `POST /api/memory/consolidate`) refuses

@@ -23,6 +23,7 @@ import { describe, it, expect, beforeEach, afterEach, vi, onTestFinished } from 
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, extname, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { STEP_REPLY_BOX } from '../components/otherConversationBox'
 import { COMPOSER_EXPAND_EVENT, focusComposer, focusComposerAfter, focusComposerForOpenedSession, focusComposerForResumedSession, focusComposerNow, queryComposer, revealComposer, revealComposerIn, releaseComposerForKeyboardSwitch, consumeComposerRelease } from '../pages/chat/composerFocus'
 
 let touch = false
@@ -611,6 +612,24 @@ describe('how the composer is found', () => {
     // The fixture's label is Chinese; a lookup that consulted the label would
     // return null here exactly as it did in production for eleven locales.
     expect(queryComposer()).toBe(composer)
+  })
+
+  it("takes the chat's box, not a workflow step's reply box that stands before it on the page", async () => {
+    // The side panel, which holds the step's box, comes before the chat in the document.
+    const step = document.createElement('div')
+    step.setAttribute(STEP_REPLY_BOX, '')
+    const reply = document.createElement('textarea')
+    reply.setAttribute('data-composer-input', '')
+    step.appendChild(reply)
+    document.body.insertBefore(step, composer)
+    onTestFinished(() => step.remove())
+    expect(queryComposer()).toBe(composer)
+    reply.focus()
+    focusComposer()
+    await flushFrame()
+    expect(document.activeElement).toBe(composer)
+    composer.remove()
+    expect(queryComposer()).toBeNull()
   })
 
   it('ignores a decoy textarea that lacks the attribute', async () => {

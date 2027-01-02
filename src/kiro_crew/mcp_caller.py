@@ -927,6 +927,28 @@ def current_tool_call_received_at() -> float | None:
     return _CURRENT_TOOL_CALL_RECEIVED_AT.get()
 
 
+#: The ``_meta`` key Claude Code names a ``tools/call``'s tool-use id under.
+CLAUDE_TOOL_USE_ID_META_KEY = "claudecode/toolUseId"
+
+
+def harness_call_id(meta: object) -> str:
+    """The harness ACP ``toolCallId`` a ``tools/call``'s ``_meta`` names, or ``""``.
+
+    Claude Code names its tool-use id, the id claude-agent-acp gives the call, under
+    :data:`CLAUDE_TOOL_USE_ID_META_KEY`; its ``progressToken``, when it sends one, is a
+    request counter. kiro-cli sends the ``toolCallId`` as the ``progressToken``.
+    """
+    if not isinstance(meta, dict):
+        return ""
+    use_id = meta.get(CLAUDE_TOOL_USE_ID_META_KEY)
+    if isinstance(use_id, str) and use_id:
+        return use_id
+    token = meta.get("progressToken")
+    if isinstance(token, bool) or not isinstance(token, (str, int)):
+        return ""
+    return str(token)
+
+
 #: Longest phase word a long tool's heartbeat carries.
 HEARTBEAT_PHASE_MAX_CHARS = 64
 

@@ -14,7 +14,7 @@ import { offlineMenuRow } from '../utils/offline'
 import { guideTrustRoot, GuideTrustRootProvider } from '../guide/trustRoot'
 import { CommandFamily } from './chat-input/commandFamily'
 import { showInvisible } from '../utils/invisibleText'
-import { COMMAND_WRAP, CommandText, CuedMenuContent, CuedScrollBox, PendingCallItem, pageScrollBox, type PendingCall } from './chat-input/CuedScrollBox'
+import { COMMAND_WRAP, CommandText, CuedMenuContent, CuedScrollBox, MenuChatNote, PendingCallItem, pageScrollBox, type PendingCall } from './chat-input/CuedScrollBox'
 import { Btn } from './ui'
 import { CONFIRM_DEAD_TIME_MS } from './useOverLimitSendConfirm'
 interface TrustDropdownProps {
@@ -96,10 +96,16 @@ interface TrustDropdownProps {
       the open menu covers the card, so the menu prints it at its top unless the
       exact-command row already prints all of it. */
   pendingCall?: PendingCall
+  /** Which chat "this chat" means in the rows, from a view outside that chat (`MenuChatNote`). */
+  chatNote?: string
   /** Passed to the menu. The approval card sets it, so on touch an outside tap
       only closes the menu instead of also reaching the control under it (see
       `DropdownMenu`). */
   modal?: boolean
+  /** Keeps the menu when one tier is left. The decision tray sets it: its row sits
+      under a thumb, where the widest grant as a wide button of its own is one slip
+      from Allow once. The tier, what it grants and its two clicks stay the same. */
+  alwaysMenu?: boolean
   /** `ttlSeconds` is present only for a timed grant, and is the grant's
       lifetime in whole seconds. */
   onAction: (action: string, pattern?: string, ttlSeconds?: number) => void
@@ -252,11 +258,12 @@ export default function TrustDropdown(props: TrustDropdownProps) {
   return props.timedGrants ? <TimedTrustMenu {...props} /> : <PlainTrustMenu {...props} />
 }
 
-function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, modal, onAction }: TrustDropdownProps) {
+function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, trustCommandLabelKey, trustBaseLabelKey, labelValues, alwaysAllowTool, alwaysAllowRefusal, confirmTrustAll = false, pendingCall, chatNote, modal, alwaysMenu = false, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   // `confirmTrustAll`: the all-tools row is armed by its first choice; closing
   // the menu disarms it.
   const [armed, setArmed] = useState(false)
+  const chatNoteId = useId()
   const armedAt = useRef(0)
 
   // Pattern shaping lives in utils/trustPatterns so every surface that offers
@@ -393,6 +400,8 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   }
 
   if (tiers.length === 0) return null
+  // Always allow is no grant for the chat.
+  const noted = !!chatNote && tiers.some(tier => tier.action !== 'always_allow_tool')
 
   // A ONE-tier menu is not a menu. Cold readers took the lone floating item for
   // a tooltip and the bare "Trust" trigger for something that might already be
@@ -401,7 +410,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   // tier's own label, so the scope is on the control the user clicks. Two or
   // more tiers keep the disclosure, where the verb plus a chevron reads as
   // "there are choices behind this".
-  if (tiers.length === 1) {
+  if (tiers.length === 1 && !alwaysMenu) {
     const only = tiers[0]
     if (only.action === 'trust' && confirmTrustAll) {
       return <LoneTrustAllButton disabled={disabled} className={className} idleLabel={trustAllLabel} confirmLabel={confirmLabel} onConfirm={only.fire} />
@@ -431,7 +440,8 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
         {/* The width cap is viewport-aware: a flat max-w overflows a narrow screen
             (measured at 320px, the menu reached 440px and ran off the right edge),
             which hides the very label this menu exists to make readable. */}
-        <DropdownMenuContent side="top" align="end" className="min-w-[min(220px,calc(100vw-16px))] max-w-[min(450px,calc(100vw-2rem))]" {...guideTrustRoot}>
+        <DropdownMenuContent side="top" align="end" className="min-w-[min(220px,calc(100vw-16px))] max-w-[min(450px,calc(100vw-2rem))]" aria-describedby={noted ? chatNoteId : undefined} {...guideTrustRoot}>
+          {noted && <MenuChatNote id={chatNoteId} text={chatNote!} />}
           {/* Every row also runs the pending call, which the open menu covers
               on the approval card (a browser site grant's op and arguments):
               printed first, as the timed menu prints it. Only the card passes
@@ -473,7 +483,7 @@ function PlainTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
  * inside it is out of the keyboard's reach, while radio items sit in the same
  * arrow-key order as the rows below and announce which lifetime is in effect.
  */
-function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, modal, onAction }: TrustDropdownProps) {
+function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, hasBase = hasCommand, disabled, className, trustAllLabelKey, trustReadsLabelKey, showTrustAll = true, showTrustBase = true, alwaysAllowTool, alwaysAllowRefusal, commandNoun = 'command', pendingCall, chatNote, modal, alwaysMenu = false, onAction }: TrustDropdownProps) {
   const [open, setOpen] = useState(false)
   const [lifetime, setLifetime] = useState<Lifetime>('session')
   // When a timed lifetime ends, fixed at the moment it is chosen: the caption
@@ -494,6 +504,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   // click does. In the menu, choosing a duration or closing the menu disarms
   // it; the lone all-tools control is `LoneTrustAllButton`.
   const [armed, setArmed] = useState(false)
+  const chatNoteId = useId()
   const armedAt = useRef(0)
   const durationLabelId = useId()
   const durationEndsId = useId()
@@ -537,7 +548,7 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
   // A ONE-tier menu is not a menu (see `PlainTrustMenu`): the control carries
   // the tier's own label. Only the tiers that take no lifetime can stand
   // alone this way; a lone command tier still has a duration to choose.
-  if (!showCommand && !showBase && [showReads, showTrustAll, showAlways].filter(Boolean).length === 1) {
+  if (!alwaysMenu && !showCommand && !showBase && [showReads, showTrustAll, showAlways].filter(Boolean).length === 1) {
     if (showAlways) {
       return (
         <Btn disabled={disabled || !alwaysAllowTool} className={className} onClick={fireAlways}>
@@ -640,6 +651,9 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
     })
   }
 
+  // Always allow is no grant for the chat.
+  const noted = !!chatNote && rows.some(row => row.id !== 'always_allow_tool')
+
   const onOpenChange = (next: boolean) => {
     if (!next) {
       // A choice made and then left belongs to that opening only.
@@ -660,7 +674,8 @@ function TimedTrustMenu({ fullCommand, baseCommand, isShell, hasCommand = true, 
           </button>
         </DropdownMenuTrigger>
         {/* On a short screen the menu itself scrolls; it fades the edge that hides rows. */}
-        <CuedMenuContent side="top" align="end" data-testid="trust-menu" {...guideTrustRoot}>
+        <CuedMenuContent side="top" align="end" data-testid="trust-menu" aria-describedby={noted ? chatNoteId : undefined} {...guideTrustRoot}>
+          {noted && <MenuChatNote id={chatNoteId} text={chatNote!} />}
           {showCall && pendingCall && <PendingCallItem testId="trust-pending-call" label={i18nT('components.trustDropdown.pending_call_label')} call={pendingCall} />}
           {(showCommand || showBase) && (
             // The label sits beside the track, or above it where the menu is

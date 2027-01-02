@@ -918,7 +918,7 @@ def test_a_linked_store_in_a_second_drive_profile_stays_refused_while_its_listin
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, table: str
 ) -> None:
     _wsl_profile(monkeypatch, tmp_path)
-    # A drive folder of each case's own: the listing slots and fences outlive a test.
+    # A drive folder of each case's own.
     drive = tmp_path / f"d-{table}"
     held = drive / "Users"
     (held / "dev").mkdir(parents=True)

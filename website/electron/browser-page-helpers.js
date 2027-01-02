@@ -96,9 +96,11 @@ const PAGE_HELPERS_SOURCE = `
   }
   // These two as in the walker: whether *el* has a name of its own, and whether the custom
   // element around it gives it its secret name.
+  var EMPTY_NAMES = ["", "value", "input", "field"];
   function ownName(el) {
+    var empty = ["input", "textarea"].indexOf(tagOf(el)) !== -1 ? EMPTY_NAMES : [""];
     return ["name", "id", "autocomplete"].some(function (key) {
-      return (key === "autocomplete" ? ["", "on", "off"] : [""]).indexOf(String(attr(el, key) || "").trim().toLowerCase()) === -1;
+      return (key === "autocomplete" ? ["", "on", "off"] : empty).indexOf(String(attr(el, key) || "").trim().toLowerCase()) === -1;
     });
   }
   function inShell(el) {

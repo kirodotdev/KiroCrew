@@ -179,6 +179,7 @@ export const PANEL_TAB_MAP: Record<string, PanelTarget> = {
   'SecurityPanelSafetySwitches.tsx': 'security',
   'SecurityPanelBrowser.tsx': 'security',
   'SecurityPanelSshAgent.tsx': 'security',
+  'SecurityPanelCoderToken.tsx': 'security',
   'SecurityPanelLayers.tsx': 'security',
   'SecurityPanelGovernance.tsx': 'security',
   'SecurityPanelBodyFields.tsx': 'security',

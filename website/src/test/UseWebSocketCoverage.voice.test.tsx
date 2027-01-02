@@ -30,6 +30,26 @@ function replyNoted(): boolean {
   return played.mock.calls.length === 1
 }
 
+/** A loudspeaker 750 ms behind the page; returns the PCM sources made for it. */
+function stubLateLoudspeaker() {
+  const sources: { onended: (() => void) | null }[] = []
+  vi.stubGlobal('AudioContext', class {
+    state = 'running'
+    currentTime = 0
+    baseLatency = 0.25
+    outputLatency = 0.5
+    destination = {}
+    decodeAudioData = vi.fn().mockResolvedValue({ duration: 0.2 })
+    close = vi.fn().mockResolvedValue(undefined)
+    createBufferSource() {
+      const source = { start: vi.fn(), stop: vi.fn(), connect: vi.fn(), disconnect: vi.fn(), onended: null }
+      sources.push(source)
+      return source
+    }
+  })
+  return sources
+}
+
 vi.mock('../api/client', () => ({
   ApiError: class ApiError extends Error { status = 500 },
   api: {
@@ -680,6 +700,50 @@ describe('useWebSocket frame router', () => {
       expect(playedSince(Infinity)).not.toContain(read)
       expect(linesSince(Infinity)).toMatchObject([{ said: 'As the voice says it.' }])
     })
+
+    // An element can have waited for the loudspeaker when it ends, so its line is over then, and surely only later.
+    it.each([
+      ['audio element', undefined, 'ends', 0], ['audio element', undefined, 'is stopped', 750], ['PCM', 'audio/wav', 'ends', 750], ['PCM', 'audio/wav', 'is stopped', 750],
+    ])('notes the line of the %s chunk (%s) as the loudspeaker plays it, 750 ms late: when it %s, %i ms after', async (_path, audioMime, how, after) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.stubGlobal('Audio', MockAudio)
+        const sources = stubLateLoudspeaker()
+        const ws = readWithQueue()
+        const began = Date.now()
+        await act(async () => {
+          ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), audioMime } })
+        })
+        if (audioMime) await vi.waitFor(() => expect(sources).toHaveLength(1))
+        const now = Date.now()
+        act(() => { if (how === 'ends') (audioMime ? sources : MockAudio.instances)[0].onended?.(); else window.dispatchEvent(new Event('voice-stop')) })
+        expect(linesSince(0, began + 749)).toEqual([])
+        expect(linesSince(now + after)).toMatchObject([{ said: read, over: now + 750 }])
+        expect(linesSince(now + after + 1)).toEqual([])
+      } finally {
+        vi.useRealTimers()
+      }
+    })
+
+    it('ends the line of an audio element when the next element begins', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        vi.stubGlobal('Audio', MockAudio)
+        vi.stubGlobal('AudioContext', class { state = 'running'; outputLatency = 0.75; close = vi.fn().mockResolvedValue(undefined) })
+        const ws = readWithQueue()
+        for (const sentence of ['The whole reply.', 'Read on request.']) {
+          await act(async () => {
+            ws.simulateMessage({ type: 'voice_chunk', data: { request_id: 'manual-read', slot: ACTIVE, audio: btoa('read'), sentence } })
+          })
+        }
+        const now = Date.now()
+        act(() => { MockAudio.instances[0].onended?.() })
+        expect(linesSince(now)).toMatchObject([{ said: 'The whole reply.', over: now + 750 }, { said: 'Read on request.', from: now + 750 }])
+        expect(linesSince(now + 1)).toHaveLength(1)
+      } finally {
+        vi.useRealTimers()
+      }
+    })
   })
 
   describe('a reply that played to its end', () => {
@@ -688,7 +752,7 @@ describe('useWebSocket frame router', () => {
 
     /** A finished turn read aloud: its tail goes to synthesis, the mount's own
      *  request settles, and the tail's audio arrives and plays. */
-    async function speakTurn(content: string) {
+    async function speakTurn(content: string, audioMime?: string) {
       _resetSpoken()
       vi.stubGlobal('Audio', MockAudio)
       ;(api.voiceConfig as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ autoSpeak: true })
@@ -702,10 +766,10 @@ describe('useWebSocket frame router', () => {
       const requestId = (call?.[2] as { request_id: string }).request_id
       await act(async () => {
         ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: 'test-voice' } })
-        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: requestId, slot: ACTIVE, audio: btoa('tail') } })
+        ws.simulateMessage({ type: 'voice_chunk', data: { request_id: requestId, slot: ACTIVE, audio: btoa('tail'), audioMime } })
         ws.simulateMessage({ type: 'voice_complete', data: { slot: ACTIVE, request_id: requestId } })
       })
-      expect(chat().voicePlaying).toBe(true)
+      await vi.waitFor(() => expect(chat().voicePlaying).toBe(true))
       return { played, off }
     }
 
@@ -716,6 +780,21 @@ describe('useWebSocket frame router', () => {
       expect(played).toHaveBeenCalledTimes(1)
       expect(played.mock.calls[0][0]).toMatchObject({ last: 'Which file should I open?' })
       off()
+    })
+
+    // An answer can begin as soon as an element ends, which can have waited for the loudspeaker.
+    it.each([['audio element', undefined, 0], ['PCM chunk', 'audio/wav', 750]])('is told that it ended, in a loudspeaker 750 ms late, when the %s (%s) did, and %i ms after', async (_path, audioMime, after) => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      try {
+        const sources = stubLateLoudspeaker()
+        const { played, off } = await speakTurn('Notes or Mail?', audioMime)
+        const now = Date.now()
+        act(() => { (audioMime ? sources : MockAudio.instances)[0].onended?.() })
+        expect(played.mock.calls).toEqual([[{ last: 'Notes or Mail?', at: now + after }]])
+        off()
+      } finally {
+        vi.useRealTimers()
+      }
     })
 
     it('is told it ended when its audio stopped, though the turn ends long after', async () => {

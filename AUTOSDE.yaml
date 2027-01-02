@@ -768,7 +768,10 @@ custom-rules:
           exception of a task that already failed: FLAG it unless the test
           observes task failures another way. Do not flag a body that already yields (`asyncio.wait`, `await_until`, a
           sleep) or a set whose task removes itself before it ends
-          (testing-conventions § A hang is a lost run).
+          (testing-conventions § A hang is a lost run). A `drain()` in `src/`
+          that a changed test awaits counts too: read its loop, since an outer
+          `asyncio.wait_for` cannot end it (`change_card_channel_posts.drain`,
+          #63912, fixed in #64038).
       34. (D7) An exact backend call list, or a call or walk count, recorded
           across a product path that polls on the real clock, with the wait
           not pinned. After a click, `computer_perform_action` or key,
@@ -780,6 +783,12 @@ custom-rules:
           "WAIT_SECS", 0.0)`) or control the clock. Do not flag a filtered
           assertion that holds for any number of walks (`all(...)`, non-empty)
           (testing-conventions § Wall-clock races).
+      35. (D1) A NEWLY ADDED `real_disk_sync` marker on a test whose subject is
+          not the real `os.fsync`, or one that waits with a deadline across the
+          sync. The marker gives back the disk wait the rootdir floor removes,
+          and a stalled runner disk then fails the wait. A spy or a refusing
+          `os.fsync` needs no marker (testing-conventions § A wait that spans a
+          real chat turn).
 
       Allowed (do NOT flag):
       - a sleep inside a stub that simulates slow work while the test waits
@@ -1459,7 +1468,13 @@ custom-rules:
         the same holds on a Bot connected to WeCom through a channel server,
         for a one-to-one message its server received from WeCom in its
         current run, from a sender whose id is written in `allow_senders`
-        ("*" admits nobody there). Still findings
+        ("*" admits nobody there). By
+        docs/decisions/2027-01-01-a-listed-senders-live-wecom-group-message-follows-the-chats-approval-settings-as-a-slack-channels.md,
+        it holds too for a live message in a WeCom group the Bot lists in
+        `allow_conversations`, from a sender whose id is written in
+        `allow_senders` or, under "*", from anyone in that group; never for
+        a group the Bot does not list, nor for a message that carries
+        `compat_info` (WeCom's AI assistant, a WeCom channel). Still findings
         there: a deny-rule override card, a
         confirm-only MCP ask or Approve-for-me answered on such a turn; a new
         "Always allow" saved by anything but the owner's own click in the

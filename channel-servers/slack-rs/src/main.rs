@@ -234,6 +234,9 @@ async fn run(env: HashMap<String, String>, port: u16, secret: Option<[u8; 32]>) 
     for (k, b) in json_env(&env, "CHANNEL_EVENT_KEYS") {
         keys.insert(k, (util::py_str(Some(&b)), tools::HARNESS));
     }
+    for (k, label) in json_env(&env, "CHANNEL_UI_KEYS") {
+        keys.insert(k, (util::py_str(Some(&label)), tools::UI));
+    }
     let mut allow: HashMap<String, Vec<String>> = HashMap::new();
     for (b, users) in json_env(&env, "CHANNEL_ALLOW_SENDERS") {
         let list = users

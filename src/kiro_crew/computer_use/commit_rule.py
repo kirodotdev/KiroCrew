@@ -4,8 +4,9 @@ Read by the one rule for it (``desktop_agent/items.py``): by the control's own n
 and for Return by the field and the window it is pressed in. The control is the one the
 call's number has in the session's live reading of the window, never the call's words. An app
 can have several windows, and the call can meet any of them: one where it commits is enough.
+A drag is a click where it starts, and deletes what it takes from a list to the Trash.
 Pure: no reading, no wait, but for :func:`may_go_to`, which asks what is at a point, when the call
-is judged and again right before it is sent.
+is judged and again right before it is sent. It alone tells of the Trash.
 
 A click that names no control known here (a button with no name, a window that was not read) is
 not told apart, and answers ``False``: who asks keeps the verdict it had. So does a point of which
@@ -16,7 +17,7 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Mapping
 from dataclasses import replace
-from itertools import count, islice
+from itertools import chain, count, islice, takewhile
 from typing import Any
 
 from kiro_crew.computer_use import (
@@ -45,6 +46,8 @@ from kiro_crew.computer_use.tools import (
     ARG_KEY,
     ARG_MOUSE_BUTTON,
     ARG_TEXT,
+    ARG_TO_X,
+    ARG_TO_Y,
     ARG_X,
     ARG_Y,
 )
@@ -78,6 +81,17 @@ _PART = "AXLink"
 _FRAMES = frozenset({"window", "dialog", "sheet", "alert", "document", *_PAGE})
 #: What takes a press by its kind.
 _BUTTONS = frozenset({*items.PRESSED, "menu button"})
+#: What takes a drag on it for itself, so that the entry it is in stays where it is.
+_OWN_DRAG = _BUTTONS | frozenset(
+    "switch choice combobox disclosuretriangle slider splitter scrollbar thumb spinner spinbutton "
+    "incrementor".split()
+)
+#: What is dragged to the Trash, and what the Trash is: an entry of a list, or a link of a page.
+_ENTRIES = frozenset({"item", "link"})
+#: A cell of a table. Windows has one name for it and for its row.
+_CELLS = frozenset({"cell", "dataitem"})
+#: What an entry can be called by, beside its own name.
+_SHOWN = frozenset({"item", "text", "static", "heading", "image", "img"})
 #: The actions that open a menu, scroll or unfold. Every other one can operate the control.
 _NO_PRESS = frozenset(
     name.casefold()
@@ -112,6 +126,79 @@ def _as_click(tool: str, args: Mapping[str, Any]) -> "tuple[str, Mapping[str, An
     if tool != TOOL_DRAG:
         return tool, args
     return TOOL_CLICK, {ARG_X: args.get(ARG_FROM_X), ARG_Y: args.get(ARG_FROM_Y)}
+
+
+def _entry(
+    rows: tuple[ElementRec, ...], at: int, apart: frozenset[str] = _OWN_DRAG
+) -> "ElementRec | None":
+    """The nearest entry that *rows*' element *at* is or lies in: of a cell its row. ``None`` for
+    what lies in none, or in one of the kinds *apart*, each a thing of its own."""
+    found = None
+    for rec in chain((rows[at],), _around(rows, at)):
+        kind = items.kind_of(rec.short_role)
+        found = rec if kind in _ENTRIES else found
+        # By its kind a list to choose from is a field, as the name of a file is in Explorer.
+        if (found or {kind, rec.short_role} & apart) and rec.short_role not in _CELLS:
+            break
+    return found
+
+
+def _names(rows: tuple[ElementRec, ...], at: int) -> "list[str]":
+    """What *rows*' entry *at* is called: its own name, and what the texts and the pictures in it
+    say. Those of a button or of another entry in it are not its own, and of several cells none
+    names their row."""
+    inside = takewhile(lambda one: rows[one].depth > rows[at].depth, range(at + 1, len(rows)))
+    shown = (one for one in inside if items.kind_of(rows[one].short_role) in _SHOWN)
+    own = [one for one in shown if _entry(rows, one) is rows[at]]
+    if sum(rows[one].short_role in _CELLS for one in own) > 1:
+        own = []
+    return [structured.name_of(rows[one]) for one in (at, *own)]
+
+
+def _to_trash(
+    rows: tuple[ElementRec, ...],
+    start: "tuple[float, float]",
+    end: "tuple[float, float]",
+    hit: "point_click.PointHit | str",
+) -> bool:
+    """Whether a drag between these window-local points takes an entry, as a mail or a file is, to
+    the Trash. A splitter, a text or the window itself is no entry, and one that has both points in
+    it stays where it is. So does one whose name is being written at the start, where a drag marks
+    the text: *hit*, what the hit test has there now, tells of that, or else the reading."""
+    stays = None if isinstance(hit, str) else hit.writes
+    # The hit test names a button in an entry before the entry. Where it names the entry, one that
+    # was read there is gone.
+    on_top = ElementRec(0, "" if isinstance(hit, str) else hit.role).short_role
+    apart = frozenset() if items.kind_of(on_top) in _ENTRIES else _OWN_DRAG
+    if stays is None:
+        fields = (rec for rec in rows if rec.focused and rec.short_role in structured.FIELD_ROLES)
+        stays = any(point_click.holds(rec.frame, start) for rec in fields)
+    place = {rec.index: at for at, rec in enumerate(rows)}
+
+    def entries(point: "tuple[float, float]", apart: frozenset[str]) -> "list[ElementRec]":
+        # A button that came since the reading has a number below zero and is in no entry of it.
+        found = (
+            _entry(rows, place[one], apart if one >= 0 else _OWN_DRAG)
+            for one in _at_point(rows, point)
+        )
+        return [rec for rec in found if rec]
+
+    def table(rec: ElementRec) -> "ElementRec | None":
+        """What holds *rec*, a cell of a table that gives its rows no element."""
+        return next(_around(rows, place[rec.index]), None) if rec.short_role in _CELLS else None
+
+    moved = [rec for rec in entries(start, apart) if not point_click.holds(rec.frame, end)]
+    if stays or not moved:
+        return False
+    # From cell to cell of one table a drag marks them, but in a tree it moves the entry. What is let
+    # go over a button goes to the entry that the button is in.
+    marked = [one for one in map(table, moved) if one and not one.short_role.startswith("tree")]
+    return any(
+        never.is_trash(name)
+        for rec in entries(end, frozenset())
+        if rec not in moved and table(rec) not in marked
+        for name in _names(rows, place[rec.index])
+    )
 
 
 def _typed_as_keys(args: Mapping[str, Any]) -> bool:
@@ -386,7 +473,8 @@ def _with_now(
 ) -> Snapshot:
     """*snap* with a control of *role* called by each of *texts* at the window-local point *here*,
     in what the reading has there, or in the window when it has nothing there."""
-    rows, free = snap.walked or snap.elements, count(-1, -1)  # numbers that no element has
+    rows = snap.walked or snap.elements
+    free = count(min((0, *(rec.index for rec in rows))) - 1, -1)  # numbers that no element has
     inside = _at_point(rows, here)
 
     def called(depth: int) -> "list[ElementRec]":
@@ -399,12 +487,46 @@ def _with_now(
     return replace(snap, elements=tuple(out), walked=())
 
 
+def _with_texts_now(
+    snap: Snapshot,
+    known: tuple[ElementRec, ...],
+    here: "tuple[float, float]",
+    texts: tuple[str, ...],
+) -> Snapshot:
+    """*snap* with *texts*, which its controls *known* have at the window-local point *here* now,
+    each as a text in them, since *snap* can have one behind a title, where no name is read. A Mac
+    tells all that is written there, so with a new one, what *snap* has in them at that point is
+    gone. Windows tells what a control says of itself, and no text in it."""
+    rows = snap.walked or snap.elements
+    mine = {rec.index for rec in known}
+    there = {
+        rec.index
+        for at, rec in enumerate(rows)
+        if _of_a_mac(rows)
+        and point_click.holds(rec.frame, here)
+        and not mine.isdisjoint(one.index for one in (rec, *_around(rows, at)))
+    }
+    had = {text for rec in rows if rec.index in there for text in (rec.title, rec.value)}
+    gone = set() if had.issuperset(texts) else there
+    new = ElementRec(min((0, *(rec.index for rec in rows))) - 1, "AXStaticText")
+    out: "list[ElementRec]" = []
+    for rec in rows:
+        out.append(replace(rec, title="", value="") if rec.index in gone else rec)
+        if rec.index in mine:
+            out += [replace(new, title=text, depth=rec.depth + 1) for text in texts]
+    return replace(snap, elements=tuple(out), walked=())
+
+
 def may_go_to(
-    svc: ComputerUseService, app: AppRef, point: "tuple[float, float]", snap: Snapshot
+    svc: ComputerUseService,
+    app: AppRef,
+    point: "tuple[float, float]",
+    snap: Snapshot,
+    end: "tuple[float, float] | None" = None,
 ) -> bool:
     """Whether a press at the screen *point* may be sent with nobody asked, by what is under the
-    point now: a click, single or double, or the start of a drag. *snap* is the reading it is
-    judged in.
+    point now: a click, single or double, or the start of a drag to *end*, which goes by what is at
+    both, and by the reading where nothing tells. *snap* is the reading it is judged in.
 
     Only what is known to commit is held back: what is there by all that is written in it now, in
     the place that it has in the reading, so that a "Yes" in "Delete project" counts and one in
@@ -415,8 +537,24 @@ def may_go_to(
     """
     if snap.window_bounds is None:
         return True
+    left, top, *_size = snap.window_bounds
+    here = (point[0] - left, point[1] - top)
+    onto = "" if end is None else svc.point_target(app, end, origin=snap.window_bounds)
     hit = svc.point_target(app, point, origin=snap.window_bounds)
-    here = (point[0] - snap.window_bounds[0], point[1] - snap.window_bounds[1])
+    if end is not None:
+        there, rows, now = (end[0] - left, end[1] - top), snap.walked or snap.elements, snap
+        for one, spot in ((onto, there), (hit, here)):
+            if isinstance(one, str):
+                continue
+            # The reading tells more of a control that it has: the texts beside the point, which can
+            # be its name, and the entry that it is in. One that it does not have is put in there.
+            known = point_click.matches(rows, one)
+            if not known and point_click.holds(one.frame, spot):
+                now = _with_now(now, spot, one.role, [one.title])
+                known = point_click.matches(now.elements, replace(one, frame=(*spot, 1, 1)))
+            now = _with_texts_now(now, known, spot, one.texts)
+        if _to_trash(now.walked or now.elements, here, there, hit):
+            return False
     # A tab is around its page too, and a click on the page does not press it.
     if isinstance(hit, str) or hit.frame and not point_click.holds(hit.frame, here):
         return True
@@ -454,12 +592,13 @@ def commits(session_key: str, tool: str, args: Mapping[str, Any]) -> bool:
     _tool, start = _as_click(tool, args)
     x, y = start.get(ARG_X), start.get(ARG_Y)
     at = None if x is None or y is None else (x, y)
+    end = (args[ARG_TO_X], args[ARG_TO_Y]) if tool == TOOL_DRAG else None
     return any(
         _commits_in(snap, tool, args)
         or (
             at is not None
             and _may_look(snap.app)
-            and not may_go_to(get_shared_service(), snap.app, at, snap)
+            and not may_go_to(get_shared_service(), snap.app, at, snap, end)
         )
         for snap in read
     )

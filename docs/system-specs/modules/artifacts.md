@@ -2804,7 +2804,12 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   `KC.chart`, `KC.bind`, `[data-tooltip]`, `[data-tabs]`, `[data-stepper]`) as a
   host script ahead of the fragment. Opt-in requires a case-sensitive `kc` class
   token on a parsed element, not text in a markup example. List rows use
-  `.list-row`, without overriding Tailwind display utilities. Tooltips support
+  `.list-row`, without overriding Tailwind display utilities. A neutral card
+  inside a card or canvas, and an inactive flow node there, keep the base fill
+  and show their edge with a 1px ring, so the controls inside keep their colours.
+  `KC.chart` keeps default axis labels in the plot text colour for small-text
+  contrast and dims only default tick strokes. Explicit axis paint and plot
+  colours remain the caller's. Tooltips support
   hover and keyboard focus inside the kit root. Tabs and steppers can occupy
   the root itself. The runtime sends nothing to the parent,
   stores nothing and fetches nothing; the frame's own height reporter sizes it.
@@ -2815,9 +2820,13 @@ free ends is a plain line or arrow. `jsonCanvas.ts` reads and writes the format:
   the origin model and `connect-src 'none'` are unchanged. A published widget
   (`publish_sync.wrap_widget_html`) gets neither the kit nor the chart libraries
   yet: it draws a kit fragment with Tailwind only, and a chart stays empty.
-  The `widgets` skill (`builtin_skills/widgets/SKILL.md` and its `references/`)
-  teaches the kit: every widget it writes opens with the `kc` root, and it says
-  the kit draws in the chat frame only. Its lint (`scripts/lint.py`) draws a kit
+  The `widgets` skill (`builtin_skills/widgets/SKILL.md`) does not teach the kit:
+  a chat widget is also saved as an artifact, and the artifact page, its
+  thumbnails and a published page draw a kit fragment unstyled. New charts use
+  only inline SVG, with theme variables and no CDN library. The skill keeps the
+  lint's fault table and screenshot check. The `living-ui` preview loads neither
+  Tailwind nor the kit; when editing an existing widget with a `kc` root, it
+  points to the widgets lint instead. Its lint (`scripts/lint.py`) draws a kit
   fragment with the kit, the `KC` runtime, d3 and Plot when it charts, and its
   Lucide icons inlined, at 800 px light and dark and 390 px, with reduced
   motion, and saves the three drawings with `--shots`. Besides the geometry and
@@ -2963,6 +2972,16 @@ provider push status (`local_only | pending_push | synced | push_failed`).
 Provider push/reconcile itself is companion-edition-only behavior behind the
 CPP publish seam — the open-source core carries the `sync_state` field and
 enforces the provider-origin guards, but ships no remote reconcile loop.
+
+**Who wrote it.** A person's comment or reply, on the dashboard's routes and on the Crew
+API's, takes its `author` from the actor the server's own sign-in verified
+(`artifact_comments._person_author`, `shared_crew.identity.actor_of`), never from the
+request body: the label a shared chat's messages show, with the person's principal id in
+`author_id`. The id is stored and not served. In a Crew only its owner uses, `author` is
+the operating system's login and there is no id. A person a shared Crew could not
+identify has no name, and the unknown person's id. The provider merge keeps the `author` of a comment with an id,
+since every comment of the Crew is pushed under one provider account. Comments stored
+before this keep the login they were written with.
 
 **Comments an app wrote.** `POST /v1/crew/artifacts/{artifact_id}/comments`
 (`dashboard/crew_api_artifact_comments.py`) stores an app credential's comment with
@@ -3495,7 +3514,10 @@ write does not re-render the page.
 Picking one navigates there through the page's `sendNav` and appends a one-line
 reference (`Reference artifact "<name>" (slug \`<slug>\`; load it with
 artifact_get).`) to that session's composer draft with `mergeIntoDraft`, so an
-unsent draft is kept. Nothing is sent: the user reviews and submits. The menu is
+unsent draft is kept. A main window in Split View leaves it for that session, unless it
+is the active one and a pane shows it, which then takes the reference. A collapsed
+message box opens for the reference, as for any text the page puts in it.
+Nothing is sent: the user reviews and submits. The menu is
 hidden while editing, because navigating away would drop unsaved edits. The
 unsaved-comment-draft prompt runs before anything else, including creating the
 new session, so cancelling it never leaves an empty session behind. It covers the
@@ -3570,7 +3592,8 @@ navigation's own commit (`takeDeferredPendingInput`). A window that shows no cha
 without it over the file pop-out's channel, which has the same handler, and with
 `leaveSplit`: the main window leaves Split View for that session. A Remote Crew
 in front makes way for the page that a forwarded navigation opens, once the page on screen
-may be left. When no main window claims
+may be left. It makes way for the open session that takes an artifact's reference as well, as does one
+still connecting; the window of a Remote Crew's session over it closes then too. When no main window claims
 an intent within `NAV_CLAIM_MS`, the engine's fallback (`navFallbackUrl` in
 `utils/popoutController.ts`) opens the destination in a new tab under the build
 base, with the session as `?sid=` and the first prompt in a one-time localStorage

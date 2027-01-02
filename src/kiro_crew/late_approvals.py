@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
 from kiro_crew import platform_compat
+from kiro_crew.constants import DENY_CAUSE_APPROVAL_UNDELIVERABLE, DENY_CAUSE_SURFACE_POLICY
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.deferred_approvals import YesHolds
@@ -200,6 +201,14 @@ class _News:
     told: bool = False
 
 
+def _by_host(answer: Any) -> str:
+    """The cause of a no the host gave for a person, or ""."""
+    cause = getattr(answer, "cause", "")
+    if isinstance(cause, str) and cause:
+        return cause
+    return DENY_CAUSE_SURFACE_POLICY if getattr(answer, "by_host", False) is True else ""
+
+
 class LateApprovals:
     """The open cards and unused yeses of one run.
 
@@ -356,8 +365,8 @@ class LateApprovals:
 
     def _heard(self, call: str, answer: T) -> T:
         """*answer*, to a card of *call*: a no ends the yeses kept for it. A card nobody
-        answered in time said nothing."""
-        if not answer and getattr(answer, "expired", False) is not True:
+        answered in time said nothing, nor did one the host declined."""
+        if not answer and not _by_host(answer) and getattr(answer, "expired", False) is not True:
             self._forget(call)
             # Nor does the agent hear any more that one of them was given.
             self._news = [one for one in self._news if one.yes is None or one.key[0] != call]
@@ -435,7 +444,12 @@ class LateApprovals:
             yes.unheard = bool(card.made)
         from kiro_crew.dashboard.deferred_approvals import answer_text
 
-        expired = error is not None or getattr(answer, "expired", False) is True
+        expired = getattr(answer, "expired", False) is True
+        host_cause = "" if approved else _by_host(answer)
+        if error is not None:
+            host_cause = DENY_CAUSE_APPROVAL_UNDELIVERABLE
+        if expired and host_cause != DENY_CAUSE_APPROVAL_UNDELIVERABLE:
+            host_cause = ""  # nobody answered a card that was there to answer
         # What the person typed with their no, which this call's reject could not carry.
         written = "" if approved else _shown(str(getattr(answer, "reason", "") or ""))
         told = answer_text(
@@ -443,6 +457,7 @@ class LateApprovals:
             approved,
             written=written,
             expired=expired,
+            host_cause=host_cause,
             by_person=by_person,
             made=card.made,
         )

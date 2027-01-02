@@ -785,9 +785,9 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
     return refusal(
         "redirect_refused",
         f"the page redirected to {url[:120]}, which is not a public http(s) URL other "
-        "than this dashboard or a loopback origin the user listed (or, for an app's own "
-        "session, not one of the pages the app may browse); the tab was moved to "
-        "about:blank",
+        "than this dashboard or a local address that is open to this chat (or, "
+        "for an app's own session, not one of the pages the app may browse); the tab was "
+        "moved to about:blank",
     )
 
 
@@ -1265,7 +1265,7 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
             # Neither a character nor any modified key (select, copy, cut) on the
             # person's field: a copy would carry its value into one the agent reads.
             return _asked_refusal(None)
-        if modifiers and await _closed_secrets(ctx) != 0:
+        if modifiers and await _checks().closed_secrets(ctx, active) != 0:
             # A secret field in a closed shadow root: focus inside it reads as its
             # host (or as nothing, when the host is the body), so no select, copy or
             # cut chord while one is on the page, whatever the focus reads as.
@@ -1274,13 +1274,17 @@ async def _press_key(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
                 "the page holds a secret field this tool cannot see into; select, copy "
                 "and cut keys are refused. Press Tab to move on",
             )
-        if isinstance(active, dict) and active.get("secret") and modifiers:
+        # An editable box is text of the page: from anywhere but a text field a chord takes it along.
+        held = isinstance(active, dict) and (active.get("boxed") or active.get("secret"))
+        own = active.get("secret") and active.get("tag") in ("input", "textarea") if held else False
+        away = key in ("Tab", "Enter") and not own
+        if modifiers and held and not away:
             # A filled OTP or token field the person typed during a takeover: no
             # select, copy or cut chord, so its value cannot be pasted elsewhere.
             return refusal(
                 "secret_field",
-                "the focused field holds a secret (a code or token); select, copy and "
-                "cut keys are refused there. Press Tab to leave it",
+                "the focused field, or an editable box on the page, holds a secret (a code or "
+                "token); select, copy and cut keys are refused there. Press Tab to leave it",
             )
         if (
             focused

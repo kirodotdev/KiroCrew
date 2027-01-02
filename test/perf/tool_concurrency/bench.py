@@ -20,8 +20,11 @@ reports the latest start (``late_ms_max``). Every call of a search tool asks a
 question no earlier call of that tool asked, warm-up included, as agents do, so a
 cache that only answers repeats does not make a search look fast.
 ``local_knowledge_search`` rows count the searches that answered from keywords alone
-(``keyword_only``), and ``learn_add`` rows count the saves left without a vector
-(``no_vector``): both are what a full model queue costs besides time.
+(``keyword_only``), ``memory_recall`` rows the recalls whose notice says they had no
+vector (``words_only``), those whose rows all lack a cosine (``words_only_est``, for
+targets that send no notice) and those with no rows (``recall_empty``), and
+``learn_add`` rows count the saves left without a vector (``no_vector``): all are
+what a full model queue costs besides time.
 
 A ``knowledge.db`` beside ``--store-copy`` becomes the gateway's Knowledge Library.
 ``memory_recall`` rows also say which path answered: the gateway's recall children
@@ -75,7 +78,7 @@ from typing import Any
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from bench_agent import ALLOWED_ROOTS_ENV, check_command  # noqa: E402
-from index_wait import await_index_saved  # noqa: E402
+from index_wait import await_history_indexed, await_index_saved  # noqa: E402
 
 #: Subjects of the questions a search tool asks. ``QUESTIONS`` pairs each with a
 #: ``CONTEXTS`` entry, so a tool's calls ask different questions for 400 calls.
@@ -536,9 +539,24 @@ def _run(args, work: Path, spawn_feature_gateway) -> int:
 
 
 def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
-    """Warm *tool* once, then time it at each shape and level; one row each."""
-    # Warm every session's server and the store once, unmeasured.
-    _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    """Warm *tool* once, then time it at each shape and level; one row each.
+
+    The warm round is each session's first call of *tool*: its times are kept as the
+    tool's first-call row, which the table prints and no line judges."""
+    if tool == "search_chat_history":
+        # Until the gateway's content index holds the chats, a search reads the rest
+        # from their files, and its first call would time that catch-up.
+        waited = await_history_indexed(gateway.home / "sessions")
+        print(json.dumps({"tool": tool, "history_index_wait_s": round(waited, 1)}), flush=True)
+    # Warm every session's server and the store once, unmeasured by the line.
+    first = _round(client, slots, tool, "per-session", max(levels), work, f"{tool}-warm")
+    first_ms = [row["ms"] for row in first]
+    report.setdefault("first_calls", {})[tool] = {
+        "calls": len(first),
+        "p50_ms": round(statistics.median(first_ms)),
+        "max_ms": round(max(first_ms)),
+        "failures": sum(not row["ok"] for row in first),
+    }
     asked = max(levels)  # questions this tool's calls have asked so far
     if tool == "memory_recall" and args.index_mode == "on":
         # Time no recall while the gateway still builds its index: the single calls
@@ -578,6 +596,11 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             if tool == "local_knowledge_search":
                 # Only this tool says when it answered from keywords alone.
                 line["keyword_only"] = sum(bool(row.get("keyword_only")) for row in rows)
+            if tool == "memory_recall":
+                # A recall the tool had to ask twice still ran out of time once.
+                line["first_try_timeouts"] = sum(bool(row.get("first_try_timeout")) for row in rows)
+                for key in ("words_only", "words_only_est", "recall_empty"):
+                    line[key] = sum(bool(row.get(key)) for row in rows)
             if tool == "learn_add":
                 # Counted right after the level's last round; the repair sweep may
                 # already have filled a few.

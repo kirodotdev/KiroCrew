@@ -75,9 +75,10 @@ from typing import TYPE_CHECKING, Sequence
 
 from kiro_crew import platform_compat  # noqa: F401
 from kiro_crew import _facade_mirror
-from kiro_crew.computer_use import served_call, types, windows_desktop
+from kiro_crew.computer_use import backend, served_call, types, windows_desktop
 from kiro_crew.computer_use.types import (
     ERR_CLICKS_SENT,
+    ERR_PARTLY_SENT,
     ComputerUseError,
     ComputerUseUnsupported,
     PartialPointerGesture,
@@ -106,6 +107,10 @@ from kiro_crew.computer_use.windows_ffi_window import quantize_point
 # * a keystroke is never a fallback for a failed focus. If focus did not land where
 #   the model aimed, the keystrokes would go to whatever the application had
 #   focused — which can be the password field the secure check just refused.
+#
+# Each send asks ``served_call.check`` right before its keys: a person can press Stop while
+# the focus is read, which the callers do last. That question waits for nothing on Windows
+# (only the desktop agent's can, and that is macOS only), so the focus read still holds.
 
 
 def _vk_table() -> "dict[str, int]":
@@ -509,6 +514,7 @@ def send_key_chord(key: str, modifiers: "Sequence[str]") -> None:
         _key_event(m, 0, KEYEVENTF_KEYUP) for m in reversed(mod_vks)
     ]
     held = [f"key {key!r}"] + [f"{name} key" for name in reversed(modifiers)]
+    served_call.check()
     try:
         accepted, error = _send(down)
     except Exception:
@@ -572,6 +578,7 @@ def send_text(text: str) -> int:
         for code in _utf16_units(char):
             records.append(_key_event(0, code, KEYEVENTF_UNICODE))
             records.append(_key_event(0, code, KEYEVENTF_UNICODE | KEYEVENTF_KEYUP))
+    served_call.check()
     accepted = _send(records)[0]
     if accepted == 0:
         raise ComputerUseUnsupported(
@@ -788,12 +795,12 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
 
     * Nothing inserted at all raises :class:`ComputerUseUnsupported` saying nothing was
       sent, the pointer did not move and why Windows refused it.
-    * Anything else short, and a no before a further click, raises
+    * Anything else short, and whatever stops a further click, raises
       :class:`PartialPointerGesture` with ``pointer_moved`` True, because the move is
       record 0; a rejected release raises it with the release's own held-button message.
 
     A raise from the batch leaves the count unknown, so the button is released as if it
-    went down.
+    went down. What stops the first click with nothing sent is raised as it is.
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -806,23 +813,25 @@ def post_mouse_click(x: float, y: float, *, button: str, count: int) -> None:
     for sent in range(count):
         if sent:
             time.sleep(types.NEXT_CLICK_SETTLE_SECS)
-        why = asked() if asked else None
-        if sent and not why and time.monotonic() - pressed > _double_click_secs():
-            why = _CLICK_TOO_LATE
-        if why:
-            if not sent:
-                raise ComputerUseError(why)
-            raise PartialPointerGesture(
-                ERR_CLICKS_SENT.format(why=why.rstrip("."), sent=sent, count=count),
-                pointer_moved=True,
-            )
-        click = [_move_to(x, y), _mouse_event(down), _mouse_event(up)]
-        pressed = time.monotonic()
         try:
-            accepted, error = _send(click)
-        except Exception:
-            _send_release([_mouse_event(up)], controls=held, gesture="click")
-            raise
+            why = asked() if asked else None
+            if sent and not why and time.monotonic() - pressed > _double_click_secs():
+                why = _CLICK_TOO_LATE
+            if why:
+                raise ComputerUseError(why)
+            click = [_move_to(x, y), _mouse_event(down), _mouse_event(up)]
+            pressed = time.monotonic()
+            try:
+                accepted, error = _send(click)
+            except Exception:
+                _send_release([_mouse_event(up)], controls=held, gesture="click")
+                raise
+        except Exception as exc:
+            if not sent:
+                raise
+            why = backend.failure_words("click", exc).rstrip(".")
+            text = ERR_CLICKS_SENT.format(why=why, sent=sent, count=count)
+            raise PartialPointerGesture(text, pointer_moved=True) from exc
         if accepted >= len(click):
             continue
         total = count * len(click)
@@ -911,14 +920,20 @@ def post_mouse_drag(
       :class:`PartialPointerGesture` says the button was never pressed;
     * the press went out: the travel stops at the first move Windows refuses, the
       release runs in a ``finally`` aimed at the last point that went out, and a short
-      travel raises :class:`PartialPointerGesture` naming that point. A travel point or
-      a release that refuses raises it too, carrying that refusal's message.
+      travel raises :class:`PartialPointerGesture` naming that point. A travel point that
+      raises is one too, saying that a part was sent, and so is a release that refuses,
+      carrying that refusal's message.
 
     Every :class:`PartialPointerGesture` here has ``pointer_moved`` True: the press
     batch's move went out. A raise from the press batch leaves its count unknown, so the
     button is released as if it went down. The press's move is built BEFORE anything is
     sent, and the release reuses a move record already sent, so building the release
     cannot fail once a press went out.
+
+    Whether the call may still act is asked right before the press (``served_call.check``):
+    one that asked nobody has looked at the control there first, which waits for the app.
+    Right before that it looks once more, at both ends, as :func:`post_mouse_click` does at
+    its point (``served_call.ServedCall.press``).
     """
     flags = _MOUSE_FLAGS.get(button)
     if flags is None:
@@ -940,6 +955,10 @@ def post_mouse_drag(
     # The aim and the press in one batch (see _send: nothing may interleave between
     # them), then one call per remaining point, then the aimed release.
     press = [aim, _mouse_event(down)]
+    asked = served_call.current().press
+    if asked and (why := asked()):
+        raise ComputerUseError(why)
+    served_call.check()
     try:
         accepted, error = _send(press)
     except Exception:
@@ -963,6 +982,10 @@ def post_mouse_drag(
                 if sent < 1:
                     break
                 aim, reached = move, index
+        except Exception as exc:
+            why = backend.failure_words("drag", exc).rstrip(".")
+            text = ERR_PARTLY_SENT.format(why=why, gesture="drag")
+            raise PartialPointerGesture(text, pointer_moved=True) from exc
         finally:
             # A failed release raising from ``finally`` replaces whatever the travel
             # raised, and that precedence is deliberate: a held button is worse than a

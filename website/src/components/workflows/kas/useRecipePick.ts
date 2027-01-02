@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useRef, useState, type Dispatch, type MutableRefObject, type SetStateAction } from 'react'
 
 import type { KasRecipe } from '../../../api/client'
 import type { AskDiscard } from './useDiscardGuard'
@@ -19,9 +19,13 @@ export interface LaunchFormHold {
   onLaunch: () => void
 }
 
+/** The key of the picked recipe and its setter. */
+export type RecipePickState = [string | null, Dispatch<SetStateAction<string | null>>]
+
 /**
  * The recipe on screen out of `list`, and the ways to another one. The first
- * recipe opens by itself with `openFirst`.
+ * recipe opens by itself with `openFirst`. A surface whose pick outlives what
+ * draws it holds the pick itself and gives it as `state`.
  *
  * The launch form holds typed text, so the recipe under it stays put while it
  * does: another pick asks the form first, and a list read again without that
@@ -29,8 +33,12 @@ export interface LaunchFormHold {
  * it on screen. `gone` then says there is no file to run. A recipe that opened
  * by itself counts as picked once its form is typed in or launched.
  */
-export function useRecipePick<R extends KasRecipe>(list: readonly R[], { openFirst = false } = {}) {
-  const [picked, setPicked] = useState<string | null>(null)
+export function useRecipePick<R extends KasRecipe>(
+  list: readonly R[],
+  { openFirst = false, state }: { openFirst?: boolean; state?: RecipePickState } = {},
+) {
+  const own = useState<string | null>(null)
+  const [picked, setPicked] = state ?? own
   /** The recipe whose form holds typed text. */
   const [held, setHeld] = useState<R | null>(null)
   const ask = useRef<AskDiscard | null>(null)
@@ -40,7 +48,7 @@ export function useRecipePick<R extends KasRecipe>(list: readonly R[], { openFir
   const recipe = listed ?? held ?? (openFirst ? (list[0] ?? null) : null)
   const gone = held !== null && listed === null
 
-  const onLaunch = useCallback(() => { if (recipe) setPicked(recipeKey(recipe)) }, [recipe])
+  const onLaunch = useCallback(() => { if (recipe) setPicked(recipeKey(recipe)) }, [recipe, setPicked])
   const onUnsaved = useCallback(
     (unsaved: boolean) => {
       setHeld(unsaved ? recipe : null)

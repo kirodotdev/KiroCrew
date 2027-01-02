@@ -187,11 +187,10 @@ async def rotate(
         return coordinator._stop_generation(key) > stop_gen
 
     # A restart ends the session's KAS work, and the turn that work starts reaches
-    # no one. ``jobs_held`` is the hold the context cap reads before its own restart:
-    # a running job, a job's wake still on its way or an unread engine turn. The idle
-    # hold (``_idle_held_keys``) is the one the idle sweep and the pre-warm teardown
-    # read: a Kiro Workflows run working or waiting on a person in this process, or a
-    # running job.
+    # no one. ``jobs_held``: a running job, a job's wake still on its way or an unread
+    # engine turn. The idle hold (``_idle_held_keys``) is the one the idle sweep and the
+    # pre-warm teardown read: a Kiro Workflows run working or waiting on a person in this
+    # process, or a running job.
     def _background_work_held() -> bool:
         held = jobs_held(session.provider) or key in coordinator._owner._idle_held_keys()
         if held:

@@ -31,7 +31,7 @@ const SLICE = join(process.cwd(), 'src', 'store', 'dashboardSlice.ts')
 /** The ways a reducer in this file has reached, or could reach, one row. Named,
  *  so a failure says which shape was used rather than only which line. */
 const ROW_ACCESS: { shape: string; re: RegExp }[] = [
-  { shape: 'lookup by key', re: /state\.slots\b[^\n]*?\.find\(/ },
+  { shape: 'lookup by key', re: /state\.slots\b[^\n]*?\.find\(|\bslotDraftByKey\(/ },
   { shape: 'iteration', re: /for\s*\([^)]*\bof\s+[^)]*state\.slots\b/ },
   { shape: 'index', re: /(state\.slots|state\.slots\s*\?\?\s*\[\s*\]\s*\))\s*\[/ },
 ]
@@ -55,6 +55,8 @@ describe('dashboardSlice row writes go through patchSlotRow', () => {
     // since the file deliberately contains no index access to find.
     const marked = accesses.filter(a => CHOKEPOINT_MARKER.test(a.text))
     expect(marked.map(a => a.shape).sort()).toEqual(['iteration', 'lookup by key'])
+    // The chokepoint finds its row with `slotDraftByKey`; a plain scan hands one out as well.
+    expect(ROW_ACCESS.find(a => a.shape === 'lookup by key')!.re.test('(state.slots ?? []).find(s => s.key === key)')).toBe(true)
     const index = ROW_ACCESS.find(a => a.shape === 'index')!.re
     expect(index.test('const row = state.slots[0]')).toBe(true)
     expect(index.test('const rows = (state.slots ?? [])[0]')).toBe(true)

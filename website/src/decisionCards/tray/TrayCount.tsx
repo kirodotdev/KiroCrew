@@ -113,7 +113,7 @@ export const TrayCount = forwardRef<HTMLSpanElement, TrayCountProps>(function Tr
           <>
             <FaceStack faces={[drawn]} size={22} ring={0} />
             <span className="text-[12px]">{t('decisionCards.viewing')}</span>
-            <b className="text-[12px] font-semibold text-text leading-[1.2] line-clamp-2 break-words">{drawn.name}</b>
+            <b className="text-[12px] font-semibold text-text leading-[1.2] max-w-full line-clamp-2 break-words">{drawn.name}</b>
           </>
         )}
       </div>

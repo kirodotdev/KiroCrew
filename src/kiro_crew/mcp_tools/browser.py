@@ -22,9 +22,10 @@ directions on purpose:
   no other browser to fall back to, and there must not be one, or the control
   would not control anything. The gateway asks the same row again, fail-closed,
   and answers ``policy_denied``; that code ends a parked hand-back or ask wait too.
-* **The navigate gate**: only a public http(s) URL, or a local ``host:port``
+* **The navigate gate**: only a public http(s) URL, a local ``host:port``
   (a loopback spelling or a dev name such as ``myapp.test``) the OPERATOR listed in
-  ``dashboard.browser_local_origins``, is ever opened.
+  ``dashboard.browser_local_origins``, or a loopback or private IPv4 ``host:port`` the
+  owner named in that chat (the gateway decides that one) is ever opened.
   Everything else (loopback, private, link-local, the cloud metadata address, a
   parser-differential spelling) is refused, because those are where the user's
   own control planes live, this dashboard included. The same gate covers the
@@ -885,7 +886,7 @@ _ASK_OUTCOME_TEXT = {
     "submitted": "the user's sign-in was typed into each screen of the site and submitted; "
     "you never see it. Take a snapshot: a code, a check or an error may follow.",
     "declined": "the user declined. Do not ask for the same thing again this turn.",
-    "passed": "the user took over the page and the ask is over. Passed does not mean the "
+    "passed": "the user took over the page, or it stopped asking, and the ask is over. Passed does not mean the "
     "sign-in succeeded, or that they entered, submitted or finished anything. Take a "
     "snapshot and check the page (e.g. their name in the top bar, not 'Sign in') before "
     "you say they are signed in.",

@@ -90,6 +90,11 @@ def _preview_on(cfg: KiroCrewConfig, kind: str) -> bool:
     return preview_on(preview_for(kind, PREVIEW_NAME), cfg)
 
 
+#: The Feature Preview that moves a Bot's connections onto their own Channels tab.
+#: While it is on, a save may list no sender: the connection then hears nobody.
+CHANNELS_TAB_PREVIEW = "bot_channels_tab"
+
+
 def _slack_relay(cfg: KiroCrewConfig) -> bool:
     """Whether ``slack.transport`` is ``relay``: a Slack entry then takes no token."""
     from kiro_crew.config.sections_slack import SLACK_TRANSPORT_RELAY
@@ -130,12 +135,16 @@ def _payload(cfg: KiroCrewConfig, slug: str, bot: str) -> dict[str, Any]:
         server_listening,
         config_held(),
         config_held_by(),
+        relay=_slack_relay(cfg),
+        saved_on=getattr(getattr(cfg, "channel_servers", None), "slack_listen_rules", False)
+        is True,
     )
     for row in connections:
         if row["channel_type"] == "slack":
             row["senders"] = bot_sender_views(row["allow_senders"], row.get("owner_id") or "")
         if row.get("held_by"):
             row["held_by"] = _bot_label(cfg, row["held_by"])
+
     return {
         "preview": any(_preview_on(cfg, kind) for kind in bot_channels.CHANNEL_TYPES),
         # Whether a host runs: a save and a connection restart apply at once then.
@@ -376,8 +385,11 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
 
     Body ``{"member", "create": bool, "tokens": {<id>: <value>},
     "allow_senders": [<user id>, ...], "add_senders": [<user id>, ...],
+    "add_conversations": [<id>, ...], "remove_conversations": [<id>, ...],
     "owner_id": <member id or "">}``; ``allow_senders`` left out on an edit keeps the
-    stored list, and ``add_senders`` are appended to it under the config lock. With
+    stored list, and ``add_senders`` are appended to it under the config lock, as the
+    conversation edits are. While the ``bot_channels_tab`` Feature Preview is on, the
+    sender list may be empty (:data:`CHANNELS_TAB_PREVIEW`). With
     ``slack.transport: relay`` a Slack save needs no token and at least one channel
     id (:func:`kiro_crew.bot_channels.parse_request`). The typed tokens go to the vault under
     this save's own names first, then the entry to ``config.json`` with
@@ -425,8 +437,13 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
     # Over the relay a Slack entry takes no token (fresh below is then empty) and
     # must list a channel; the transport is read once, for the parse and the build.
     relay = kind == "slack" and _slack_relay(cfg)
+    from kiro_crew.edition_locks import preview_on
+
+    nobody_ok = preview_on(CHANNELS_TAB_PREVIEW, cfg)
     try:
-        parsed = bot_channels.parse_request(kind, body, creating=creating, relay=relay)
+        parsed = bot_channels.parse_request(
+            kind, body, creating=creating, relay=relay, senders_optional=nobody_ok
+        )
         # Vault names stay on the Bot's base name: the entry's own name is found under
         # the config lock, and a new Bot ID gives it another.
         server = bot_channels.server_name(kind, slug)
@@ -458,7 +475,15 @@ async def api_bot_channel_put(request: web.Request) -> web.Response:
 
     def build(current: object) -> dict[str, Any]:
         return bot_channels.build_entry(
-            kind, slug, bot, parsed, now=now, rev=rev, current=current, relay=relay
+            kind,
+            slug,
+            bot,
+            parsed,
+            now=now,
+            rev=rev,
+            current=current,
+            relay=relay,
+            senders_optional=nobody_ok,
         )
 
     failed = await _write_config(

@@ -56,6 +56,7 @@ from kiro_crew.dashboard.gateway_notice import (
     GATEWAY_NOTICE_BOT_CHAT_NOT_SAVED,
     GATEWAY_NOTICE_CHAT_NOT_SAVED,
 )
+from kiro_crew.dashboard.run_yourself_fence import RUN_YOURSELF_LANG
 from kiro_crew.dashboard.slot_buffers import OPTION_ACTION_META_KEY, OPTION_ACTION_NOTE
 from kiro_crew.dashboard.system_notices import (
     is_file_changes_row,
@@ -145,6 +146,9 @@ class RowSummary(NamedTuple):
     #: notice or a restart's Trust row.
     last_unread_ts: str = ""
     unread_failed: bool = False
+    #: The newest reply's time, when it may hand the owner a command; the owner's views of the
+    #: list read which (``run_yourself_fence``). Nothing of the reply is kept here.
+    run_yourself_ts: str | None = None
 
 
 def is_option_note_row(row: Any) -> bool:
@@ -424,6 +428,7 @@ def summarize_rows(
     has_options = False
     options_ts = ""
     options: list[str] = []
+    run_yourself_ts: str | None = None
     prompt_preview = ""
     last_conv_role = ""
     # When the session last moved: the newest durable row of any role that is
@@ -508,6 +513,11 @@ def summarize_rows(
                     found_conv = True
                     last_conv_role = role
                     if role == "assistant" and not cycle_after_reply and not note_answered:
+                        # A workflow's report is kept under this role too, and hands nothing over.
+                        if RUN_YOURSELF_LANG in text and is_speech_row(
+                            role, text, msg_meta, variants=message.get("variants")
+                        ):
+                            run_yourself_ts = str(message.get("ts") or "")
                         options = parse_options(text)
                         has_options = bool(options)
                         if has_options:
@@ -547,6 +557,7 @@ def summarize_rows(
         last_reply_ts=last_reply_ts,
         last_unread_ts=last_unread_ts,
         unread_failed=unread_failed,
+        run_yourself_ts=run_yourself_ts,
     )
 
 

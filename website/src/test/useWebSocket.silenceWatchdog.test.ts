@@ -20,6 +20,8 @@ import { Provider } from 'react-redux'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createTestStore } from './helpers'
 import {
+  RETURN_PROOF_MS,
+  RETURN_RESYNC_MIN_HIDDEN_MS,
   useWebSocket,
   WS_SILENCE_CHECK_MS,
   WS_SILENCE_MAX_MS,
@@ -126,6 +128,11 @@ describe('useWebSocket silence watchdog', () => {
     await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
   }
 
+  /** What a live gateway does with the question a return asks: it answers. */
+  async function answer(i: number) {
+    await act(async () => { WS_INSTANCES[i].simulateMessage({ type: 'chunk_watch_ack', data: { catchup: [] } }) })
+  }
+
   it('replaces a silent open socket and re-seeds an automation armed meanwhile', async () => {
     await openFirstSocket()
     expect(testStore.getState().chat.automations[ARMED_LOOP.slot_key]).toBeUndefined()
@@ -183,14 +190,78 @@ describe('useWebSocket silence watchdog', () => {
     await advance(WS_SILENCE_MS * 3)
     expect(WS_INSTANCES).toHaveLength(1)
 
-    // Back on screen: nothing visible has elapsed yet, so the socket gets a
-    // full window before it is read as dead.
+    // Back on screen, the socket answers the return's question: nothing visible
+    // has elapsed yet, so it gets a full window before it is read as dead.
     await show()
+    await answer(0)
     await advance(WS_SILENCE_MS - WS_SILENCE_CHECK_MS)
     expect(WS_INSTANCES).toHaveLength(1)
 
     await advance(WS_SILENCE_CHECK_MS * 2)
     expect(WS_INSTANCES).toHaveLength(2)
+  })
+
+  it('a return the socket does not answer replaces it at once', async () => {
+    await openFirstSocket()
+    await answer(0)
+    await hide()
+    await advance(RETURN_RESYNC_MIN_HIDDEN_MS)
+    WS_INSTANCES[0].send.mockClear()
+    await show()
+    // The question went out, though the watched slots are the same as before.
+    expect(WS_INSTANCES[0].send.mock.calls.map(c => JSON.parse(c[0]).type)).toContain('chunk_watch')
+    await advance(RETURN_PROOF_MS - 100)
+    expect(WS_INSTANCES).toHaveLength(1)
+    await advance(100)
+    expect(WS_INSTANCES).toHaveLength(2)
+  })
+
+  it('a gateway that never answers the question is not taken for dead on a return', async () => {
+    await openFirstSocket()
+    await hide()
+    await advance(RETURN_RESYNC_MIN_HIDDEN_MS)
+    await show()
+    await advance(RETURN_PROOF_MS * 2)
+    expect(WS_INSTANCES).toHaveLength(1)
+  })
+
+  it('what the last gateway answered says nothing about a new socket', async () => {
+    await openFirstSocket()
+    await answer(0)
+    await act(async () => { WS_INSTANCES[0].readyState = MockWebSocket.CLOSED; WS_INSTANCES[0].onclose?.(new CloseEvent('close', { code: 1006 })) })
+    await advance(10_000)
+    const i = WS_INSTANCES.length - 1
+    await act(async () => { WS_INSTANCES[i].simulateOpen() })
+    await hide()
+    await advance(RETURN_RESYNC_MIN_HIDDEN_MS)
+    await show()
+    await advance(RETURN_PROOF_MS * 2)
+    expect(WS_INSTANCES).toHaveLength(i + 1)
+  })
+
+  it('a return brings a backed-off reconnect forward', async () => {
+    await openFirstSocket()
+    // Refused at its handshake again and again: the next try is up to 10 s away.
+    for (let i = 0; i < 6; i += 1) {
+      const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
+      await act(async () => { ws.readyState = MockWebSocket.CLOSED; ws.onclose?.(new CloseEvent('close', { code: 1006 })) })
+      if (i < 5) await advance(10_000)
+    }
+    await hide()
+    const before = WS_INSTANCES.length
+    vi.setSystemTime(Date.now() + RETURN_RESYNC_MIN_HIDDEN_MS)
+    await show()
+    await advance(1_000)
+    expect(WS_INSTANCES).toHaveLength(before + 1)
+  })
+
+  it('a short glance away asks nothing', async () => {
+    await openFirstSocket()
+    await hide()
+    await advance(1_000)
+    await show()
+    await advance(RETURN_PROOF_MS)
+    expect(WS_INSTANCES).toHaveLength(1)
   })
 
   it('adds up visible silence across tab switches shorter than the window', async () => {
@@ -221,6 +292,7 @@ describe('useWebSocket silence watchdog', () => {
     // silence plus 2s as dead. The socket is live and its status frame lands
     // within one status interval of the return, as a thawed socket's does.
     await show()
+    await answer(0)
     await advance(WS_SILENCE_CHECK_MS - 1_000)
     await act(async () => { WS_INSTANCES[0].simulateMessage(STATUS_FRAME) })
     for (let elapsed = 0; elapsed < WS_SILENCE_MS * 2; elapsed += WS_SILENCE_CHECK_MS) {
@@ -231,27 +303,16 @@ describe('useWebSocket silence watchdog', () => {
     expect(WS_INSTANCES[0].close).not.toHaveBeenCalled()
   })
 
-  it('replaces a dead socket seen only in visible spells shorter than the thaw grace', async () => {
+  it('replaces a dead socket at the first return, however short the visible spells', async () => {
     await openFirstSocket()
-    // A phone glanced at for 8s and pocketed for a minute, over and over. Each
-    // spell is shorter than the two checks a thawed socket is given, so no
-    // check inside one may replace the socket; only the return can decide.
-    const glance = async () => {
-      await advance(WS_SILENCE_CHECK_MS * 2 - 2_000)
-      await hide()
-      await advance(WS_SILENCE_MS * 3 + 1_000)
-      await show()
-    }
-    // Three glances add up to more than a window of visible silence; the
-    // window is crossed during the third, inside its grace, so nothing yet.
-    await glance()
-    await glance()
-    await glance()
-    expect(WS_INSTANCES).toHaveLength(1)
-
-    // The fourth return finds the silence already past the window, so no
-    // grace applies: the first check of this spell replaces the socket.
-    await advance(WS_SILENCE_CHECK_MS)
+    await answer(0)
+    // A phone glanced at for a few seconds and pocketed for a minute. No spell
+    // is long enough for the silence window; the return itself decides.
+    await advance(WS_SILENCE_CHECK_MS * 2 - 2_000)
+    await hide()
+    await advance(WS_SILENCE_MS * 3 + 1_000)
+    await show()
+    await advance(RETURN_PROOF_MS)
     expect(WS_INSTANCES).toHaveLength(2)
     expect(WS_INSTANCES[0].close).toHaveBeenCalled()
   })
@@ -305,6 +366,7 @@ describe('useWebSocket silence watchdog', () => {
     await hide()
     await advance(WS_SILENCE_MS * 2 + WS_SILENCE_CHECK_MS)
     await show()
+    await answer(1)
 
     // Still the doubled window from the return, not the base one.
     await advance(WS_SILENCE_MS + WS_SILENCE_CHECK_MS)

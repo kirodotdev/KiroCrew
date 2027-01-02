@@ -138,8 +138,10 @@
 > absent; with no sign-in stored the key signs in regardless (`bridge.api_key_sign_in_applies`).
 > The same write sets
 > `agent.acp_backend` to `kas`, so a remapped Kiro CLI
-> pick stays on Kiro Agent. A failed `.env` write restores all those fields; a refusal from that writer (a
-> wide-encoded `.env`, an unusable staging directory) is answered as its own 409 with the fix.
+> pick stays on Kiro Agent. A failed `.env` write puts back each of those fields that still holds
+> what this save wrote. If a concurrent change leaves a different effective sign-in, the route
+> recycles affected chats without cancelling children. The `.env` writer's refusal (a wide-encoded
+> `.env`, an unusable staging directory) is answered as its own 409 with the fix.
 > With no key, only the settings change, which needs a key already set.
 > `POST /api/kas-login/api-key/remove` turns both key settings off. For an `.env` key it
 > removes the saved value, refusing with `env_unreadable` before any write if the read is uncertain.
@@ -177,7 +179,8 @@
 > idle, or at the background drain's existing time and count limits; a chat's process ends with its
 > last chat, as before.
 > A marked chat is not borrowed for Kiro memory reads and does not host a new sub-agent in its
-> own process. Remove keeps the default cancellation path.
+> own process. The turn-starting readiness gate judges it as the cold start its next turn is, not
+> by the sign-in its old process was launched with. Remove keeps the default cancellation path.
 > A change to one of the engine's own settings (`agent.kas_api_key_sign_in`,
 > `agent.kas_api_key_first`, `agent.kas_auth` and the other fields of the `kas_engines`
 > part, [config.md](config.md) § A field that restarts one part alone) runs the same
@@ -1283,6 +1286,13 @@ atomic replace + fsync, cross-process flock, owner-only modes / Windows ACLs —
 provided by `kiro_crew.secrets.SecretVault`, not reimplemented. Entry name = the
 identity kind (`social` / `builder_id` / `identity_center` / `external_idp`), value
 = the token JSON.
+
+Each sign-in's save (`KasLoginService._save_token`) writes a fresh random
+`KasToken.extra["login_nonce"]` (`auth/store.py` `LOGIN_NONCE_EXTRA_KEY`); it is made
+from no credential. A refresh copies `extra`, so the nonce stays when the refresh token
+rotates, and the first refresh of a token stored before the nonce existed adds one in the
+save it makes anyway (`refresh.ensure_fresh`). The managed-environment lane binds its
+ledger rows to it, beside the sign-in id it keeps (`managed_env/guard.py`).
 
 This is deliberately NOT the user-facing secrets vault (`config_dir()`): login
 credentials are auto-refreshed session state managed by the login/logout UI, not

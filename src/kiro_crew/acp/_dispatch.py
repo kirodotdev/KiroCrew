@@ -136,6 +136,7 @@ def build_session_new_params(
     claude_meta: bool = False,
     kas_custom_agents: list[dict[str, Any]] | None = None,
     kas_memory_mode: str = "",
+    approve_for_me: bool = False,
 ) -> dict[str, Any]:
     """Build the params for a ``session/new`` request.
 
@@ -154,6 +155,8 @@ def build_session_new_params(
     no memory setting. Local KAS sessions pass ``disabled`` unless
     ``agent.orchestrator_memory`` grants recall
     (:func:`~kiro_crew.acp.kas_memory.runtime_memory_mode`).
+
+    ``approve_for_me`` is for :func:`attach_kas_custom_agents`.
     """
     params: dict[str, Any] = {
         "cwd": str(cwd),
@@ -164,7 +167,9 @@ def build_session_new_params(
     if kas_memory_mode:
         params = with_client_meta_settings(params, kas_memory.memory_settings(kas_memory_mode))
     if kas_custom_agents:
-        attach_kas_custom_agents(params, kas_custom_agents, memory_mode=kas_memory_mode)
+        attach_kas_custom_agents(
+            params, kas_custom_agents, memory_mode=kas_memory_mode, approve_for_me=approve_for_me
+        )
     return params
 
 
@@ -190,6 +195,7 @@ def attach_kas_custom_agents(
     agents: list[dict[str, Any]] | None,
     *,
     memory_mode: str = "",
+    approve_for_me: bool = False,
 ) -> None:
     """Put agent definitions in the ``_meta`` envelope KAS reads them from.
 
@@ -221,10 +227,15 @@ def attach_kas_custom_agents(
     needs the memory tool named in each entry's ``tools`` allowlist, or the
     agent gets the memory index in its first message and no way to retrieve the
     rest (:func:`~kiro_crew.acp.kas_memory.mount_memory_tool`).
+
+    ``approve_for_me`` says the process was started for Approve for me
+    (:func:`~kiro_crew.acp.kas_approve_for_me.wants_on`). Only then does each entry ask
+    for the two looks of Computer Use (:func:`~kiro_crew.acp.kas_look_asks.with_look_asks`).
     """
     if not agents:
         return
     from kiro_crew.acp.kas_gate_only_asks import batch_limited_capabilities, with_gate_only_asks
+    from kiro_crew.acp.kas_look_asks import with_look_asks
     from kiro_crew.acp.kas_parent_limits import CREW_PARENT_LIMITS_KEY
     from kiro_crew.acp.kas_settings_mcp import finish_settings_mcp
     from kiro_crew.acp.kas_subagent_targets import on_legacy_negotiation
@@ -239,6 +250,8 @@ def attach_kas_custom_agents(
         if not isinstance(entry, dict) or not isinstance(entry.get("id"), str):
             return entry
         entry = with_gate_only_asks(entry, batch_limited)
+        if approve_for_me:
+            entry = with_look_asks(entry, params.get("mcpServers"))
         out = {k: v for k, v in finish_settings_mcp(entry).items() if k not in crew_only}
         out["id"] = kas_wire_agent_id(entry["id"])
         if "tools" in out:
@@ -754,6 +767,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         offered_allow_id,
         pi_mcp_title,
         reject_option_id,
+        rejects_once,
         strands_envelope_identity,
         unclassified_call_refused,
     )

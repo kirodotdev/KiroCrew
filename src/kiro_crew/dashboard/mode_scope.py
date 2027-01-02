@@ -1186,6 +1186,11 @@ async def _press_all_chats(
                 for slot, seen in plan
                 if not replaced and seen == arrived.get(_session_of(slot), 0)
             ]
+        if expected is not None and await asyncio.to_thread(_all_chats_now) != expected:
+            # Changed while the press waited: refused with nothing saved, so a crash here
+            # brings no entry back. The write asks again, under the config lock.
+            answer = await _changed_response()
+            return answer
         saved = plan_pick(state, plan, also=press.still)
         keeps = await _save_plan(state, mode, plan, saved)
         if keeps is None:

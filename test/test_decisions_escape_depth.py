@@ -27,6 +27,7 @@ from kiro_crew.decisions.points import (
     model_route,
     nudge_wake,
     skills_select,
+    work_size,
 )
 from kiro_crew.decisions.types import Choice, Noul, Score
 from kiro_crew.testing.synthetic_credentials import ALNUM, synth
@@ -165,6 +166,7 @@ CLIPS = {
     "skill message": lambda text: skills_select.build_state_rows(text, [], [])["message"],
     "mid-turn message": lambda text: message_steer.build_state(text)["message"],
     "routed message": lambda text: model_route.build_state(text)["message"],
+    "sized message": lambda text: work_size.build_state(text)["message"],
     "recall question": lambda text: memory_recall.build_state(text, [])["message"],
 }
 

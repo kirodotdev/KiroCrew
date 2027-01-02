@@ -397,13 +397,13 @@ class TestTheTurnTextIsRedacted:
 
 
 class TestATailNeverStartsInsideAKey:
-    """The redactors leave a bare ``sk-`` key and only the gate reads it, so each tail
-    :func:`ms.redacted` takes starts after such a key, never inside it."""
+    """Each tail :func:`ms.redacted` takes starts after a key only the gate reads, never
+    inside it."""
 
-    KEY = "sk-" + "a1B2c3D4e5" * 3
+    KEY = "sk-ant-" + "a1B2c3D4e5" * 3
 
     @pytest.mark.parametrize("into", [1, 3, 10, len(KEY) - 1])
-    def test_a_tail_cut_inside_a_bare_key_keeps_no_part_of_it(self, into):
+    def test_a_tail_cut_inside_a_key_keeps_no_part_of_it(self, into):
         text = "head words " + self.KEY + " tail words"
         assert self.KEY in ms.redacted(text, len(text)), "the redactors leave this key"
         limit = len(text) - text.index(self.KEY) - into
@@ -413,7 +413,7 @@ class TestATailNeverStartsInsideAKey:
         assert ms.redacted("one two three", 5) == "three"
         assert ms.redacted("one two three", 6) == " three"
 
-    def test_neither_half_sends_part_of_a_bare_key_across_its_cut(self):
+    def test_neither_half_sends_part_of_a_key_across_its_cut(self):
         request, _activity = ms.running_turn_excerpts(
             _rows(("user", "deploy " + self.KEY + " now")), budget=20
         )
@@ -434,7 +434,7 @@ class TestNoSingleRowDecidesHowMuchTextIsScanned:
 
     #: A vendor token the canonical redactor does NOT carry and the gate DOES, so
     #: it is the shape that proves the cut itself leaves a straddling credential out.
-    CRED = "sk-" + "a" * 32
+    CRED = "sk-ant-" + "a" * 32
 
     def test_a_credential_straddling_the_budgets_cut_is_left_out_whole(self):
         room = ms.MAX_ACTIVITY_CHARS

@@ -16,7 +16,7 @@ Instance fields written: ``_entitlement_probe_attempt_at``, ``_entitlement_probe
 ``recording_allowed``.
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``, ``_agent_version``,
-``_crew_agent``, ``_dead``, ``_entitlement_probe_lock``, ``_expect_mcp_reports``,
+``_crew_agent``, ``_dead``, ``_entitlement_probe_lock``, ``_expect_mcp_reports``, ``_extra_env``,
 ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
 ``_kas_telemetry_sent``, ``_learn_unprojected_agent``,
 ``_mcp_gateway_overlay``, ``_member_context``, ``_model``, ``_open_mcp_report``,
@@ -753,6 +753,7 @@ async def create_session(
         mcp_servers=wire_servers,
         kas_custom_agents=wire_agents,
         kas_memory_mode=kas_memory_mode,
+        approve_for_me=kas_approve_for_me.wants_on(getattr(self, "_extra_env", None)),
     )
     if workflow_setting is not None:
         params = with_client_meta_settings(params, workflow_setting)
@@ -1144,7 +1145,7 @@ async def _create_session_with_harness_state(self: AcpRuntime, **kwargs: Any) ->
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode=kwargs["memory_mode"],
-        options=kwargs.get("harness_options"),
+        options={**(kwargs.get("harness_options") or {}), "agent_version": self._agent_version},
     )
     try:
         return await self.create_session(**kwargs, harness_state=state)

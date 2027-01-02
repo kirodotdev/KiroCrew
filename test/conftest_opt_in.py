@@ -21,6 +21,16 @@ from kiro_crew import platform_compat
 
 
 @pytest.fixture
+def no_disk_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``os.fsync`` return at once for a test that is not about durability.
+
+    A test that waits on a dashboard turn or a store write with a deadline waits on
+    every fsync in that path, so a stalled runner disk fails it while nothing is hung.
+    """
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
+
+
+@pytest.fixture
 def keep_interpreter_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the reset a process does before an ``exec`` a no-op for this test.
 
@@ -552,6 +562,20 @@ def rss_runtimes_read_under_ceiling(monkeypatch: pytest.MonkeyPatch) -> None:
         return judge(state, key, pid, *args, **kwargs)
 
     monkeypatch.setattr(session_cleanup, "judge_rss_reading", _judge_grown)
+
+
+@pytest.fixture
+def sessions_hold_their_runtimes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make every session's recorded pid one its own runtime still has.
+
+    The memory recycles leave out a session whose pid is not provably the process its
+    client spawned. A test that gives sessions made-up pids and is about something else
+    requests this; the identity check's own tests (``test_session_rss_runtime_identity``)
+    do not.
+    """
+    from kiro_crew import session_cleanup_leftovers
+
+    monkeypatch.setattr(session_cleanup_leftovers, "holds_own_runtime", lambda pid, session: True)
 
 
 @pytest.fixture

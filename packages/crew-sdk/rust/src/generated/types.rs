@@ -1530,6 +1530,13 @@ pub struct CapabilitiesFeatures {
         skip_serializing_if = "::std::option::Option::is_none"
     )]
     pub client_tools: ::std::option::Option<bool>,
+    #[doc = "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: whether the decision cards of the Bots can be read and answered at /v1/crew/owner/decision-cards. It is true only to the machine owner, and only while the decision_cards Feature Preview is on."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub decision_cards: ::std::option::Option<bool>,
     #[doc = "Whether POST /v1/files can be used (phase 2)."]
     #[serde(
         default,
@@ -3903,6 +3910,8 @@ pub enum CreateOwnerRemoteGrantRequestScopesItem {
     BotsManage,
     #[serde(rename = "owner:read")]
     OwnerRead,
+    #[serde(rename = "bots:restart")]
+    BotsRestart,
 }
 impl ::std::convert::TryFrom<&str> for CreateOwnerRemoteGrantRequestScopesItem {
     type Error = self::error::ConversionError;
@@ -3925,6 +3934,7 @@ impl ::std::fmt::Display for CreateOwnerRemoteGrantRequestScopesItem {
             Self::ApprovalsAnswer => f.write_str("approvals:answer"),
             Self::BotsManage => f.write_str("bots:manage"),
             Self::OwnerRead => f.write_str("owner:read"),
+            Self::BotsRestart => f.write_str("bots:restart"),
         }
     }
 }
@@ -3936,6 +3946,7 @@ impl ::std::str::FromStr for CreateOwnerRemoteGrantRequestScopesItem {
             "approvals:answer" => Ok(Self::ApprovalsAnswer),
             "bots:manage" => Ok(Self::BotsManage),
             "owner:read" => Ok(Self::OwnerRead),
+            "bots:restart" => Ok(Self::BotsRestart),
             _ => Err("invalid value".into()),
         }
     }
@@ -4845,7 +4856,7 @@ pub struct Event {
     pub response: ::std::option::Option<::std::string::String>,
     #[doc = "Strictly increasing within this stream. A conversation stream has one numbering per conversation; the instance stream is numbered separately for each grant, so an app cannot read activity elsewhere from the numbers. Gaps can still occur within one stream, and a client must not treat a gap as a loss."]
     pub seq: i64,
-    #[doc = "Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others."]
+    #[doc = "Open enum. Known values: conversation.created, conversation.deleted, conversation.updated, turn.started, message.created, tool.called, tool.completed, plan.updated, approval.requested, approval.decided, turn.completed, grant.revoked, notice, bot.reply, bot.turn.completed, chat.turn.completed, chat.created, chat.updated, chat.closed, chat.turn.started, question.requested, question.resolved, decision_card.requested, decision_card.resolved, response.completed, response.failed, response.incomplete, response.cancelled. Open set: a later server may send others."]
     #[serde(rename = "type")]
     pub type_: ::std::string::String,
     /// Fields the spec does not list, as the server sent them.
@@ -8075,9 +8086,93 @@ impl ::std::convert::From<InputText> for MessageItemContentItem {
     PartialEq,
 )]
 pub struct MessageItemCrew {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub decision_card: ::std::option::Option<MessageItemCrewDecisionCard>,
     #[doc = "Amendment, 2026-12-17, proposed: filled only in GET /v1/crew/chats/{chat_id}/items. The time the dashboard's chat row of this message carries (`ts`, ISO 8601), copied unchanged, so a reader can place the item among the rows it reads elsewhere; null when the row has none."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub ts: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change: only on the message that answered a decision card, and only to the machine owner. Its texts pass the redaction the message's own text passes. It stays while the Feature Preview is off."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct MessageItemCrewDecisionCard {
+    #[doc = "choose, reply or decline."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub action: ::std::option::Option<::std::string::String>,
+    #[doc = "Null for reply and decline."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub answer_id: ::std::option::Option<::std::string::String>,
+    #[doc = "The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub answered_by: ::std::option::Option<MessageItemCrewDecisionCardAnsweredBy>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub card_id: ::std::option::Option<::std::string::String>,
+    #[doc = "Null for reply and decline."]
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub label: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub open_id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub title: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "The person recorded as the message's author, or null. It does not say which client was used and gives no one a right to answer."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct MessageItemCrewDecisionCardAnsweredBy {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub id: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub name: ::std::option::Option<::std::string::String>,
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
@@ -9773,7 +9868,7 @@ pub struct OwnerBotGoals {
     pub reports: ::std::vec::Vec<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     pub schedules: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
     pub slug: ::std::string::String,
-    #[doc = "On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says."]
+    #[doc = "On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01)."]
     #[serde(skip_serializing_if = "::std::option::Option::is_none")]
     pub spend: ::std::option::Option<::serde_json::Map<::std::string::String, ::serde_json::Value>>,
     /// Fields the spec does not list, as the server sent them.
@@ -10828,6 +10923,642 @@ pub struct OwnerCardPlan {
     /// Fields the spec does not list, as the server sent them.
     #[serde(flatten)]
     pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A question a Bot asks the owner. A field the card does not have is left out."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerDecisionCard {
+    pub answers: ::std::vec::Vec<OwnerDecisionCardChoice>,
+    #[doc = "One number before and after: name, now and to."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub big: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub bot: ::std::string::String,
+    #[doc = "type and the rows or values to draw: checks, changes, scale or timeline. Open set."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub chart: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open."]
+    pub chat: ::std::string::String,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub has_page: bool,
+    pub id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub images: ::std::option::Option<::std::vec::Vec<OwnerDecisionCardImagesItem>>,
+    #[doc = "Open set."]
+    pub kind: ::std::string::String,
+    #[doc = "The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub look: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub object: OwnerDecisionCardObject,
+    #[doc = "Names this open of the card. A Bot that opens the card again gives it another one."]
+    pub open_id: ::std::string::String,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub subtitle: ::std::option::Option<::std::string::String>,
+    #[doc = "The question."]
+    pub title: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardAnswer`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerDecisionCardAnswer {
+    #[doc = "choose takes answer_id, reply takes text, decline is no answer."]
+    pub action: OwnerDecisionCardAnswerAction,
+    #[doc = "choose only."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub answer_id: ::std::option::Option<::std::string::String>,
+    #[doc = "As the card gave it."]
+    pub chat: ::std::string::String,
+    #[doc = "True only after the person confirmed an answer marked final in a step of its own."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub confirm_final: ::std::option::Option<bool>,
+    #[doc = "As the card gave it."]
+    pub open_id: ::std::string::String,
+    #[doc = "reply only: the person's own words."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub text: ::std::option::Option<::std::string::String>,
+    #[doc = "While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub when_busy: ::std::option::Option<OwnerDecisionCardAnswerWhenBusy>,
+}
+#[doc = "choose takes answer_id, reply takes text, decline is no answer."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardAnswerAction {
+    #[serde(rename = "choose")]
+    Choose,
+    #[serde(rename = "reply")]
+    Reply,
+    #[serde(rename = "decline")]
+    Decline,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardAnswerAction {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardAnswerAction {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardAnswerAction {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Choose => f.write_str("choose"),
+            Self::Reply => f.write_str("reply"),
+            Self::Decline => f.write_str("decline"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardAnswerAction {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "choose" => Ok(Self::Choose),
+            "reply" => Ok(Self::Reply),
+            "decline" => Ok(Self::Decline),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "While the Bot works, steer joins its turn where the dashboard's answer may, and waits in the chat's queue otherwise. queue always waits."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardAnswerWhenBusy {
+    #[serde(rename = "steer")]
+    Steer,
+    #[serde(rename = "queue")]
+    Queue,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardAnswerWhenBusy {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardAnswerWhenBusy {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardAnswerWhenBusy {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Steer => f.write_str("steer"),
+            Self::Queue => f.write_str("queue"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardAnswerWhenBusy {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "steer" => Ok(Self::Steer),
+            "queue" => Ok(Self::Queue),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`OwnerDecisionCardAnswered`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerDecisionCardAnswered {
+    #[doc = "Whether the chat had this answer before the request."]
+    pub already: bool,
+    pub card_id: ::std::string::String,
+    pub object: OwnerDecisionCardAnsweredObject,
+    pub state: OwnerDecisionCardAnsweredState,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardAnsweredObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardAnsweredObject {
+    #[serde(rename = "decision_card.answer")]
+    DecisionCardAnswer,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardAnsweredObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardAnsweredObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardAnsweredObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::DecisionCardAnswer => f.write_str("decision_card.answer"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardAnsweredObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "decision_card.answer" => Ok(Self::DecisionCardAnswer),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`OwnerDecisionCardAnsweredState`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardAnsweredState {
+    #[serde(rename = "answered")]
+    Answered,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardAnsweredState {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardAnsweredState {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardAnsweredState {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::Answered => f.write_str("answered"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardAnsweredState {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "answered" => Ok(Self::Answered),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One answer the card offers."]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerDecisionCardChoice {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub effect: ::std::option::Option<::std::string::String>,
+    #[doc = "It cannot be taken back. Ask the person once more, then send it with confirm_final."]
+    #[serde(rename = "final")]
+    pub final_: bool,
+    pub has_picture: bool,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub hint: ::std::option::Option<::std::string::String>,
+    pub id: ::std::string::String,
+    pub label: ::std::string::String,
+    pub recommended: bool,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The card, with its page and its drawings when it has them."]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerDecisionCardDetail {
+    #[doc = "The pictures of the answers, by answer id. Each has a name for the card's pictures route, or a data_url to show as an image."]
+    #[serde(default, skip_serializing_if = "::std::collections::HashMap::is_empty")]
+    pub answer_pictures: ::std::collections::HashMap<
+        ::std::string::String,
+        OwnerDecisionCardDetailAnswerPicturesValue,
+    >,
+    pub answers: ::std::vec::Vec<OwnerDecisionCardChoice>,
+    #[doc = "An SVG drawn behind the card. Show it as an image, never as markup of the client's own page."]
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub art: ::std::option::Option<::std::string::String>,
+    #[doc = "One number before and after: name, now and to."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub big: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub bot: ::std::string::String,
+    #[doc = "type and the rows or values to draw: checks, changes, scale or timeline. Open set."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub chart: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    #[doc = "The Bot's own chat with the owner. GET /v1/crew/chats lists it only while it is open."]
+    pub chat: ::std::string::String,
+    pub created_at: Timestamp,
+    pub expires_at: Timestamp,
+    pub has_page: bool,
+    pub id: ::std::string::String,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub images: ::std::option::Option<::std::vec::Vec<OwnerDecisionCardDetailImagesItem>>,
+    #[doc = "Open set."]
+    pub kind: ::std::string::String,
+    #[doc = "The card's colours as #rrggbb (surface, ink, muted, accent), and radius and title (sans or serif) when the Bot set them."]
+    #[serde(default, skip_serializing_if = "::serde_json::Map::is_empty")]
+    pub look: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+    pub object: OwnerDecisionCardDetailObject,
+    #[doc = "Names this open of the card. A Bot that opens the card again gives it another one."]
+    pub open_id: ::std::string::String,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub page: ::std::option::Option<OwnerDecisionCardDetailPage>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub subtitle: ::std::option::Option<::std::string::String>,
+    #[doc = "The question."]
+    pub title: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardDetailAnswerPicturesValue`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Default,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerDecisionCardDetailAnswerPicturesValue {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub data_url: ::std::option::Option<::std::string::String>,
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub name: ::std::option::Option<::std::string::String>,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardDetailImagesItem`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerDecisionCardDetailImagesItem {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub caption: ::std::option::Option<::std::string::String>,
+    pub height: i64,
+    #[doc = "Read it at the card's pictures route."]
+    pub name: ::std::string::String,
+    pub width: i64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardDetailObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardDetailObject {
+    #[serde(rename = "decision_card")]
+    DecisionCard,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardDetailObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardDetailObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardDetailObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::DecisionCard => f.write_str("decision_card"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardDetailObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "decision_card" => Ok(Self::DecisionCard),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`OwnerDecisionCardDetailPage`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerDecisionCardDetailPage {
+    #[doc = "Whether it is a drawing and not only text."]
+    pub drawn: bool,
+    #[doc = "A whole HTML document made from the page the Bot wrote. Its content policy allows no script, no load from the network and no form, and it holds no link to press. Show it in a frame or a web view that is locked too, or leave it out and say that the card has a page that is not shown."]
+    pub html: ::std::string::String,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardImagesItem`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub struct OwnerDecisionCardImagesItem {
+    #[serde(
+        default,
+        deserialize_with = "::json_serde::deserialize_some",
+        skip_serializing_if = "::std::option::Option::is_none"
+    )]
+    pub caption: ::std::option::Option<::std::string::String>,
+    pub height: i64,
+    #[doc = "Read it at the card's pictures route."]
+    pub name: ::std::string::String,
+    pub width: i64,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardList`"]
+#[derive(:: serde :: Deserialize, :: serde :: Serialize, Clone, Debug, Eq, PartialEq)]
+pub struct OwnerDecisionCardList {
+    pub data: ::std::vec::Vec<OwnerDecisionCard>,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub first_id: ::std::option::Option<::std::string::String>,
+    pub has_more: bool,
+    #[serde(skip_serializing_if = "::std::option::Option::is_none")]
+    pub last_id: ::std::option::Option<::std::string::String>,
+    pub object: OwnerDecisionCardListObject,
+    /// Fields the spec does not list, as the server sent them.
+    #[serde(flatten)]
+    pub extra: ::serde_json::Map<::std::string::String, ::serde_json::Value>,
+}
+#[doc = "`OwnerDecisionCardListObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardListObject {
+    #[serde(rename = "list")]
+    List,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardListObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardListObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::List => f.write_str("list"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardListObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "list" => Ok(Self::List),
+            _ => Err("invalid value".into()),
+        }
+    }
+}
+#[doc = "`OwnerDecisionCardObject`"]
+#[derive(
+    :: serde :: Deserialize,
+    :: serde :: Serialize,
+    Clone,
+    Copy,
+    Debug,
+    Eq,
+    Hash,
+    PartialEq,
+)]
+pub enum OwnerDecisionCardObject {
+    #[serde(rename = "decision_card")]
+    DecisionCard,
+}
+impl ::std::convert::TryFrom<&str> for OwnerDecisionCardObject {
+    type Error = self::error::ConversionError;
+    fn try_from(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::convert::TryFrom<::std::string::String> for OwnerDecisionCardObject {
+    type Error = self::error::ConversionError;
+    fn try_from(
+        value: ::std::string::String,
+    ) -> ::std::result::Result<Self, self::error::ConversionError> {
+        value.parse()
+    }
+}
+impl ::std::fmt::Display for OwnerDecisionCardObject {
+    fn fmt(&self, f: &mut ::std::fmt::Formatter<'_>) -> ::std::fmt::Result {
+        match *self {
+            Self::DecisionCard => f.write_str("decision_card"),
+        }
+    }
+}
+impl ::std::str::FromStr for OwnerDecisionCardObject {
+    type Err = self::error::ConversionError;
+    fn from_str(value: &str) -> ::std::result::Result<Self, self::error::ConversionError> {
+        match value {
+            "decision_card" => Ok(Self::DecisionCard),
+            _ => Err("invalid value".into()),
+        }
+    }
 }
 #[doc = "The Bot's exact name, as an undo of the Goals tab sends it."]
 #[derive(

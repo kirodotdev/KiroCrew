@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 
 import { kasApproval, kasControls, kasFailedRow, kasLoopRow, kasRow } from '../../../test/kasFixtures'
 import {
+  approvalAsker,
   approvalButtonOptions,
   canDelete,
   canStop,
@@ -45,7 +46,8 @@ import {
   stepReplies,
   stepRetryable,
   stepStatusIn,
-  windowRuns,
+  runTitle,
+  titleRepeatsCommand,
 } from './kasModel'
 import type { KasRunCapability, KasRunNode, KasStepEntry } from '../../../api/client'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
@@ -148,14 +150,14 @@ describe('kasModel — a row of run controls', () => {
     expect(runControlIds(waiting, { ...card, chatLinks: false })).toEqual(['stop'])
   })
 
-  it('an approval with three options keeps its first allow as the one button and puts the rest under the menu', () => {
+  it('an approval with three options keeps its first allow and its reject as buttons and puts the rest under the menu', () => {
     // Given: three options, two allows and a reject
     const options = kasApproval().options
     // When: they are split for the row
     const { shown, more } = approvalButtonOptions(options)
-    // Then: Allow once is the button, and Always allow and Reject are in the menu, in offered order
-    expect(shown.map(o => o.name)).toEqual(['Allow once'])
-    expect(more.map(o => o.name)).toEqual(['Always allow', 'Reject'])
+    // Then: Allow once and Reject are the buttons, and Always allow is in the menu
+    expect(shown.map(o => o.name)).toEqual(['Allow once', 'Reject'])
+    expect(more.map(o => o.name)).toEqual(['Always allow'])
   })
 
   it('an approval with two options shows both and no menu', () => {
@@ -168,7 +170,7 @@ describe('kasModel — a row of run controls', () => {
     expect(more).toEqual([])
   })
 
-  it('splitting an approval keeps every option once, in order, with the menu counted as one of the two places', () => {
+  it('splitting an approval keeps every option once, in order, with the first allow and the first reject as buttons', () => {
     // Given: every order of four options of mixed kinds, and each of their first one to four options
     const kinds = ['allow_once', 'allow_always', 'reject_once', 'reject_always'] as const
     const base = kinds.map((kind, i) => ({ optionId: `o${i}`, kind, name: kind }))
@@ -182,12 +184,43 @@ describe('kasModel — a row of run controls', () => {
         expect([...shown, ...more].map(o => o.optionId).sort()).toEqual(options.map(o => o.optionId).sort())
         expect(shown).toEqual(options.filter(o => shown.includes(o)))
         expect(more).toEqual(options.filter(o => more.includes(o)))
-        // And: the buttons and the menu's trigger fit the row, and the first allow is a button
-        expect(shown.length + (more.length > 0 ? 1 : 0)).toBeLessThanOrEqual(ROW_BUTTONS)
-        const firstAllow = options.find(o => !isRejectOption(o))
-        if (firstAllow) expect(shown).toContain(firstAllow)
+        // And: the row holds two buttons at most, the first allow and the first reject among them
+        expect(shown.length).toBeLessThanOrEqual(ROW_BUTTONS)
+        for (const first of [options.find(o => !isRejectOption(o)), options.find(isRejectOption)]) {
+          if (first) expect(shown).toContain(first)
+        }
       }
     }
+  })
+})
+
+describe('kasModel — who asks for an approval', () => {
+  const row = kasRow()
+  const [node] = row.nodes
+
+  it('is the step inside its run, and the run first outside it', () => {
+    const ask = kasApproval({ nodeId: node.id })
+    expect(approvalAsker(ask, row)).toBe(node.label)
+    expect(approvalAsker(ask, row, {})).toBe(`${runTitle(row)} · ${node.label}`)
+    expect(approvalAsker(ask, row, { mark: '6:43:31 PM' })).toBe(`${runTitle(row)} · 6:43:31 PM · ${node.label}`)
+  })
+
+  it('is the run alone for a plan, and nobody for a run not known yet', () => {
+    const plan = kasApproval({ isPlan: true })
+    expect(approvalAsker(plan, row)).toBeNull()
+    expect(approvalAsker(plan, row, {})).toBe(runTitle(row))
+    expect(approvalAsker(kasApproval(), undefined, {})).toBeNull()
+  })
+
+  it.each([
+    ['echo hi > one.txt', 'echo hi > one.txt', true],
+    ['echo hi…', 'echo hi > one.txt', true],
+    ['cat <<EOF one ...', 'cat <<EOF\n  one\n  two', true],
+    ['Run shell command', 'npm test', false],
+    ['Read File', null, false],
+    ['', 'npm test', false],
+  ])('a title %j repeats the command %j: %s', (title, command, repeats) => {
+    expect(titleRepeatsCommand({ title, command })).toBe(repeats)
   })
 })
 
@@ -233,7 +266,7 @@ describe('kasModel — approvals', () => {
     expect(isRejectOption({ kind: 'allow_once' })).toBe(false)
   })
 
-  it('flattens nested plan steps across steps/branches with depth', () => {
+  it('flattens nested plan steps across steps/branches with depth, naming a step with no label by its id', () => {
     const lines = planStepLines({
       kind: 'plan',
       steps: [
@@ -244,8 +277,8 @@ describe('kasModel — approvals', () => {
     expect(lines.map(l => [l.label, l.depth])).toEqual([
       ['Plan', 0],
       ['p', 0],
-      ['reviewer', 1],
-      ['Lint it', 1],
+      ['b1', 1],
+      ['b2', 1],
     ])
   })
 
@@ -319,12 +352,6 @@ describe('kasModel — IDE run card / rail helpers', () => {
   it('needsAttention reads controls or blocking', () => {
     expect(needsAttention(kasRow())).toBe(false)
     expect(needsAttention(kasRow({ controls: kasControls({ needsAttention: true }) }))).toBe(true)
-  })
-
-  it('windowRuns keeps every live run, then the newest finished ones up to the limit', () => {
-    const done = (i: number) => kasRow({ workflowId: `d${i}`, status: 'completed', updatedAt: `2026-10-15T00:0${i}:00Z` })
-    const live = kasRow({ workflowId: 'live', updatedAt: '2026-10-01T00:00:00Z' })
-    expect(windowRuns([done(1), live, done(3), done(2)], 2).map(r => r.workflowId)).toEqual(['live', 'd3', 'd2'])
   })
 
   it('defaultStep: blocking, else active, else the last finished step with a session', () => {

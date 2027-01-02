@@ -103,9 +103,28 @@ def _installed_only(app_served: Collection[Route]) -> set[Route]:
     return {r for r in app_served if r in ROUTES and set(ROUTES[r].entitlements) & held}
 
 
+def _grant_reachable(app_served: Collection[Route]) -> set[Route]:
+    """The app-served routes some grant can reach. A row that only ``chats:write`` opens
+    serves the owner alone while no consent gives that scope: only an installed App's
+    grant can hold it (``crew_api_grant.INSTALLED_SCOPES``)."""
+    from kiro_crew.apps.crew_api_grant import INSTALLED_SCOPES
+    from kiro_crew.dashboard.crew_api_app_chats import SCOPE
+    from kiro_crew.dashboard.crew_api_scopes import ROUTES
+
+    if SCOPE in INSTALLED_SCOPES:
+        return set(app_served)
+    return {
+        route
+        for route in app_served
+        if route not in ROUTES or ROUTES[route].scopes != frozenset({SCOPE})
+    }
+
+
 def _gateway_callers(route: Route) -> frozenset[str] | None:
     callers = _callers_served(
-        route, crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES, crew_api_auth.APP_SERVED_ROUTES
+        route,
+        crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES,
+        _grant_reachable(crew_api_auth.APP_SERVED_ROUTES),
     )
     if callers is not None and route in crew_api_teammate.ROUTES:
         return callers | {"teammate"}

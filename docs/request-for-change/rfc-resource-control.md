@@ -333,7 +333,7 @@ own pushed build output. This matches the "Keep the host healthy" rule in
 
 Today the gateway alone decides whether a conductor wakes. Its built-in
 filter is the work-ledger probe (`WorkLedgerProbe`, `probes/work_ledger.py`)
-and the patrol gate (`_monitor_tick_is_quiet`, `autonudge_service/gate.py`):
+and the patrol gate (`_monitor_tick_is_quiet`, `autonudge_service/gated_observe.py`):
 a worker's `blocked`, `question` or `done` report, a stale worker, and (with
 #39289 and §4) a change in the local posture each raise a wake. Every wake
 costs one full conductor model turn, with its whole context.

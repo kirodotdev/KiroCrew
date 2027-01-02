@@ -46,7 +46,7 @@ PERMITTED, ALL_REFUSED, MODEL_REFUSED = "permitted", "all refused", "model refus
 LOCKED = "locked by the build"
 POLICIES = (PERMITTED, ALL_REFUSED, MODEL_REFUSED, LOCKED)
 #: The points that carry the owner's message on the main switch alone.
-MESSAGES = ("skills.select", "message.steer", "model.route")
+MESSAGES = ("skills.select", "message.steer", "model.route", "work.size")
 
 
 def _session_at(place: int) -> str:

@@ -34,7 +34,7 @@ agent turn ──MCP browser(op, args)──▶ ops ──▶ supervisor.call(<h
 |---|---|
 | Driver install, environment fence, browser discovery, relay, supervisor, daemon launcher, helper worker, status and install routes | the `browser_harness` package: `env.py`, `install.py`, `build_deps.py`, `chromium.py`, `discover.py`, `relay.py`, `supervisor.py`, `chromium_io_pipes.py`, `chromium_stderr.py`, `daemon_launch.py`, `helper_worker.py`; `dashboard/handlers/browser_harness_status.py` |
 | Screencast, adaptive ladder, takeover input, the live hub, the card's routes and the `browser_live` event | `screencast.py`, `takeover.py`, `live_hub.py` in that package; `dashboard/handlers/browser_live.py`; the binary frame codec and common header every live view shares in the top-level `live_frames.py` |
-| The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `ops_walker.py` (assembles the walker source; `ops` stays the import path), `snapshot_walker.js`, `html_read.py` and `snapshot_walker_html.js` (the `read` op's html reader, which `html_read.INSTALL` sends once a document apart from the walker, since the whole walker rides on every call's 64 KiB IPC line) in that package; `dashboard/handlers/browser_ops.py` |
+| The `browser` MCP tool's ops, the snapshot walker and the op route that also drives the card | `mcp_tools/browser.py`, `ops.py`, `ops_walker.py` (assembles the walker source; `ops` stays the import path), `snapshot_walker.js`, `html_read.py` and `snapshot_walker_html.js` (the `read` op's html reader, which `html_read.INSTALL` sends once a document apart from the walker, since the whole walker rides on every call's 64 KiB IPC line), `snapshot_walker_media.js` (the walker's `media`, which `media.INSTALL` sends the same way), `closed_slots.py` (the closed shadow roots the walker is handed) in that package; `dashboard/handlers/browser_ops.py` |
 | An app page's media buttons on its own agent's tab | `media.py` in that package; `dashboard/handlers/browser_media.py` |
 | Quick asks, the Secrets-vault sign-in, turn replay, decision-model help and the fast loop | `quick_ask.py`, `vault_fill.py`, `recording.py`, `decide.py`, `reflex.py`, `reflex_space.py`, `reflex_realtime.py` in that package; `dashboard/handlers/browser_ask.py`, `dashboard/handlers/browser_recordings.py` |
 | The live card in the transcript | `BrowserLiveCard*.tsx` under the chat page, the `useBrowserLive*` hooks, the binary-frame branch of `useWebSocket.ts`, and the shared frame decoder and paint pump in `website/src/live/` (`liveFrame.ts`, `livePaint.ts`) |
@@ -370,8 +370,8 @@ equal by a test):
 | `new_tab`, `switch_tab`, `list_tabs`, `current_tab` | `url` / `target, activate` / `include_chrome` / -- | the tab helpers; `new_tab`'s line on stdout goes to the worker's stderr, never the reply pipe |
 | `close_tab` | `target` | `_local_close_tab`: `Target.closeTarget` on the tab, so a popup the chat never switched to closes too (Harness `close_tab` closes only a tab its caller switched to) |
 | `js` | `expression, target_id=None` | `js`: `snapshot_walker.js` for every op that reads or writes the page, and the agent's own expression for the `js` op |
-| `js_isolated` | `expression` | the worker's own `Runtime.evaluate` in an isolated world of the tab's top frame (`Page.createIsolatedWorld`), ONLY for `snapshot_walker.js` and the cover of `frame_cover.py` |
-| `frame_owner_count`, `closed_secret_count` | `coverable=False` (the first: an error where a component's style could win over one set on a frame) | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
+| `js_isolated` | `expression` | the worker's own `Runtime.evaluate` in an isolated world of the tab's top frame (`Page.createIsolatedWorld`), ONLY for `snapshot_walker.js` and its parts and the cover of `frame_cover.py`; before it, `_learn_closed_slots` hands that world the closed shadow roots with a slot in them |
+| `frame_owner_count`, `closed_secret_count` | `coverable=False` (the first: an error where a component's style could win over one set on a frame) | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields and filled editable boxes inside closed shadow roots |
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
 | `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, or, given an empty list, only the worker's own answers for the name when none is inward, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
@@ -467,6 +467,12 @@ child only, never its descendants, and carries no command line or path.
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
 
 A snap-packaged Chromium is skipped: snap confinement breaks the debugging port.
+
+On Windows, Chrome and Edge are each looked for under `%PROGRAMFILES%`,
+`%PROGRAMFILES(X86)%` and `%LOCALAPPDATA%`, then where Windows has the program
+registered (the `App Paths` key, `HKLM` before `HKCU`), then in the folders of `PATH`.
+Only a full path counts: a bare name or a relative folder would be looked up in the
+gateway's working directory.
 
 On Linux the user-data directory follows the binary found: Chromium reads `chromium`,
 every other reads `google-chrome`. A link goes by the name nearest the program that
@@ -619,7 +625,17 @@ saying so, and Settings shows Install on the main card. A hand pick of
 On Linux a live port is attached only when the program holding it runs outside
 the agent's sandbox (`user_browser_proof.py` places it by user namespace); one
 the sandbox started, or one whose place cannot be read, is treated as remote
-debugging off, under `auto` and on a hand pick alike.
+debugging off, under `auto` and on a hand pick alike, but for the message of a hand
+pick, which then gives the reason. On macOS the code signature of the running holder
+decides (`running_signature.py`: the browser's identifier and its maker's team), since a
+Chrome that stays open over its own update runs on from a copy of itself
+(`.app.bundle`): neither its path nor its name tells. On Windows the holder must run one
+of the files where discovery looks for that browser (`discover.windows_programs`; a
+folder of `PATH` counts only where the browser was found there). On both, another
+program, or one that cannot be read, is not attached. On every system the relay asks the
+same of its own connection once the browser accepted it, and sends no command on one that fails
+(`user_browser_proof.peer_check`), since the port can change hands in between;
+each of the two decisions is one SEL row, allowed or denied.
 
 A Kiro's Chromium that exits before its debugging port opens, or before the
 daemon answers, fails the start at once
@@ -1443,7 +1459,8 @@ document the frame may not show, so the recorder never keeps that frame. A
 recorded frame also needs its query and the one before it to find the same
 boxes (`_mask_prev`; a recording stream runs one query when it starts): a page
 that drops a filled one-time-code field in the same document, after the capture
-and before the query, shows the field in neither, so that frame is not kept. The opaque
+and before the query, shows the field in neither, so that frame is not kept. A query that
+could not place all of it counts as none for the next frame. The opaque
 boxes of cross-origin frames are part of what must agree, so a frame that held a code
 form and was removed in that window is not kept either. The boxes are kept in CSS pixels and scaled per frame, so a frame at
 another width (a picture change, the settle frame) is masked at its own scale.
@@ -1572,7 +1589,8 @@ and the key the card posts (`activeSlot`) meet through
 Clicking the frame posts `POST /api/browser/input/claim`. Every live-view and
 input route (`/api/browser/live/visibility`, `/api/browser/live/ack`,
 `/api/browser/input/claim`, `/api/browser/input/release`,
-`/api/browser/input/event`, `/api/browser/live/open-in-browser`,
+`/api/browser/input/event`, `/api/browser/input/selection`,
+`/api/browser/live/open-in-browser`,
 `/api/browser/live/reopen`, `/api/browser/live/close`) accepts the
 dashboard owner's cookie or token and refuses the internal secret with 403, so
 an agent cannot claim input for itself, and validates that the caller owns the
@@ -1710,7 +1728,7 @@ gets no such control in any face, nor the big view's Open real window. The
 origin stands in for the machine, in both directions: a tunnel (the desktop
 shell's remote gateways, `ssh -L`) reads as loopback and keeps it, and a person
 at the gateway host who reads the dashboard by a non-loopback name (a reverse
-proxy, the tailnet name) loses it. The eight routes refuse the
+proxy, the tailnet name) loses it. The nine routes refuse the
 internal secret (403 `internal_secret_required`), require the dashboard owner
 (403 `owner_only`) and accept only a `session_key` naming a slot this dashboard
 owns (404 `unknown_session`). For a slot an app owns while that app is turned off,
@@ -1732,6 +1750,61 @@ any `seq` from a new `boot`. Every dashboard re-reads
 the app list on it, and `useWebSocket` relays it as `mc:app-state`, which a mounted
 `BrowserView` follows directly (`app-sdk/appState.ts`), because an app page reads its
 app once.
+
+**The person's clipboard.** The page's browser has a clipboard of its own, so a
+forwarded Ctrl+V pastes nothing of theirs. The text itself crosses
+(`browser_harness/page_edit.py`), and the clipboard of the browser's computer, which other
+chats and the person at that computer share, is never read or written for it:
+
+* **Paste.** The card leaves the person's paste keys (Cmd+V on a Mac, Ctrl+V or Shift+Insert
+  elsewhere) to their own browser, which raises a `paste` event on the card's hidden field: no
+  permission is asked and a plain-HTTP dashboard works. The text goes as ONE event, `{type:
+  paste, text}`, at most `MAX_PASTE_CHARS` (100,000; more is 400 `paste_too_long`, said on the
+  card, never cut). The page gets a `paste` event on what holds focus (a code split over six
+  boxes, an editor), and when it does not cancel it, the text goes into that same field, line
+  breaks inside, so a paste never presses Enter. Both are one script in a world of ours, so
+  neither the page nor a second view can move the focus in between; a listener that moved it
+  gets nothing more. Focus in a frame of another origin is followed into that frame, in the
+  tab's process or its own. A page or frame that cannot be asked, because it is being replaced, gets
+  nothing: the text was for the page the person saw. Then, and when the field refuses it, the
+  answer is `sent: 0` and the card says the page did not take the text. A one-line box whose page
+  cancels the event refused it when nothing shows for it within about 0.3 s: no value, no focus and
+  no part of the surrounding control changed. A paste during IME composition follows the committed word.
+* **Copy and cut.** Ctrl/Cmd+C and X (Ctrl+Insert and Shift+Delete too, off a Mac) post `/api/browser/input/selection`, whose `{text, id}` is what
+  is selected where focus is (at most `MAX_COPY_CHARS`, 1,000,000; more answers `""` with the id `too_long`, said on
+  the card) and, with `cut: true`, a name for it that the page keeps for a minute, and the card writes it to the person's clipboard. All of it is one job
+  on the card's input chain, so input after a cut waits for it (at most `COPY_WAIT_MS`, 3 s, the read and the write
+  together), and a paste right after it pastes what was cut, or nothing when that failed. With
+  a selection the page never has the key, since its browser would fill the clipboard of its own
+  computer; once the text is copied, a cut sends `{type: cut, id}`, a `cut` event and then
+  the deletion, only while the same text in the same place is selected, and takes nothing away
+  when the copy failed. Clipboard permission granted after 3 s still permits deletion until the id
+  expires; after that the text is copied but stays on the page. Older cards omit `cut` even when
+  cutting, so their reads also get the bounded, one-minute id. A failed copy
+  sends no key either. With nothing selected Ctrl+C is the page's (a web terminal), a cut does
+  nothing, and the clipboard stays as it was. A field the live card masks (`boxes`)
+  always answers `""` with the id `masked`, and the page does not get the key. One that only the
+  replay masks, by its name (`named`), is in plain sight on the card and can be copied, as a new
+  token must be; a selection that cannot be
+  read is refused (409 `selection_unreadable`), never answered as empty. The text is neither
+  logged nor recorded, and the route is the owner's while they hold the browser (409
+  `not_in_control`).
+* **Right click and long press** open Paste, Copy and Select all over the frame
+  (`BrowserLiveEditMenu.tsx`), above the point where there is room, so a menu of the page's own stays
+  in sight, and never under the chat's title row. Both (`LONG_PRESS_MS` for the press) send `{type: focus,
+  x, y, w}`: the field there, in whichever frame, takes focus and nothing is clicked, so no link is
+  followed. The press names the field (`id`), and a Paste from the menu carries the name, so the text goes
+  to that field or nowhere. When no field took it (`sent: 0`), or its frame is drawn scaled, the menu has no Paste: the text would land in
+  whatever had focus before. Where the clipboard cannot be read, Paste becomes a small box to paste
+  into by hand.
+* **Shortcut keys.** A chord on the person's own shortcut key carries `primary: true`, and
+  `takeover.cdp_calls` sends it on the shortcut key of the computer the browser runs on: Cmd+A on a
+  Mac selects all in a browser on Linux. On a Mac the key carries its editing command too, except
+  copy and cut, and a PC's Ctrl becomes Cmd for editing shortcuts only (`_MAC_KEYS`): Ctrl+C in
+  a web terminal stays Ctrl+C.
+
+In a `human_check` takeover only the widget's box takes input, so none of this is offered, a
+paste is dropped and the selection reads `""`.
 
 **The hand-back note.** While the person holds the browser, the card, the side
 panel's big view and the phone sheet show a hand-back bar
@@ -1792,6 +1865,28 @@ does not return and the agent looks at the page. Past the ask's deadline it sett
 `timed_out` instead. A `confirm` ask stays open: only
 the person's Confirm presses its button. A takeover started from the ask itself is
 settled by the ask's poll (`browser_ask._tick`).
+
+**An ask ends with the page it was about.** The gateway looks at a waiting ask's page every
+`WATCH_S` (0.5 s, `browser_ask._watch`; the agent's own poll is seconds apart), and ends the ask
+once enough looks in a row agree (`quick_ask_watch.ended`: two, or four when the page shows no
+field at all, whose next step may still be drawn by script), so a sheet does not go on asking after a passkey, an
+approval on a phone, or a sign-in typed in the page. A sign-in walk stays while a field it was made
+for is drawn (`QuickAsk.seen`) and still serves the sign-in. If that field itself gains the
+`new-password` autocomplete token after the ask was made, the watch scans the page again. It ends `passed` when no frame shows a
+sign-in field (one that is covered, scrolled off or disabled still counts; a page that never showed
+one must have gone on to another address first), and `origin_changed` when another site asks, in the tab or in a
+frame. An email or phone box counts only with words of a sign-in on it, its form or the address, so a
+profile page ends the ask. A one-time code box does not count:
+the sheet has no place for a code, and `passed` sends the agent to look at the page. Nor does a read-only or disabled name
+beside an editable code box, the old password in a form for a new one, or a field in a frame that
+is hidden itself or by any frame around it. Where a page can be read both ways the sheet stays, as it did
+before there was a watch, since the person can close it and a sheet that ends early cannot be answered: a
+new password shown beside the field the ask was made for ends nothing, and a name to type counts also in a
+form with a new password (a sign-up, or a sign-in whose password is marked new against autofill). An ask bound to fields
+ends `origin_changed` when its document, its frame or a field is gone. A page whose scripts have not
+run yet, or one that cannot be read, ends nothing (a picture still loading does not count), and
+an answer under way settles the ask itself. A sign-in on its way (the walk can take many seconds)
+shows one line, "Signing in…", in place of the sheet; a refusal brings the sheet back.
 
 **An ask waits ten minutes and can be opened again.** Every kind has `ASK_TIMEOUT_S`, and a
 takeover starts that time again, by the ask's own button or the card's bar
@@ -1881,7 +1976,9 @@ Preview tab switches to **Agent browser** (`components/PreviewTabBody.tsx`), the
 chat card folds to one line ("Live/Replaying · host · Showing in side panel" and
 Bring back to chat), and the stage (`pages/chat/BrowserLiveStage.tsx`) shows the
 picture big; on a phone, or a page with no side panel, it is a full-screen sheet
-(`BrowserLiveSheet.tsx`). The sheet loads in its own chunk the first time the
+(`BrowserLiveSheet.tsx`), whose header row clears the macOS desktop window's
+traffic lights (`overlayTrafficLightInsetPx` in `lib/electron.ts`). The sheet
+loads in its own chunk the first time the
 stage opens as one, as the Preview tab's stage does; while it loads nothing shows
 under the folded card, and a chunk that will not load shows the stage's failure
 notice there with Try Again. A Bot's page also hands its Preview tab the Bot's own
@@ -2179,7 +2276,8 @@ same-origin`.
 anything leaves the process: `capabilities.browse` governance (a denial refuses
 outright; there is no other browser) and the navigate gate (public http(s) only,
 plus the exact `host:port` entries of `dashboard.browser_local_origins`,
-never the gateway's port; applied to `navigate`, to `http_get`'s URL and to the
+never the gateway's port; an address the owner may have named in the chat is left to the
+gateway; applied to `navigate`, to `http_get`'s URL and to the
 URL a new tab opens with). It then posts `{session_key, op, args}` to `POST /api/browser/op` (strict,
 internal-secret only) and renders the gateway's answer. It holds no state.
 
@@ -2234,7 +2332,8 @@ that line: `ops._read` evaluates `html_read.INSTALL` in the walker's isolated wo
 when the walker's `read` refuses `html_absent`, which leaves the reader at
 `window[Symbol.for("kc.html")]` for the rest of that document (a page element's
 name cannot shadow a symbol), and reads again once; the same test keeps that line
-8 KiB under the limit too. Harness's `fill_input`, `dispatch_key` and
+8 KiB under the limit too. The walker's `media` goes the same way: `media._media`
+evaluates `media.INSTALL` (`snapshot_walker_media.js`) when it refuses `media_absent`. Harness's `fill_input`, `dispatch_key` and
 `wait_for_element` evaluate their own fixed expressions in the page's world, with the
 selector passed as JSON data; the walker's `selectorBlocked` (its secret-probe guard,
 `probeSelectorBlocked`) is asked first, so a selector testing a value attribute or
@@ -2289,9 +2388,11 @@ the page changed between the reads and refuses as well.
 
 **A frame that cannot be checked is left blank in a `screenshot`, not a reason to refuse it**
 (`browser_harness/frame_cover.py`; decision of 2026-12-31). For the capture, each frame the walk
-cannot read, checked by the live view or not, gets an opacity of 0 with `!important` on its own element, so
-none of its pixels is painted anywhere, also where the page draws it once more (a reflection, a
-filter) and while it moves. The page runs on. A frame that has the focus keeps it, and what is
+cannot read, checked by the live view or not, gets an opacity of 0 and a clip that leaves nothing of it,
+both with `!important`, on its own element, so none of its pixels is painted anywhere, also where the
+page draws it once more (a reflection, a filter) and while it moves. The clip is for a frame of another
+site under an element with an SVG filter or a reflection: Chromium 154 draws it past that effect, and
+past its own opacity too. The page runs on. A frame that has the focus keeps it, and what is
 typed into it arrives. The result's `warning` says how many frames are blank.
 
 - **Nothing of the page can show the frame unseen.** A declaration on the element wins over every
@@ -2314,12 +2415,12 @@ typed into it arrives. The result's `warning` says how many frames are blank.
   or is refused as every landing is (`redirect_refused`).
 - **The frames come back** right after the capture, with the style they had, or by a timer in the
   page after `LIMIT_MS` (10 s) when the gateway went away. What the page changed of their style
-  meanwhile stays. Each frame gets a number of its own below 0, which the browser takes as 0, so a
-  copy that the page makes of one meanwhile gets back the style of that one.
+  meanwhile stays. Each frame gets a number of its own below 0, which the browser takes as 0, and a
+  clip of its own far above 100%, so a copy that the page makes of one meanwhile gets back the style of that one.
 - **Still refused**, because it is not certain that the style wins or that every frame was
   reached: a frame handed to a component (its parent has a shadow root, whose style sheet wins
   over the frame's own style), a frame in or under a closed shadow root, one of a frameset, one
-  the page is just fading with a transition of `opacity`, a page in a view transition (it paints a
+  the page is just fading with a transition of `opacity` or `clip-path`, a page in a view transition (it paints a
   picture of the page from before), and frames that could not be counted. So is a frame that stands
   in an editor (an editable element around it, a locked part of one included, or a document in
   design mode), judged in the same step that hides it: an editor that saves itself meanwhile would
@@ -2331,13 +2432,30 @@ the walker's `secretish` names) inside a closed shadow root is out of every
 page-side walk, so the browser's own DOM is asked (`closed_secret_count`, and
 the live stream's replay mask asks the same through its session): any such
 field refuses the screenshot (`secret_field_on_page`) and the decision capture,
-and keeps that replay frame from being recorded as masked. A frame owner in a
+and keeps that replay frame from being recorded as masked. So does an editable box with a
+secret name and a text in it, where a closed root hides the box, the component that names it or
+what it draws, and so does a field or a frame in a slot of one (`dom_census._boxed_secrets`). What the box names by
+`aria-owns` or `aria-activedescendant` is in it, and of a list there, or of one it names by `aria-controls`,
+what is chosen or active, as for the walker (`boxTexts`). The tree does not say which option of a native
+`select` is chosen, so one that such a box leads to counts as soon as an option of it shows a text or a label. An empty box
+there refuses nothing, since the DOM gives its text, though not whether that text is hidden. A frame owner in a
 closed root whose document the browser did not hand back inline runs out of
 process and nothing looked inside it, so it counts as one such field. `press_key` refuses
 select, copy and cut chords on a focused, filled field `secretish` names, as it
-already does on a quick-ask field. While the census finds any secret field in a closed root, or cannot
+already does on a quick-ask field. A box that is typed into and is no native field (an
+editable region, or an element with a text box's role) has no value: it is filled when a text
+is drawn in it. One question, `filledSecret`, is asked of both kinds by these keys, by
+`secretValues` and `passwordBoxes`, and by the replay mask (`heldParts`), which paints over the
+box and over its text, wherever that is drawn. Hidden text does not count. Such a box is also text of the page, so
+selecting the page takes it along: while one is filled, the same keys but Tab and Enter are
+refused from anywhere in its document but a text field or an editor that does not hold it
+(`boxed`). An empty box, one with an ordinary name and a list that is only chosen from take
+keys and screenshots. It refuses them too while focus is anywhere in a frame
+that a secret field holds, of the page's own origin or another, the frame's body with no
+field focused included. While the census finds any secret field in a closed root, or cannot
 be taken, every modified key is refused, since focus inside a closed root reads
-as its host. The replay also paints over filled fields the walker's secret rule
+as its host. Where focus is in a frame of another process, that frame's own census is
+asked too (`frame_check.closed_secrets`). The replay also paints over filled fields the walker's secret rule
 names (`named` in the mask query), which the owner's live card leaves visible. A
 follow-up is to restore live-view screenshots behind a check that every frame
 was inspected. A filled field the walker's secret rule names (`secretValues`: an
@@ -2390,14 +2508,27 @@ beside a `<ruby>` out of the line or table parts out of their table.
 An image skipped by `content-visibility` gives its text. A frame whose document has
 no body gives nothing. What is typed into inside a custom element with a secret
 name takes that name where it has none of its own: no `name`, no `id` and no `autocomplete` (`on`,
-`off` and blank are none). A one-letter box takes it always. A field with a name of its own is
+`off` and blank are none). On an `<input>` or `<textarea>`, a `name` or `id` that is only the word
+`value`, `input` or `field` counts as blank; any other word, as in `username`, is a name. A one-letter box takes it always. A field with a name of its own is
 judged by that name alone, and a list to choose from never takes one. A label is no name, since a
 code box often has one: so an ordinary field with only a label, in an element with a secret name,
 gives no value either; its label and ref stay, and `type` works. Every reader decides so from the
 field and its way up, by one table (`test/test_browser_walker_shells.py`): the walker, the
-annotation overlay, the replay mask and, for a closed root, the census. One cell no script can tell: a field slotted into such an element
-that itself stands in a closed root is held back from screenshots by the census, but the outline
-reads it as the ordinary field it looks like. The rule drops the text of a custom field (an editable
+annotation overlay, the replay mask and, for a closed root, the census. A field slotted into such
+an element that itself stands in a closed root looks to every script like a field with nothing
+around it. So the browser is asked (`closed_slots.closed_slot_calls`): its own search counts the
+`<slot>` elements, closed roots included, and where that is not what a script reaches, the whole
+document is read once and each closed root with a slot in it is handed to the walker's isolated
+world, under `window[Symbol.for("kc.closed")]`. From then on the walker reads the slots of those roots anew on
+each call and goes up through them as through open ones (`holds`, `boxParent`). The search runs
+before every walker call, in the tab and in each cross-origin frame, and once more after a method
+that only reads, which is asked again where a component came meanwhile, and gives no answer
+where one came after each of four (`REREADS`). Each time it adds 1 to 3 ms on a page of
+1,000 elements and 6 to 28 ms on one of 50,000, where an outline takes 20 and 285 ms; reading the
+whole document adds 25 to 650 ms, and happens again only when a new such root appears or while
+the page holds a slot that no script reaches otherwise (a frame of another site in the tab's own
+process). The annotation overlay runs in the page's world
+and is not told. The rule drops the text of a custom field (an editable
 region or an input role), a `<textarea>` or a `<select>` that the secret rule names,
 through child elements, slots, shadow roots and same-origin frames, so a label or a
 focusable box around the field gives its own words only. An option that a custom
@@ -2969,6 +3100,8 @@ What counts (`url_gate.named_origins`): `localhost`, `127.0.0.1`, `[::1]` or an 
 address in canonical dotted-quad, in one of three forms on one line: with its port, as
 `localhost:5173` (also with the full-width colon), a whole URL, or a port after the host, which is
 how speech is written down: `localhost 5173` with 4 or 5 digits, `localhost port 80` with 2 to 5. A
+URL that ends at its host without a port keeps its default unless a port word follows in the same
+sentence (`http://localhost port 5173`). A port word without a valid port names nothing. A
 number said so has to end there, at a space, a sentence's mark or a letter of a script without
 spaces, so `localhost 80%` is a load and no port. A host without a port names nothing, and the agent
 asks for it. Host and port are read whole, from one space to the next, by the parser the listed
@@ -2996,8 +3129,10 @@ characters. What the page adds to a message (collapsed pastes, quotes, reference
 files) is not in it. The chat's send route is the one reader. It takes the field from the owner's own
 dashboard request alone, not from a pane relayed from another machine, and keeps what it names once
 the send is accepted for a turn of its own (`send_race.commit_request`): a refused send, the repeat of
-an old one and words into a running turn name nothing. Nor does a message sent to steer (Steer, or
-Auto) that ends in a turn of its own: the page cannot tell before. So that the agent does not ask in a circle, the
+an old one and words into a running turn name nothing. A message sent with `steer` while no turn
+runs (only sub-agents work) carries the field too, and the gateway keeps what it names only when the
+message gets a turn of its own. One steered while the page shows a running turn carries none, so when
+that turn ends first the agent asks. So that the agent does not ask in a circle, the
 refusal has it end its turn with the question: the answer is a new turn then. So a channel, an app, a teammate, a scheduled job, another agent and a model have no way in.
 The field is no new authority: the same session may write the list below. A chat keeps the 32 named
 last, in memory (`_ChatSlot._named_origins`), each with the session key that the chat had then

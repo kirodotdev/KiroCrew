@@ -31,6 +31,7 @@ from test_browser_live_routes import _app, _post
 
 from kiro_crew.browser_harness import live_hub as lh
 from kiro_crew.browser_harness import quick_ask as qa
+from kiro_crew.browser_harness import quick_ask_watch
 from kiro_crew.dashboard.handlers import browser_ask
 from kiro_crew.dashboard.handlers import browser_live as live_mod
 from kiro_crew.dashboard.routes import browser_live as route_slice
@@ -270,6 +271,10 @@ class FakePage:
                 value = True
             elif fn == qa._PASSED_JS:
                 value = self.passed
+            elif fn == qa.MARKED_NEW_JS:
+                value = True
+            elif fn == quick_ask_watch._CONNECTED_JS:
+                value = self.nodes[node]["connected"]
             else:
                 raise AssertionError(f"unexpected function {fn[:40]}")
             return {"result": {"value": value}}

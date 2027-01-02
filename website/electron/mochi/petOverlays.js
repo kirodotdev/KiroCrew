@@ -36,6 +36,7 @@ const {
   isAppWindowErrorResponse,
 } = require("../app-window-error-latch");
 const { mochiPageUrl } = require("./pageUrl");
+const { registerTunnelDocument } = require("../permission-handler");
 
 /** ~60fps. Same value for the hitbox poll and the drag poll, as upstream. */
 const POLL_MS = 16;
@@ -821,6 +822,8 @@ function createOverlayForDisplay(display) {
   // "screen-saver" — above ordinary always-on-top windows, so the pet is not
   // buried by other floating panels.
   win.setAlwaysOnTop(true, "screen-saver");
+  // A remote crew's pet is trusted for its permissions on this origin only.
+  registerTunnelDocument(win.webContents, currentBaseUrl);
   win.loadURL(mochiPageUrl(currentBaseUrl, "pet.html", currentToken));
 
   // A transport failure (gateway unreachable, tunnel gone) commits Chromium's

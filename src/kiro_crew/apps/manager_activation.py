@@ -390,9 +390,13 @@ def enable_app(
             if e not in current_grants.get("agentTools", ())
         )
         failed_code = "agent_tools_not_saved"
+        # Function-local, so the MCP helper's start-up never loads the decline record.
+        from kiro_crew.apps import protected_app_declines  # noqa: PLC0415
+
         try:
             held_snapshot = protected_app_state.owner_held_snapshot(name)
             grants_snapshot = protected_app_state.read_grants_text(name)
+            declined_snapshot = protected_app_declines.declined_snapshot(name)
             if turned_on:
                 # The owner's turn-on is the one write that ends a revoke.
                 revoked_snapshot = protected_app_state.revoked_tools_snapshot(name)
@@ -404,6 +408,8 @@ def enable_app(
                 # Before the set: a held entry it stores counts only once this names it.
                 record_consent(name, approved, grants_consent)
                 _write_approved_grants(name, approved)
+                # The owner's last choice for a scope given here is to give it.
+                protected_app_declines.forget_declined(name, approved.get("crewApi", ()))
                 if call_bindings:
                     # With the set: a binding that fails to land takes the set back, so
                     # nothing this approval named is in force when it reports not saved.
@@ -416,6 +422,8 @@ def enable_app(
                     protected_app_state.write_grants_text(name, grants_snapshot)
                 with contextlib.suppress(OSError, ValueError):
                     protected_app_state.restore_owner_held(name, held_snapshot)
+                with contextlib.suppress(OSError, ValueError):
+                    protected_app_declines.write_declined(name, declined_snapshot)
                 if turned_on:
                     protected_app_state.restore_revoked_tools(name, revoked_snapshot)
                 raise

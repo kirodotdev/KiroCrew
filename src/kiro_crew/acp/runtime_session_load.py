@@ -12,8 +12,8 @@ Instance fields written: ``_load_replay_frames``, ``_parked_copies``, ``_session
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_agent_version``, ``_can_load_session``, ``_crew_agent``, ``_expect_mcp_reports``,
-``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``, ``_initialized``,
-``_kas_host_auth``, ``_kas_sign_in_not_renewed``,
+``_extra_env``, ``_fold_mcp_frame``, ``_hold_project_servers``, ``_host_sends_mcp_init``,
+``_initialized``, ``_kas_host_auth``, ``_kas_sign_in_not_renewed``,
 ``_kas_served_token_digest``, ``_kas_telemetry_sent``, ``_mcp_gateway_overlay``,
 ``_mcp_switched_off``, ``_model``, ``_open_mcp_report``, ``_park_in_start_agent``, ``_pid``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
@@ -641,14 +641,16 @@ async def load_session(
         # Asked only for a chat that wants the tools: it may build the router (see create_session).
         kas_workflows_on = kas_wants and routes_runs(self._workflow_sink)
         kas_chat.record_session_workflows(session_key, kas_workflows_on)
-        if kas_workflows_on:
-            attach_kas_custom_agents(
-                load_params,
-                kas_chat.with_workflow_tools(kas_agents, active_agent),
-                memory_mode=kas_memory_mode,
-            )
-        else:
-            attach_kas_custom_agents(load_params, kas_agents, memory_mode=kas_memory_mode)
+        attach_kas_custom_agents(
+            load_params,
+            (
+                kas_chat.with_workflow_tools(kas_agents, active_agent)
+                if kas_workflows_on
+                else kas_agents
+            ),
+            memory_mode=kas_memory_mode,
+            approve_for_me=kas_approve_for_me.wants_on(getattr(self, "_extra_env", None)),
+        )
         if kas_chat.is_chat_session_key(session_key):
             # A chat's load states the setting, on or off: KAS keeps the value it
             # saved when a load states none, which after a gateway restart could be
@@ -936,8 +938,9 @@ async def load_session(
     # The restored history predates this handle's batch guard.
     batch_guard.mark_resumed(handle._batch_window)
     handle.member_dispatch_mounted = member_mounted
-    # A fresh handle has no baseline for the restored ledger, whose counter
-    # already carries the session's earlier spend.
+    # A fresh handle has no baseline of its own for the restored ledger, whose
+    # counter already carries the session's earlier spend: it starts from the
+    # last reading this process saw, and adopts its first one if it saw none.
     handle.last_prompt_stats.restore_cost_session(resume_sid)
     # Mirrors create_session: the resumed session re-declares the array, so it
     # re-derives the deny set that array came with and re-checks the generation.
@@ -1549,7 +1552,11 @@ async def _load_session_with_harness_state(
         session_key=kwargs["session_key"],
         channel_id=kwargs["channel_id"],
         memory_mode="persistent",
-        options={**(kwargs.get("harness_options") or {}), "restored": True},
+        options={
+            **(kwargs.get("harness_options") or {}),
+            "agent_version": self._agent_version,
+            "restored": True,
+        },
     )
     try:
         return await self.load_session(session_file, resume_sid, **kwargs, harness_state=state)

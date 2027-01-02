@@ -290,6 +290,8 @@ def _leave_for_next_start(
 
 
 async def _run_inner(self: SubagentManager, info: SubagentInfo, session_key: str) -> None:
+    from kiro_crew.start_lane import starting
+
     usage = _RunCreditAccounting(info)
     info._credit_accounting = usage
     try:
@@ -297,7 +299,8 @@ async def _run_inner(self: SubagentManager, info: SubagentInfo, session_key: str
         # run starts nothing, and reads neither ``info.error`` nor the folder,
         # before that write has landed and its outcome is on the record.
         await self._run_events._await_spawn_record_impl(info)
-        return await self._run_events._run_inner_impl(info, session_key, usage)
+        with starting():
+            return await self._run_events._run_inner_impl(info, session_key, usage)
     finally:
         # Cancellation may land in the event consumer, outside the stream
         # generator's exception handlers. Settle before terminal reporting.

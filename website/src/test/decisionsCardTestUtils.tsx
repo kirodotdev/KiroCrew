@@ -86,6 +86,7 @@ export const pointsOf = (
     { id: 'browser.step', needs_scope: 'browser', status: status('browser') },
     // Its fast runs, on a strict scope of their own.
     { id: 'computer.task', needs_scope: 'desktop_app_text', status: status('desktop_app_text') },
+    { id: 'work.size', needs_scope: null, status: status(null) },
   ]
 }
 

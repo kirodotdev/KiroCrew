@@ -281,6 +281,17 @@ describe('ChatSidebar – PR chip', () => {
     expect(screen.queryByText('#634')).toBeNull()
   })
 
+  it('keeps the App that opened a chat on a title-only card', () => {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
+    const compactRows = [{ ...slots[1], app: 'local-grant:g1', app_label: 'Notes Helper' }] as ChatSlot[]
+
+    renderSidebar({ onOpenSource: took(), rows: compactRows })
+
+    const mark = screen.getByTestId('session-app-mark')
+    expect(mark.closest('[data-testid="session-compact-marks"]')).toBeTruthy()
+    expect(mark).toHaveTextContent('Notes Helper')
+  })
+
   it('keeps an unanswered question visible on a title-only card', () => {
     localStorage.setItem('mc-chat-config', JSON.stringify({ compactSessionCards: true }))
     const compactRows = [{ ...slots[1], needs_input: true, last_message: 'Latest review update' }] as ChatSlot[]

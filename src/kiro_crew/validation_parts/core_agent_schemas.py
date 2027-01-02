@@ -114,6 +114,9 @@ SPAWN_RUN_SCHEMA = ToolSchema(
             item_max_len=MAX_LONG_STRING,
             item_schema=SPAWN_RUN_TASK_ITEM_SCHEMA,
         ),
+        # Text every task of the call ends with (``member_text``). The tool joins it, so
+        # the gateway reads a ``task`` that is already whole.
+        FieldSpec("shared_brief", str, max_len=MAX_LONG_STRING),
         FieldSpec("agent", str, max_len=MAX_SHORT_STRING, pattern=REGISTERED_AGENT_NAME_RE),
         FieldSpec(
             "agents",
@@ -259,6 +262,8 @@ SPAWN_SUB_AGENTS_SCHEMA = ToolSchema(
             max_items=SPAWN_BATCH_MEMBERS_MAX,
             item_type=dict,
         ),
+        # As on spawn_run: text every prompt ends with.
+        FieldSpec("shared_brief", str, max_len=MAX_LONG_STRING),
         FieldSpec("cwd", str, max_len=MAX_MEDIUM_STRING),
         # As on spawn_run: batch-wide completion-notification opt-out.
         FieldSpec("silent", bool),

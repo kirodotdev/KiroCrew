@@ -29,12 +29,12 @@ import { LINES, MIN_TEXT, lum, mix, tokenRgb } from './statusTextTint'
 
 const SURFACES = ['--card', '--bg', '--bg-elevated', '--bg-hover'] as const
 
-const SOURCE = readFileSync(resolve(__dirname, '../pages/chat/AssistantMessage.tsx'), 'utf8')
+const SOURCE = readFileSync(resolve(__dirname, '../pages/chat/TurnStatsLine.tsx'), 'utf8')
 
 /** The `text-muted[/N]` class on the credits line, as an alpha (1 when bare). */
 function creditsLineAlpha(): number {
   const line = SOURCE.split('\n').find((l) => l.includes('data-testid="turn-stats"'))
-  if (!line) throw new Error('no turn-stats line in AssistantMessage.tsx')
+  if (!line) throw new Error('no turn-stats line in TurnStatsLine.tsx')
   const m = /\btext-muted(?:\/(\d+))?(?=[\s"'`])/.exec(line)
   if (!m) throw new Error(`turn-stats line paints no text-muted colour: ${line.trim()}`)
   return m[1] === undefined ? 1 : Number(m[1]) / 100

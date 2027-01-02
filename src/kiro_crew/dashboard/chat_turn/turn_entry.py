@@ -14,6 +14,7 @@ import uuid
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.agent_sdk.drivers.acp_vocab import EngineFallbackWalk
+from kiro_crew.dashboard import turn_credit_cap
 from kiro_crew.dashboard.background_tasks import (
     bot_wake_session,
     creator_vouches,
@@ -240,6 +241,9 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         # Every new turn passes here, whichever way its words came in, and at any depth: a
         # monitor's wake starts at depth 1 with no other turn around it.
         run_mode.taken_over(slot.key)
+    from kiro_crew.dashboard import mate_limited_reports
+
+    mate_limited_reports.turn_opens(turn)
     if _prompt_depth == 0:
         responsive_chat.begin_turn(slot, protected=_responsive_protected)
         # Before this turn can be steered: a take-back still offered on a row now
@@ -450,6 +454,10 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
             turn._queued_entries,
         )
         slot._running_turn = turn
+        # deferred: that module's imports lead back here.
+        from kiro_crew.dashboard import wake_lineage
+
+        wake_lineage.note_patrol_turn(state, slot)
         # Whether this turn's deny-rule refusals follow the chat's mode, and whether
         # it marks the chat for its later background turns (``deny_override``).
         # A job's wake Kiro Crew started itself counts as one KAS started.
@@ -820,6 +828,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # reached in _turn_settle_answer after the stream loop, which does not have the event.
     _terminal_synthetic = False
     turn._terminal_synthetic = _terminal_synthetic
+    turn._engine_cancelled = None
     _saw_text_chunk = False
     turn._saw_text_chunk = _saw_text_chunk
     _turn_billed = False
@@ -896,6 +905,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
         _synthetic_payload=_synthetic_payload,
         _replay=_replay,
     )
+    turn._continues_cancelled = turn_credit_cap.is_cancel_continuation(turn._queued_entries)
     # tool_call_id -> DISPLAY TITLE (LLM-authored prose for shell tools; used
     # only for PostToolUse hook name-matching — NOT trustworthy for security).
     _pending_tools: dict[str, str] = {}
@@ -1152,6 +1162,7 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # summary, so continuing on that flag would hand the model a false premise.
     _compaction_completed = False
     turn._compaction_completed = _compaction_completed
+    turn._compaction_flushed_reply = False
     # Assistant-text chunks this turn that were backend CONTROL notices rather
     # than the model's answer. They stay in `assistant_text` and in every
     # downstream path; this list exists only so the post-compaction gate can
@@ -1255,6 +1266,8 @@ async def _turn_open(turn: _ChatTurn) -> _Flow | None:
     # Set by _queue_recovery: this turn queued its own retry or continuation, whose
     # reply still belongs to the item a held section marker closes.
     turn._queued_own_recovery = False
+    # That entry, and the note to ring if the queue drops it before it runs.
+    turn._queued_recovery = None
     turn._landed_end_row = None
     # Set when the L1 run for this slot ran out of attempts and the turn was
     # given up. Distinct from _recovering_infra, which also marks the turn

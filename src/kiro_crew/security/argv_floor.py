@@ -276,6 +276,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _runs_git_tar_unseen,
     )
     from kiro_crew.security.argv_floor_hosts import (  # noqa: F401
+        _CLIENT_ROUTE,
         _DNS_CANDIDATE_RE,
         _GLOB_CHARS,
         _HOST_ROUTE_PROOF_WAIT_KEY,
@@ -333,10 +334,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_own_host_names,
         _resolve_own_host_names_into_cache,
         _resolved_host_verdict,
+        _route_verdict,
         _schedule_hosts_file_warm,
         _struct,
         _unlisted_ip_is_self,
         _unverifiable_hosts_file,
+        _usable_verdict,
         _warm_hosts_file_cache,
         warm_own_host_names,
     )
@@ -511,6 +514,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _ssh_to_self_union,
         _ssh_verb_basename,
         _unsubstituted,
+        _verbs_of_words,
     )
     from kiro_crew.security.argv_floor_ssh_assign import (  # noqa: F401
         _FLAT_ARG_RE,

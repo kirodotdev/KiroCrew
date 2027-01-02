@@ -1409,9 +1409,12 @@ def _widening_entries(
     of a block approval could never turn on, and no tool the owner turned off (an off
     switch, not a new permission), none at all when the revoked list is unreadable.
     *tools* reads provenance only when tools are held back, so an off-loop caller
-    resolves it first.
+    resolves it first. A ``crewApi`` entry the owner left unticked on the install card
+    counts as none (``crew_api_grant.still_declined``).
     """
-    held = _held_back_entries(approved, permissions)
+    from kiro_crew.apps.crew_api_grant import still_declined  # noqa: PLC0415
+
+    held = still_declined(name, _held_back_entries(approved, permissions))
     if not held.get("agentTools"):
         return held
     if not tools.third_party:

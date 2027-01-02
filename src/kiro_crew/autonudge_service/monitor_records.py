@@ -26,7 +26,7 @@ from dataclasses import dataclass, fields
 from typing import TYPE_CHECKING, Awaitable, Callable, Iterator, Mapping, Sequence
 
 from kiro_crew import autonudge_stop_log
-from kiro_crew.autonudge_service import schedule_bridge
+from kiro_crew.autonudge_service import event_bridge, schedule_bridge
 from kiro_crew.autonudge_service.maintenance import (
     _DurabilityDrain,
     _maintenance_lock,
@@ -663,6 +663,7 @@ def _set_monitor_deadline(self: AutoNudgeService, loop: NudgeLoop, deadline: flo
         loop.monitor.next_probe_at = deadline
 
 
+@event_bridge.routed("stop")
 async def stop_monitor(
     self: AutoNudgeService,
     monitor_id: str,
@@ -843,6 +844,7 @@ async def restore_monitor_after_failed_session_close(
     return loop
 
 
+@event_bridge.routed("update")
 async def update_monitor(
     self: AutoNudgeService,
     monitor_id: str,

@@ -36,6 +36,7 @@ ROUTES = (
     "/api/browser/input/claim",
     "/api/browser/input/release",
     "/api/browser/input/event",
+    "/api/browser/input/selection",
     "/api/browser/ask/answer",
     "/api/browser/media",
 )

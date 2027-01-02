@@ -131,7 +131,8 @@ from kiro_crew.credential_cut import MARK, cut_head
 from kiro_crew.decisions import gate as _gate
 from kiro_crew.decisions import log as _log
 from kiro_crew.decisions.local_models import is_loopback_endpoint
-from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message
+from kiro_crew.decisions.points import MAX_KEY_CHARS, as_text, clip_message, runs_a_loop
+from kiro_crew.decisions.points import wait_budget as _shared_wait_budget
 from kiro_crew.decisions.scan_text import UNREAD, redact_readings
 from kiro_crew.decisions.types import Answer, Choice, Question
 
@@ -285,7 +286,7 @@ def kept_memories(
         # refusal.
         if loop is None or loop.is_closed() or not loop.is_running():
             return None
-        if _this_thread_runs_a_loop():
+        if runs_a_loop():
             return None
         rows = list(candidates or [])
         if not rows:
@@ -473,7 +474,8 @@ def scrubbed(text: object, limit: int) -> str:
     Clipped AFTER redaction: clipping first can cut a secret into a fragment no
     redactor matches. A HEAD clip, since a memory's opening says what it is about.
     The clip is ``credential_cut.cut_head``, which never halves a key: the redactors
-    leave some that only the gate's scan reads (a short vendor key).
+    leave some that only the gate's scan reads (a scoped vendor key whose body its own
+    row's shape declines).
 
     Never raises: a failed redactor yields ``""``, never unredacted text.
     """
@@ -923,26 +925,7 @@ def _wait_budget() -> float:
     bound here, including ``MIN_WAIT_SECS``: a floor that outlasted the deadline
     would be the same overrun in a smaller size.
     """
-    try:
-        budget = float(core.timeout_secs()) + WAIT_MARGIN_SECS
-    except Exception:
-        logger.debug("memory.recall: provider budget unreadable")
-        budget = MIN_WAIT_SECS
-    if not math.isfinite(budget):
-        budget = MIN_WAIT_SECS
-    budget = min(max(budget, MIN_WAIT_SECS), MAX_WAIT_SECS)
+    budget = _shared_wait_budget(
+        margin=WAIT_MARGIN_SECS, floor=MIN_WAIT_SECS, ceiling=MAX_WAIT_SECS
+    )
     return min(budget, _remaining_budget())
-
-
-def _this_thread_runs_a_loop() -> bool:
-    """Whether the calling thread is itself running an event loop.
-
-    Positive identity, not a probe of the target loop: blocking this thread on a
-    cross-thread future is only safe when this thread has no loop of its own to
-    starve — and that holds for the executor worker production actually uses.
-    """
-    try:
-        asyncio.get_running_loop()
-    except RuntimeError:
-        return False
-    return True
