@@ -3966,7 +3966,11 @@ about the code. Each is a hermeticity gap, and each has one fix:
   (89 added this pass — the conftest skips them only when the probe fails); tests that
   need a directory that resolves elsewhere use `make_dir_link` (a junction) and keep their
   Windows coverage; a test that needs a 240-character leaf probes the path first and skips
-  on the host that cannot hold it.
+  on the host that cannot hold it. An existing test gets no long-path skip or list entry
+  (`a-ratchet-may-only-tighten`): where its path is long only because of the names or the
+  temp folder it picks, shorten the names or take a shorter folder from
+  `tmp_path_factory.mktemp` until the path stays under 260 characters with a short temp
+  root, and keep what the test checks.
 - **`"python3"` is not on PATH on Windows.** Spawn the interpreter as `sys.executable`; a
   literal name fails with cmd's 9009 and every verdict downstream reads as a plain failure.
 - **A distribution can rewrite `sys.executable` outside a virtual environment.** Homebrew's

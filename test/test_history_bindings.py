@@ -163,6 +163,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "has_messages": ("function", "1eda252b53bd", "history"),
     "listing_has_messages": ("function", "1eda252b53bd", "history"),
     "indexed_has_messages": ("function", "5ccb54f56604", "history"),
+    "indexed_rows_for_stems": ("function", "63a432505981", "history"),
     "listing_identities": ("function", "08b8e6e8bbc9", "history"),
     "init": ("function", "b60c5fea256e", "history"),
     "invalidate_tab_id_cache": ("function", "b60c5fea256e", "history"),
