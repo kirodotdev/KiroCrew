@@ -432,8 +432,10 @@ from kiro_crew.dashboard.chat_turn.turn_failures import (  # noqa: F401
 from kiro_crew.dashboard.chat_turn.turn_ledgers import _replay_owes_delivery
 from kiro_crew.dashboard.chat_turn.turn_locals import _ChatTurn, _Flow
 from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
+    _begin_local_turn_marker,
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
+    _local_turn_generation_for,
     _save_local_turn_marker,
     register_turn_observer,
     unanswered_turn_opener,

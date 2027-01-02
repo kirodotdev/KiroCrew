@@ -373,15 +373,15 @@ class _LocalEndpointStream:
     async def maybe_evict(self):
         return False
 
-    async def decode(self, _pcm, *, superseding=False, **_kwargs):
-        if superseding:
+    async def decode(self, _pcm, *, sized_window=False, **_kwargs):
+        if sized_window:
             return "live hypothesis"
         self.final_decodes += 1
-        if self.final_decodes == 2:
-            self.second_decode_started.set()
-            await await_until(self.release_second_decode)
-            return self.second_text
-        return "check the files"
+        if self.final_decodes == 1:
+            return "check the files"
+        self.second_decode_started.set()
+        await await_until(self.release_second_decode)
+        return self.second_text
 
     async def judge(self, _sessions, prompt, **_kwargs):
         self.judgments.append(prompt)
@@ -446,6 +446,37 @@ def _endpoint_utterance(*, speech_seconds=1.2):
     t = np.arange(int(speech_seconds * sr), dtype=np.float32) / sr
     speech = 0.3 * (0.5 + 0.5 * np.sin(2 * np.pi * 4 * t)) * np.sin(2 * np.pi * 220 * t)
     return (np.concatenate((room, speech, np.zeros(int(0.7 * sr)))) * 32767).astype("<i2").tobytes()
+
+
+class _RepeatsItself(_LocalEndpointStream):
+    """A recogniser that decodes live text again and again until it is taken back."""
+
+    def __init__(self, monkeypatch):
+        super().__init__(monkeypatch)
+        self.under_way = asyncio.Event()
+
+    async def decode(self, _pcm, *, sized_window=False, abort_if=None, **_kwargs):
+        if not sized_window:
+            return "turn off the kitchen light"
+        self.under_way.set()
+        await async_wait_until(abort_if)
+        return None
+
+
+@pytest.mark.asyncio
+async def test_live_text_does_not_hold_up_the_final_of_a_sentence_that_is_over(monkeypatch):
+    stream = _RepeatsItself(monkeypatch)
+    task = stream.start(endpointing=False, query={"endpoint": "vad"})
+    spoken = _endpoint_utterance()
+    half = len(spoken) // 6400 * 3200
+    try:
+        await stream.next_frame("ready")
+        stream.send_audio(spoken[:half])
+        await await_until(stream.under_way)
+        stream.send_audio(spoken[half:])
+        assert (await stream.next_frame("final"))["text"] == "turn off the kitchen light"
+    finally:
+        await stream.cleanup(task)
 
 
 @pytest.mark.asyncio

@@ -40,7 +40,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 )
 from test_computer_use_ffi import _H_ELEMENT, _FakeFn, _Fakes
 
-from kiro_crew.computer_use import macos_ffi, snapshot_macos
+from kiro_crew.computer_use import chromium_page_macos, macos_ffi, snapshot_macos
 from kiro_crew.computer_use.types import ComputerUseError
 from kiro_crew.testing.clock import ManualClock
 
@@ -58,7 +58,7 @@ def clock_fixture(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(monotonic_start=1000.0)
     clock.install(monkeypatch, snapshot_macos)
     # The fake pid is not a real process, so its start identity is pinned.
-    monkeypatch.setattr(snapshot_macos, "_browser_process", lambda pid: (pid, "start-1"))
+    monkeypatch.setattr(chromium_page_macos, "browser_process", lambda pid: (pid, "start-1"))
     return clock
 
 
@@ -149,7 +149,7 @@ class TestAWaitThatFoundNothing:
         _stage_window(fakes, children=_SMALL)
 
         snapshot_macos.build_snapshot(_APP, _req())
-        monkeypatch.setattr(snapshot_macos, "_browser_process", lambda pid: (pid, "start-2"))
+        monkeypatch.setattr(chromium_page_macos, "browser_process", lambda pid: (pid, "start-2"))
         snapshot_macos.build_snapshot(_APP, _req())
 
         assert _opt_ins(fakes) == 2

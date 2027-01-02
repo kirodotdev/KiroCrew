@@ -36,6 +36,7 @@ from computer_use_point_guard_helpers import point_facts_fixture  # noqa: F401 -
 from conftest import requires_symlinks
 from kiro_crew.computer_use import (
     apps_macos,
+    chromium_page_macos,
     enable_state,
     macos_driver,
     macos_ffi,
@@ -561,7 +562,7 @@ def test_a_program_named_by_the_copy_of_its_app_keeps_the_apps_key(
         pytest.param(lambda app: apps_macos.has_dock_icon(app.pid), id="hidden-windows"),
         pytest.param(lambda app: menu_bar_macos.keeps_key_route(app.pid), id="cmd-keys"),
         pytest.param(
-            lambda app: snapshot_macos._needs_chromium_web_content(
+            lambda app: chromium_page_macos.needs_web_content(
                 app, object(), snapshot_macos.WalkStats()
             ),
             id="web-page",

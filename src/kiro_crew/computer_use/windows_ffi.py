@@ -1274,6 +1274,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.computer_use.windows_ffi_window import (  # noqa: F401
         _NOT_ANSWERING_ERRORS,
         _OWNER_CHAIN_MAX_STEPS,
+        _TITLE_MAX_CHARS,
         _WINDOW_BENEATH_MAX_STEPS,
         DROPDOWN_LIST_WINDOW_CLASS,
         DWMWA_CLOAKED,

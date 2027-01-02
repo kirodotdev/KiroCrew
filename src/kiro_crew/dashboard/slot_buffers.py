@@ -624,6 +624,22 @@ def _sanitize_restored_context(raw: object) -> dict[str, Any] | None:
     return entry
 
 
+def restored_runs(raw: object) -> "tuple[dict[str, Any], ...]":
+    """What fast desktop runs did that the chat's agent was not told of before the app ended
+    (``desktop_run.tell``), each held to the same schema, with the id of the message it is of."""
+    from kiro_crew.dashboard import chat_pins, desktop_run
+
+    runs: "list[dict[str, Any]]" = []
+    for one in raw if isinstance(raw, list) else []:
+        entry = _sanitize_restored_context(one)
+        if entry is not None and entry["source"] == desktop_run.CONTEXT_SOURCE:
+            mid = one.get("mid")
+            known = isinstance(mid, str) and len(mid) <= chat_pins._MAX_MID_CHARS
+            entry["mid"] = mid if known else None
+            runs.append(entry)
+    return tuple(runs[-desktop_run.MAX_KEPT :])
+
+
 def _restored_marker_label(meta: object) -> str:
     """A restored marker label, made safe for the live broadcast.
 

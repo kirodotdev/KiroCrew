@@ -52,9 +52,10 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
-from kiro_crew.computer_use import launch_linux, snapshot_linux
+from kiro_crew.computer_use import atspi_text, launch_linux, snapshot_linux
 from kiro_crew.computer_use.atspi_tree import (
     CALL_TIMEOUT_SECS,
+    IFACE_ACCESSIBLE,
     STATE_ACTIVE,
     WALK_DEADLINE_SECS,
     AtspiAppUnresponsive,
@@ -72,6 +73,7 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
 )
+from kiro_crew.dbus_client import DBusConnectionLost, DBusError
 
 #: Window ids one backend keeps. Past it the window listed longest ago loses its id,
 #: and a call naming that id refuses as it does for a closed window. One listing
@@ -339,6 +341,18 @@ def live_frame(
     return None
 
 
+def _name_now(client: AtspiClient, frame: Ref, deadline: float) -> str:
+    """The name that *frame* has at this moment, or ``""`` when it did not say."""
+    try:
+        name = client.get_property(frame, IFACE_ACCESSIBLE, "Name", deadline=deadline)
+    except DBusConnectionLost:
+        raise
+    except DBusError:
+        return ""
+    # As the list of the apps and the walk have it, which the target policy was asked about.
+    return atspi_text.name(name) if isinstance(name, str) else ""
+
+
 def snapshot(
     client: AtspiClient,
     frame: Ref,
@@ -363,13 +377,15 @@ def snapshot(
         app_label=app_label,
     )
     root = walk.nodes[0]
-    shape = _Shape(title=root.name[:MAX_TITLE_CHARS], bounds=root.extents or (0, 0, 0, 0))
+    # Read last: the target policy is asked about it, for these rows.
+    title = _name_now(client, frame, deadline) or root.name
+    shape = _Shape(title=title[:MAX_TITLE_CHARS], bounds=root.extents or (0, 0, 0, 0))
     snap, refs = snapshot_linux.build_snapshot(app, shape, walk, req, captured_at=clock())
     if root.extents is None:
         snap = replace(snap, elements=tuple(replace(rec, frame=None) for rec in snap.elements))
     # Whatever the window holds and whatever was asked: no capture runs here.
     snap = replace(snap, window_bounds=None, image_omitted=OMITTED_NO_CAPTURE_ROUTE)
-    return snap, refs
+    return replace(snap, walked_title=root.name[:MAX_TITLE_CHARS]), refs
 
 
 __all__ = [

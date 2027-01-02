@@ -111,6 +111,7 @@ def put(app: AppRef, rec: ElementRec, element: object, text: str, borrowed: bool
         ended = line_breaks.ERR_PAGE_BEGUN_ENDED.format(refusal=stop, line=first)
         raise ComputerUseError(ended) from stop
     err = macos_ffi.ax_set_str(element, AX_VALUE, wanted)
+    served_call.note_sent()  # the page shows this one last, after the keys of the first line
     after, chosen = effect.reread(lambda: _read(element), lambda read: read[0] in (None, wanted))
     refused = err != macos_ffi.AX_ERR_SUCCESS and after == now[0]
     if after != wanted or refused:

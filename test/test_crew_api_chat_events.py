@@ -33,7 +33,7 @@ from kiro_crew.dashboard.crew_api_chat_event_records import ChatLog
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_response_records import RETENTION_LOCK
 from kiro_crew.testing.synthetic_credentials import github_classic
-from kiro_crew.testing.wait import await_until, finished
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until, finished
 
 SRC = Path(chat_events.__file__).resolve().parents[1]
 PLANTED = github_classic(seed=41)
@@ -583,6 +583,28 @@ async def test_each_approval_end_the_index_stores_is_written_once_in_frame_order
         ("tool.completed", {"turn": 3, "tool_call_id": "t1"}),
         ("turn.completed", {"turn": 3, "result": "completed"}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_a_chats_events_do_not_wait_for_a_chat_list_that_waits(log, monkeypatch) -> None:
+    monkeypatch.setattr(list_events, "SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
+    world, state = _served(_row("c1", 1))
+    _open(log, state, "c1")
+    slot, record = world.slots["c1"], _pending(1)
+    future: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+    _approvals(monkeypatch, [record], [future], _Index())
+    list_events.observe(state, state.serialize_slots())
+    chat_events.turn_started(state, slot, 3)
+    chat_events.on_frame(state, "tool_call", {"slot": "c1", "tool_call_id": "t1"})
+    chat_events.approval_raised(state, slot, "r1", future)
+    await _settle(state)
+    assert _brief(log, "c1") == [
+        ("turn.started", {"turn": 3}),
+        ("tool.called", {"turn": 3, "tool_call_id": "t1"}),
+        ("approval.requested", {"turn": 3, "approval_id": record["id"]}),
+    ]
+    # They end no wait either: the list is compared once, when its own time is up.
+    assert list_events._WAITING[state].timer is not None
 
 
 @pytest.mark.asyncio

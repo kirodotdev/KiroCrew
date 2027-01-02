@@ -5,11 +5,13 @@ of raw window ids and ``CGWindowListCreateDescriptionFromArray``; the capture ar
 in ``capture_macos`` keeps a frame only when two of those reads agree. The encode and
 the JPEG size scan below moved here from ``test_computer_use_ffi.py`` and run on the
 same fakes. One test reads real windows on a Mac, because only the real call proves the
-raw-id array is the shape it accepts.
+raw-id array is the shape it accepts. What the window list reads, and how often, is here as
+well.
 """
 
 from __future__ import annotations
 
+import collections
 import struct
 import sys
 
@@ -23,6 +25,7 @@ from test_computer_use_ffi import (
     ENCODED_HEIGHT,
     ENCODED_WIDTH,
     _addr,
+    _FakeFn,
     _Fakes,
 )
 
@@ -132,6 +135,80 @@ def test_the_window_list_reads_each_windows_alpha(fakes: _Fakes):
     unread = {**common, macos_ffi.CG_WINDOW_NUMBER: fakes.new_number(2)}
     fakes.cg.window_list_handle = fakes.new_array([fakes.new_dict(drawn), fakes.new_dict(unread)])
     assert [(w.window_id, w.alpha) for w in macos_ffi.window_list()] == [(1, 0.5), (2, None)]
+
+
+class TestTheListOfAllWindows:
+    """Every act needs it, a session has hundreds of windows, and each value is a call."""
+
+    @pytest.fixture
+    def read(self, fakes: _Fakes) -> "list[tuple[int, str]]":
+        """A session of a window on the menu bar's layer, one without an id, and 1, 2 and 3 on
+        the normal layer; what is read of them, each time as its window and the value's name."""
+        number, entries = fakes.new_number, {}
+        for window_id, layer in ((9, 25), (None, 0), (1, 0), (2, 0), (3, 0)):
+            rect = {name: number(50) for name in ("X", "Y", "Width", "Height")}
+            entry = {
+                macos_ffi.CG_WINDOW_OWNER_PID: number(_PID),
+                macos_ffi.CG_WINDOW_OWNER_NAME: fakes.new_string("TextEdit"),
+                macos_ffi.CG_WINDOW_NAME: fakes.new_string(f"Document {window_id}"),
+                macos_ffi.CG_WINDOW_LAYER: number(layer),
+                macos_ffi.CG_WINDOW_BOUNDS: fakes.new_dict(rect),
+                macos_ffi.CG_WINDOW_ALPHA: number(1.0),
+            }
+            if window_id:
+                entry[macos_ffi.CG_WINDOW_NUMBER] = number(window_id)
+            entries[fakes.new_dict(entry)] = window_id
+        fakes.cg.window_list_handle = fakes.new_array(list(entries))
+        reads: "list[tuple[int, str]]" = []
+        value_of = fakes.cf.CFDictionaryGetValue
+
+        def value(entry, name):
+            if entry in entries:
+                reads.append((entries[entry], fakes.heap.payload(name)))
+            return value_of(entry, name)
+
+        fakes.cf.CFDictionaryGetValue = _FakeFn(value)
+        return reads
+
+    def test_of_a_window_that_is_not_wanted_its_layer_and_its_id_are_read(self, read):
+        everything = macos_ffi.all_windows()
+        read.clear()
+        offered: "list[list[int]]" = []
+
+        def among(window_ids):
+            offered.append(window_ids)
+            return {3, 1, 9}
+
+        found = macos_ffi.all_windows(among=among)
+        assert offered == [[1, 2, 3]]
+        assert found == [w for w in everything if w.window_id in (1, 3)]
+        assert [w.title for w in found] == ["Document 1", "Document 3"]
+        of = {window: {name for one, name in read if one == window} for window, _name in read}
+        both = {macos_ffi.CG_WINDOW_LAYER, macos_ffi.CG_WINDOW_NUMBER}
+        assert (of[9], of[None], of[2]) == ({macos_ffi.CG_WINDOW_LAYER}, both, both)
+
+    def test_the_name_of_a_value_is_made_once_for_all_lists_and_goes_with_the_binding(
+        self, read, fakes: _Fakes
+    ):
+        def made():
+            names = fakes.calls_named(fakes.cf, "CFStringCreateWithCString")
+            return collections.Counter(name.decode() for name, _encoding in names)
+
+        assert len(macos_ffi.all_windows()) == len(macos_ffi.window_list()) == 4
+        assert len(macos_ffi.all_windows(among=set)) == 3
+        names = ["X", "Y", "Width", "Height", *{name for _window, name in read}]
+        assert made() == dict.fromkeys(names, 1)
+        macos_ffi.reset_frameworks()
+        assert not [ref for ref in fakes.heap.live if fakes.heap.payload(ref) in names]
+        assert len(macos_ffi.window_list()) == 4
+        assert made() == dict.fromkeys(names, 2)
+
+    def test_a_name_that_could_not_be_made_is_tried_again(self, read, fakes: _Fakes):
+        make = fakes.cf.CFStringCreateWithCString
+        fakes.cf.CFStringCreateWithCString = _FakeFn(lambda *_how: 0)
+        assert macos_ffi.all_windows() == [] == macos_ffi.all_windows(among=set)
+        fakes.cf.CFStringCreateWithCString = make
+        assert [w.window_id for w in macos_ffi.all_windows()] == [9, 1, 2, 3]
 
 
 @pytest.mark.skipif(sys.platform != "darwin", reason="reads the real window server")

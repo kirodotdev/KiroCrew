@@ -65,6 +65,7 @@ from kiro_crew.computer_use import (
     render,
     served_call,
     spool,
+    structured,
     walk_stop,
     what_changed,
 )
@@ -213,6 +214,20 @@ class ActionRefused(ComputerUseError):
     def __init__(self, message: str, *, focus_take: "bool | None" = False) -> None:
         super().__init__(message)
         self.focus_take = focus_take
+
+
+#: Ends the refusal of a window for the title that it got after the call named it.
+TITLE_BY_NOW = (
+    "That is for the title its window has now, so nothing of it is shown. Ask the user to show "
+    "another tab or document in it"
+)
+
+
+class BlockedByNow(ComputerUseError):
+    """The target policy refuses the title that a window has by now, so nothing of it is told."""
+
+    def __init__(self, refusal: str) -> None:
+        super().__init__(f"{refusal} {TITLE_BY_NOW}")
 
 
 def reported_focus_take(outcome: object) -> "bool | None":
@@ -500,6 +515,10 @@ class ComputerUseService:
         cached: nobody is shown the others, so no index may name a row of one. When the time
         ends in a walk that was made again, the whole one before it is kept. A window that is
         gone by then is refused as in any walk.
+
+        The target policy was asked about the title that *app* had. Where the window has another
+        one by now it is asked again here, for every caller: :class:`BlockedByNow` comes before
+        anything of a window that it refuses is kept or shown.
         """
         snap: "Snapshot | None"
         whole: "Snapshot | None" = None
@@ -531,6 +550,7 @@ class ComputerUseService:
         # holding a secure field or walked incompletely. Before the spool, so a
         # withheld frame never reaches the disk.
         snap = floors.harden_snapshot(snap)
+        self._ask_by_now(app, snap)
         snap = self._persist_image(snap)
         if req.want_image and not snap.image_path and not snap.image_omitted:
             if floors.screenshot_permitted(snap):
@@ -594,6 +614,23 @@ class ComputerUseService:
 
     # ── drift verification ──
 
+    def _ask_by_now(self, app: AppRef, snap: Snapshot) -> None:
+        """Ask the target policy once more about each title that the window had in *snap* and not
+        in *app*, for which it was asked: the one before its rows were read and the one at the end.
+        :class:`BlockedByNow` where it refuses one of them."""
+        titles = {snap.walked_title, snap.window_title} - {"", app.window_title}
+        if not titles:
+            return
+        from kiro_crew.computer_use import enable_state
+
+        cfg, verify = enable_state.load_policy_config(), self.anchor_verifier()
+        for title in sorted(titles):
+            by_now = replace(app, window_title=title)
+            refusal = policy.check_app(by_now, cfg, verify_anchor=verify)
+            if refusal is not None:
+                floors.drop_picture(snap)  # a driver can have written the file itself
+                raise BlockedByNow(refusal)
+
     def verify_fingerprint(
         self, app: AppRef, rec: ElementRec, req: SnapshotRequest, *, session_key: str
     ) -> None:
@@ -640,6 +677,7 @@ class ComputerUseService:
         fresh = result.snapshot
         if fresh is None:
             raise ComputerUseError(f"the driver returned no state for '{app.label}'")
+        self._ask_by_now(app, fresh)
         fresh = render.cleaned(fresh)
         before = render.fingerprint(rec)
         try:
@@ -672,6 +710,7 @@ class ComputerUseService:
         now = render.cleaned(floors.harden_snapshot(result.snapshot))
         if rec and not what_changed.still_meant(read, now, rec, tool, key):
             return None
+        structured.note_used()
         return replace(now, presses=now.presses or None)
 
     @contextmanager
@@ -799,7 +838,7 @@ class ComputerUseService:
             return exc
         if before is not False or exc.focus_take is True:
             return exc
-        self._wait(POST_ACTION_SETTLE_SECS)
+        self._wait(served_call.still_to_wait(POST_ACTION_SETTLE_SECS))
         if not focus_guard.took_front(before, self.frontmost(app)):
             return exc
         return ActionRefused(_with_note(str(exc), focus_guard.NOTE_CAME_TO_FRONT), focus_take=True)

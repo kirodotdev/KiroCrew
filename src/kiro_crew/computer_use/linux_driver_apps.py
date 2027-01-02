@@ -50,7 +50,7 @@ DISPATCH_DEADLINE_SECS = 30.0
 #: How long a launch waits for its new window's accessibility tree. A GTK 4 app
 #: maps its window before it publishes the tree, and the launch snapshots at once.
 LAUNCH_TREE_WAIT_SECS = 5.0
-LAUNCH_TREE_POLL_SECS = 0.2
+LAUNCH_TREE_POLL_SECS = 0.05
 
 _MAX_TOOLKIT_CHARS = 32
 

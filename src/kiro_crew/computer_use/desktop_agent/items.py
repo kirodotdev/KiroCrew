@@ -2,7 +2,8 @@
 
 A window's rows as named things (:func:`of_window`), and the rule over them:
 :func:`waits_for_a_click` for a press, :func:`return_waits` and :func:`key_waits` for a key. It
-goes by what the app calls the thing and what kind of thing it is. Pure functions.
+goes by what the app calls the thing and what kind of thing it is. Pure functions. What a quick
+task is asked about in a window is :mod:`.page`.
 """
 
 from __future__ import annotations

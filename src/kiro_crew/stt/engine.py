@@ -909,17 +909,18 @@ class WhisperEngine:
         abort_if: Callable[[], bool] | None = None,
         kind: str = telemetry.KIND_FINAL,
         sized_window: bool = False,
-    ) -> str:
+    ) -> str | None:
         """Transcribe mono float32 16 kHz audio, returning cleaned text.
 
         ``superseding`` marks a request whose result is only useful if it is the
-        newest one, i.e. a live partial. Such a request aborts as soon as another
-        request arrives, so a slow partial can never delay the final decode
-        behind it.
+        newest one, i.e. a live partial or a decode ahead of the end of an utterance.
+        Such a request aborts as soon as another request arrives, so a slow one can
+        never delay the final decode behind it.
 
-        ``abort_if`` lets a session invalidate its own cosmetic decode when the
-        client stops or disconnects. Only superseding decodes honor it; final
-        recognition always keeps the queued audio and completes independently.
+        ``abort_if`` lets a session invalidate such a decode of its own when the
+        client stops or disconnects, or the speaker goes on. Only superseding decodes
+        honor it; final recognition always keeps the queued audio and completes
+        independently.
 
         ``expect`` is the key the caller prepared. The engine is a process singleton,
         so another session can replace the resident context with a different model or
@@ -938,12 +939,12 @@ class WhisperEngine:
         (:meth:`_note_window_cost`).
 
         Raises :class:`DecodeFailed` when the native call raised, reported a non-zero
-        status, or timed out and was aborted. Returns ``""`` only for no resident
-        model, a superseded partial, or an ``expect`` mismatch, so an empty string
-        means "nothing was heard".
+        status, or timed out and was aborted. Returns ``None`` for no resident model, a
+        superseded request or an ``expect`` mismatch: nobody listened to the audio to its
+        end. ``""`` means that it holds no words.
         """
         if self._model is None:
-            return ""
+            return None
         _, decode_lock = self._locks()
         self._generation += 1
         my_generation = self._generation
@@ -979,10 +980,10 @@ class WhisperEngine:
 
         async with decode_lock:
             if should_abort():
-                return ""
+                return None
             model = self._model
             if model is None:
-                return ""
+                return None
             if expect is not None and self._key != expect:
                 logger.warning(
                     "Refusing a decode prepared for %s while %s is resident; "
@@ -990,7 +991,7 @@ class WhisperEngine:
                     expect.model_path,
                     self._key.model_path if self._key else "nothing",
                 )
-                return ""
+                return None
             if self._window_model is None or self._window_model() is not model:
                 self._window_model = weakref.ref(model)
                 self._full_window_ms = None
@@ -1002,8 +1003,7 @@ class WhisperEngine:
             loop = asyncio.get_running_loop()
             decode_started = time.monotonic()
             # `complete`: segments cover ALL of `pcm`, the only case where `wall_ms`
-            # is a valid timing. A superseded decode that finished still counts; its
-            # text is discarded but its timing feeds the partial budget.
+            # is a valid timing.
             complete = False
             try:
                 # In a list the worker empties, never as a bound argument: see
@@ -1082,7 +1082,6 @@ class WhisperEngine:
                     raise DecodeFailed(f"decode failed: {exc}") from exc
                 self._last_used = time.monotonic()
                 self._warmed_key = self._key
-                complete = True
                 if kind != telemetry.KIND_PREWARM and models.claim_usage_stamp():
                     # Read by the boot prewarm gate (stt_hooks): a host that never
                     # decodes does not pay for resident weights on every launch.
@@ -1093,10 +1092,11 @@ class WhisperEngine:
                     self._stamp_tasks.add(stamp)
                     stamp.add_done_callback(self._stamp_tasks.discard)
                 if should_abort():
-                    return ""
+                    return None
                 # Only after the abort check: an aborted decode unwinds early, and its
                 # short time taken as the full-window reference would make every
                 # sized decode after it look slow.
+                complete = True
                 self._note_window_cost(audio_ctx, (self._last_used - decode_started) * 1000.0)
             finally:
                 # In a `finally` rather than at each exit: this region has six

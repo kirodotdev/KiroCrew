@@ -8,7 +8,9 @@ readers that may see such a window ask here instead.
 
 * :func:`windows` lists them: layer 0, drawn, and on a Space that is not the current one by
   ``macos_skylight.on_other_spaces``. The all-windows list also holds windows on no Space, an
-  app's hidden helpers and what a background launch made, and those are left out.
+  app's hidden helpers and what a background launch made, and those are left out. Every act asks,
+  and most of the time none is elsewhere, so the Spaces are asked about first, for all windows at
+  once, and nothing else is read then.
 * :func:`find` answers for one window id, on the screen or not.
 * :func:`handed_out` names those of an app's windows there that accessibility hands out. Many
   apps list only the windows of the current Space in ``AXWindows`` and still answer their
@@ -63,9 +65,11 @@ def windows(*, titles: bool = True) -> "tuple[macos_ffi.WindowInfo, ...]":
     from kiro_crew.computer_use import macos_skylight  # it imports ``apps_macos``, which reads us
 
     try:
-        rest = app_windows_off_screen(titles=titles)
-        elsewhere = macos_skylight.on_other_spaces(info.window_id for info in rest)
-        return tuple(info for info in rest if info.window_id in elsewhere)
+        there = macos_ffi.all_windows(titles=titles, among=macos_skylight.on_other_spaces)
+        there = [info for info in there if _is_app_window(info)]
+        # A second display shows a Space of its own, and only one of the two is the current one.
+        shown = {info.window_id for info in macos_ffi.window_list(titles=False)} if there else ()
+        return tuple(info for info in there if info.window_id not in shown)
     except Exception:
         logger.debug("windows of other Spaces could not be read", exc_info=True)
         return ()
@@ -74,11 +78,8 @@ def windows(*, titles: bool = True) -> "tuple[macos_ffi.WindowInfo, ...]":
 def app_windows_off_screen(*, titles: bool = True) -> "list[macos_ffi.WindowInfo]":
     """The app windows the screen does not show: elsewhere, hidden, minimized, or a helper."""
     shown = {info.window_id for info in macos_ffi.window_list(titles=False)}
-    return [
-        info
-        for info in macos_ffi.all_windows(titles=titles)
-        if info.window_id not in shown and _is_app_window(info)
-    ]
+    rest = macos_ffi.all_windows(titles=titles, among=lambda ids: set(ids) - shown)
+    return [info for info in rest if _is_app_window(info)]
 
 
 def _is_app_window(info: "macos_ffi.WindowInfo") -> bool:

@@ -1011,8 +1011,9 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   a file, and before a command that does more than look something up, open the chat in the
   dashboard and pick **Normal** under the message box; the model and the effort are there too.
   What you allowed for good still runs. That does not reach the fast short tasks below,
-  which show no permission card in any mode: they are off until you turn them on, and turning
-  off their switch ends them.
+  which show no permission card in any mode. They are off until you turn them on, but for one kind
+  that **Approve for me**, **Trust** and **YOLO** do at once: you say the exact name of a switch, a
+  tab or an ordinary button.
   Your pick stays with that chat, and a chat you already have keeps what it had.
   When you quit the app and open it again, a panel chat on **Approve for me** goes on in it, also
   when you picked it yourself. One on another mode starts again on Normal, as other chats do.
@@ -1151,19 +1152,32 @@ Kiro Crew installs no second app for it: a release candidate of 0.17.0 also held
   `session.semantic_search` on, it also finds a session by what it was about. The
   panel itself looks the same: no list is added to it.
 - **Short tasks, fast.** A short task in one app, such as "pause the music in Music" or
-  "open Notes and write hello", can be done in seconds, without waiting for the agent. Turn
+  "open Notes and make a new note", can be done in seconds and in one go, without the agent. Turn
   on **Do short desktop tasks without asking at each step** for **Desktop: short tasks done fast**, on the
-  Decisions card under Settings > Developer > Feature Previews. You need a decision model that answers within half a second;
-  Kiro Crew comes with none set up. The model then gets your request, the app's name and the
-  text of the window. To have it work in an app that is not in front, write the app's name as
-  the app does, such as "in Notes". No permission card shows. Stop ends it. Pause ends it too: the agent takes over and
-  waits until you resume. It types only words from your request. If you ask to send, buy,
-  delete or sign in, the agent does it as usual. If such a step, or one that pushes code, comes up on
-  the way, or the window asks for a password, it stops there, leaves the step to you, and reads Needs you. It never changes
-  System Settings. A request it is not sure about goes to the agent as usual, about a second
-  later at most. If it gets stuck, the agent goes on from there. It looks at the
-  window once more right before each step: when that shows something else by then, such as the next song or another
-  chat, it does not act and decides anew.
+  Decisions card under Settings > Developer > Feature Previews. You need a decision model that answers
+  within half a second; Kiro Crew comes with none set up, and those it runs itself are too slow. The model gets
+  your request, the app's name and, for something to do there now, the text of the window. To have it work in
+  another app, write its name as that app does, such as "in Notes". No permission card shows. Stop ends
+  it. So does Pause: the agent takes over and waits until you resume. It types only words from your request, and
+  only into an empty field. When it gets stuck, the agent goes on. So it does at a button such as **OK**, at what cannot simply be undone, such as
+  Send, Delete or Push, and at what could do harm by mistake, such as unlocking a door. On **Normal** and on
+  **Approve for me** you get a card before **Send**, **Delete** or **Push** is pressed. When a password field
+  comes up, it stops, leaves that to you, and reads Needs you. It never works in System Settings or in a password
+  app it knows, such as 1Password; passwords open in a browser are a page like any other. A request it is not sure
+  about goes to the agent a moment later. It checks each button again before
+  the press, and the window at the end. When it finds something else, such as the next song, it decides anew.
+- **Say the exact name.** You can say the whole name of one switch, tab or ordinary button of the app in
+  front and what to do with it, such as "turn on Dark mode", "open the Library tab" or "press Play". Then it
+  is done at once: no model is asked and no card shows. Of the switches, those for a light or another thing in
+  a room and for how something looks or plays work so. On **Approve for me**, **Trust** and **YOLO** this
+  needs no decision model and no switch. On **Normal** and **Reads** it needs the switch above. Everything
+  else goes to the agent or, with that switch on, to the decision model: a name that two controls have, more
+  words than that, a button such as **Send**, **Delete**, **Save** or **Cancel**, and any other switch, such as
+  **Bluetooth**, **Private account** or a firewall. The first order for a page in a
+  browser such as Chrome can go there too, since reading a page turns something on in that browser. So does
+  every such request while `hooks.confirm_tools`, `hooks.auto_deny_tools` or a policy of your organization
+  names `computer_click` or `computer_get_state`. When an app takes more than about a second to show its
+  window, the order is the agent's.
 - **Its steps.** Each step it took is listed with a check once it did what it asked.
   A step outside an app says only its kind, such as **Read a file**, **Search the web**
   or **Use Jira**; what it read or ran is in the chat.

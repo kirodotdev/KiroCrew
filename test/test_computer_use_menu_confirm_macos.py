@@ -30,6 +30,7 @@ from test_computer_use_window_state_macos import (  # noqa: F401 -- fixtures, by
 )
 
 from kiro_crew.computer_use import (
+    chromium_page_macos,
     macos_driver,
     macos_ffi,
     render,
@@ -92,10 +93,10 @@ def test_a_box_reads_as_what_macos_has_for_it(fakes, number, says):
 def test_a_short_walk_waits_for_no_page(fakes, monkeypatch):
     """What makes Chrome show its page takes seconds, and the walk is made again for a moment."""
     _stage_window(fakes, children=[{"role": "AXButton", "title": "B"}])
-    monkeypatch.setattr(snapshot_macos, "_needs_chromium_web_content", lambda *_: True)
+    monkeypatch.setattr(chromium_page_macos, "needs_web_content", lambda *_: True)
     asked = []
     monkeypatch.setattr(
-        snapshot_macos, "_expose_chromium_web_content", lambda *_a, **_kw: asked.append(1)
+        chromium_page_macos, "expose_web_content", lambda *_a, **_kw: asked.append(1)
     )
     short = snapshot_macos.build_snapshot(_APP, _req(max_secs=30.0))
     assert asked == [] and short.walk_stop == walk_stop.TIME  # not a page that is gone
@@ -121,7 +122,9 @@ def test_an_item_that_takes_no_press_gets_the_key(mac, element, monkeypatch, pag
     monkeypatch.setattr(macos_driver, "_page_state", lambda *_: state)
     monkeypatch.setattr(macos_driver.chromium_page_macos, "live_actions", lambda *_: set())
     monkeypatch.setattr(
-        macos_ffi, "ax_perform_bounded", lambda *_: (macos_ffi.AX_ERR_ACTION_UNSUPPORTED, False)
+        macos_ffi,
+        "ax_perform_bounded",
+        lambda *_, **_ask: (macos_ffi.AX_ERR_ACTION_UNSUPPORTED, False),
     )
     monkeypatch.setattr(macos_driver, "_ancestor_press", lambda *_a, **_k: pytest.fail("pressed"))
     result = macos_driver.MacOSBackend().press_key(mac.app(), _ITEM, "return")
@@ -142,7 +145,7 @@ def test_the_words_of_the_refusal_do_not_decide_it(mac, element, monkeypatch, re
 @pytest.mark.parametrize("err", [-25204, -25202], ids=["no-answer", "gone"])
 def test_a_press_that_failed_otherwise_sends_no_key(mac, element, monkeypatch, err):
     """It may have landed, or the item is another one."""
-    monkeypatch.setattr(macos_ffi, "ax_perform_bounded", lambda *_: (err, False))
+    monkeypatch.setattr(macos_ffi, "ax_perform_bounded", lambda *_, **_ask: (err, False))
     assert not macos_driver.MacOSBackend().press_key(mac.app(), _ITEM, "return").ok
     assert mac.log == []
 

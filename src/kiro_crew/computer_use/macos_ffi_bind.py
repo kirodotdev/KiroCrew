@@ -90,6 +90,9 @@ K_CF_NUMBER_DOUBLE = 13
 K_AX_VALUE_CG_POINT = 1
 K_AX_VALUE_CG_SIZE = 2
 K_AX_VALUE_CF_RANGE = 4
+# ``kAXValueAXErrorType``: an ``AXError`` (int32), which stands for an attribute that failed in
+# the answer to a request for several (``macos_ffi_batch``).
+K_AX_VALUE_AX_ERROR = 5
 
 # ── Accessibility error codes ──
 AX_ERR_SUCCESS = 0
@@ -385,6 +388,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     # walking ``AXChildren`` are distinct allocations), and comparing the raw
     # addresses would answer "not the same" for the element the caret is in.
     (LIB_CF, "CFEqual", c_bool, [c_void_p, c_void_p]),
+    # One number for all that are equal. A CFHashCode is an unsigned long.
+    (LIB_CF, "CFHash", c_uint64, [c_void_p]),
     # ── CoreFoundation: strings ──
     (LIB_CF, "CFStringCreateWithCString", c_void_p, [c_void_p, c_char_p, c_uint32]),
     # CFIndex is a signed long (64-bit here), NOT an int32 — a 32-bit restype
@@ -400,7 +405,8 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_CF, "CFArrayGetCount", c_long, [c_void_p]),
     (LIB_CF, "CFArrayGetValueAtIndex", c_void_p, [c_void_p, c_long]),
     # No callbacks: the array holds raw ``CGWindowID`` values, not CF objects, which is
-    # the shape ``CGWindowListCreateDescriptionFromArray`` reads.
+    # the shape ``CGWindowListCreateDescriptionFromArray`` reads. One of attribute names does
+    # not own them either: its maker keeps them as long as it (``macos_ffi_batch``).
     (LIB_CF, "CFArrayCreate", c_void_p, [c_void_p, POINTER(c_void_p), c_long, c_void_p]),
     # ── CoreFoundation: dictionaries ──
     (LIB_CF, "CFDictionaryGetTypeID", _CF_TYPE_ID, []),
@@ -424,6 +430,14 @@ _FN_SPECS: tuple[tuple[str, str, Any, list[Any]], ...] = (
     (LIB_AX, "AXUIElementGetTypeID", _CF_TYPE_ID, []),
     (LIB_AX, "AXUIElementCreateApplication", c_void_p, [c_int32]),
     (LIB_AX, "AXUIElementCopyAttributeValue", c_int32, [c_void_p, c_void_p, POINTER(c_void_p)]),
+    # Several attributes in one request: the names as a CFArray, no options, and the values as
+    # a CFArray that the caller owns (``macos_ffi_batch``).
+    (
+        LIB_AX,
+        "AXUIElementCopyMultipleAttributeValues",
+        c_int32,
+        [c_void_p, c_void_p, c_uint32, POINTER(c_void_p)],
+    ),
     (LIB_AX, "AXUIElementSetAttributeValue", c_int32, [c_void_p, c_void_p, c_void_p]),
     (LIB_AX, "AXUIElementCopyActionNames", c_int32, [c_void_p, POINTER(c_void_p)]),
     (LIB_AX, "AXUIElementPerformAction", c_int32, [c_void_p, c_void_p]),
@@ -603,6 +617,9 @@ class Libs:
     #: The elements that have a number (``macos_ffi_ax.element_number``), the one used last at the
     #: end. They are of this binding, so they go with it.
     numbered: "OrderedDict[int, Any]" = field(default_factory=OrderedDict)
+    #: The names of the values in an entry of the window list as CFStrings, each made once
+    #: (``macos_ffi_window._entry_value``): every entry of every list is asked for the same ones.
+    entry_keys: "dict[str, Any]" = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -800,12 +817,14 @@ def reset_frameworks() -> None:
 
     For the swap seam and for tests that install a fake ``CDLL``: without this a
     test's fake would never be bound because the real handles are already cached.
-    Releases the event source and the numbered elements rather than leaking them.
+    Releases the event source, the numbered elements and the keys of a window's entry rather
+    than leaking them.
     """
     global _libs, _type_ids, _event_source
     with _init_lock:
         if _libs is not None:
-            held = [*_libs.numbered.values(), *([_event_source] if _event_source else [])]
+            held = [*_libs.numbered.values(), *_libs.entry_keys.values()]
+            held += [_event_source] if _event_source else []
             try:
                 for ref in held:
                     _libs.cf.CFRelease(ref)

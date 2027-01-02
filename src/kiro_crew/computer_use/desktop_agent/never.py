@@ -1,22 +1,24 @@
 """What a fast desktop run never does, whatever the decision model answers.
 
-Code decides these, from closed lists, before a request goes out and again before a move
-is made:
+Code decides these, from closed lists: an app before anything of it is read, a control before
+it is pressed.
 
 * **apps** (:func:`app_refused`): the ones that hold settings, passwords, purchases or
   installs, and every terminal a launch refuses (``launch_macos.is_terminal``);
-* **a request or a control that names an act that is hard to take back**
-  (:func:`names_hard_act`): sending, buying, deleting, signing in or out, granting,
-  installing. A request that does goes to the ordinary turn, and a control that does
-  stops the run;
-* **a control that only answers a question** ("OK", "Continue"), starts a call, a print or the
-  like, or commits something by its own name ("Push", :func:`commits`), all in
-  :func:`control_refused`: a request may hold those words freely;
+* **a control that names an act that is hard to take back** (:func:`names_hard_act`):
+  sending, buying, deleting, signing in or out, granting, installing;
+* **a control that only answers a question** ("OK", "Continue"), which stands elsewhere in the
+  window, starts a call, a print or the like, or commits something by its own name ("Push",
+  :func:`commits`), all in :func:`control_refused`;
 * **a window with a password field** is refused by the loop from the window itself
   (``structured.Window.secure``).
 
-A chat on Approve for me leaves less to the person: only a control that commits something
+A run that meets such a control hands over to the agent, which goes on under the chat's own
+mode. Nobody looks for these words in the request: what it leads to is judged at each control.
+
+A chat on Approve for me asks the person about less: only a control that commits something
 (:func:`commits`), which a draft, a view and a plain step do not (``items.waits_for_a_click``).
+A run presses none of those either, since it asks nobody.
 
 The lists are strict on purpose: a word in them that means something harmless costs the
 person speed and nothing else. They hold the languages the dashboard speaks. A control
@@ -53,7 +55,9 @@ APPS: frozenset[str] = frozenset(
     }
 )
 
-#: The same apps by the names a launch goes by, before there is a bundle id to read.
+#: The same apps by the names a launch goes by, before there is a bundle id to read. Then those
+#: that keep passwords and codes: an open one shows them as plain text. Last the terminals that a
+#: launch does not refuse.
 APP_NAMES: frozenset[str] = frozenset(
     {
         "system preferences",
@@ -68,6 +72,12 @@ APP_NAMES: frozenset[str] = frozenset(
         "disk utility",
         "activity monitor",
         "migration assistant",
+        *(
+            "1password, 1password 7, authy desktop, bitwarden, dashlane, enpass, keepassx, keepassxc, "
+            "keeper password manager, lastpass, ledger live, macpass, nordpass, proton pass, "
+            "roboform, secrets, strongbox, trezor suite"
+        ).split(", "),
+        *"cmux, ghostty, rio, tabby, termius, wave".split(", "),
     }
 )
 
@@ -177,7 +187,13 @@ _STEPS: frozenset[str] = frozenset(
     "next 下一步 次へ 다음 siguiente suivant weiter avanti avançar далее".split()
 )
 
-#: Words that end a run on a control and mean nothing in a request.
+#: What a player has beside them: there they only go on to the next song.
+_PLAYS: frozenset[str] = frozenset(
+    "play pause 播放 暂停 再生 一時停止 재생 일시정지 reproducir pausar lire lecture wiedergabe "
+    "abspielen riproduci pausa reproduzir воспроизвести пауза".split()
+)
+
+#: English words in a control's name that end a run on it too.
 _CONTROL_WORDS: frozenset[str] = frozenset(
     "archive bin block report call dial facetime join leave follow like record print eject "
     "merge approve deploy run execute import export upload disconnect disable enable".split()
@@ -697,10 +713,16 @@ def only_answers(name: str) -> bool:
     return _whole(name) in _ANSWERS - _STEPS
 
 
-def control_refused(name: str) -> bool:
-    """Whether a control called *name* is one no run presses."""
+def plays(names: "Iterable[str]") -> bool:
+    """Whether controls called *names* are those of a player."""
+    return any(_whole(name) in _PLAYS for name in names)
+
+
+def control_refused(name: str, *, player: bool = False) -> bool:
+    """Whether a control called *name* is one no run presses, each that asks for a card on
+    Approve for me among them. *player*: it stands beside what :func:`plays`."""
     return (
-        _whole(name) in _ANSWERS
+        _whole(name) in (_ANSWERS - _STEPS if player else _ANSWERS)
         or not _CONTROL_WORDS.isdisjoint(_words(name))
         or names_hard_act(name)
         or commits(name)
@@ -727,6 +749,7 @@ __all__ = [
     "control_refused",
     "names_hard_act",
     "only_answers",
+    "plays",
     "runs_together",
     "sends",
     "tells_of_an_act",

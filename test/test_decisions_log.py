@@ -154,7 +154,7 @@ class TestBounds:
         assert row["answers"]["v"]["value"] == 0.25
 
     def test_too_many_answers_are_capped(self):
-        answers = {f"q{i}": Answer(f"q{i}", "A", 0.5) for i in range(50)}
+        answers = {f"q{i}": Answer(f"q{i}", "A", 0.5) for i in range(200)}
         assert len(_row(answers=answers)["answers"]) == log_mod._MAX_ANSWERS
 
     def test_an_unbounded_repr_is_still_bounded(self):

@@ -98,6 +98,15 @@ _POPULATED: dict = {
     "_telemetry_notice_shown": "0123456789abcdef",
     "_project_hook_files_notice_shown": "fedcba9876543210",
     "_session_notice_marks": ["0123456789abcdef", "fedcba9876543210"],
+    "_desktop_run": (
+        {
+            "content": "[Desktop run]",
+            "source": "desktop run",
+            "ephemeral": True,
+            "injectedAt": 1.0,
+            "mid": "mid-asked",
+        },
+    ),
     "forked_from": "parent-slot",
     "forked_from_created_at": "2026-01-01T00:00:00",
     "fork_copy_end_mid": "mid-child-last-copy",

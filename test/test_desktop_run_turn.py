@@ -10,13 +10,17 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
+import threading
 import time
 from types import SimpleNamespace
 from typing import Any, Iterator
 
 import pytest
+from chat_test_helpers import _make_state
 from turn_harness import SlotSpec, TurnContext, TurnScript, run_turn
 
+from kiro_crew import history_turn_state, shutdown_event
 from kiro_crew.acp.types import (
     EVENT_CLEAR_STATUS,
     EVENT_COMPLETE,
@@ -24,16 +28,27 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.computer_use import structured
 from kiro_crew.computer_use.desktop_agent import hold, identity, loop
 from kiro_crew.computer_use.desktop_agent.moves import AppName
-from kiro_crew.dashboard import desktop_run
+from kiro_crew.computer_use.types import TOOL_CLICK, TOOL_END_TURN, TOOL_GET_STATE
+from kiro_crew.dashboard import chat_persistence, chat_runner, desktop_run
+from kiro_crew.dashboard.chat_persistence import _rehydrate_slot_from_history
 from kiro_crew.dashboard.chat_utils_slots import effective_session_key
 from kiro_crew.dashboard.handlers import computer_use_desktop_agent as panel
+from kiro_crew.dashboard.slot_buffers import restored_runs
+from kiro_crew.dashboard.slot_persistence.turn_marker import (
+    _RESTART_INTERRUPTION_KIND,
+    _reconcile_local_turn_marker,
+)
 from kiro_crew.dashboard.slot_queue_repository import PUT_BACK_KEY
 from kiro_crew.dashboard.state import SlotOrigin, _ChatSlot
+from kiro_crew.decision_thresholds import REALTIME_LATENCY_MS
 from kiro_crew.decisions import gate
 from kiro_crew.decisions.provider import Capabilities
+from kiro_crew.system_notice_kinds import TASKRUNNER_NOTICE_KIND
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 REPLY = AcpEvent(kind=EVENT_TEXT_CHUNK, text="from the agent")
 END = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
@@ -52,15 +67,19 @@ class Gate:
 
     def __init__(self) -> None:
         self.on = True
-        self.latency_ms = 150
+        #: ``None``: no decision model is set up.
+        self.latency_ms: "int | None" = 150
+        self.local = False
         self.asked: "list[str]" = []
 
     def is_enabled(self, point: str, *, session_key: "str | None" = None, **_: Any) -> bool:
         self.asked.append(point)
         return self.on
 
-    def capabilities(self, *_: Any) -> Capabilities:
-        return Capabilities(max_in_flight=1, latency_ms=self.latency_ms)
+    def capabilities(self, *_: Any) -> "Capabilities | None":
+        if self.latency_ms is None:
+            return None
+        return Capabilities(max_in_flight=1, latency_ms=self.latency_ms, local=self.local)
 
 
 @pytest.fixture
@@ -116,6 +135,16 @@ def runs(monkeypatch: pytest.MonkeyPatch) -> Runs:
     return fake
 
 
+class Listing:
+    """Stands where the panel's list of the apps does: how often a new one was begun."""
+
+    def __init__(self) -> None:
+        self.begun = 0
+
+    def begin(self) -> None:
+        self.begun += 1
+
+
 def _entry(source: str, content: str = "x") -> "dict[str, Any]":
     return {"source": source, "content": content, "ephemeral": True, "injectedAt": time.time()}
 
@@ -138,6 +167,7 @@ def _asked(*, leave: bool = True, also: Any = None, **ask: Any) -> Any:
         ctx.slot._origin = SlotOrigin.DESKTOP_AGENT
         agent = panel.DesktopAgent(ctx.state)
         agent.read_facts = lambda: panel.Facts(computer_use_on=True)
+        agent.apps = Listing()
         if leave:
             at = asyncio.get_running_loop().time()
             made = {"send_id": SEND, "seen": (hold.get_hold().snapshot().stops, 0), "at": at}
@@ -155,6 +185,7 @@ async def _turn(
     send_id: str = SEND,
     user_row: bool = True,
     fails_with: "BaseException | None" = None,
+    then: "TurnScript | None" = None,
     **kwargs: Any,
 ) -> Any:
     kwargs.setdefault(
@@ -168,6 +199,7 @@ async def _turn(
             user_row=user_row,
             allocation_error=fails_with,
             run_kwargs={**PERSON, **kwargs},
+            then=then,
         ),
         slot=SlotSpec(key="desk-1"),
     )
@@ -432,14 +464,25 @@ async def test_without_consent_the_turn_is_the_agents(held, armed, runs) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("latency_ms", [501, 1000, 8000])
-async def test_a_slower_model_is_not_even_asked_for_consent(
-    held, armed, runs, latency_ms: int
+@pytest.mark.parametrize(
+    ("latency_ms", "local"),
+    [(None, False), (REALTIME_LATENCY_MS + 1, False), (8000, False), (150, True)],
+    ids=["none is set up", "too slow", "far too slow", "on this machine"],
+)
+async def test_without_a_model_that_answers_in_time_nobody_is_even_asked_for_consent(
+    held, armed, runs, latency_ms: "int | None", local: bool
 ) -> None:
-    armed.latency_ms = latency_ms
+    armed.latency_ms, armed.local = latency_ms, local
     record = await _turn()
     assert (armed.asked, runs.given) == ([], [])
     assert _replies(record) == ["from the agent"]
+
+
+@pytest.mark.asyncio
+async def test_a_model_that_answers_just_in_time_will_do(held, armed, runs) -> None:
+    armed.latency_ms = REALTIME_LATENCY_MS
+    await _turn()
+    assert (armed.asked, runs.given) == (["computer.task"], [(WORDS, FRONT)])
 
 
 @pytest.mark.asyncio
@@ -450,6 +493,20 @@ async def test_no_run_starts_when_the_persons_input_cannot_be_read(held, armed, 
 
 
 # ── what follows ──
+
+
+@pytest.mark.asyncio
+async def test_the_apps_are_listed_anew_as_soon_as_a_run_is_done(held, armed, runs) -> None:
+    """It may have opened one, and the next request can come at once and name that one."""
+    agents: "list[Any]" = []
+    begun: "list[int]" = []
+
+    async def look(_env: Any) -> None:
+        begun.append(agents[0].apps.begun)
+
+    runs.act = look
+    await _turn(setup=_asked(also=lambda ctx: agents.append(ctx.slot._desktop_ask.agent)))
+    assert (runs.outcome.kind, [*begun, agents[0].apps.begun]) == (loop.DONE, [0, 1])
 
 
 @pytest.mark.asyncio
@@ -605,9 +662,9 @@ def test_a_newer_summary_is_not_taken_for_the_one_delivered() -> None:
     slot._desktop_run = (older,)
     turn: Any = SimpleNamespace(slot=slot, _desktop_run_told=())
     assert desktop_run.tell(turn) == (older,)
-    slot._desktop_run = (older, newer)
+    slot._desktop_run, slot._dirty = (older, newer), False
     desktop_run.delivered(turn)
-    assert slot._desktop_run == (newer,)
+    assert slot._desktop_run == (newer,) and slot._dirty
 
 
 @pytest.mark.asyncio
@@ -625,11 +682,28 @@ async def test_a_clear_takes_what_the_runs_did_with_the_conversation() -> None:
     assert slots[0]._desktop_run == ()
 
 
+def test_what_the_agent_was_not_told_of_is_read_back_off_the_chats_line() -> None:
+    """And nothing else that the line may say, which others can write too."""
+    slot = _ChatSlot("desk-1")
+    for n in range(2):
+        done = loop.Outcome(loop.DONE, app="Calculator")
+        assert desktop_run._keep(slot, f"request {n}", done, {"meta": {"mid": f"row {n}"}})
+    line = json.loads(json.dumps(list(slot._desktop_run)))
+    assert restored_runs(line) == slot._desktop_run
+    first = line[0]
+    others = [{**first, "source": "some app"}, {**first, "content": 1}, {"content": "x"}, "x"]
+    assert restored_runs([*others, {**first, "injectedAt": "now"}]) == ()
+    for odd in (7, "m" * 200):
+        assert restored_runs([{**first, "mid": odd}]) == ({**first, "mid": None},)
+    assert restored_runs(None) == restored_runs("x") == ()
+    assert len(restored_runs(line * desktop_run.MAX_KEPT)) == desktop_run.MAX_KEPT
+
+
 def test_only_the_newest_runs_are_kept() -> None:
     slot = _ChatSlot("desk-1")
     for n in range(desktop_run.MAX_KEPT + 2):
         done = loop.Outcome(loop.DONE, app="Calculator", done=(f"Pressed {n}",))
-        assert desktop_run._keep(slot, "x", done)
+        assert desktop_run._keep(slot, "x", done, None)
     assert len(slot._desktop_run) == desktop_run.MAX_KEPT
     assert "Pressed 2" in slot._desktop_run[0]["content"]
 
@@ -648,21 +722,42 @@ async def test_a_request_the_agent_goes_on_with_keeps_its_entry(
 
 
 @pytest.mark.asyncio
-async def test_needs_you_ends_the_turn_and_never_reaches_the_agent(held, armed, runs) -> None:
-    ended = loop.Outcome(
-        loop.NEEDS_YOU, "hard_to_undo", "Mail", left='button "Send"', done=("Pressed New",)
-    )
-    runs.outcome = SimpleNamespace(**{**vars(ended), "left_label": "Send", "left_held": ""})
+async def test_a_password_field_ends_the_turn_and_never_reaches_the_agent(
+    held, armed, runs
+) -> None:
+    runs.outcome = loop.Outcome(loop.NEEDS_YOU, "password_field", "Mail", done=("Pressed New",))
     record = await _turn()
     [words] = _replies(record)
-    assert words == (
-        'I didn\'t press "Send" in Mail. It may be hard to undo. Do it yourself, then ask me for '
-        "the rest."
-    )
+    assert words.startswith("I stopped in Mail because the window has a password field.")
     # The panel shows it as neither done nor failed.
     [row] = [row for row in record.window if row.get("content") == words]
     assert row["meta"]["ending"] == "needs-you"
     assert record.provider_calls == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("done", [("Pressed New",), ()])
+async def test_the_agent_goes_on_from_a_step_that_was_not_made(
+    held, armed, runs, done: "tuple[str, ...]"
+) -> None:
+    runs.outcome = loop.Outcome(
+        loop.HANDOVER, "hard_to_undo", "Mail", left='button "Send"', done=done
+    )
+    record = await _turn(setup=_asked(also=_builds_prompts))
+    told = str(record.provider_calls)
+    assert all(line in told for line in done)
+    assert "Send" in told and "Go on from here" in told
+    assert "Do it only if the request asks for it." in told
+    assert _replies(record) == ["from the agent"]
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_did_nothing_goes_on_with_an_agent_that_cannot_be_told_of_it(
+    held, armed, runs
+) -> None:
+    """There is nothing that it could do twice. Without a built prompt nobody tells it."""
+    runs.outcome = loop.Outcome(loop.HANDOVER, "hard_to_undo", "Mail", left='button "Send"')
+    assert _replies(await _turn()) == ["from the agent"]
 
 
 @pytest.mark.asyncio
@@ -738,19 +833,353 @@ async def test_a_stopped_run_ends_quietly_and_the_next_turn_knows(held, armed, r
     assert record.provider_calls == ()
 
 
+# ── a gateway that ends ──
+
+
+class Restarted:
+    """The chat as a gateway that starts now shows it, from what is on disk alone."""
+
+    def __init__(self) -> None:
+        self.folder: Any = None
+        self.rows: "list[dict[str, Any]]" = []
+        #: What its agent is told of the fast runs before.
+        self.told: "list[str]" = []
+        #: The chat's own row of the panel's words, which their turn starts from.
+        self.row: "dict[str, Any]" = {}
+
+    def of(self, ctx: TurnContext) -> None:
+        self.folder = ctx.state.conversation_log._dir
+
+    def asked(self, ctx: TurnContext) -> None:
+        """With the row of the panel's words, under the id they were sent with."""
+        self.of(ctx)
+        meta = {"human": True, "sendId": SEND}
+        self.row.update(ctx.slot.append("user", WORDS, "msg msg-u", meta=meta))
+        ctx.slot.messages[-1] = self.row
+
+    def says_cut(self) -> bool:
+        """Read it: does it say that its last turn was interrupted?"""
+        slot = _rehydrate_slot_from_history(_make_state(self.folder), "desk-1")
+        self.rows = [] if slot is None else slot.messages
+        self.told = [] if slot is None else [str(run["content"]) for run in slot._desktop_run]
+        last = self.rows[-1] if self.rows else {}
+        return (last.get("meta") or {}).get("kind") == _RESTART_INTERRUPTION_KIND
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_ends_during_a_run_leaves_a_chat_that_says_so(
+    held, armed, runs
+) -> None:
+    """An update, a restart or a crash. What was asked is in the chat too, and can be resumed."""
+    chat = Restarted()
+    seen: "list[str]" = []
+
+    async def at_work(_env: Any) -> None:
+        await async_wait_until(chat.says_cut, off_loop=True)
+        seen.extend(str(row["role"]) for row in chat.rows)
+
+    runs.act = at_work
+    record = await _turn(setup=_asked(also=chat.of))
+    assert seen == ["user", "error"] and chat.rows[0]["content"] == WORDS
+    assert _replies(record) == ['Done in Calculator. It shows "42".']
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_that_is_killed_during_a_run_leaves_what_to_tell_the_agent(
+    held, armed, runs
+) -> None:
+    """It keeps nothing at its end. The agent of that chat was never given the request."""
+    chat = Restarted()
+    slots: "list[Any]" = []
+    killed: "list[str]" = []
+
+    async def at_work(_env: Any) -> None:
+        await async_wait_until(chat.says_cut, off_loop=True)
+        killed.extend(chat.told)
+
+    def before(ctx: TurnContext) -> None:
+        chat.asked(ctx)
+        slots.append(ctx.slot)
+
+    runs.act = at_work
+    await _turn(setup=_asked(also=before), user_row=False, _current_message=chat.row)
+    [told] = killed
+    assert WORDS in told and "may be done" in told and "read the window first" in told
+    # This run came to its end, so that is what is told, and nothing else.
+    [kept] = slots[0]._desktop_run
+    assert "Pressed 1" in kept["content"] and "may be done" not in kept["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("done", [(), ("Pressed 1",)])
+async def test_a_run_that_the_gateways_end_cut_is_told_once(
+    held, armed, runs, done: "tuple[str, ...]"
+) -> None:
+    """With what it did where that was kept, and else as one of which nothing was kept."""
+    chat = Restarted()
+
+    async def over(env: Any) -> None:
+        shutdown_event.set()
+        env.stopped(loop.Outcome(loop.STOPPED, app="Calculator", done=done))
+        raise asyncio.CancelledError
+
+    async def read(ctx: TurnContext) -> None:
+        await asyncio.to_thread(ctx.state.flush_slot_now, ctx.slot)
+        shutdown_event.clear()
+        chat.of(ctx)
+        assert await asyncio.to_thread(chat.says_cut)
+
+    runs.act = over
+    then = TurnScript(events=[REPLY, END], setup=read)
+    try:
+        await _turn(
+            setup=_asked(also=chat.asked), user_row=False, then=then, _current_message=chat.row
+        )
+    finally:
+        shutdown_event.clear()
+    [told] = chat.told
+    assert WORDS in told and told.endswith("do not repeat what was done.")
+    assert ("Pressed 1" in told, "may be done" in told) == (bool(done), not done)
+
+
+#: Rows that a request can have under it: the run's, the app's own and the agent's.
+RUNS_STEP = ("tool", "click", {"tool_call_id": f"{desktop_run.STEP_ID_PREFIX}1"})
+MEMORY_LOW = ("assistant", "Memory is low.", {"kind": "compaction", "notice": "memory_guard"})
+TASK_ENDED = ("assistant", "A task ended.", {"kind": TASKRUNNER_NOTICE_KIND})
+AGENTS_CALL = ("tool", "click", {"tool_call_id": "toolu_1"})
+AGENTS_WORDS = ("assistant", "I will look at it.", {})
+
+
+@pytest.mark.parametrize(
+    ("began", "since", "told"),
+    [
+        (True, [], True),
+        (True, [RUNS_STEP], True),
+        (True, [MEMORY_LOW], True),
+        (True, [TASK_ENDED, RUNS_STEP, MEMORY_LOW], True),
+        (True, [RUNS_STEP, AGENTS_CALL], False),
+        (True, [AGENTS_WORDS], False),
+        (True, [TASK_ENDED, AGENTS_WORDS, MEMORY_LOW], False),
+        (False, [], False),
+    ],
+)
+def test_only_a_cut_request_that_a_run_had_is_told(
+    began: bool, since: "list[Any]", told: bool
+) -> None:
+    """Any other is the agent's own, and its session has it. What the app itself wrote since, such
+    as a word on the memory, does not count."""
+    slot = _ChatSlot("desk-1")
+    meta = {"sendId": SEND, **({desktop_run.DESKTOP_RUN_BEGAN_META_KEY: True} if began else {})}
+    row = slot.append("user", WORDS, "msg msg-u", meta=meta)
+    for role, text, more in since:
+        slot.append(role, text, "msg", meta=dict(more))
+    anchor = {"mid": row["meta"]["mid"], "ts": row["ts"], "after_mid": ""}
+    assert _reconcile_local_turn_marker(slot, 1, anchor=anchor)
+    assert [WORDS in str(run["content"]) for run in slot._desktop_run] == [True] * told
+
+
+def _cut(slot: _ChatSlot, kept: "loop.Outcome | None" = None) -> None:
+    """A run had the request, and *kept* what it did, when the gateway was killed. Meanwhile the
+    clock of this computer was set back."""
+    meta = {"sendId": SEND, desktop_run.DESKTOP_RUN_BEGAN_META_KEY: True}
+    row = slot.append("user", WORDS, "msg msg-u", meta=meta)
+    if kept is not None:
+        assert desktop_run._keep(slot, WORDS, kept, row)
+        slot._desktop_run[-1]["injectedAt"] -= 3600
+    anchor = {"mid": row["meta"]["mid"], "ts": row["ts"], "after_mid": ""}
+    assert _reconcile_local_turn_marker(slot, 1, anchor=anchor)
+
+
+def test_a_request_is_told_as_often_as_it_was_cut() -> None:
+    """The same words can be asked again, and that run be cut as well."""
+    slot = _ChatSlot("desk-1")
+    _cut(slot)
+    _cut(slot)
+    assert [WORDS in str(run["content"]) for run in slot._desktop_run] == [True, True]
+
+
+def test_a_run_that_handed_over_is_not_told_as_cut_too() -> None:
+    """The gateway can be killed before the agent that goes on has written anything."""
+    slot = _ChatSlot("desk-1")
+    _cut(slot, kept=loop.Outcome(loop.HANDOVER, app="Calculator", done=("Pressed 1",)))
+    [told] = slot._desktop_run
+    assert "Pressed 1" in told["content"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("ends", "cut"),
+    [("done", False), ("stopped", False), ("for the agent", False), ("the gateway ends", True)],
+)
+async def test_only_a_run_that_the_gateways_end_cut_is_shown_as_cut(
+    held, armed, runs, ends: str, cut: bool
+) -> None:
+    chat = Restarted()
+    said: "list[bool]" = []
+
+    async def over(_env: Any) -> None:
+        if ends == "the gateway ends":
+            shutdown_event.set()
+        if ends in ("stopped", "the gateway ends"):
+            raise asyncio.CancelledError
+
+    async def read(ctx: TurnContext) -> None:
+        shutdown_event.clear()
+        chat.of(ctx)
+        said.append(await asyncio.to_thread(chat.says_cut))
+
+    if ends == "for the agent":
+        runs.outcome = loop.Outcome(loop.UNFIT, "unclear")
+    runs.act = over
+    try:
+        await _turn(then=TurnScript(events=[REPLY, END], setup=read))
+    finally:
+        shutdown_event.clear()
+    assert said == [cut] and chat.rows[0]["content"] == WORDS
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_done_before_a_restart_could_tell_of_it(
+    held, armed, runs, monkeypatch
+) -> None:
+    """A look at the window does not wait until the turn is on disk, and a press does."""
+    looked = threading.Event()
+    order: "list[str]" = []
+    save = chat_persistence._save_slot_to_history
+
+    def slow_save(*args: Any, **kwargs: Any) -> Any:
+        if runs.given:
+            assert looked.wait(default_timeout())
+        saved = save(*args, **kwargs)
+        order.append("saved")
+        return saved
+
+    async def call(tool: str, *_args: Any, **_kwargs: Any) -> None:
+        order.append(tool)
+        looked.set()
+
+    async def at_work(env: Any) -> None:
+        for tool in (TOOL_GET_STATE, TOOL_CLICK):
+            await env.call(tool, {}, None, None)
+
+    monkeypatch.setattr(chat_persistence, "_save_slot_to_history", slow_save)
+    monkeypatch.setattr(structured, "call", call)
+    runs.act = at_work
+    await _turn()
+    assert order[:3] == [TOOL_GET_STATE, "saved", TOOL_CLICK]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("full", "older"),
+    [("the chat", 0), ("the mark beside it", 0), ("the mark where an older turn's is left", 99)],
+)
+async def test_nothing_is_done_where_a_restart_could_not_tell_of_it(
+    held, armed, runs, monkeypatch, full: str, older: int
+) -> None:
+    """A full disk can still take a row at the end of the chat's file, and no new file beside it:
+    what is there can be the mark of the turn in which the disk filled up. The request is the
+    agent's then, as without fast runs."""
+    sent: "list[str]" = []
+    answers: "list[bool]" = []
+
+    def no_room(*_args: Any, **_kwargs: Any) -> Any:
+        raise OSError("no room on the disk")
+
+    async def fills_up(ctx: TurnContext) -> None:
+        _asked()(ctx)
+        ctx.slot.append("user", "hello", "msg msg-u")
+        ctx.slot._turn_in_flight_generation = older
+        assert await asyncio.to_thread(ctx.state.flush_slot_now, ctx.slot)
+        if full == "the chat":
+            monkeypatch.setattr(chat_persistence, "_save_slot_to_history", no_room)
+        else:
+            monkeypatch.setattr(history_turn_state, "atomic_write", no_room)
+
+    async def call(tool: str, *_args: Any, **_kwargs: Any) -> Any:
+        sent.append(tool)
+        return structured.Result(ok=True, text="")
+
+    async def at_work(env: Any) -> None:
+        for tool in (TOOL_GET_STATE, TOOL_CLICK, TOOL_END_TURN):
+            answers.append((await env.call(tool, {}, None, None)).ok)
+
+    monkeypatch.setattr(structured, "call", call)
+    runs.act = at_work
+    runs.outcome = loop.Outcome(loop.UNFIT, "refused")
+    record = await _turn(setup=fills_up)
+    assert (sent, answers) == ([TOOL_GET_STATE, TOOL_END_TURN], [True, False, True])
+    assert _replies(record) == ["from the agent"]
+
+
+@pytest.mark.asyncio
+async def test_a_chat_that_is_kept_nowhere_has_its_steps_done(
+    held, armed, runs, monkeypatch
+) -> None:
+    """After a restart there is no such chat, so nobody is told to go on with its request."""
+    logs: "list[Any]" = []
+    answers: "list[bool]" = []
+
+    def keeps_nothing(ctx: TurnContext) -> None:
+        logs.append(ctx.state.conversation_log)
+        ctx.state.conversation_log = None
+
+    async def call(*_args: Any, **_kwargs: Any) -> Any:
+        return structured.Result(ok=True, text="")
+
+    async def at_work(env: Any) -> None:
+        answers.append((await env.call(TOOL_CLICK, {}, None, None)).ok)
+        env._state.conversation_log = logs[0]  # the harness reads the chat from it
+
+    monkeypatch.setattr(structured, "call", call)
+    runs.act = at_work
+    await _turn(setup=_asked(also=keeps_nothing))
+    assert answers == [True]
+
+
+def test_a_long_run_is_told_within_what_a_restart_takes_back() -> None:
+    steps = tuple(f"Turned the {'long ' * 20}name {n} on." for n in range(60))
+    slot = _ChatSlot("desk-1")
+    desktop_run._keep(slot, WORDS, loop.Outcome(loop.HANDOVER, app="Rooms", done=steps), None)
+    [told] = [str(run["content"]) for run in restored_runs(list(slot._desktop_run))]
+    left = told.count("\n- Turned the")
+    assert told.index(f"- {60 - left} more before these") < told.index(steps[60 - left])
+    assert steps[-1] in told and steps[59 - left] not in told
+    assert WORDS in told and told.endswith("do not repeat what was done.")
+
+
 def test_the_summary_says_who_goes_on() -> None:
     def ending(kind: str) -> str:
         return desktop_run.summary("do it", loop.Outcome(kind, app="Notes")).splitlines()[-1]
 
-    assert "Do not do that step" in ending(loop.NEEDS_YOU)
+    assert "has to fill it in" in ending(loop.NEEDS_YOU)
     assert "Do not go on" in ending(loop.STOPPED)
+    assert "Do not go on" in ending(loop.CUT)
     assert "Go on from here" in ending(loop.HANDOVER)
+
+
+@pytest.mark.parametrize("restart", [True, False])
+def test_a_run_that_is_cut_is_told_with_who_cut_it(held, armed, monkeypatch, restart: bool) -> None:
+    monkeypatch.setattr(chat_runner, "_gateway_shutdown_requested", lambda _state: restart)
+    slot = _ChatSlot("desk-1")
+    slot._dirty = False
+    turn: Any = SimpleNamespace(
+        session_key="desk", state=None, slot=slot, message=WORDS, _current_message=None
+    )
+    cut = loop.Outcome(loop.STOPPED, app="Calculator", done=("Pressed 1",))
+    desktop_run._Env(turn, None, 150).stopped(cut)
+    told = slot._desktop_run[-1]["content"]
+    assert ("The app restarted" in told, "The person stopped it" in told) == (restart, not restart)
+    assert "Pressed 1" in told and slot._dirty
 
 
 def test_a_cancelled_run_seats_what_was_done(held, armed) -> None:
     slot = _ChatSlot("desk-1")
-    turn: Any = SimpleNamespace(session_key="desk", state=None, slot=slot, message=WORDS)
-    env = desktop_run._Env(turn, 150)
+    state = SimpleNamespace(sessions=None)
+    turn: Any = SimpleNamespace(
+        session_key="desk", state=state, slot=slot, message=WORDS, _current_message=None
+    )
+    env = desktop_run._Env(turn, None, 150)
     env.stopped(loop.Outcome(loop.STOPPED, app="Calculator", done=("Pressed 1",)))
     told = slot._desktop_run[-1]["content"]
     assert "Pressed 1" in told and "Do not go on" in told

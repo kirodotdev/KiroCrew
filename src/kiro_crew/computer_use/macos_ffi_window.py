@@ -21,7 +21,7 @@ import struct
 import tempfile
 from contextlib import contextmanager
 from ctypes import c_double, c_int32, c_uint32, c_void_p
-from typing import Any, Iterator
+from typing import Any, Callable, Container, Iterator
 
 from kiro_crew.computer_use import blank_frame
 from kiro_crew.computer_use.blank_frame import NO_ALPHA, BlankFrame, PixelLayout
@@ -35,6 +35,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     CG_WINDOW_ALPHA,
     CG_WINDOW_BOUNDS,
     CG_WINDOW_LAYER,
+    CG_WINDOW_LAYER_NORMAL,
     CG_WINDOW_NAME,
     CG_WINDOW_NUMBER,
     CG_WINDOW_OWNER_NAME,
@@ -43,6 +44,7 @@ from kiro_crew.computer_use.macos_ffi_bind import (
     IO_KEY_MAX_PIXEL_SIZE,
     K_CF_NUMBER_DOUBLE,
     K_CF_NUMBER_SINT32,
+    K_CF_STRING_ENCODING_UTF8,
     K_CG_ERROR_SUCCESS,
     K_CG_NULL_WINDOW_ID,
     K_CG_WINDOW_IMAGE_BOUNDS_IGNORE_FRAMING,
@@ -96,17 +98,27 @@ def window_list(*, titles: bool = True) -> list[WindowInfo]:
     return _listed(K_CG_WINDOW_LIST_ON_SCREEN_ONLY, titles=titles)
 
 
-def all_windows(*, titles: bool = True) -> list[WindowInfo]:
+def all_windows(
+    *, titles: bool = True, among: "Callable[[list[int]], Container[int]] | None" = None
+) -> list[WindowInfo]:
     """Every window of the session, on the screen or not, excluding desktop elements.
 
     Minimized and hidden windows, those of other Spaces and helpers on no Space are all in
     it, with nothing that tells them apart, so only ``other_space_macos`` and
     ``point_guard_macos.window_above_target`` read it.
+
+    A session has hundreds of them. *among* gets the ids of those on the normal layer and
+    answers which ones are wanted. The others are left out, and nothing more is read of them.
     """
-    return _listed(K_CG_WINDOW_LIST_ALL, titles=titles)
+    return _listed(K_CG_WINDOW_LIST_ALL, titles=titles, among=among)
 
 
-def _listed(option: int, *, titles: bool) -> list[WindowInfo]:
+def _listed(
+    option: int,
+    *,
+    titles: bool,
+    among: "Callable[[list[int]], Container[int]] | None" = None,
+) -> list[WindowInfo]:
     libs = _frameworks()
     info = c_void_p(
         libs.cg.CGWindowListCopyWindowInfo(
@@ -116,13 +128,18 @@ def _listed(option: int, *, titles: bool) -> list[WindowInfo]:
     if not info:
         return []
     try:
-        out: list[WindowInfo] = []
         dict_type = type_ids().dictionary
-        for entry in cf_array_items(info):
-            window = _window_info(entry, titles=titles) if cf_is(entry, dict_type) else None
-            if window is not None:
-                out.append(window)
-        return out
+        entries = [entry for entry in cf_array_items(info) if cf_is(entry, dict_type)]
+        if among is not None:
+            normal = [
+                (_dict_int(entry, CG_WINDOW_NUMBER), entry)
+                for entry in entries
+                if (_dict_int(entry, CG_WINDOW_LAYER) or 0) == CG_WINDOW_LAYER_NORMAL
+            ]
+            wanted = among([window_id for window_id, _entry in normal if window_id is not None])
+            entries = [entry for window_id, entry in normal if window_id in wanted]
+        found = (_window_info(entry, titles=titles) for entry in entries)
+        return [window for window in found if window is not None]
     finally:
         # The window list is a "Copy" API: we own the array and must release it,
         # even if a malformed entry raised on the way through.
@@ -183,33 +200,33 @@ def window_identity(window_id: int) -> "WindowIdentity | None":
         libs.cf.CFRelease(described)
 
 
-def _dict_int(entry: Any, key: str) -> "int | None":
-    """Read an int out of a window-list dictionary."""
-    with cf_string(key) as ref:
+def _entry_value(entry: Any, key: str) -> Any:
+    """What a window-list dictionary has for *key*, borrowed from it, or ``None``."""
+    libs = _frameworks()
+    ref = libs.entry_keys.get(key)
+    if not ref:
+        ref = libs.cf.CFStringCreateWithCString(
+            None, key.encode("utf-8"), K_CF_STRING_ENCODING_UTF8
+        )
         if not ref:
             return None
-        value = _frameworks().cf.CFDictionaryGetValue(entry, ref)
-    return cf_number_int(value)
+        libs.entry_keys[key] = ref
+    return libs.cf.CFDictionaryGetValue(entry, ref)
+
+
+def _dict_int(entry: Any, key: str) -> "int | None":
+    """Read an int out of a window-list dictionary."""
+    return cf_number_int(_entry_value(entry, key))
 
 
 def _dict_str(entry: Any, key: str) -> str:
     """Read a string out of a window-list dictionary."""
-    with cf_string(key) as ref:
-        if not ref:
-            return ""
-        value = _frameworks().cf.CFDictionaryGetValue(entry, ref)
-    if not cf_is(value, type_ids().string):
-        return ""
-    return cf_string_value(value)
+    return cf_string_value(_entry_value(entry, key))
 
 
 def _dict_float(entry: Any, key: str) -> "float | None":
     """Read a float out of a CFDictionary (the bounds sub-dictionary)."""
-    with cf_string(key) as ref:
-        if not ref:
-            return None
-        value = _frameworks().cf.CFDictionaryGetValue(entry, ref)
-    return cf_number_double(value)
+    return cf_number_double(_entry_value(entry, key))
 
 
 def _dict_bounds(entry: Any, *, empty: bool = False) -> "tuple[float, float, float, float] | None":
@@ -221,10 +238,7 @@ def _dict_bounds(entry: Any, *, empty: bool = False) -> "tuple[float, float, flo
     distinguishable from "a rect at the origin": the latter would silently claim
     the top-left corner of the display. *empty* true returns one of no size as well.
     """
-    with cf_string(CG_WINDOW_BOUNDS) as ref:
-        if not ref:
-            return None
-        raw = _frameworks().cf.CFDictionaryGetValue(entry, ref)
+    raw = _entry_value(entry, CG_WINDOW_BOUNDS)
     if not cf_is(raw, type_ids().dictionary):
         return None
     x = _dict_float(raw, CG_BOUNDS_X)

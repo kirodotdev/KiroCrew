@@ -226,6 +226,14 @@ class Endpointer:
         return self._speech_start_frame * FRAME_SAMPLES if self._speech_seen else None
 
     @property
+    def speech_end_sample(self) -> int | None:
+        """Where in this utterance the newest speech ends, ``None`` before any. The same
+        number is the same quiet: one loud frame moves it."""
+        if not self._speech_seen:
+            return None
+        return (self._frames_seen - self._silence_run) * FRAME_SAMPLES
+
+    @property
     def capped(self) -> bool:
         """Whether the ceiling ended this utterance, not silence: the speaker may
         still be talking."""

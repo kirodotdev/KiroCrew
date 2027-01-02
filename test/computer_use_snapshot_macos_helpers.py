@@ -7,8 +7,9 @@ name: the ``fakes`` fixture, which installs the fake frameworks from
 ``test_computer_use_ffi.py`` as if on macOS with the Electron opt-in wait and poll zeroed;
 the ``_APP`` target; ``_req``, which builds a ``SnapshotRequest``; ``_stage_window``,
 ``_stage_element`` and ``_frame``, which stage a window, its elements and their
-``AXValue``-boxed frames; and ``_stage_scroll_bar``, the scroll area whose bar the
-macOS scroll presses (``test_computer_use_macos_scroll_effect.py`` uses it too).
+``AXValue``-boxed frames; ``_stage_scroll_bar``, the scroll area whose bar the
+macOS scroll presses (``test_computer_use_macos_scroll_effect.py`` uses it too); and
+``all_windows_from``, the list of every window of the session over staged ones.
 Because ``fakes`` replaces ``ctypes.CDLL`` and ``find_library``,
 ``test_darwin_libc_handle_ratchet.py`` requires this module to carry the
 ``fresh_darwin_libc_handles`` ``pytestmark`` as well. This module is never collected, so
@@ -19,6 +20,7 @@ conftest.
 from __future__ import annotations
 
 import ctypes
+from typing import Callable, Iterable
 
 # Reuse the harness rather than forking a second set of fakes: a divergent copy
 # would drift from the real symbol table and quietly stop proving anything.
@@ -45,6 +47,21 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles")
 
 
 _APP = AppRef(name="Fixture", pid=4242, bundle_id="dev.kirocrew.fixture", window_id=77)
+
+
+def all_windows_from(listed: "Callable[[], Iterable[macos_ffi.WindowInfo]]"):
+    """A stand-in for ``macos_ffi.all_windows``: what *listed* answers now, and with *among* only
+    the windows of the normal layer that it picks."""
+
+    def all_windows(*, titles=True, among=None):
+        windows = list(listed())
+        if among is None:
+            return windows
+        normal = [w for w in windows if w.layer == macos_ffi.CG_WINDOW_LAYER_NORMAL]
+        wanted = among([w.window_id for w in normal])
+        return [w for w in normal if w.window_id in wanted]
+
+    return all_windows
 
 
 @pytest.fixture(name="fakes")

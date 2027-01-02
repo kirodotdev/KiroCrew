@@ -7,6 +7,7 @@ from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
+from computer_use_snapshot_macos_helpers import all_windows_from
 from test_computer_use_window_state_macos import _FIELD, _PID, _info, element, mac  # noqa: F401
 
 from kiro_crew.computer_use import (
@@ -97,7 +98,7 @@ def desk(monkeypatch: pytest.MonkeyPatch, mac) -> SimpleNamespace:  # noqa: F811
         return staged.hidden if name == "AXHidden" else one in staged.minimized
 
     monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(staged.shown))
-    monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: everything())
+    monkeypatch.setattr(macos_ffi, "all_windows", all_windows_from(everything))
     monkeypatch.setattr(
         macos_skylight,
         "on_other_spaces",
@@ -444,7 +445,9 @@ class TestAName:
         desk.elsewhere, desk.parked = [], []
         everything = macos_ffi.all_windows
         item = replace(_info(60, _PID, "Slides", ""), layer=25)
-        monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: [*everything(), item])
+        monkeypatch.setattr(
+            macos_ffi, "all_windows", all_windows_from(lambda: [*everything(), item])
+        )
         monkeypatch.setattr(apps_macos, "has_dock_icon", lambda _pid: False)
         assert _refusal(_FIRST) == _NO_WINDOW.format(_FIRST)
 

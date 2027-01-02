@@ -12,6 +12,8 @@ has now is not read, clicked or drawn on in place of the one that was named.
 from __future__ import annotations
 
 import importlib
+import random
+import sys
 from contextlib import nullcontext
 from dataclasses import replace
 from types import SimpleNamespace
@@ -20,6 +22,7 @@ import pytest
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _req,
     _stage_element,
+    all_windows_from,
     fakes_fixture,
 )
 from test_computer_use_ffi import _H_ELEMENT, _FakeFn, _Fakes
@@ -35,6 +38,7 @@ from kiro_crew.computer_use import (
     apps_macos,
     backend,
     capture_macos,
+    chromium_page_macos,
     enable_state,
     floors,
     macos_driver,
@@ -101,10 +105,7 @@ def desk(fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     monkeypatch.setattr(macos_ffi, "preflight_screen_capture", lambda: True)
     monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: list(staged.shown))
     monkeypatch.setattr(
-        macos_ffi,
-        "all_windows",
-        lambda titles=True: [*staged.hidden, *staged.shown],
-        raising=False,
+        macos_ffi, "all_windows", all_windows_from(lambda: [*staged.hidden, *staged.shown])
     )
     monkeypatch.setattr(
         macos_ffi,
@@ -166,7 +167,7 @@ def test_a_summon_names_no_app_with_a_sibling_whose_title_is_denied_or_too_long(
         here |= sibling
     desk.elsewhere = {_THERE}
     monkeypatch.setattr(macos_ffi, "window_list", lambda titles=True: listed(here))
-    monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: listed(here | sibling))
+    monkeypatch.setattr(macos_ffi, "all_windows", all_windows_from(lambda: listed(here | sibling)))
     monkeypatch.setattr(enable_state, "is_enabled", lambda _s=None: True)
     svc = SimpleNamespace(
         session_refusal=lambda: None,
@@ -240,6 +241,33 @@ def _posts(fakes: _Fakes) -> "list[tuple]":
     return fakes.calls_named(fakes.cg, "CGEventPostToPid") + fakes.calls_named(
         fakes.cg, "CGEventPost"
     )
+
+
+class TestWhichWindows:
+    def test_nothing_else_is_read_while_none_is_elsewhere(self, desk, monkeypatch):
+        """Every act asks, and most people have all their windows here."""
+        desk.shown, desk.hidden = [_win(_HERE)], [_win(_THERE)]
+        monkeypatch.setattr(macos_ffi, "window_list", lambda **_how: pytest.fail("not needed"))
+        assert _elsewhere().windows() == ()
+
+    def test_they_come_in_the_order_of_the_list_without_the_helpers(self, desk):
+        desk.shown = [_win(_HERE)]
+        desk.hidden = [_win(23), _win(24, bounds=(0, 0, 9, 9)), _win(25, layer=3), _win(21)]
+        desk.elsewhere = {21, 23, 24, 25}
+        assert [info.window_id for info in _elsewhere().windows()] == [23, 21]
+
+    def test_one_that_a_second_display_shows_is_not_elsewhere(self, desk):
+        """Each display has a Space of its own, and macOS calls one of them the current one."""
+        desk.shown, desk.hidden = [_win(_HERE), _win(11)], [_win(_THERE)]
+        desk.elsewhere = {11, _THERE}
+        assert [info.window_id for info in _elsewhere().windows()] == [_THERE]
+
+    def test_off_the_screen_are_those_it_does_not_show_on_any_space_or_none(self, desk):
+        desk.shown = [_win(_HERE), _win(11)]
+        desk.hidden = [_win(23), _win(24, bounds=(0, 0, 9, 9)), _win(25, layer=3), _win(21)]
+        desk.elsewhere = {21}
+        off = _elsewhere().app_windows_off_screen()
+        assert [info.window_id for info in off] == [23, 21]
 
 
 class TestListing:
@@ -709,7 +737,7 @@ class TestAWebPage:
     ):
         """It can show a password form that the page, and so the tree, holds no more."""
         monkeypatch.setattr(macos_ffi, "executable_path", lambda pid: "/A.app/Contents/MacOS/A")
-        monkeypatch.setattr(snapshot_macos, "_needs_chromium_web_content", lambda *_: False)
+        monkeypatch.setattr(chromium_page_macos, "needs_web_content", lambda *_: False)
         (window,) = _stage_windows(fakes, [("Plan", _THERE, True)])
         if not bundle_id:
             web = _stage_element(fakes, {"role": "AXWebArea"})
@@ -1392,18 +1420,55 @@ class TestTheSpaceRead:
 
     @pytest.fixture
     def spi(self, fakes: _Fakes, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
-        on = {10: [3], 20: [7], 21: [3, 7], 22: []}
+        """``on``: the Spaces of each window, ``None`` where macOS has no answer. Windows that are
+        ``asked`` about together get every Space that one of them is on. ``kept()``: what was made
+        for the questions and not released."""
+        number = {space: fakes.new_number(space) for space in (3, 7, 9)}
 
         def spaces(connection, mask, ids):
-            (number,) = macos_ffi.cf_array_items(ids)
-            asked = macos_ffi.cf_number_int(number)
-            return fakes.new_array([fakes.new_number(space) for space in on[asked]])
+            windows = [macos_ffi.cf_number_int(one) for one in macos_ffi.cf_array_items(ids)]
+            spi.asked.append(windows)
+            on = [spi.on[window] for window in windows]
+            return None if None in on else fakes.new_array([number[s] for s in {*sum(on, [])}])
 
         spi = SimpleNamespace(
-            connection=lambda: 1, active_space=lambda _c: 3, spaces_for_windows=spaces
+            connection=lambda: 1,
+            active_space=lambda _c: 3,
+            spaces_for_windows=spaces,
+            on={10: [3], 20: [7], 21: [3, 7], 22: []},
+            asked=[],
+            kept=lambda: set(fakes.heap.live) - set(number.values()),
         )
         monkeypatch.setattr(macos_skylight, "_get_spi", lambda: spi)
         return spi
+
+    def test_one_question_is_enough_while_no_window_is_elsewhere(self, spi):
+        """Every act asks, and a session has hundreds of windows."""
+        spi.on = {window: [3] if window % 3 else [] for window in range(1, 301)}
+        assert macos_skylight.on_other_spaces(spi.on) == frozenset()
+        assert spi.asked == [list(spi.on)]
+        spi.on[150] = [7]
+        spi.asked.clear()
+        assert macos_skylight.on_other_spaces(spi.on) == {150}
+        assert len(spi.asked) < 20
+
+    @pytest.mark.parametrize("seed", range(12))
+    def test_windows_asked_about_together_are_told_apart(self, spi, seed):
+        chance = random.Random(seed)
+        places = [[3], [3], [], [7], [3, 7], [7, 9], None]
+        spi.on = {window: chance.choice(places) for window in range(1, 6 * seed)}
+        alone = {window for window, on in spi.on.items() if on and 3 not in on}
+        assert macos_skylight.on_other_spaces(spi.on) == alone
+        assert not spi.kept()
+
+    def test_a_window_that_could_not_be_asked_about_is_not_elsewhere(self, spi, fakes: _Fakes):
+        create = fakes.cf.CFNumberCreate
+        fakes.cf.CFNumberCreate = _FakeFn(
+            lambda alloc, kind, ref: 0 if ref._obj.value == 23 else create(alloc, kind, ref)
+        )
+        spi.on[23] = [7]
+        assert macos_skylight.on_other_spaces([10, 20, 21, 22, 23]) == {20}
+        assert not spi.kept()
 
     def test_only_a_window_with_a_space_and_not_the_current_one_counts(self, spi):
         assert macos_skylight.on_other_spaces([10, 20, 21, 22]) == {20}
@@ -1411,9 +1476,7 @@ class TestTheSpaceRead:
         assert macos_skylight.on_no_space([10, 20, 21, 22]) == {22}
 
     @pytest.mark.parametrize("how", ["no list", "no active Space", "an id that is no number"])
-    def test_a_read_that_failed_does_not_say_that_a_window_is_on_no_space(
-        self, spi, fakes: _Fakes, how
-    ):
+    def test_a_read_that_failed_does_not_say_where_a_window_is(self, spi, fakes: _Fakes, how):
         if how == "no list":
             spi.spaces_for_windows = lambda *_: None
         elif how == "no active Space":
@@ -1421,12 +1484,25 @@ class TestTheSpaceRead:
         else:
             spi.spaces_for_windows = lambda *_: fakes.new_array([fakes.new_string("three")])
         assert macos_skylight.on_no_space([22]) == frozenset()
+        assert macos_skylight.on_other_spaces([20]) == frozenset()
 
     @pytest.mark.parametrize("name", ["connection", "active_space", "spaces_for_windows"])
     def test_without_one_of_the_reads_none_counts(self, spi, name):
         setattr(spi, name, None)
         assert macos_skylight.on_other_spaces([20]) == frozenset()
         assert macos_skylight.on_no_space([22]) == frozenset()
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="asks the real window server")
+def test_the_real_window_server_names_the_spaces_of_many_windows_together():
+    """``on_other_spaces`` is built on this, and no document of Apple says it. Reads only."""
+    _active, spaces_of = macos_skylight._space_on_screen()
+    windows = [info.window_id for info in macos_ffi.all_windows(titles=False)]
+    before = [spaces_of([window]) for window in windows]
+    together = spaces_of(windows)
+    if together is None or None in before or before != [spaces_of([one]) for one in windows]:
+        pytest.skip("no answer, or a window was opened, closed or moved meanwhile")
+    assert {*together} == {space for found in before for space in found}
 
 
 class TestTheWindowTheBorrowAndTheBackgroundClickAddress:
@@ -1587,7 +1663,7 @@ class TestLaunching:
 
 
 def test_nothing_is_elsewhere_when_a_read_fails(monkeypatch: pytest.MonkeyPatch, parked):
-    def fails(titles=True):
+    def fails(**_how):
         raise OSError("no window server")
 
     monkeypatch.setattr(macos_ffi, "all_windows", fails)

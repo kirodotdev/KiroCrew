@@ -41,7 +41,7 @@ from ctypes import c_bool, c_float, c_int32, c_uint32, c_void_p
 from dataclasses import dataclass
 from typing import Any, Callable, Iterable, Iterator, NamedTuple, Sequence
 
-from kiro_crew.computer_use import ax_trust_probe
+from kiro_crew.computer_use import ax_trust_probe, work_interval_macos
 from kiro_crew.computer_use.macos_ffi_bind import (
     AX_ERR_API_DISABLED,
     AX_ERR_ATTRIBUTE_UNSUPPORTED,
@@ -145,6 +145,7 @@ def accessibility_trusted() -> bool:
             return True
     except Exception:
         logger.debug("accessibility trust read failed", exc_info=True)
+    work_interval_macos.pause()
     return ax_trust_probe.fresh_reading()
 
 
@@ -284,6 +285,7 @@ def _timed_call(call: Any, *args: Any) -> int:
     it is late, so a healthy read that is cut short costs nothing. The element has its usual
     time again after it, for whoever asks it next."""
     scope, started = _READ_SCOPE.get(), time.monotonic()
+    work_interval_macos.beat(started)
     if scope is not None and scope.ends is not None:
         left = min(AX_MESSAGING_TIMEOUT_SECS, max(0.01, scope.ends - started))  # 0 is no limit
         _frameworks().ax.AXUIElementSetMessagingTimeout(args[0], c_float(left))
@@ -294,6 +296,13 @@ def _timed_call(call: Any, *args: Any) -> int:
         if scope is not None and ax_timed_out(err, time.monotonic() - started):
             scope.timed_out = True
     return err
+
+
+#: What the element that is visited now answered to one request for several of its attributes
+#: (``macos_ffi_batch``). ``None`` at any other time, so that a read asks the app.
+_ASKED: "ContextVar[Callable[[Any, str], tuple[Any, int] | None] | None]" = ContextVar(
+    "ax_asked", default=None
+)
 
 
 def ax_attr(elem: Any, name: str) -> "tuple[Any, int]":
@@ -321,11 +330,16 @@ def ax_attr(elem: Any, name: str) -> "tuple[Any, int]":
 
     Inside an :func:`ax_read_scope` that has met a timeout it sends nothing and
     answers ``(None, -25204)``, and for :data:`AX_NOT_GRANTED` ``(None, -25211)``.
+    What :data:`_ASKED` knows of *elem* is given back without a request, +1 as well.
     """
     if elem is AX_NOT_GRANTED:
         return None, AX_ERR_API_DISABLED
     if not elem or ax_read_timed_out():
         return None, AX_ERR_CANNOT_COMPLETE
+    asked = _ASKED.get()
+    known = asked(elem, name) if asked is not None else None
+    if known is not None:
+        return known
     libs = _frameworks()
     out = c_void_p()
     with cf_string(name) as key:
@@ -405,7 +419,7 @@ def ax_bool(elem: Any, name: str, *, default: bool = True) -> bool:
     with ax_owned_attr(elem, name) as (value, err):
         if err != AX_ERR_SUCCESS or value is None:
             return default
-        parsed = cf_bool_value(value)
+        parsed = _truth(value)
         return default if parsed is None else parsed
 
 
@@ -422,18 +436,31 @@ def ax_bool_opt(elem: Any, name: str) -> "bool | None":
     with ax_owned_attr(elem, name) as (value, err):
         if err != AX_ERR_SUCCESS or value is None:
             return None
-        return cf_bool_value(value)
+        return _truth(value)
+
+
+def _truth(value: Any) -> "bool | None":
+    """Yes or no, or ``None`` for a *value* that says neither.
+
+    An app built on the iOS frameworks (Podcasts, Weather) answers a request for one attribute with
+    a boolean, and one for several at once with the number 1 or 0.
+    """
+    said = cf_number_int(value)
+    return cf_bool_value(value) if said is None else bool(said)
 
 
 def ax_switch_opt(elem: Any, name: str) -> "tuple[bool | None, bool]":
-    """Whether a switch is on by its attribute *name*, the number 1 or 0 or a boolean, and
-    whether it is in between, the 2 of a box that is ticked in part.
+    """Whether a switch is on by its attribute *name*, the number 1 or 0, a boolean or, in an app
+    built on the iOS frameworks, the text "1" or "0", and whether it is in between, the 2 of a box
+    that is ticked in part.
 
-    ``(None, False)`` for anything else: absent, or a string.
+    ``(None, False)`` for anything else: absent, or another text.
     """
     with ax_owned_attr(elem, name) as (value, err):
         if err != AX_ERR_SUCCESS or value is None:
             return None, False
+        if cf_is(value, type_ids().string):
+            return {"0": False, "1": True}.get(cf_string_value(value)), False
         said = cf_number_int(value)
         on = {0: False, 1: True}.get(said) if said is not None else cf_bool_value(value)
         return on, said == 2
@@ -537,6 +564,35 @@ def same_element(a: Any, b: Any) -> bool:
     if not a or not b or a is AX_NOT_GRANTED or b is AX_NOT_GRANTED:
         return False
     return bool(_frameworks().cf.CFEqual(a, b))
+
+
+class ElementSet:
+    """Elements, each in it once, by whichever reference it came (:func:`same_element`).
+
+    ``CFHash`` finds the few that can be the same one, so that a list of hundreds is not compared
+    pair by pair. Each is held until :meth:`close`, for a freed one cannot be compared.
+    """
+
+    __slots__ = ("_held",)
+
+    def __init__(self) -> None:
+        self._held: "dict[int, list[Any]]" = {}
+
+    def add(self, elem: Any) -> bool:
+        """Put *elem* in. False when it was in it already, and for no element."""
+        if not elem or elem is AX_NOT_GRANTED:
+            return False
+        alike = self._held.setdefault(int(_frameworks().cf.CFHash(elem)), [])
+        if any(same_element(elem, other) for other in alike):
+            return False
+        alike.append(retain(elem))
+        return True
+
+    def close(self) -> None:
+        """Let go of all that is in it."""
+        for alike in self._held.values():
+            release_all(alike)
+        self._held = {}
 
 
 #: How many elements have a number at one time. One that falls out gets another the next time.
@@ -862,7 +918,9 @@ def ax_perform(elem: Any, action: str) -> int:
         return int(_frameworks().ax.AXUIElementPerformAction(elem, name))
 
 
-def ax_perform_bounded(elem: Any, action: str) -> "tuple[int, bool]":
+def ax_perform_bounded(
+    elem: Any, action: str, *, ask: "Callable[[], None]" = lambda: None
+) -> "tuple[int, bool]":
     """Perform *action* under *elem*'s own messaging timeout: ``(ax_error, timed_out)``.
 
     The messaging timeout belongs to the element object it is set on. An element read
@@ -874,26 +932,55 @@ def ax_perform_bounded(elem: Any, action: str) -> "tuple[int, bool]":
 
     ``timed_out`` means the action was sent and got no answer: the app may still have
     done it, so a caller must not send another one in its place.
+
+    *ask* raises when the action may not be sent any more. It is asked last, once the timeout
+    is set.
     """
-    return _bounded(elem, lambda: ax_perform(elem, action))
+    return _bounded(elem, lambda: ax_perform(elem, action), ask)
 
 
-def ax_set_true_bounded(elem: Any, name: str) -> "tuple[int, bool]":
+def ax_set_true_bounded(
+    elem: Any, name: str, *, ask: "Callable[[], None]" = lambda: None
+) -> "tuple[int, bool]":
     """:func:`ax_set_true` under *elem*'s own messaging timeout: ``(ax_error, timed_out)``.
 
-    The write counterpart of :func:`ax_perform_bounded`, with the same meaning of
-    ``timed_out``: the write was sent and got no answer, so the app may still apply it.
+    The write counterpart of :func:`ax_perform_bounded`, with the same *ask* and the same meaning
+    of ``timed_out``: the write was sent and got no answer, so the app may still apply it.
     """
-    return _bounded(elem, lambda: ax_set_true(elem, name))
+    return _bounded(elem, lambda: ax_set_true(elem, name), ask)
 
 
-def _bounded(elem: Any, send: "Callable[[], int]") -> "tuple[int, bool]":
-    """Run *send* under *elem*'s own messaging timeout, timed on this module's clock."""
+def ax_set_only_bounded(
+    elem: Any, name: str, item: Any, *, ask: "Callable[[], None]" = lambda: None
+) -> "tuple[int, bool]":
+    """:func:`ax_set_true_bounded` for *name*, a list of elements: *item* becomes all of it."""
+
+    def send() -> int:
+        libs = _frameworks()
+        # No callbacks: the array borrows *item*, and is gone before this returns.
+        items = (c_void_p * 1)(item)
+        array = c_void_p(libs.cf.CFArrayCreate(None, items, 1, None))
+        with cf_string(name) as key:
+            if not key or not array:
+                release_all([array] if array else [])
+                return AX_ERR_CANNOT_COMPLETE
+            try:
+                return int(libs.ax.AXUIElementSetAttributeValue(elem, key, array))
+            finally:
+                libs.cf.CFRelease(array)
+
+    return _bounded(elem, send, ask)
+
+
+def _bounded(elem: Any, send: "Callable[[], int]", ask: "Callable[[], None]") -> "tuple[int, bool]":
+    """Run *send* under *elem*'s own messaging timeout, timed on this module's clock, and *ask*
+    right before it."""
     if elem is AX_NOT_GRANTED:
         return AX_ERR_API_DISABLED, False
     if not elem:
         return AX_ERR_CANNOT_COMPLETE, False
     _frameworks().ax.AXUIElementSetMessagingTimeout(elem, c_float(AX_MESSAGING_TIMEOUT_SECS))
+    ask()
     started = time.monotonic()
     err = send()
     return err, ax_timed_out(err, time.monotonic() - started)

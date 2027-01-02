@@ -82,6 +82,7 @@ pytestmark = pytest.mark.usefixtures("fresh_darwin_libc_handles", "child")
 _ROOT = Path(__file__).resolve().parents[1]
 _PACKAGE = _ROOT / "src" / "kiro_crew"
 _FFI_AX = _PACKAGE / "computer_use" / "macos_ffi_ax.py"
+_FFI_BATCH = _PACKAGE / "computer_use" / "macos_ffi_batch.py"
 _FFI_BIND = _PACKAGE / "computer_use" / "macos_ffi_bind.py"
 #: Bounds every wait on the Run check's worker, so no test can block forever.
 _JOIN_SECS = 10.0
@@ -92,6 +93,7 @@ ELEMENT_CALLS = (
     "AXUIElementCreateApplication",
     "AXUIElementCreateSystemWide",
     "AXUIElementCopyAttributeValue",
+    "AXUIElementCopyMultipleAttributeValues",
     "AXUIElementSetAttributeValue",
     "AXUIElementCopyActionNames",
     "AXUIElementPerformAction",
@@ -573,7 +575,7 @@ def test_a_snapshot_reads_the_grant_once_for_its_whole_walk(
     _stage_window(fakes, children=[{"role": "AXButton", "title": f"B{n}"} for n in range(20)])
     snap = snapshot_macos.build_snapshot(_APP, _req())
     assert len(snap.elements) > 20
-    assert calls.made.count("AXUIElementCopyAttributeValue") > 40
+    assert calls.made.count("AXUIElementCopyMultipleAttributeValues") > 40
     assert calls.trust_reads == 1
 
 
@@ -645,6 +647,10 @@ _UNGRANTED_ANSWERS: "dict[str, tuple[Callable[[], Any], Any]]" = {
         lambda: macos_ffi.ax_set_true_bounded(_d(), "AXFocused"),
         (_API_DISABLED, False),
     ),
+    "ax_set_only_bounded": (
+        lambda: macos_ffi.ax_set_only_bounded(_d(), "AXSelectedRows", _d()),
+        (_API_DISABLED, False),
+    ),
     "ax_set_str": (lambda: macos_ffi.ax_set_str(_d(), "AXValue", "text"), _API_DISABLED),
     "ax_set_true": (lambda: macos_ffi.ax_set_true(_d(), "AXFocused"), _API_DISABLED),
     "ax_set_bool": (lambda: macos_ffi.ax_set_bool(_d(), "AXHidden", False), _API_DISABLED),
@@ -671,6 +677,28 @@ def test_every_ffi_function_answers_the_ungranted_element_without_a_call(
     assert run() == (_d() if answer == _UNGRANTED else answer)
     assert calls.made == []
     assert fakes.cf.calls == cf_before
+
+
+def test_several_attributes_are_not_asked_of_the_ungranted_element(
+    fakes: _Fakes, calls: ElementCalls
+) -> None:
+    batch = macos_ffi.AttributeBatch()
+    keep_the_ungranted_element_out(fakes)
+    cf_before = list(fakes.cf.calls)
+    assert batch.ask(_d(), ("AXRole", "AXTitle")) is False
+    batch.close()
+    assert (calls.made, fakes.cf.calls) == ([], cf_before)
+
+
+def test_a_set_of_elements_does_not_take_the_ungranted_one(
+    fakes: _Fakes, calls: ElementCalls
+) -> None:
+    elements = macos_ffi.ElementSet()
+    keep_the_ungranted_element_out(fakes)
+    cf_before = list(fakes.cf.calls)
+    assert (elements.add(_d()), elements.add(None)) == (False, False)
+    elements.close()
+    assert (calls.made, fakes.cf.calls) == ([], cf_before)
 
 
 def test_every_ffi_function_given_an_element_is_in_the_table() -> None:
@@ -941,11 +969,11 @@ def test_an_element_is_made_only_behind_the_gate() -> None:
 
 
 def test_no_module_but_the_ffi_sends_an_element_request() -> None:
-    """The ``AXUIElement*`` calls live in ``macos_ffi_ax``, whose every function answers
+    """The ``AXUIElement*`` calls live in ``macos_ffi_ax`` and ``macos_ffi_batch``, which answer
     the ungranted element without a call; the binding table names them."""
     outside: list[str] = []
     for path, text in _ax_sources():
-        if path in (_FFI_AX, _FFI_BIND):
+        if path in (_FFI_AX, _FFI_BATCH, _FFI_BIND):
             continue
         for node in ast.walk(ast.parse(text)):
             if isinstance(node, ast.Attribute) and "AXUIElement" in node.attr:

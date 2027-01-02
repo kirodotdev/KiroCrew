@@ -19,7 +19,8 @@ records that text shows:
 
 A caller can name the one window its call is for (:class:`Only`). The dispatcher compares it
 with the window the app's name resolved to before it looks an index up (:func:`require`).
-Before a change the live window is read once more in full (:func:`confirm`), and the driver
+Before a change the live window is read once more in full (:func:`confirm`), unless the reading
+that the change was judged in has only just ended (:meth:`Only.is_fresh`), and the driver
 itself asks :func:`gate` right before it acts. A caller gives each change its own
 :class:`Leave`, which that gate takes; a tool call has none, and nothing here holds it.
 
@@ -29,13 +30,16 @@ that session must be one the gateway itself resolved.
 
 from __future__ import annotations
 
+import functools
 import threading
+import time
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterator, Mapping, NamedTuple, NoReturn
 
 from kiro_crew import credential_cut
-from kiro_crew.computer_use import effect, render, served_call
+from kiro_crew.computer_use import effect, render, served_call, urgency
 from kiro_crew.computer_use.types import (
     ERROR_PREFIX,
     AppRef,
@@ -51,18 +55,23 @@ FIELD_CHARS = 200
 _FIELD_READ_CHARS = 4096
 #: The roles that take typed text.
 FIELD_ROLES: frozenset[str] = frozenset({"textfield", "textarea", "combobox", "edit"})
+#: How long after it ended a reading still stands for its window. The person's own eye and hand
+#: are no quicker: they act on what they saw at least this long ago.
+FRESH_S = 0.25
 #: Why this module refused a call. Nothing was sent for any of them.
 OTHER_WINDOW = "window"
 OTHER_CONTROL = "control"
 PASSWORD = "password"
 TOO_BIG = "too_big"
 OVER = "over"
+HIDDEN = "hidden"
 _REFUSALS = {
     OTHER_WINDOW: "another window answers for this app now, so nothing was done",
     OTHER_CONTROL: "the element or what is around it is another one now, so nothing was done",
     PASSWORD: "the window asks for a password now, so nothing was done",
     TOO_BIG: "the window could not be read in full, so nothing was done",
     OVER: "the run had ended, so nothing was done",
+    HIDDEN: "the app shows its window only once that is turned on in it, so it was not read",
 }
 
 
@@ -85,13 +94,16 @@ class Row:
     #: logged or shown. ``""`` past :data:`FIELD_CHARS`: a text that long names no control.
     name: str = ""
     actions: tuple[str, ...] = ()
+    traits: tuple[str, ...] = ()
     enabled: bool = True
     secure: bool = False
     #: A press turns it on or off, and whether it is on; ``None`` when it did not say.
     toggles: bool = False
     on: "bool | None" = None
-    #: The app's own focus is on it. No part of what tells two reads of a window apart.
+    #: The app's own focus is on it, and how deep in the window's tree it is: what is in a row
+    #: comes right after that, one deeper. No part of what tells two reads of a window apart.
     focused: bool = field(default=False, compare=False)
+    depth: int = field(default=0, compare=False)
 
     @property
     def what(self) -> "tuple[str, str, str]":
@@ -115,6 +127,15 @@ class Window:
     secure: bool = False
     #: The walk or the reply was cut, so there is more than *rows* shows.
     cut: bool = False
+    #: When its reading ended, on the monotonic clock, and what stands for the title it had in the
+    #: system's list of windows then.
+    read_at: float = field(default=0.0, repr=False, compare=False)
+    listed: int = field(default=0, repr=False, compare=False)
+
+
+def just_read(read_at: float) -> bool:
+    """Whether a reading that ended at *read_at* (``Window.read_at``) still says how things are."""
+    return time.monotonic() - read_at <= FRESH_S
 
 
 @dataclass(frozen=True)
@@ -130,6 +151,16 @@ class Only:
     #: ``Window.rows`` when the move was judged, and the places in it that change by themselves.
     rows: "tuple[Row, ...] | None" = None
     restless: "frozenset[int]" = frozenset()
+    #: ``Window.read_at`` and ``Window.listed`` of the reading that the move was judged in.
+    read_at: float = 0.0
+    listed: "int | None" = None
+    #: Others in the window go by the same name or by none as well, so only the row it stands in
+    #: tells the element of the move from them. Whether it does still, in the rows it is given.
+    by_row: "Callable[[tuple[Row, ...]], bool] | None" = None
+    #: The next step follows at once in the same window, so nobody looks at it after this one.
+    more: bool = False
+    #: A look before it is known what the request is: it may turn nothing on in the app.
+    ahead: bool = False
 
     def fits(self, target: AppRef) -> bool:
         return (
@@ -137,6 +168,21 @@ class Only:
             and self.pid in (0, target.pid)
             and self.window_id in (0, target.window_id)
         )
+
+    def is_fresh(self, target: AppRef, rec: "ElementRec | None") -> bool:
+        """Whether the reading that the move on *rec* was judged in still stands for the window,
+        so that it is not read again: it ended just now (:func:`just_read`), the system lists the
+        window under the same title, and nothing else in it goes by what *rec* does. What *rec*
+        says itself is :func:`gate`'s to compare, as after any reading, and not the row around it.
+        So a control that its row tells from others (:attr:`by_row`) is read again."""
+        if rec is None or self.by_row is not None or not just_read(self.read_at):
+            return False
+        if self.listed not in (None, hash(target.window_title)):
+            return False
+        if self.rows is None:
+            return True
+        its = [row.what for row in self.rows if row.index == rec.index]
+        return len(its) == 1 and [row.what for row in self.rows].count(its[0]) == 1
 
 
 @dataclass(frozen=True)
@@ -156,13 +202,19 @@ class Result:
 
     @property
     def unsure(self) -> bool:
-        """The app did not answer in time, or its page never says whether it takes a press, so
-        the action may have landed or not."""
-        from kiro_crew.computer_use.macos_driver_texts import _DELIVERY_UNCONFIRMED
+        """The action may have landed or not (:func:`unsure`)."""
+        return unsure(self.said)
 
-        return any(
-            text in self.said for text in (effect.line(effect.TIMED_OUT), _DELIVERY_UNCONFIRMED)
-        )
+
+def unsure(said: str) -> bool:
+    """Whether the driver's words about an action say that it may have landed or not: the app did
+    not answer in time, its page never says whether it takes a press, or a row is selected beside
+    others, which what comes next would be done to as well."""
+    from kiro_crew.computer_use.ax_select_macos import OTHERS_SELECTED
+    from kiro_crew.computer_use.macos_driver_texts import _DELIVERY_UNCONFIRMED
+
+    texts = (effect.line(effect.TIMED_OUT), _DELIVERY_UNCONFIRMED, OTHERS_SELECTED)
+    return any(text in said for text in texts)
 
 
 class Leave:
@@ -218,7 +270,11 @@ class _Call:
     def __init__(self, only: "Only | None", leave: "Leave | None") -> None:
         self.only, self.leave = only, leave
         self.aimed: "Aimed | None" = None
+        #: What :func:`confirm` left for :func:`gate` to compare.
+        self.compare: "Callable[[], None] | None" = None
         self.window: "Window | None" = None
+        #: The person used the app since the reading that this call names its control in.
+        self.used = False
         self.said = self.refusal = ""
 
     def refuse(self, why: str) -> NoReturn:
@@ -242,8 +298,17 @@ def _collecting(only: "Only | None", leave: "Leave | None") -> "Iterator[_Call]"
 def name_of(rec: ElementRec) -> str:
     """What names *rec*: its title, else its value, which for a field is its content instead. A
     title that is only a sign is none where the value says more."""
+    if _is_option(rec):
+        return f"{rec.title}, {rec.value}"
     title = "" if rec.iconic else rec.title
     return title or ("" if rec.short_role in FIELD_ROLES else rec.value)
+
+
+def _is_option(rec: ElementRec) -> bool:
+    """Whether *rec* is one of several behind one label, as in System Settings: the label is the
+    title of each, and only its description says which one it is."""
+    several = rec.short_role in ("checkbox", "radiobutton") and rec.described and not rec.iconic
+    return several and bool(rec.title) and rec.value != rec.title
 
 
 def require(target: AppRef) -> None:
@@ -251,6 +316,14 @@ def require(target: AppRef) -> None:
     call: "_Call | None" = getattr(_local, "call", None)
     if call is not None and call.only is not None and not call.only.fits(target):
         call.refuse(OTHER_WINDOW)
+
+
+def as_it_is() -> None:
+    """For the driver, before it turns something on in an app that makes it show more of itself
+    and stays on: refuse for a look ahead (:attr:`Only.ahead`)."""
+    call: "_Call | None" = getattr(_local, "call", None)
+    if call is not None and call.only is not None and call.only.ahead:
+        call.refuse(HIDDEN)
 
 
 def changed(one: "tuple[Row, ...]", other: "tuple[Row, ...]") -> "frozenset[int] | None":
@@ -267,16 +340,34 @@ def changed(one: "tuple[Row, ...]", other: "tuple[Row, ...]") -> "frozenset[int]
 
 
 def confirm(
-    read: "Callable[[], DriverResult]", rec: "ElementRec | None", *, text_limit: int
+    target: AppRef,
+    read: "Callable[[], DriverResult]",
+    rec: "ElementRec | None",
+    *,
+    text_limit: int,
 ) -> None:
-    """Read the live window in full before this thread's guarded call changes it.
+    """Read the live window in full before this thread's guarded call changes it, unless its last
+    reading is still fresh.
 
-    *read* walks it, *rec* is the element as it was read. What the driver then finds at its
-    index is :func:`gate`'s to compare.
+    *target* is the window as the system lists it now, *read* walks it, *rec* is the element as it
+    was read. What the driver then finds at its index is :func:`gate`'s to compare. Where only its
+    row tells the element from others, the window is read there too, once the driver holds it: the
+    driver looks for a number and a name that another row can have by now.
     """
     call = _guarded_call()
-    if call is None:
+    if call is None or (call.only is not None and call.only.is_fresh(target, rec)):
         return
+    compare = functools.partial(_compare, call, read, rec, text_limit)
+    if call.only is not None and call.only.by_row is not None:
+        call.compare = compare
+    else:
+        compare()
+
+
+def _compare(
+    call: _Call, read: "Callable[[], DriverResult]", rec: "ElementRec | None", text_limit: int
+) -> None:
+    """Refuse *call* unless the window *read* walks is the one that its move was judged in."""
     now = read().snapshot
     if now is None:
         call.refuse(OTHER_WINDOW)
@@ -284,17 +375,21 @@ def confirm(
         call.refuse(PASSWORD)
     if now.truncated or now.depth_truncated:
         call.refuse(TOO_BIG)
-    if call.only is not None and call.only.title_mark not in (None, hash(now.window_title)):
+    only, rows = call.only, export(now, text_limit=text_limit).rows
+    if only is not None and only.title_mark not in (None, hash(now.window_title)):
         call.refuse(OTHER_CONTROL)
-    if call.only is not None and call.only.rows is not None:
-        since = changed(call.only.rows, export(now, text_limit=text_limit).rows)
-        if since is None or since - call.only.restless:
+    if only is not None and only.rows is not None:
+        since = changed(only.rows, rows)
+        if since is None or since - only.restless:
             # The control is the same, and what it is about can be another song or chat.
             call.refuse(OTHER_CONTROL)
-    if rec is not None:
-        # Another one of its kind that goes by the same name, or by none as well.
-        if [_kind(one) for one in now.elements].count(_kind(rec)) != 1:
-            call.refuse(OTHER_CONTROL)
+    if only is not None and only.by_row is not None:
+        its = only.by_row(rows)
+    else:
+        # Another one of its kind can go by the same name, or by none as well.
+        its = rec is None or [_kind(one) for one in now.elements].count(_kind(rec)) == 1
+    if not its:
+        call.refuse(OTHER_CONTROL)
 
 
 def _guarded_call() -> "_Call | None":
@@ -305,6 +400,22 @@ def _guarded_call() -> "_Call | None":
 def guarded() -> bool:
     """Whether this thread's call has to pass :func:`gate`: a tool call has not."""
     return _guarded_call() is not None
+
+
+def goes_on(front: "bool | None") -> bool:
+    """Whether the next step follows this thread's call at once, in a window whose app was in
+    *front* already: nobody looks at the window in between, and the run does after the last."""
+    call = _guarded_call()
+    if call is None or call.only is None or call.used:
+        return False  # the next step would be held to a reading from before what they did
+    return front is True and call.only.more
+
+
+def note_used() -> None:
+    """The window was looked at again before this thread's act, since the person used the app."""
+    call = _guarded_call()
+    if call is not None:
+        call.used = True
 
 
 @contextmanager
@@ -329,6 +440,9 @@ def gate(*, acts: bool = True) -> None:
     if call is None:
         return
     assert call.leave is not None
+    if call.compare is not None:
+        call.compare()
+        call.compare = None
     # It can wait for the app's answer, and a player can end its song meanwhile, so the control
     # is read after it.
     served_call.check()
@@ -346,14 +460,17 @@ def gate(*, acts: bool = True) -> None:
         call.leave.give_back()
 
 
-def _what(rec: ElementRec) -> "tuple[str, str, str, bool | None]":
-    """What a move on *rec* was judged by."""
-    return *_kind(rec), rec.on
+def _what(rec: ElementRec) -> "tuple[str, str, str, bool | None, bool]":
+    """What a move on *rec* was judged by, for a field also whether it holds something."""
+    filled = rec.short_role in FIELD_ROLES and bool(rec.value) and not rec.described
+    return *_kind(rec), rec.on, filled
 
 
 def _kind(rec: ElementRec) -> "tuple[str, str, str]":
     """*rec*'s role, and a key of the name the app gave it (:func:`name_of`)."""
     title, value = render.known_by(rec)
+    if _is_option(rec):
+        return rec.role, rec.subrole, f"{title}, {value}"
     title = "" if rec.iconic else title
     return rec.role, rec.subrole, title or ("" if rec.short_role in FIELD_ROLES else value)
 
@@ -415,6 +532,7 @@ def note(snap: Snapshot, shown: "frozenset[int] | None", *, text_limit: int) -> 
         call.window = export(snap, shown, text_limit=text_limit)
 
 
+@urgency.somebody_waits
 def export(
     snap: Snapshot, shown: "frozenset[int] | None" = None, *, text_limit: int = FIELD_CHARS
 ) -> Window:
@@ -441,13 +559,15 @@ def export(
         ),
         secure=snap.has_secure or any(rec.secure for rec in snap.elements),
         cut=snap.truncated or snap.depth_truncated or shown is not None,
+        read_at=time.monotonic(),
+        listed=hash(snap.app.window_title),
     )
 
 
 def _excerpts(texts: "list[str]", limit: int) -> "list[str]":
     """The start of each of *texts*, which ``render.cleaned`` has been over, on one line,
     with nothing that the gate would take for a credential."""
-    cut = [credential_cut.cut_head(text[:_FIELD_READ_CHARS], limit) for text in texts]
+    cut = [credential_cut.cut_head(_composed(text[:_FIELD_READ_CHARS]), limit) for text in texts]
     held = credential_cut.texts_with_keys(cut)
     out = []
     for text in cut:
@@ -459,12 +579,26 @@ def _excerpts(texts: "list[str]", limit: int) -> "list[str]":
     return out
 
 
+def _composed(text: str) -> str:
+    """*text* with each accent in one sign with its letter, as a tool reads what it is given. The
+    name of a file often has them apart."""
+    return unicodedata.normalize("NFC", text)
+
+
+def quotable(text: str) -> str:
+    """*text* of a window as it stands in quotation marks. One of its own would end them, and the
+    rest of it would read as the words of whoever quotes it, so that one is a ' there."""
+    return text.replace('"', "'")
+
+
 def _row(rec: ElementRec, shown: ElementRec) -> Row:
     """*rec* as a row in the words of *shown*, its credential-free copy."""
-    words = render.record_words(shown, text_limit=FIELD_CHARS)
+    quoted = replace(shown, title=quotable(shown.title), value=quotable(shown.value))
+    words = render.record_words(quoted, text_limit=FIELD_CHARS)
     if rec.secure:
-        return Row(index=rec.index, role=rec.short_role, words=words, enabled=False, secure=True)
-    name = name_of(rec)
+        secure = Row(rec.index, rec.short_role, words=words, enabled=False, secure=True)
+        return replace(secure, depth=rec.depth)
+    name = _composed(name_of(rec))
     return Row(
         index=rec.index,
         role=rec.short_role,
@@ -475,10 +609,12 @@ def _row(rec: ElementRec, shown: ElementRec) -> Row:
         # What is left of a redacted name does not say what a press does.
         name=name if len(name) <= FIELD_CHARS and "[REDACTED" not in name else "",
         actions=rec.actions,
+        traits=rec.traits,
         enabled=rec.enabled,
         toggles=rec.toggles,
         on=rec.on,
         focused=rec.focused,
+        depth=rec.depth,
     )
 
 
@@ -555,6 +691,8 @@ __all__ = [
     "Aimed",
     "FIELD_CHARS",
     "FIELD_ROLES",
+    "FRESH_S",
+    "HIDDEN",
     "Leave",
     "OTHER_CONTROL",
     "OTHER_WINDOW",
@@ -566,11 +704,13 @@ __all__ = [
     "TOO_BIG",
     "Window",
     "aimed",
+    "as_it_is",
     "call",
     "confirm",
     "dispatch_structured",
     "export",
     "gate",
+    "goes_on",
     "guarded",
     "launch_refusal",
     "may_go_on",
@@ -579,5 +719,7 @@ __all__ = [
     "not_known",
     "note",
     "note_said",
+    "note_used",
     "require",
+    "unsure",
 ]

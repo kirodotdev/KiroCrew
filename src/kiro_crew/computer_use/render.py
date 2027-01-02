@@ -27,7 +27,7 @@ import unicodedata
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 
-from kiro_crew.computer_use import credential_fields, policy, tree_cut, walk_stop
+from kiro_crew.computer_use import credential_fields, policy, tree_cut, urgency, walk_stop
 from kiro_crew.computer_use.types import (
     CAPTURE_FAILED_NOTE,
     DEPTH_NOTE,
@@ -256,6 +256,7 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         keep = max(0, bisect.bisect_right(ends, ends[keep] - over) - 1)
 
 
+@urgency.somebody_waits
 def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     """Render one snapshot: header, indented element tree, screenshot reference.
 
@@ -303,6 +304,7 @@ def render_tree(snap: Snapshot, *, text_limit: int) -> RenderedTree:
     return RenderedTree(text, frozenset(snap.elements[at].index for at in shown))
 
 
+@urgency.somebody_waits
 def cleaned(snap: Snapshot) -> Snapshot:
     """*snap* with every credential taken out of its rows and its selection.
 

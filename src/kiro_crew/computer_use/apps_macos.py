@@ -77,6 +77,7 @@ from kiro_crew.computer_use.types import (
     LaunchIdentity,
     PolicyConfig,
 )
+from kiro_crew.computer_use.work_interval_macos import working
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,7 @@ class _Unasked(NamedTuple):
     denied: "frozenset[int]"
 
 
+@working()
 def _unasked() -> _Unasked:
     windows = on_screen_windows()
     indicators = sharing_indicator_ids(windows)

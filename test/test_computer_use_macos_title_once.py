@@ -21,6 +21,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from computer_use_several_attributes_fake import requests
 from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture is requested by name
     _APP,
     _req,
@@ -374,10 +375,10 @@ def test_the_label_element_is_bound_before_its_first_read(fakes: _Fakes) -> None
         for index, (name, args) in enumerate(fakes.ax.calls)
         if name == _COPY and args == (label, "AXRole")
     ]
-    # The label is also a row of the window, so the walk reads it twice: once as its
-    # own row and once through the field, and each copy gets its timeout first.
-    assert len(read) == 2
-    assert len(bound) == 2 and bound[1] < read[1]
+    # The label is also a row of the window, so the walk reads it there, with a role in each
+    # of its two requests, and once more through the field. Each copy gets its timeout first.
+    assert len(read) == 3
+    assert len(bound) == 2 and bound[1] < read[2]
 
 
 def test_a_secure_field_reads_no_title_element(fakes: _Fakes) -> None:
@@ -417,9 +418,12 @@ def test_a_titled_or_unlabelled_role_pays_no_extra_read(fakes: _Fakes) -> None:
         ],
     )
     titled, button, _ = fakes.heap.payload(fakes.ax.attrs[(window, "AXChildren")])
-    snapshot_macos.build_snapshot(_APP, _req())
-    asked = _reads(fakes, "AXTitleUIElement")
-    assert asked[titled] == 0 and asked[button] == 0
+    snapshot_macos._walk(window, _req())
+    assert _reads(fakes, "AXTitleUIElement")[button] == 0
+    # A field is asked for its label with all the rest, whether it has a title or not.
+    asked = Counter(elem for elem, names in requests(fakes.ax.calls) if "AXTitleUIElement" in names)
+    assert asked == {titled: 1}
+    assert len([elem for elem, _ in requests(fakes.ax.calls) if elem == titled]) == 4
 
 
 def test_the_label_read_leaks_nothing(fakes: _Fakes) -> None:

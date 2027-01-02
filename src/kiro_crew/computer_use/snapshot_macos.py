@@ -31,18 +31,13 @@ So the retry triggers on either an error OR an implausibly small tree, which is
 the only way to catch the second shape. The small tree counts only for an app whose
 bundle carries Electron's framework, so a small native window never waits.
 
-Chromium BROWSERS show a third shape and need a second attribute. On macOS 14+ a
-client that merely reads from Chrome gets the browser's own tabs, toolbar and
-bookmarks with no page in the tree at all. That window is far above the stub
-threshold, so the ``AXManualAccessibility`` retry never runs; the browser opt-in keys
-on the missing page root instead and sets ``AXEnhancedUserInterface``, the attribute
-Chrome's own ``accessibilitySetValue:forAttribute:`` handles.
+Chromium BROWSERS show a third shape, their own UI with no page in the tree, and need a
+second attribute (:mod:`chromium_page_macos`).
 """
 
 from __future__ import annotations
 
 import logging
-import math
 import os
 import threading
 import time
@@ -50,16 +45,19 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from typing import Iterator, NamedTuple
 
-from kiro_crew import platform_compat
 from kiro_crew.computer_use import (
     apps_macos,
+    chromium_page_macos,
     item_list_macos,
     macos_ffi,
     other_space_macos,
     session_macos,
+    structured,
     stuck_windows,
     walk_stop,
+    work_interval_macos,
 )
+from kiro_crew.computer_use.chromium_page_macos import CHROMIUM_BROWSER_BUNDLE_IDS
 from kiro_crew.computer_use.types import (
     AX_CHILD_ATTRIBUTES,
     AX_CHILDREN,
@@ -68,14 +66,18 @@ from kiro_crew.computer_use.types import (
     AX_ENABLED,
     AX_EXPANDED,
     AX_FOCUSED_UI_ELEMENT,
+    AX_POSITION,
     AX_ROLE,
     AX_ROWS,
     AX_SELECTED,
     AX_SELECTED_TEXT,
     AX_SELECTED_TEXT_RANGE,
+    AX_SIZE,
     AX_SUBROLE,
     AX_TEXT_ROLES,
     AX_TITLE,
+    AX_TITLE_UI_ELEMENT,
+    AX_UNKNOWN,
     AX_VALUE,
     AX_VISIBLE_CHILDREN,
     AX_WINDOW,
@@ -153,9 +155,6 @@ _ELECTRON_STUB_RETRY_AT: dict[tuple[int, str | None], float] = {}
 # A lookup is one ``get`` and takes no lock.
 _ELECTRON_STUB_LOCK = threading.Lock()
 
-# The opt-in that exposes a Chromium browser's page: ``accessibilitySetValue:
-# forAttribute:`` in Chrome's ``chrome_browser_application_mac.mm`` handles it.
-AX_ENHANCED_USER_INTERFACE = "AXEnhancedUserInterface"
 # The role of a page's root. A browser window walked without one shows only the
 # browser's own UI.
 AX_WEB_AREA = "AXWebArea"
@@ -165,18 +164,6 @@ AX_URL = "AXURL"
 # on Safari. Its selection answers to text markers alone, which also read a password
 # field, so it is never asked for.
 PAGE_ADDRESS_BUNDLE_IDS = frozenset({"com.apple.Safari", "com.apple.SafariTechnologyPreview"})
-# Bundle ids that get the browser opt-in: Google Chrome's channels and Chromium,
-# which all build that file. It is a screen-reader-level switch, so other Chromium
-# browsers stay off the list until someone checks that they handle it the same way.
-CHROMIUM_BROWSER_BUNDLE_IDS = frozenset(
-    {
-        "com.google.Chrome",
-        "com.google.Chrome.beta",
-        "com.google.Chrome.dev",
-        "com.google.Chrome.canary",
-        "org.chromium.Chromium",
-    }
-)
 #: Every browser this package knows by name, whichever of them gets the opt-in.
 BROWSER_BUNDLE_IDS = CHROMIUM_BROWSER_BUNDLE_IDS | frozenset(
     {
@@ -186,30 +173,6 @@ BROWSER_BUNDLE_IDS = CHROMIUM_BROWSER_BUNDLE_IDS | frozenset(
         "org.mozilla.firefox",
     }
 )
-# Chrome turns page content on only once the attribute has held still for two
-# seconds (its ``kTwoSecondDelay`` debounce), so a walk any sooner can only see
-# the browser UI again.
-CHROMIUM_OPT_IN_DEBOUNCE_SECS = 2.0
-# After the debounce, how long each renderer gets to send its tree.
-CHROMIUM_OPT_IN_WAIT_SECS = 2.0
-CHROMIUM_OPT_IN_POLL_SECS = 0.25
-# After an opt-in whose write failed and that never showed a page, how long before
-# the next snapshot of that browser tries again. A failed write may be transient, and
-# retrying on every snapshot would add the wait to every pre-action fingerprint walk.
-CHROMIUM_OPT_IN_RETRY_SECS = 60.0
-# Browser process -> the ``time.monotonic()`` after which it may be opted in again.
-# An accepted write or a page seen pins it at infinity: Chrome keeps the mode on, so a
-# window with no page after that (Task Manager, picture-in-picture) really has none.
-# Keyed by pid AND start identity, so a new browser that reuses a recorded pid is a
-# new key and gets its own opt-in.
-_CHROMIUM_OPT_IN_RETRY_AT: dict[tuple[int, str | None], float] = {}
-
-
-def _browser_process(pid: int) -> tuple[int, str | None]:
-    """The opt-in records' key: *pid* plus its start identity (``None`` if unknown)."""
-    return (pid, platform_compat.get_process_start_id(pid))
-
-
 # Per-node child cap. Bounds one pathological container (a table with 100k rows)
 # before the global node budget notices, so a single element cannot make one walk
 # materialise a huge Python list of CF pointers.
@@ -236,9 +199,8 @@ MAX_WALK_SECS = 10.0
 # that fits ``max_nodes`` reads exactly as it would with no hold.
 SIBLING_ROWS_HELD = 16
 _NO_TEXT = ("", False, False, None)
-# The attribute naming a control's label element: the static text a form lays out
-# beside a field that has no title of its own (``Name:`` before a text field).
-AX_TITLE_UI_ELEMENT = "AXTitleUIElement"
+# What an element is asked first, and once more with the rest: who it is.
+_WHO = (AX_ROLE, AX_SUBROLE)
 #: The grey text an empty field shows, which often is all that names it.
 AX_PLACEHOLDER = "AXPlaceholderValue"
 #: A field's tooltip, a web page's ``title`` too where a label names the field.
@@ -302,6 +264,7 @@ class WalkStats:
     rows_unread: int = 0
 
 
+@work_interval_macos.working()
 def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
     """Walk *app*'s frontmost window into a :class:`Snapshot`.
 
@@ -323,7 +286,8 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
        :data:`ELECTRON_STUB_RETRY_SECS`;
     4. for a Chromium browser whose walk found no page root, set
        ``AXEnhancedUserInterface``, wait out the browser's debounce, and re-walk
-       until the page appears or :data:`CHROMIUM_OPT_IN_WAIT_SECS` runs out;
+       until the page appears or the wait for it runs out
+       (:func:`chromium_page_macos.expose_web_content`);
     5. still nothing usable -> raise :class:`ComputerUseError` naming the RAW AX
        code, because that number is the only thing that makes a support thread
        diagnosable.
@@ -370,7 +334,7 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
 
                 more = _needs_manual_accessibility(app, window, err, stats)
                 if req.max_secs is not None:
-                    if more or _needs_chromium_web_content(app, window, stats):
+                    if more or chromium_page_macos.needs_web_content(app, window, stats):
                         # A page that is loading is not there yet. To make an app show more
                         # takes seconds, which this read has not.
                         return _unfinished(app)
@@ -396,9 +360,12 @@ def build_snapshot(app: AppRef, req: SnapshotRequest) -> Snapshot:
                     # loading, so this is not hypothetical.
                     bounds = _window_bounds(window)
 
-                if _needs_chromium_web_content(app, window, stats):
-                    exposed = _expose_chromium_web_content(
-                        app_elem, app, req, focused=focused, saw_secure=stats.saw_secure
+                if chromium_page_macos.needs_web_content(app, window, stats):
+                    exposed = chromium_page_macos.expose_web_content(
+                        app_elem,
+                        app,
+                        lambda: _walk_again(app_elem, app, req, focused),
+                        saw_secure=stats.saw_secure,
                     )
                     if exposed is not None:
                         macos_ffi.release_all([window] if window is not None else [])
@@ -493,6 +460,7 @@ def _permitted(window: object) -> "tuple[object | None, int]":
     return window, err
 
 
+@work_interval_macos.working()
 def _frontmost_window(
     app_elem: object, *, window_id: int = 0, window_title: str = "", exact: bool = False
 ) -> "tuple[object | None, int]":
@@ -714,6 +682,18 @@ def _dedup_against(seen: list, found: list) -> list:
             continue
         kept.append(child)
     return kept
+
+
+def _only_new(known: "macos_ffi.ElementSet", found: list) -> list:
+    """Entries of *found* that were not in *known*, where they are from now on. The others are
+    released, as in :func:`_dedup_against`."""
+    new: list = []
+    for child in found:
+        if known.add(child):
+            new.append(child)
+        else:
+            macos_ffi.release_all([child])
+    return new
 
 
 def _drop_self_references(parent: object, children: list) -> list:
@@ -1024,7 +1004,8 @@ def _needs_manual_accessibility(
     return (
         stats.visited < ELECTRON_STUB_NODE_THRESHOLD
         and not stats.time_truncated
-        and time.monotonic() >= _ELECTRON_STUB_RETRY_AT.get(_browser_process(app.pid), 0.0)
+        and time.monotonic()
+        >= _ELECTRON_STUB_RETRY_AT.get(chromium_page_macos.browser_process(app.pid), 0.0)
         and _may_be_electron(app.pid)
     )
 
@@ -1056,7 +1037,7 @@ def _record_stub_wait(app: AppRef, stub_size: int, stats: WalkStats) -> None:
     if stats.visited > stub_size:
         return
     now = time.monotonic()
-    process = _browser_process(app.pid)
+    process = chromium_page_macos.browser_process(app.pid)
     with _ELECTRON_STUB_LOCK:
         for key in [key for key, until in _ELECTRON_STUB_RETRY_AT.items() if until <= now]:
             _ELECTRON_STUB_RETRY_AT.pop(key, None)
@@ -1091,13 +1072,8 @@ def _retry_with_manual_accessibility(
     The returned window is a +1 reference the caller releases; every window this
     function looked at and did not return is released here, so a slow-warming app
     that takes all eight polls does not leak seven window references.
-
-    Each candidate window's bounds are re-read for ITS walk rather than inherited
-    from the caller: a poll can select a different window (the app finished opening
-    its real one), and frames measured against the previous window's origin would be
-    offset by the distance between the two — plausible-looking numbers pointing at
-    the wrong place.
     """
+    structured.as_it_is()
     set_err = macos_ffi.ax_set_true(app_elem, macos_ffi.AX_MANUAL_ACCESSIBILITY)
     if set_err != macos_ffi.AX_ERR_SUCCESS:
         logger.debug("AXManualAccessibility not settable (AX error %s)", set_err)
@@ -1108,18 +1084,10 @@ def _retry_with_manual_accessibility(
     best_stats = WalkStats()
     err = previous_err
     while True:
+        work_interval_macos.pause()
         time.sleep(macos_ffi.ELECTRON_OPT_IN_POLL_SECS)
-        window, err = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
-        )
+        window, err, elements, stats = _walk_again(app_elem, app, req, focused)
         if window is not None:
-            elements, stats, _ = _walk(
-                window,
-                req,
-                window_bounds=_window_bounds(window),
-                focused=focused,
-                app=app.bundle_id,
-            )
             saw_secure = saw_secure or stats.saw_secure
             if stats.visited >= ELECTRON_STUB_NODE_THRESHOLD:
                 macos_ffi.release_all([best_window] if best_window is not None else [])
@@ -1139,91 +1107,29 @@ def _retry_with_manual_accessibility(
     return best_window, err, best_elements, replace(best_stats, saw_secure=saw_secure)
 
 
-def _needs_chromium_web_content(app: AppRef, window: "object | None", stats: WalkStats) -> bool:
-    """True when a Chromium browser's window walked without its page.
+def _walk_again(
+    app_elem: object, app: AppRef, req: SnapshotRequest, focused: object
+) -> "tuple[object | None, int, tuple[ElementRec, ...], WalkStats]":
+    """Look for *app*'s window anew and walk it: ``(window, error, elements, stats)``.
 
-    The browser UI alone is hundreds of nodes, so :func:`_needs_manual_accessibility`
-    sees a healthy tree. Only the missing :data:`AX_WEB_AREA` tells the two apart,
-    and only for a known browser: a native app has no page root to miss. A walk cut
-    short by its time budget may simply not have reached the page, and re-walking an
-    app that slow would only cost another budget.
+    The window is a +1 reference the caller releases. Its bounds are re-read for THIS walk
+    rather than inherited from the caller: a poll can select a different window (the app
+    finished opening its real one), and frames measured against the previous window's origin
+    would be offset by the distance between the two: plausible-looking numbers pointing at
+    the wrong place.
     """
-    return (
-        window is not None
-        and app.bundle_id in CHROMIUM_BROWSER_BUNDLE_IDS
-        and time.monotonic() >= _CHROMIUM_OPT_IN_RETRY_AT.get(_browser_process(app.pid), 0.0)
-        and not stats.saw_web_area
-        and not stats.time_truncated
+    window, err = _frontmost_window(
+        app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
     )
+    if window is None:
+        return None, err, (), WalkStats()
+    elements, stats, _ = _walk(
+        window, req, window_bounds=_window_bounds(window), focused=focused, app=app.bundle_id
+    )
+    return window, err, elements, stats
 
 
-def _expose_chromium_web_content(
-    app_elem: object,
-    app: AppRef,
-    req: SnapshotRequest,
-    *,
-    focused: object = None,
-    saw_secure: bool = False,
-) -> "tuple[object, tuple[ElementRec, ...], WalkStats] | None":
-    """Set ``AXEnhancedUserInterface``, then re-walk until the page is in the tree.
-
-    Returns ``(window, elements, stats)`` from the first walk that saw a page root,
-    with *window* a +1 reference the caller releases. When the page never appeared it
-    returns the last re-walk instead, so a secure field that showed up during the wait
-    still reaches ``has_secure`` and suppresses the screenshot; the browser UI is a
-    correct answer about that window. ``None`` means no re-walk found the window, and
-    the caller keeps the walk it already had.
-
-    The returned ``saw_secure`` covers every walk, not only the returned one: a
-    password field that the caller's first walk (*saw_secure*) or an earlier re-walk
-    saw must still suppress the screenshot.
-
-    Runs once per browser process when the write is accepted or the page appears
-    (:data:`_CHROMIUM_OPT_IN_RETRY_AT`). Chrome keeps the mode on until the attribute
-    is set back to false or VoiceOver is toggled, so only the first snapshot of a
-    running browser pays the wait; after a VoiceOver toggle the page stays out of the
-    tree until the browser restarts. The cost is that the browser keeps building page
-    trees for as long as it runs.
-
-    A failed set is not fatal: the attribute is undocumented, so its return code is
-    not a reliable signal, and the re-walk is what decides. A failed set that never
-    shows a page is retried after :data:`CHROMIUM_OPT_IN_RETRY_SECS`.
-    """
-    browser = _browser_process(app.pid)
-    set_err = macos_ffi.ax_set_true(app_elem, AX_ENHANCED_USER_INTERFACE)
-    if set_err == macos_ffi.AX_ERR_SUCCESS:
-        _CHROMIUM_OPT_IN_RETRY_AT[browser] = math.inf
-    else:
-        logger.debug("AXEnhancedUserInterface not settable (AX error %s)", set_err)
-        _CHROMIUM_OPT_IN_RETRY_AT[browser] = time.monotonic() + CHROMIUM_OPT_IN_RETRY_SECS
-
-    time.sleep(CHROMIUM_OPT_IN_DEBOUNCE_SECS)
-    deadline = time.monotonic() + CHROMIUM_OPT_IN_WAIT_SECS
-    latest: "tuple[object, tuple[ElementRec, ...], WalkStats] | None" = None
-    while True:
-        window, _ = _frontmost_window(
-            app_elem, window_id=app.window_id, window_title=app.window_title, exact=bool(app.named)
-        )
-        if window is not None:
-            elements, stats, _ = _walk(
-                window,
-                req,
-                window_bounds=_window_bounds(window),
-                focused=focused,
-                app=app.bundle_id,
-            )
-            saw_secure = saw_secure or stats.saw_secure
-            if latest is not None:
-                macos_ffi.release_all([latest[0]])
-            latest = (window, elements, replace(stats, saw_secure=saw_secure))
-            if stats.saw_web_area:
-                _CHROMIUM_OPT_IN_RETRY_AT[browser] = math.inf
-                return latest
-        if time.monotonic() >= deadline:
-            return latest
-        time.sleep(CHROMIUM_OPT_IN_POLL_SECS)
-
-
+@work_interval_macos.working()
 def _walk(
     window: object,
     req: SnapshotRequest,
@@ -1281,6 +1187,20 @@ def _walk(
     listed with its cells. The lookup walks the same way, so an index names the same
     element in both.
 
+    **An element is read with two requests** (:class:`macos_ffi.AttributeBatch`), and one
+    each for its actions and for whether its value can be set. The first asks who it is,
+    the second for the rest (:func:`_read_at_once`) and who it is once more. A password
+    field is never asked for its value: one that the first request names is read as it
+    always was, and when only the second names it, that answer is let go of unread. An
+    answer ends with the visit of its element, before anything else is done with it.
+
+    **A column is read for what no row before it had.** AppKit and WebKit give a table's
+    columns beside its rows, and a column holds the cells that the rows hold. Read in both, no
+    control in a row was the only one of its name, and a list cost nearly twice the rows and the
+    time. So what came as a child of a row is kept in a set for the whole walk, and is let go of
+    when a column gives it once more. What is left is walked in the column, a password field
+    like any other. That is all of it in a list that gives no row.
+
     Structural containers with no text of their own are ELIDED — they consume
     neither an index nor a rendered line — but their children are still visited at
     the parent's depth. A real Finder tree is mostly ``AXGroup`` scaffolding, and
@@ -1321,8 +1241,10 @@ def _walk(
     saw_secure = False
     saw_web_area = False
     visited = 0
+    batch = macos_ffi.AttributeBatch()
+    cells = macos_ffi.ElementSet()  # what the rows and the columns read so far hold
 
-    def read_children(element: object, role: str = "") -> list:
+    def read_children(element: object, role: str) -> list:
         """Children of *element* across every child collection, deduplicated.
 
         **``AXChildren`` alone is not the whole tree.** A table, outline or list
@@ -1362,7 +1284,8 @@ def _walk(
 
         The cap bounds the MERGED list, so three collections cannot together exceed
         what one was allowed to — otherwise the memory bound the cap exists for would
-        be silently tripled.
+        be silently tripled. Of a column it counts all that came, the cells that its rows
+        had too: what was behind the last one can be in no row.
 
         Detected as ``len(children) >= limit`` rather than by asking for the real
         count: the cap exists so one pathological container cannot materialise 100k CF
@@ -1373,12 +1296,16 @@ def _walk(
         """
         nonlocal truncated, capped
         merged: list = []
+        cut = False
         for name in _child_attribute_order(role):
             if len(merged) >= MAX_CHILDREN_PER_NODE:
                 # The merged cap is already reached; do not even read the remaining
                 # collections. ``truncated`` is set below.
                 break
             found = macos_ffi.ax_retained_elements(element, name, limit=MAX_CHILDREN_PER_NODE)
+            if role == "AXColumn":
+                cut = cut or len(found) >= MAX_CHILDREN_PER_NODE
+                found = _only_new(cells, found)
             if not merged:
                 # FIRST non-empty collection: nothing to compare against, so the
                 # dedup scan is skipped entirely. This is the overwhelmingly common
@@ -1388,10 +1315,20 @@ def _walk(
                 macos_ffi.release_all(found[MAX_CHILDREN_PER_NODE:])
                 continue
             merged.extend(_dedup_against(merged, found))
-        if len(merged) >= MAX_CHILDREN_PER_NODE:
+        if cut or len(merged) >= MAX_CHILDREN_PER_NODE:
             truncated = True
             capped = True
-        return _drop_self_references(element, merged)
+        merged = _drop_self_references(element, merged)
+        if role == "AXRow":
+            for cell in merged:
+                cells.add(cell)
+        return merged
+
+    def read_only_children(element: object, role: str) -> list:
+        """:func:`read_children` in one request, for an element of which nothing else is read."""
+        if role not in ROW_BEARING_ROLES:
+            batch.ask(element, AX_CHILD_ATTRIBUTES)
+        return read_children(element, role)
 
     # Rows held for later siblings (:data:`SIBLING_ROWS_HELD`), not yet spent.
     held = 0
@@ -1449,12 +1386,11 @@ def _walk(
             try:
                 # Classify BEFORE the budget checks. ``saw_secure`` must reflect the
                 # whole window, not just the part that fit in the report — see
-                # WalkStats. Reading role+subrole is two cheap AX reads; the
+                # WalkStats. Reading role+subrole is one cheap AX request; the
                 # expensive parts (value, actions, children) still happen only for
                 # nodes that make the cut.
-                role = macos_ffi.ax_str(element, AX_ROLE)
-                subrole = macos_ffi.ax_str(element, AX_SUBROLE)
-                secure = _is_secure(role, subrole)
+                batch.ask(element, _WHO)
+                role, subrole, secure = _who(element)
                 if secure:
                     saw_secure = True
                 if role == AX_WEB_AREA:
@@ -1473,7 +1409,7 @@ def _walk(
                     if kept is not None or visited >= MAX_TREE_NODES_LIMIT:
                         continue
                     visited += 1
-                    for child in reversed(read_children(element, role)):
+                    for child in reversed(read_only_children(element, role)):
                         stack.append((child, depth + 1, True, None, 0))
                     continue
                 if len(records) + held >= req.max_nodes:
@@ -1489,10 +1425,15 @@ def _walk(
                     if visited >= MAX_TREE_NODES_LIMIT:
                         break
                     visited += 1
-                    for child in reversed(read_children(element, role)):
+                    for child in reversed(read_only_children(element, role)):
                         stack.append((child, depth + 1, True, None, 0))
                     continue
                 visited += 1
+                if not secure and batch.ask(element, _read_at_once(role, window_bounds)):
+                    role, subrole, secure = _who(element)
+                    if secure:  # since the first request, so its value is in this answer
+                        batch.drop()
+                        saw_secure = True
                 # The lookup walks through here too, so its record carries the
                 # same title and the drift check compares like with like.
                 title = _title(element, role, secure=secure)
@@ -1550,8 +1491,7 @@ def _walk(
                     )
                 )
                 if records[-1].toggles and not secure:
-                    on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
-                    records[-1] = replace(records[-1], on=on, mixed=mixed)
+                    records[-1] = _with_state(element, records[-1])
                 if macos_ffi.ax_read_timed_out():
                     # A read of this record's own fields timed out: drop the row. A
                     # node whose reads timed out has no children to show, so it is
@@ -1567,6 +1507,7 @@ def _walk(
                     hold(run, position)
                 push(children, depth + 1, role)
             finally:
+                batch.drop()
                 if release_me:
                     macos_ffi.release_all([element])
     except item_list_macos.ListChanged:
@@ -1575,6 +1516,8 @@ def _walk(
     finally:
         # Whatever a break or an exception left behind.
         macos_ffi.release_all(_drain(stack))
+        batch.close()
+        cells.close()
 
     return (
         tuple(records),
@@ -1882,6 +1825,29 @@ def _traits(element: object, *, secure: bool) -> tuple[str, ...]:
     return tuple(words)
 
 
+def _who(element: object) -> "tuple[str, str, bool]":
+    """*element*'s role and subrole, and whether they say that it is a password field."""
+    role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
+    # An app can put a new element in the place of a picture while the window is read, and the one
+    # held then says nothing. That is no other window than the one where it still said "unknown".
+    return role or AX_UNKNOWN, subrole, _is_secure(role, subrole)
+
+
+def _naming(role: str) -> "tuple[str, ...]":
+    """Who an element is and what names one of *role*, its text included, for one request."""
+    label = (AX_TITLE_UI_ELEMENT,) if role in LABELLED_ROLES else ()
+    return (*_WHO, AX_TITLE, AX_VALUE, AX_DESCRIPTION, *label)
+
+
+def _read_at_once(role: str, bounds: object) -> "tuple[str, ...]":
+    """What :func:`_walk` reads of an element of *role* in one request, its place when there are
+    *bounds* to measure it from. The children of a list are not in it: :mod:`item_list_macos`
+    decides first which of them are read."""
+    place = (AX_POSITION, AX_SIZE) if bounds is not None else ()
+    children = () if role in ROW_BEARING_ROLES else AX_CHILD_ATTRIBUTES
+    return (*_naming(role), AX_ENABLED, AX_SELECTED, AX_EXPANDED, *place, *children)
+
+
 def _title(element: object, role: str, *, secure: bool) -> str:
     """*element*'s title, or the text of the label beside it, or a field's description."""
     title = macos_ffi.ax_str(element, AX_TITLE)
@@ -1894,17 +1860,29 @@ def _title(element: object, role: str, *, secure: bool) -> str:
 
 
 def read_again(element: object, rec: ElementRec) -> ElementRec:
-    """*rec* with what names *element* read once more, as :func:`_walk` reads it."""
-    role, subrole = macos_ffi.ax_str(element, AX_ROLE), macos_ffi.ax_str(element, AX_SUBROLE)
-    secure = _is_secure(role, subrole)
-    title = _title(element, role, secure=secure)
-    value, described, beside, number = _NO_TEXT if secure else _first_text(element, role, title)
-    now = replace(rec, role=role, subrole=subrole, secure=secure, title=title, beside_sign=beside)
-    now = replace(now, value=value, described=described, number=number, on=None, mixed=False)
-    if now.toggles and not secure:
-        on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
-        now = replace(now, on=on, mixed=mixed)
-    return now
+    """*rec* with what names *element* read once more, as :func:`_walk` reads it: in one request,
+    and the answer is gone before this returns. A password field is not asked for its value, and a
+    text field can be one by now, so that is asked first of it."""
+    batch = macos_ffi.AttributeBatch()
+    try:
+        role, subrole, secure = rec.role, rec.subrole, rec.secure
+        if secure or role in AX_TEXT_ROLES:
+            batch.ask(element, _WHO)
+            role, subrole, secure = _who(element)
+        if not secure:
+            batch.ask(element, _naming(role))
+            role, subrole, secure = _who(element)
+            if secure:
+                batch.drop()
+        title = _title(element, role, secure=secure)
+        value, described, beside, number = _NO_TEXT if secure else _first_text(element, role, title)
+        now = replace(
+            rec, role=role, subrole=subrole, secure=secure, title=title, beside_sign=beside
+        )
+        now = replace(now, value=value, described=described, number=number, on=None, mixed=False)
+        return _with_state(element, now) if now.toggles and not secure else now
+    finally:
+        batch.close()
 
 
 def holds_focus(app: AppRef, element: object) -> bool:
@@ -1929,6 +1907,18 @@ def holds_focus(app: AppRef, element: object) -> bool:
                 return macos_ffi.same_element(parent, element)
             finally:
                 macos_ffi.release_all([parent] if parent else [])
+
+
+def _with_state(element: object, rec: ElementRec) -> ElementRec:
+    """*rec*, a switch, with whether it is on. An app built on the iOS frameworks (Clock) says it
+    with the text "1" or "0", which is no name of it: that is in its description then."""
+    on, mixed = macos_ffi.ax_switch_opt(element, AX_VALUE)
+    if on is not None and rec.value and not rec.described:
+        text = macos_ffi.ax_str(element, AX_DESCRIPTION)
+        rec = replace(rec, value=text, described=bool(text))
+    if on is not None and not rec.title:
+        rec = replace(rec, beside_sign=False)  # a button's "1" is its state, and no sign
+    return replace(rec, on=on, mixed=mixed)
 
 
 def _first_text(element: object, role: str, title: str) -> "tuple[str, bool, bool, float | None]":

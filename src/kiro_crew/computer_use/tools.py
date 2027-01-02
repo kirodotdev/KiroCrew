@@ -163,7 +163,7 @@ from kiro_crew.computer_use import (
     what_changed,
     window_change,
 )
-from kiro_crew.computer_use.backend import AlreadyRunning
+from kiro_crew.computer_use.backend import AlreadyRunning, titled_now
 from kiro_crew.computer_use.dispatch_pool import run_dispatch
 from kiro_crew.computer_use.index import ReadAgain
 from kiro_crew.computer_use.screencast import active_turn
@@ -1119,6 +1119,10 @@ def _run(
         # The owner asked for the screen to stay on while the agent drives it.
         display_awake.get_shared().hold(session_key, turn=active_turn())
 
+    blocked = functools.partial(policy.check_app, cfg=cfg, verify_anchor=verify_anchor)
+    refreshed = functools.partial(
+        _refreshed_from, svc, session_key=session_key, agent=agent, app=app
+    )
     if tool_name == TOOL_LAUNCH_APP:
         # (5) THE FULL TARGET POLICY, before the process is created — ``policy.check_app``
         # and not just the built-in floor, because for the one verb that CREATES a
@@ -1148,7 +1152,7 @@ def _run(
         # ``backend.run_launch``. This early check is kept as well: it refuses the
         # obvious case without touching the catalog at all.
         requested = str(clean.get(ARG_APP) or "")
-        refusal = policy.check_app(_launch_probe(requested), cfg, verify_anchor=verify_anchor)
+        refusal = blocked(_launch_probe(requested))
         if refusal:
             return _refusal(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
@@ -1160,7 +1164,7 @@ def _run(
                     _launch_refusal(who, cfg, verify_anchor=verify_anchor)
                     or structured.launch_refusal(who.display, who.key, requested)
                 ),
-                refuse_launched=lambda ref: policy.check_app(ref, cfg, verify_anchor=verify_anchor),
+                refuse_launched=blocked,
             )
         except AlreadyRunning as exc:
             return _already_running(
@@ -1190,15 +1194,8 @@ def _run(
             # app it started becomes the run's here. Step 1c's answer, not a second
             # reading: only a caller the hold let through names the run's target.
             desktop_agent.note_target(launched.name, launched.pid)
-        # No third ``check_app`` here: ``refuse_launched`` above already applied it to this
-        # exact ``AppRef``, inside the driver and before the launch reported success, so a
-        # denied window never reaches this line. Re-running it would be a second copy of the
-        # same decision — the kind that drifts.
-        #
-        # A fresh window has no cached indices, so without this the model's only
-        # possible next call is ``computer_get_state`` on the app it just launched.
-        # Snapshotting here turns "it opened" into "here is what you can click".
-        # Budgets come from config: this tool takes none of its own.
+        # A fresh window has no cached indices, so without this walk the model's only possible
+        # next call is ``computer_get_state``. Budgets come from config: this tool takes none.
         launch_req = service.snapshot_request()
         if launch_req.want_image and (
             structured.guarded()
@@ -1208,7 +1205,8 @@ def _run(
             )
         ):
             launch_req = replace(launch_req, want_image=False)
-        body = _refreshed(svc, launched, launch_req, session_key=session_key, agent=agent, app=app)
+        body, opened = refreshed(launched, launch_req)
+        text = titled_now(launched, text, opened.heading[2] if opened and opened.heading else "")
         structured.note_said(text)
         detail = render.fit_ahead(policy.redact_result(text))
         return f"{ACTION_RESULT_HEADER.format(detail=detail)}\n{body}"
@@ -1234,7 +1232,7 @@ def _run(
         visible = tuple(
             ref
             for ref in listed
-            if policy.check_app(ref, cfg, verify_anchor=verify_anchor) is None
+            if blocked(ref) is None
             and gate.app_is_disclosable(
                 bundle_id=ref.bundle_id,
                 display_name=ref.name,
@@ -1373,14 +1371,13 @@ def _run(
                 refusal, session_key=session_key, agent=agent, app=app, tool_name=tool_name
             )
 
-    structured.confirm(
-        functools.partial(svc.backend.snapshot, target, req), rec, text_limit=req.text_limit
-    )
+    walk = functools.partial(svc.backend.snapshot, target, req)
+    structured.confirm(target, walk, rec, text_limit=req.text_limit)
     front = svc.frontmost(target)
     # What the model was last shown of the window, to say what is different after.
     last = svc.index.get(target.window_key, session_key=session_key, turn=active_turn())
     # The app's windows now, so the reply can say the action closed or opened one.
-    before = window_change.read(svc, target)
+    before = None if structured.goes_on(front) else window_change.read(svc, target)
     perform = functools.partial(_perform, budget=req, session_key=session_key, judged_in=judged_in)
     if within is not None:
         require: "Callable[[], object]" = functools.partial(
@@ -1418,13 +1415,15 @@ def _run(
             if refused is exc:
                 raise
             raise refused from exc
-    # LET THE UI REPAINT before re-reading it. Without this the refresh walk can
-    # observe the PRE-action tree, so the model is shown a result that looks like
-    # the action did nothing and retries an action that already succeeded — a
-    # double click, a doubled keystroke, a second row deleted. AppKit and Electron
-    # both settle well inside this window; it is the same reason the reference
-    # implementation sleeps between an action and its refresh.
-    time.sleep(POST_ACTION_SETTLE_SECS)
+    # One whose end nobody saw is looked at, whatever comes next.
+    if structured.goes_on(front) and not structured.unsure(detail):
+        structured.note_said(detail)
+        _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
+        return ACTION_RESULT_HEADER.format(detail=render.fit_ahead(policy.redact_result(detail)))
+    # Let the UI repaint before it is read again: AppKit and Electron settle well inside this
+    # window. Else the walk can show the tree from before the act, and the model does again what
+    # already worked: a double click, a doubled keystroke, a second row deleted.
+    time.sleep(served_call.still_to_wait(POST_ACTION_SETTLE_SECS))
     detail = svc.front_take(target, front, detail)
     structured.note_said(detail)
     _audit_focus_take(tool_name, detail, target, session_key=session_key, agent=agent)
@@ -1435,8 +1434,8 @@ def _run(
     # The action changed the UI, so every cached index is now suspect. Re-walking
     # here (rather than invalidating and making the model call get_state again)
     # keeps the cache authoritative and gives the model the post-action tree in the
-    # same turn. A failed walk does not undo the action: ``_refreshed`` keeps
-    # ``detail`` and says the tree is unavailable instead.
+    # same turn. A failed walk does not undo the action: ``detail`` stays, and
+    # ``_refreshed_from`` says that the tree is unavailable.
     if clean.get(ARG_ACTION) == AX_RAISE_ACTION and target.off_screen:
         # Read by itself: the window can be up while another one has the keys.
         target = svc.backend.as_shown_now(target)
@@ -1453,9 +1452,7 @@ def _run(
             TOOL_PRESS_KEY: what_changed.confirms(str(clean.get(ARG_KEY))),
         }.get(tool_name, False)
         watch = what_changed.Watch(last, rec, waits=waits, presses=presses)
-    body, walked = _refreshed_from(
-        svc, target, req, session_key=session_key, agent=agent, app=app, diff=True, watch=watch
-    )
+    body, walked = refreshed(target, req, diff=True, watch=watch)
     if before is not None and watch is not None and watch.waits and watch.left():
         # A window can close or come up while this one is read again. In the time of the wait:
         # an app that hangs by now holds the reply for as long as one that answers.
@@ -1527,19 +1524,6 @@ def _with_seen(
         return detail  # not known, or said by the line that names a new window
     whole = not any(one.truncated or one.depth_truncated for one in (watch.before, after))
     return detail.with_effect(effect.seen(detail.effect_line, changed, words, whole=whole))
-
-
-def _refreshed(
-    svc: service.ComputerUseService,
-    target: AppRef,
-    req: SnapshotRequest,
-    *,
-    session_key: str,
-    agent: str,
-    app: str,
-) -> str:
-    """:func:`_refreshed_from` for a launch, whose window was not shown before."""
-    return _refreshed_from(svc, target, req, session_key=session_key, agent=agent, app=app)[0]
 
 
 def _refreshed_from(
@@ -1810,7 +1794,8 @@ def _refusal_with_state(
     act on an index shown here. The tree goes through :func:`_render_snapshot` (the
     ceiling, the floors and the redaction of any tree), never through the sentence, which
     takes :func:`_refusal`'s egress pass and length cut. The caller ran the
-    target policy on *target* and audited the read. A failed walk leaves the plain refusal.
+    target policy on *target* and audited the read. A failed walk leaves the plain refusal, and a
+    window whose title is blocked by now its own: a drift can quote what stands in it.
 
     *answer* says of the window as it is now why this is no error: the call was to pick an item
     of a menu that has closed by then.
@@ -1819,10 +1804,9 @@ def _refusal_with_state(
     req = replace(budget, want_image=False)
     try:
         snap = svc.snapshot(target, req, session_key=session_key)
-    except ComputerUseError:
-        return _refusal(
-            str(exc), session_key=session_key, agent=agent, app=app, tool_name=tool_name
-        )
+    except ComputerUseError as now:
+        why = str(now if isinstance(now, service.BlockedByNow) else exc)
+        return _refusal(why, session_key=session_key, agent=agent, app=app, tool_name=tool_name)
     picked = answer(snap)
     if picked:
         head = render.fit_ahead(policy.redact_result(picked))

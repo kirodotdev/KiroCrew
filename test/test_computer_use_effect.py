@@ -222,18 +222,29 @@ class TestTheReread:
         read, reads = self._reader(["old", "old", "new", "unused"])
         assert effect.reread(read, lambda a: a == "new") == "new"
         assert reads == ["old", "old", "new"]
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * 2
+        assert clock.sleeps == effect.SOON_WAITS_SECS[:2]
 
-    def test_it_stops_at_its_count_and_returns_the_last_answer(self, clock: ManualClock):
-        start = clock.monotonic()
-        read, reads = self._reader(["old"] * 10)
+    @pytest.mark.parametrize(
+        "takes, looks",
+        [
+            (0.0, [0.01, 0.03, 0.06, 0.1, 0.2, 0.3]),
+            (0.02, [0.1, 0.2, 0.3]),
+        ],
+        ids=["a quick read", "a slow read"],
+    )
+    def test_it_looks_soon_and_for_no_longer(
+        self, clock: ManualClock, takes: float, looks: "list[float]"
+    ):
+        """It waits 0.3 s in all, and reads a window that is slow to read three times more."""
+        waited: list[float] = []
+
+        def read() -> str:
+            waited.append(sum(clock.sleeps))
+            clock.advance(takes)
+            return "old"
+
         assert effect.reread(read, lambda a: a == "new") == "old"
-        assert len(reads) == 1 + effect.REREAD_COUNT
-        assert clock.sleeps == (effect.REREAD_INTERVAL_SECS,) * effect.REREAD_COUNT
-        assert clock.monotonic() - start == pytest.approx(0.3)
-
-    def test_the_bound_is_three_by_a_hundred_milliseconds(self):
-        assert (effect.REREAD_COUNT, effect.REREAD_INTERVAL_SECS) == (3, 0.1)
+        assert waited == pytest.approx([0.0, *looks])
 
 
 class TestTheLateReread:

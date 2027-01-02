@@ -749,7 +749,7 @@ describe("the desktop agent's fast runs on the card", () => {
     // The switch itself reads all of it out, both receivers included.
     expect(toggle).toHaveAccessibleDescription(expect.stringContaining(AGENT))
     const tip = toggle.closest('[data-setting-label]')?.querySelector('[data-settings-hint] button')
-    expect(tip?.getAttribute('title')).toContain('If you ask to send, buy, delete or sign in, the agent does it as usual')
+    expect(tip?.getAttribute('title')).toContain('A request to send, buy, delete or sign in goes to the decision model like any other.')
     // Read out for a screen reader, and one tab stop for a keyboard.
     expect(tip).toHaveAccessibleDescription(expect.stringContaining(`${COPY.decisions_desktop_app_text_hint_more} ${COPY.decisions_desktop_app_text_hint_password}`))
     ;(tip as HTMLElement).focus()
@@ -766,7 +766,8 @@ describe('who gets the text of a fast desktop task', () => {
     ['a SageMaker endpoint', 'sagemaker://us-west-2/mine', { active: 'sagemaker' }, `${TO}Your SageMaker endpoint.`],
     ['a model an edition adds', 'edition://ours', { active: 'ours', entries: [{ id: 'ours', label: 'Ours, run by us' }] }, `${TO}Ours, run by us.`],
     ['an address set by hand', 'https://models.example/v1', { active: 'custom' }, `${TO}https://models.example/v1.`],
-    ['a model the gateway runs here', LOCAL, { active: 'local-a', loopback: true }, "This text goes to the decision model chosen above: Plumb-4B, on the computer Kiro Crew runs on."],
+    // No window is sent to one of these.
+    ['no model, when the gateway runs it here', LOCAL, { active: 'local-a', loopback: true }, ''],
     // It may be a tunnel, so the line does not say that the text stays there.
     ['a server here set by hand', LOCAL, { active: 'custom', loopback: true }, `Your own server at ${LOCAL} gets this text.`],
   ])('%s', async (_case, endpoint, provider, said) => {
@@ -776,7 +777,7 @@ describe('who gets the text of a fast desktop task', () => {
     const toggle = await openScope('desktop_app_text')
     await waitFor(() => {
       const description = document.getElementById(toggle.getAttribute('aria-describedby') ?? '')
-      expect(description?.querySelectorAll('span.block')[2]?.textContent).toBe(`${said} ${AGENT}`)
+      expect(description?.querySelectorAll('span.block')[2]?.textContent).toBe(`${said} ${AGENT}`.trim())
     }, PROVIDER_READ_DRAWS)
   })
 

@@ -42,10 +42,12 @@ from kiro_crew.dashboard.handlers import computer_use_desktop_agent as mod
 from kiro_crew.dashboard.handlers import computer_use_settings_window as settings_window
 from kiro_crew.dashboard.state_parts.chat_slot import _ChatSlot
 from kiro_crew.dashboard.state_parts.slot_directory import SlotOrigin, request_slot_origin
+from kiro_crew.decisions import gate
+from kiro_crew.decisions.provider import Capabilities
 from kiro_crew.shared_crew.teammate_access import is_owner_only_for_teammates
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.testing.synthetic_credentials import SAMPLE_SLACK_BOT_TOKEN
-from kiro_crew.testing.wait import async_wait_until, await_until
+from kiro_crew.testing.wait import async_wait_until, await_until, finished
 
 OWNER = "owner-subject"
 BASE = mod.PATH
@@ -765,19 +767,20 @@ async def test_summon_keeps_the_front_app_for_the_next_ask(panel: _Panel, monkey
 
 
 @pytest.mark.asyncio
-async def test_summon_does_not_wait_for_the_decision_model(panel: _Panel, monkeypatch) -> None:
-    from kiro_crew.dashboard import desktop_run
-
+@pytest.mark.parametrize("slow", ["warm", "list_apps"])
+async def test_summon_waits_neither_for_the_decision_model_nor_for_the_apps(
+    panel: _Panel, monkeypatch, slow: str
+) -> None:
     started, let_go = asyncio.Event(), asyncio.Event()
 
-    async def warm(_session_key: str) -> None:
+    async def begins(*_args: Any) -> None:
         started.set()
         await let_go.wait()
 
     async def read() -> None:
         return None
 
-    monkeypatch.setattr(desktop_run, "warm", warm)
+    monkeypatch.setattr(desktop_run, slow, begins)
     monkeypatch.setattr(mod, "_read_front_app", read)
     try:
         async with asyncio.timeout(30):
@@ -1571,6 +1574,31 @@ def test_a_failing_read_is_no_front_app(desk) -> None:
 
     desk.svc = _Broken([], {})
     assert mod.read_front_app() is None
+
+
+@pytest.mark.asyncio
+async def test_a_summon_goes_over_the_windows_once(panel: _Panel, desk, monkeypatch) -> None:
+    """An app that does not answer holds up each walk over them. A second one, for the apps that a
+    request may name, would hold up a request that is made at once."""
+    walks: list[int] = []
+
+    class _Counted(_Svc):
+        def list_apps(self) -> list[AppRef]:
+            walks.append(1)
+            return super().list_apps()
+
+    async def warm(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    quick = Capabilities(max_in_flight=1, latency_ms=150)
+    monkeypatch.setattr(gate, "is_enabled", lambda *_a, **_k: True)
+    monkeypatch.setattr(gate, "capabilities", lambda *_a: quick)
+    monkeypatch.setattr(gate, "warm", warm)
+    desk.svc = _Counted([NOTES, MAIL], {12: True})
+    status, body = await panel.call("POST", f"{BASE}/summon")
+    assert (status, body["front_app"]["name"]) == (200, "Notes")
+    listed = await finished(panel.agent.apps.get(), "the list of the apps")
+    assert [app.name for app in listed[:2]] == ["Notes", "Mail"] and len(walks) == 1
 
 
 # ── config ──

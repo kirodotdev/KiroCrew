@@ -121,6 +121,9 @@ ERR_WRITE_NOT_APPLIED = (
 #: app that applies a write a moment after it answers the call.
 REREAD_COUNT = 3
 REREAD_INTERVAL_SECS = 0.1
+#: The first of those intervals, in four: most apps apply a write within a few hundredths of a
+#: second.
+SOON_WAITS_SECS = (0.01, 0.02, 0.03, 0.04)
 
 
 def resolve(fact: "EffectFact | None") -> "tuple[str, str]":
@@ -224,18 +227,26 @@ def write_not_applied(fact: "EffectFact | None") -> bool:
     )
 
 
-def reread(read: Callable[[], _T], settled: Callable[[_T], bool]) -> _T:
+def reread(read: Callable[[], _T], settled: Callable[[_T], bool], *, soon: bool = True) -> _T:
     """Return *read*'s answer once *settled*, rereading up to :data:`REREAD_COUNT` times.
 
     The first read is immediate; each reread follows a :data:`REREAD_INTERVAL_SECS`
     pause. It stops at the first answer *settled* accepts, which is where a caller
     stops on an unreadable answer too, so a hung app costs one read and not four.
+
+    The first pause has :data:`SOON_WAITS_SECS` with a read after each, unless a read takes as
+    long as the first of them: one that walks a window is not made more often. Nor is any
+    unless *soon*.
     """
+    began = time.monotonic()
     answer = read()
-    for _ in range(REREAD_COUNT):
+    waits = (REREAD_INTERVAL_SECS,) * REREAD_COUNT
+    if soon and time.monotonic() - began < SOON_WAITS_SECS[0]:
+        waits = SOON_WAITS_SECS + waits[1:]
+    for wait in waits:
         if settled(answer):
             break
-        time.sleep(REREAD_INTERVAL_SECS)
+        time.sleep(wait)
         answer = read()
     return answer
 
@@ -257,6 +268,7 @@ __all__ = [
     "REASON_WEB_ECHO",
     "REREAD_COUNT",
     "REREAD_INTERVAL_SECS",
+    "SOON_WAITS_SECS",
     "TIMED_OUT",
     "VALUES",
     "WINDOW_CHANGED",

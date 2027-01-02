@@ -270,6 +270,8 @@ class FrontApp:
     context: "FrontContext | None" = None
     #: The app as the window list named it, for the target policy to judge again.
     ref: Any = field(default=None, repr=False, compare=False)
+    #: The open apps of the same look (``AppRef``).
+    listed: "tuple[Any, ...]" = field(default=(), repr=False, compare=False)
 
     def as_payload(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"name": self.name, "bundle_id": self.bundle_id}
@@ -477,6 +479,13 @@ class DesktopAgent:
         from kiro_crew.dashboard.desktop_queue import Line
 
         return Line(self)
+
+    @functools.cached_property
+    def apps(self) -> Any:
+        """The apps that a request may name (``apps.Listing``)."""
+        from kiro_crew.computer_use.desktop_agent.apps import Listing
+
+        return Listing()
 
     def drop_front(self) -> None:
         """Keep nothing of the front app, a read that is still out included."""
@@ -692,6 +701,13 @@ class DesktopAgent:
 
         slot = self.current_slot()
         self.in_background(desktop_run.warm(_session_key(slot) if slot else ""))
+
+    def list_apps(self, listed: "tuple[Any, ...]" = ()) -> None:
+        """List the apps that a request may name, in the background of a summon. *listed*: the
+        open ones, where its own read has them."""
+        from kiro_crew.dashboard import desktop_run
+
+        self.in_background(desktop_run.list_apps(self, listed))
 
     async def push(self) -> int:
         """Send the state frame to the host owner's sockets. Never raises."""
@@ -973,6 +989,8 @@ async def api_desktop_agent_summon(request: web.Request) -> web.Response:
     else:
         agent.in_background(_start_ahead(agent, request, mine))
     front = await _read_front_app()
+    # An app that does not answer holds up each list of them.
+    agent.list_apps(front.listed if front is not None else ())
     if not await _preview_admits():
         agent.drop_front()
         front = None
@@ -1725,6 +1743,7 @@ def read_front_app() -> "FrontApp | None":
             pid=int(chosen.pid or 0),
             window_id=int(chosen.window_id or 0),
             ref=chosen,
+            listed=tuple(apps),
         )
     except Exception:
         logger.debug("desktop agent front app read failed", exc_info=True)

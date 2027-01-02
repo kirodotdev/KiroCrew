@@ -233,7 +233,7 @@ export function useLiveConversation(typed: HandsFreeSession, inputs: LiveConvers
     level: open ? (said.speaking ? voiceLevel : micLevel) : typed.level,
     hearing: open ? hearing : typed.hearing,
     /** It opens, and nobody hears yet. */
-    connecting: open && !ready,
+    connecting: open && !(ready && recording),
     /** The conversation that is open now, or null. */
     talk,
     /** What was said, also for a while after its end, or null. */

@@ -73,6 +73,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 from test_computer_use_ffi import _H_ELEMENT, _H_SOURCE, _TID_ELEMENT, _FakeFn, _Fakes
 
 from kiro_crew.computer_use import (
+    chromium_page_macos,
     macos_driver,
     macos_ffi,
     macos_ffi_ax,
@@ -80,6 +81,7 @@ from kiro_crew.computer_use import (
     policy,
     render,
     snapshot_macos,
+    structured,
 )
 from kiro_crew.computer_use.desktop_agent.hold import CG_EVENT_KEY_DOWN
 from kiro_crew.computer_use.types import (
@@ -321,6 +323,27 @@ class TestElectronOptIn:
         ]
         assert sets, "a tiny tree should have prompted the opt-in retry"
 
+    @pytest.mark.parametrize("ahead", [True, False])
+    def test_a_look_ahead_turns_nothing_on_in_an_app(self, fakes: _Fakes, ahead: bool):
+        """As in a browser (:class:`TestChromiumWebContentOptIn`)."""
+        _stage_window(fakes, children=[{"role": "AXGroup"}])
+        refusal = _look(_APP, ahead=ahead)
+        assert refusal == (structured.HIDDEN if ahead else "")
+        writes = [args for name, args in fakes.ax.calls if name == "AXUIElementSetAttributeValue"]
+        assert bool(writes) is not ahead
+
+
+def _look(app: AppRef, *, ahead: bool) -> str:
+    """One look at *app* for a quick desktop task, before it knows what the request is or after.
+    Why it was refused."""
+    only = structured.Only(app.bundle_id, app.pid, ahead=ahead)
+    with structured._collecting(only, None) as call:
+        try:
+            snapshot_macos.build_snapshot(app, _req())
+        except ComputerUseError:
+            assert call.refusal
+    return call.refusal
+
 
 _CHROME = AppRef(name="Google Chrome", pid=4242, bundle_id="com.google.Chrome", window_id=77)
 _BROWSER_UI_TITLES = [f"tab {i}" for i in range(30)]
@@ -341,10 +364,11 @@ class TestChromiumWebContentOptIn:
         """Every sleep advances a fake clock, so the debounce and poll cost nothing."""
         clock = _SlowClock(step=0.0)
         _floor_monkeypatch.setattr(snapshot_macos, "time", clock)
+        _floor_monkeypatch.setattr(chromium_page_macos, "time", clock)
         # The fake pid is not a real process, so its start identity is pinned rather
         # than read off the host.
         _floor_monkeypatch.setattr(
-            snapshot_macos, "_browser_process", lambda pid: (pid, "start-1"), raising=False
+            chromium_page_macos, "browser_process", lambda pid: (pid, "start-1")
         )
         return clock
 
@@ -413,6 +437,35 @@ class TestChromiumWebContentOptIn:
         snapshot_macos.build_snapshot(_CHROME, _req())
 
         assert not self._writes(fakes, _ENHANCED_UI)
+
+    @pytest.mark.parametrize("ahead", [True, False])
+    @pytest.mark.parametrize("seen", [True, False], ids=["its page showed before", "a new one"])
+    def test_a_look_ahead_turns_nothing_on_in_a_browser(
+        self, fakes: _Fakes, _floor_monkeypatch: pytest.MonkeyPatch, seen: bool, ahead: bool
+    ):
+        """A quick desktop task looks before it knows what the request is. What makes a browser
+        show its page stays on for as long as that runs, and a page that something else turned on
+        can be gone at any look."""
+        self._browser_window(fakes, with_page=False)
+        known = {chromium_page_macos.browser_process(_CHROME.pid): 0.0} if seen else {}
+        _floor_monkeypatch.setattr(chromium_page_macos, "_CHROMIUM_OPT_IN_RETRY_AT", known)
+        refusal = _look(_CHROME, ahead=ahead)
+        assert refusal == (structured.HIDDEN if ahead else "")
+        assert bool(self._writes(fakes, _ENHANCED_UI)) is not ahead
+
+    def test_a_look_ahead_reads_a_page_that_is_there(self, fakes: _Fakes):
+        self._browser_window(fakes, with_page=True)
+        assert _look(_CHROME, ahead=True) == ""
+
+    def test_a_page_that_was_there_without_us_is_asked_for_once_it_is_gone(self, fakes: _Fakes):
+        """Something else turned the mode on, such as VoiceOver, and can turn it off again."""
+        window, ui = self._browser_window(fakes, with_page=True)
+        snapshot_macos.build_snapshot(_CHROME, _req())
+        fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array(ui)
+
+        snapshot_macos.build_snapshot(_CHROME, _req())
+
+        assert len(self._writes(fakes, _ENHANCED_UI)) == 1
 
     def test_a_page_past_the_report_budget_still_counts_as_present(self, fakes: _Fakes):
         """The model chooses ``max_tree_nodes``; a small one must not trigger the opt-in."""
@@ -529,7 +582,7 @@ class TestChromiumWebContentOptIn:
 
         snapshot_macos.build_snapshot(_CHROME, _req())
         _floor_monkeypatch.setattr(
-            snapshot_macos, "_browser_process", lambda pid: (pid, "start-2"), raising=False
+            chromium_page_macos, "browser_process", lambda pid: (pid, "start-2")
         )
         snapshot_macos.build_snapshot(_CHROME, _req())
 
@@ -544,7 +597,7 @@ class TestChromiumWebContentOptIn:
         self._browser_window(fakes)
 
         snapshot_macos.build_snapshot(_CHROME, _req())
-        _clock.now += snapshot_macos.CHROMIUM_OPT_IN_RETRY_SECS + 1.0
+        _clock.now += chromium_page_macos.CHROMIUM_OPT_IN_RETRY_SECS + 1.0
         snapshot_macos.build_snapshot(_CHROME, _req())
 
         assert len(self._writes(fakes, _ENHANCED_UI)) == 1
@@ -569,7 +622,7 @@ class TestChromiumWebContentOptIn:
 
         def sleep(secs: float) -> None:
             real_sleep(secs)
-            debounce = snapshot_macos.CHROMIUM_OPT_IN_DEBOUNCE_SECS
+            debounce = chromium_page_macos.CHROMIUM_OPT_IN_DEBOUNCE_SECS
             if written_at and _clock.now >= written_at[0] + debounce:
                 fakes.ax.attrs[(window, "AXChildren")] = fakes.new_array([page, *ui])
 

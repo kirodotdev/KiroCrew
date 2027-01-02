@@ -16,7 +16,7 @@ export interface TalkLook {
   status: string | null
 }
 
-/** The microphone is on already, and its mark with it: what is said now is answered later. */
+/** Until the gateway listens and the microphone is on. */
 const CONNECTING: TalkLook = { ghost: 'listening', ring: 'working', status: 'pages.settings.instancesPanel.state_connecting' }
 
 export const waitsForOk = (task: LiveTask) => task.state === 'permission'

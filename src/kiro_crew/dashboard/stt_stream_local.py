@@ -116,6 +116,7 @@ async def _run_local_session(
     acknowledged_audio_end = 0
     latest_speech_audio_end = 0
     received_samples = 0
+    utterance_start = 0  # where in the stream the utterance `capture_vad` reads begins
     with _audited_setup(caller):
         # Imported here, not at module scope: both modules import numpy, and this
         # module is on the import path of every ``kirocrew mcp-dashboard`` server.
@@ -486,7 +487,7 @@ async def _run_local_session(
         acknowledges that shared position. Transcript-event counts cannot replace
         it because receipt may already be ahead of the decoder.
         """
-        nonlocal capture_vad, received_samples, latest_speech_audio_end
+        nonlocal capture_vad, utterance_start, received_samples, latest_speech_audio_end
         if capture_vad is None or endpointer is None:
             return
         # The judge's own read of whether the audio holds speech, across the
@@ -498,13 +499,17 @@ async def _run_local_session(
             update = capture_vad.push(pcm)
             consumed = pcm.size - update.pending.size if update.ended else pcm.size
             received_samples += consumed
-            if capture_vad.speech_frames_seen:
+            speech_end = capture_vad.speech_end_sample
+            if speech_end is not None:
                 latest_speech_audio_end = received_samples
+                session.note_speech(utterance_start, utterance_start + speech_end)
                 if not had_speech:
                     endpointer.note_speech()
             if not update.ended:
                 break
+            session.note_end(received_samples)
             capture_vad = AudioEndpointer(silence_ms=cfg.stt.silence_ms)
+            utterance_start = received_samples
             pcm = update.pending
 
     deadline_task = asyncio.create_task(_enforce_deadline())

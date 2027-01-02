@@ -275,9 +275,10 @@ The check is lock-free, never raises, and answers "desktop" whenever it cannot t
 **As built (first cut).** [`computer-use.md`, "Fast runs"](../system-specs/modules/computer-use.md#fast-runs) owns the behaviour. It differs from the design below in these points:
 
 - **No planner (8.2).** One decision request says whether the request fits, and code cuts the text to type out of it; the request itself is the goal. A model turn before the loop would cost more than the loop: on a recorded real Mac the model took about 17 s of a 29 s run, and the calls took 2 s.
-- **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto.
-- **A smaller move set (8.3).** Press, type and wait, and starting the app. No named keys, no set-value and no scroll yet.
-- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" stops the run before the move, a missing answer hands it to the agent, and code refuses closed lists of acts and apps first. A request that names such an act does not start a run: it goes to the agent as before, where every gate and permission card applies. "Needs you" is for a move that a run meets on its way.
+- **Inside the chat turn (8.1, 9).** The loop runs in the turn the person's words start, before an agent session is claimed. So a hand-over is the same turn going on, and the panel needs no new frame. There is no mode setting and no chip: the consent switch turns fast runs on, and they always behave as Auto. In a chat on Approve for me, Trust or YOLO a request that names one control exactly needs no switch (below).
+- **A smaller move set (8.3).** Press, open or select an entry, type, and starting the app. No named keys, no set-value and no scroll yet.
+- **One plan (8.4, 8.5).** As built since 2027-01-01, in place of a request for each step. One request about the words, with nothing from the screen, says whether they are for a run in this app. One about the window says how each control has to be in the end, which text goes where and what has to be opened. Code makes one plan of the answers and does it in one go; the model is asked again only where that left something open. A request that says the exact name of one switch, tab or ordinary button of the app in front is done by its words alone, with no model and no card, on the owner's decision of 2027-01-01 ([the record](https://github.com/kirodotdev/KiroCrew/pull/63180#issuecomment-8297318838)). A step with another one right behind it is not looked at by itself; the window is read after the last one. More than 100 options are no stop.
+- **Hard to undo (8.5).** Stricter: anything but a clear "it can be undone" keeps the run from a button, a link, a choice and a switch, and a missing answer hands it to the agent. The same holds for an entry that only opens something, such as a row or a tab. A text for an empty field has no such question, and neither has an exactly named control: there closed lists say which buttons are ordinary and which switches are left out. Whatever the model answers, code refuses closed lists of controls, and of apps before anything of them is read. Changed on 2026-12-30 by the owner: no word of the request keeps it from a run, since only the control that would be pressed is judged, by the same closed lists. Changed on 2026-12-31 by the owner ([the decision](https://github.com/kirodotdev/KiroCrew/pull/63180#issuecomment-8273196329)): a step that may be hard to undo, or a control such as "OK", hands over to the agent, which goes on under the chat's own mode, and "Needs you" is left for a password field. That reverses "never handed to Plan" in 8.5, "A Needs-you stop never hands off" in 9 and exit criterion 2 of Phase 2 (Migration plan) for those steps.
 - **No resume (9).** A pause ends the run and hands it to the agent, which the same pause holds. While the person works in the same app the next call waits (section 10).
 - **Scope (8.4, 13).** `desktop_app_text`, not `desktop_text`. That name was taken in the meantime for what is heard near the Mac, and a yes to one category never covers another.
 - **`dispatch_structured`** wraps `dispatch_tool` rather than splitting `_dispatch`. The rows are collected where the tree becomes text.
@@ -380,7 +381,7 @@ Code stops the run. Each stop has a reason the person sees:
 | Stop | Trigger | Shown as |
 |---|---|---|
 | Done | `done` yes | "Done" |
-| Needs you | `hard_to_undo` ≥ 0.5, the browser's `RISK_STOP` | "Needs you" (never handed to Plan) |
+| Needs you | `hard_to_undo` ≥ 0.5, the browser's `RISK_STOP` | "Needs you" (never handed to Plan). As built since: handed to the agent, and only a password field shows "Needs you" (section 8) |
 | Stuck | no pick, no answer in time, or more than 100 options | "Handed to Plan" in Auto |
 | Off path | `off_path` yes or `as_expected` no | "Handed to Plan" in Auto |
 | Budget | any budget below is exhausted | "Handed to Plan" in Auto |
@@ -414,7 +415,7 @@ Auto is the default mode:
 
 - When Realtime is available, the planner runs. If the plan fits, the loop runs.
 - A stuck, off-path, budget or refusal stop hands the request to Plan as the person's own turn, with the run summary as pending context.
-- A Needs-you stop or a person's stop never hands off.
+- A Needs-you stop or a person's stop never hands off. **As built, changed on 2026-12-31 by the owner:** a step that may be hard to undo does (section 8); a password field and a person's stop do not.
 - When Realtime is unavailable, Auto goes straight to Plan.
 
 ### 10. Stop, pause and takeover
@@ -578,7 +579,7 @@ Exit criteria, on a real Mac, with a data home of its own and every grant clicke
 
 Exit criteria:
 1. "In Calculator, 12 plus 30" shows 42, with the front app unchanged and the pointer unmoved.
-2. A hard-to-undo request stops with "Needs you" and is not handed to Plan.
+2. A hard-to-undo request stops with "Needs you" and is not handed to Plan. **As built, changed on 2026-12-31 by the owner:** the run leaves a hard-to-undo control alone and hands the rest to the agent, whose press of it goes by the approval mode of the chat.
 3. An off-path run in Auto is handed to Plan.
 4. On the session-LLM provider, or without `desktop_text` consent, Realtime is unavailable.
 5. The decisions log holds opaque keys only.
@@ -649,7 +650,7 @@ Exit criteria:
   - the pinned app;
   - typed text that must come verbatim from the request;
   - the closed key list;
-  - the risk stop and the per-move `as_expected` check;
+  - the risk stop and the per-move `as_expected` check. **As built:** code checks instead that the window shows what each step should have done. The questions say what a control is called, in quotation marks that no text of a window can end;
   - the budgets;
   - Stop.
 - **Plan mode is the operator's normal agent.** If the agent has shell access, it could capture the screen with a system tool. The switch governs the observations that Kiro Crew's `computer_*` tools return, not the agent's shell.

@@ -131,6 +131,9 @@ class Capabilities:
 
     max_in_flight: int
     latency_ms: int
+    #: One of the models that Kiro Crew runs on this machine. ``latency_ms`` is then for a request
+    #: with a few questions, and each further one adds to it.
+    local: bool = False
 
 
 @dataclass(frozen=True)
@@ -168,6 +171,7 @@ class ProviderSpec:
         return Capabilities(
             max_in_flight=self.max_in_flight,
             latency_ms=self.latency_ms,
+            local=self.local,
         )
 
     @property

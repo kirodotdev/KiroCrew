@@ -607,6 +607,31 @@ def test_a_snapshot_attaches_the_capture(desk: Desk, monkeypatch: pytest.MonkeyP
     assert (snap.image_jpeg, snap.image_width, snap.image_height) == (b"\xff\xd8jpeg", 400, 300)
 
 
+@pytest.mark.parametrize("want_image", [False, True], ids=["rows", "picture"])
+@pytest.mark.parametrize(
+    ("by_then", "told"),
+    [(b"Family Vault", "Family Vault"), (b"", "Calculator")],
+    ids=["another", "none"],
+)
+def test_a_snapshot_has_the_title_that_its_window_has_at_the_end(
+    desk: Desk, monkeypatch: pytest.MonkeyPatch, by_then: bytes, told: str, want_image: bool
+) -> None:
+    # A page can turn while its rows are read or its picture is taken. The target policy is
+    # asked about this title, so it has to be that of what the two show. It is asked about the
+    # one from before as well. A window that has none by then keeps the one it had.
+    owner, last = (x11_capture, "capture_window") if want_image else (at.AtspiClient, "walk")
+    step = getattr(owner, last)
+
+    def turning(*args: Any, **kwargs: Any) -> Any:
+        done = step(*args, **kwargs)
+        desk.display.set_property(CALC, "_NET_WM_NAME", "UTF8_STRING", 8, by_then)
+        return done
+
+    monkeypatch.setattr(owner, last, turning)
+    snap = desk.snapshot(SnapshotRequest(want_image=want_image))
+    assert (snap.window_title, snap.walked_title) == (told, "Calculator")
+
+
 def test_a_window_dragged_under_another_during_the_walk_is_never_captured(
     desk: Desk, monkeypatch: pytest.MonkeyPatch
 ) -> None:

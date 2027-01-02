@@ -35,6 +35,7 @@ from computer_use_snapshot_macos_helpers import (  # noqa: F401 -- the fixture i
 from test_computer_use_ffi import _H_ELEMENT, _addr, _FakeFn, _Fakes, bound_before_read
 
 from kiro_crew.computer_use import (
+    chromium_page_macos,
     macos_ffi,
     macos_ffi_ax,
     scroll_bar_macos,
@@ -57,7 +58,7 @@ def clock_fixture(monkeypatch: pytest.MonkeyPatch) -> ManualClock:
     clock = ManualClock(monotonic_start=500.0)
     clock.install(monkeypatch, macos_ffi_ax)
     clock.install(monkeypatch, snapshot_macos)
-    monkeypatch.setattr(snapshot_macos, "_browser_process", lambda pid: (pid, "start-1"))
+    monkeypatch.setattr(chromium_page_macos, "browser_process", lambda pid: (pid, "start-1"))
     return clock
 
 

@@ -53,6 +53,7 @@ from kiro_crew.computer_use import apps_macos, keymap, macos_ffi, macos_keyboard
 from kiro_crew.computer_use.macos_keyboard_layout import LayoutTable
 from kiro_crew.computer_use.snapshot_macos import BROWSER_BUNDLE_IDS
 from kiro_crew.computer_use.types import AX_TITLE, AppRef
+from kiro_crew.computer_use.work_interval_macos import working
 
 logger = logging.getLogger(__name__)
 
@@ -244,6 +245,7 @@ def _title(elem: Any) -> str:
     return render.clip_alone(macos_ffi.ax_str(elem, AX_TITLE), MENU_TITLE_LIMIT) or UNTITLED_MENU
 
 
+@working()
 def find_menu_item(
     pid: int,
     keycode: int,

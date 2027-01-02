@@ -971,9 +971,14 @@ def _operator_denies(ref: str) -> bool:
     if not server or wild(server):
         return True
     if tool and not wild(tool):
-        names = (ref, f"Running: {ref}", f"@{server}", f"mcp__{server}__{tool}", tool)
-        return any(named(n) for n in names)
+        return any(named(n) for n in _call_names(server, tool))
     return any(may_name_server_call(p, server) for p in patterns)
+
+
+def _call_names(server: str, tool: str) -> tuple[str, ...]:
+    """Every name the gate judges a call of *tool* on the MCP server *server* under."""
+    ref = f"@{server}/{tool}"
+    return ref, f"Running: {ref}", f"@{server}", f"mcp__{server}__{tool}", tool
 
 
 def may_skip_gate_now(ref: str) -> bool:
@@ -1008,6 +1013,28 @@ def may_skip_gate_now(ref: str) -> bool:
             and not _operator_denies(ref)
         ),
         weight=lambda _: len(ref),
+    )
+
+
+def rule_names_tool(server: str, tool: str) -> bool:
+    """Whether a rule of the operator or of an organization is about *tool* of the MCP server
+    *server*, by any name the gate knows its calls by (:func:`_call_names`).
+
+    For a caller that makes such a call itself, so that no gate sees it (``desktop_run``).
+    :func:`may_skip_gate_now` is for grants, which a rule on any tool of a server withholds.
+    A policy can name the tool alone too, and there a rule on the names of tools counts for
+    each. What cannot be read counts as a rule.
+    """
+    import fnmatch
+
+    ref = f"@{server}/{tool}"
+    if _operator_denies(ref) or not all(map(_policy_may_skip_gate_now, (ref, tool))):
+        return True
+    patterns = _confirm_tool_patterns()
+    return patterns is None or any(
+        fnmatch.fnmatch(name.lower(), pattern.lower())
+        for pattern in patterns
+        for name in _call_names(server, tool)
     )
 
 

@@ -8,12 +8,13 @@ gesture at a point that is sent while it is not is lost and still answered as a 
 
 from __future__ import annotations
 
+import threading
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from types import SimpleNamespace
 
 import pytest
-from computer_use_snapshot_macos_helpers import _req
+from computer_use_snapshot_macos_helpers import _req, all_windows_from
 
 from kiro_crew import platform_compat
 from kiro_crew.computer_use import (
@@ -171,7 +172,9 @@ def mac(monkeypatch: pytest.MonkeyPatch) -> _Mac:
         macos_ffi, "window_list", lambda titles=True: [*([staged.window()] * staged.visible), mail]
     )
     monkeypatch.setattr(
-        macos_ffi, "all_windows", lambda titles=True: [*([staged.window()] * staged.open), mail]
+        macos_ffi,
+        "all_windows",
+        all_windows_from(lambda: [*([staged.window()] * staged.open), mail]),
     )
     monkeypatch.setattr(macos_skylight, "on_other_spaces", lambda ids: frozenset())
     monkeypatch.setattr(macos_skylight, "on_no_space", lambda _ids: frozenset())
@@ -239,7 +242,8 @@ def element(monkeypatch: pytest.MonkeyPatch, mac: _Mac) -> SimpleNamespace:
         mac.did("type")
         return len(text), ""
 
-    def pressed(element, action):
+    def pressed(element, action, *, ask):
+        ask()
         mac.did(action)
         return 0, False
 
@@ -286,7 +290,7 @@ class TestListing:
     def test_an_app_of_several_windows_is_listed_once_by_one_with_a_title(self, mac, monkeypatch):
         mac.hidden, mac.untitled = True, ["bare"]
         listed = [_info(21, _PID, "Slides", ""), mac.window()]
-        monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: listed)
+        monkeypatch.setattr(macos_ffi, "all_windows", all_windows_from(lambda: listed))
         apps = [a for a in apps_macos.list_apps() if a.pid == _PID]
         assert [a.window_id for a in apps] == [_WINDOW]
 
@@ -373,7 +377,7 @@ class TestListing:
             )
         if why == "the policy, no window":
             bar = _info(11, _PID, "Slides", "", (0.0, 0.0, 1728.0, 33.0))
-            monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: [bar, *shown])
+            monkeypatch.setattr(macos_ffi, "all_windows", all_windows_from(lambda: [bar, *shown]))
         with pytest.raises(ComputerUseError, match="'Slides' is running, and"):
             apps_macos.resolve_app("Slides")
         assert apps_macos.resolve_app("slides p").window_id == 12
@@ -383,7 +387,9 @@ class TestListing:
     ):
         mac.minimized = True
         there = _info(30, _PID, "Slides", "Kiro Crew")
-        monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: [there, mac.window()])
+        monkeypatch.setattr(
+            macos_ffi, "all_windows", all_windows_from(lambda: [there, mac.window()])
+        )
         monkeypatch.setattr(
             macos_skylight, "on_other_spaces", lambda ids: frozenset({30}) & set(ids)
         )
@@ -447,7 +453,7 @@ class TestAnAppWithoutAWindow:
         mac.open = False
         bar = _info(11, _PID, "Slides", "", (0.0, 0.0, 1728.0, 33.0))
         shown = macos_ffi.window_list
-        monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: [bar, *shown()])
+        monkeypatch.setattr(macos_ffi, "all_windows", all_windows_from(lambda: [bar, *shown()]))
 
     def test_it_is_listed_and_reading_it_says_what_opens_one(self, mac):
         driver = macos_driver.MacOSBackend()
@@ -467,6 +473,19 @@ class TestAnAppWithoutAWindow:
         else:
             mac.open = True
         assert [a.name for a in window_state_macos.without_window({99}).apps] == []
+
+    def test_one_that_does_not_answer_holds_up_no_other(self, mac, monkeypatch):
+        """Each of them is asked while the others are."""
+        bars = [_info(at, at, name, "") for at, name in ((31, "Notes"), (32, "Paint"))]
+        both = threading.Barrier(2)
+
+        def bare(pid):
+            both.wait(timeout=10)
+            return pid == 31
+
+        monkeypatch.setattr(macos_ffi, "all_windows", lambda titles=True: bars)
+        monkeypatch.setattr(window_state_macos, "_bare", bare)
+        assert [a.name for a in window_state_macos.without_window(()).apps] == ["Notes"]
 
     def test_its_full_name_comes_before_a_part_of_another_apps(self, mac, monkeypatch):
         preview = _info(12, 98, "Slides Preview", "Other")
@@ -523,7 +542,7 @@ class TestInTheStateItIs:
         """PowerPoint un-hides itself on Save."""
         mac.hidden = True
 
-        def saves(_element, _action):
+        def saves(_element, _action, **_ask):
             mac.hidden = False
             return 0, False
 

@@ -141,7 +141,7 @@ async def test_an_unavailable_recogniser_short_circuits_before_any_download(monk
 @pytest.mark.asyncio
 async def test_decoding_without_a_loaded_model_is_empty_not_an_error(fake_engine):
     eng, _ = fake_engine
-    assert await eng.decode(np.zeros(16000, dtype=np.float32)) == ""
+    assert await eng.decode(np.zeros(16000, dtype=np.float32)) is None
 
 
 @pytest.mark.asyncio
@@ -224,7 +224,7 @@ async def test_an_aborted_decode_is_not_reported_as_a_failure(fake_engine, monke
         lambda: _FakeBinding(status=-6, on_full=_newer_audio_arrives),
     )
     _make_native(monkeypatch, fake)
-    assert await eng.decode(np.zeros(16000, dtype=np.float32), superseding=True) == ""
+    assert await eng.decode(np.zeros(16000, dtype=np.float32), superseding=True) is None
 
 
 @pytest.mark.asyncio
@@ -258,7 +258,7 @@ async def test_a_superseded_partial_aborts_instead_of_returning_text(fake_engine
         return []
 
     fake.transcribe = _newer_audio_arrives
-    assert await eng.decode(np.zeros(16000, dtype=np.float32), superseding=True) == ""
+    assert await eng.decode(np.zeros(16000, dtype=np.float32), superseding=True) is None
 
 
 @pytest.mark.asyncio
@@ -289,7 +289,7 @@ async def test_a_key_mismatch_refuses_without_raising(fake_engine):
     eng, _ = fake_engine
     await eng.ensure_loaded("base", "en")
     stale = engine_mod.LoadedKey("/somewhere/else.bin", "en", 4)
-    assert await eng.decode(np.zeros(16000, dtype=np.float32), expect=stale) == ""
+    assert await eng.decode(np.zeros(16000, dtype=np.float32), expect=stale) is None
 
 
 @pytest.mark.asyncio
@@ -461,6 +461,6 @@ async def test_a_session_stop_aborts_its_partial_but_never_its_final(fake_engine
     eng, fake = fake_engine
     await eng.ensure_loaded("base", "en")
     audio = np.zeros(engine_mod.SAMPLE_RATE_HZ, dtype=np.float32)
-    assert await eng.decode(audio, superseding=True, abort_if=lambda: True) == ""
+    assert await eng.decode(audio, superseding=True, abort_if=lambda: True) is None
     assert fake.decoded_samples == []
     assert await eng.decode(audio, abort_if=lambda: True) == "hello world"

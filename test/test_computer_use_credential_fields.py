@@ -550,6 +550,7 @@ class TestEveryTextThatLeaves:
         "Snapshot.image_omitted": "a code of ours",
         "Snapshot.page_unseen": "a code of ours",
         "Snapshot.selected_from": "read for credentials and dropped",
+        "Snapshot.walked_title": "for the target policy alone",
         "Snapshot.heading": "made from the app and the titles, tested as those",
         "Snapshot.elements": "its records' fields",
         "Snapshot.walked": "its records' fields, for comparing",
@@ -609,5 +610,5 @@ class TestEveryTextThatLeaves:
         rows = {field.name for field in dataclasses.fields(structured.Row)}
         assert rows == {
             *("index", "role", "subrole", "words", "label", "held", "name", "actions"),
-            *("enabled", "secure", "toggles", "on", "focused"),
+            *("traits", "enabled", "secure", "toggles", "on", "focused", "depth"),
         }, "a new field of a structured row needs its place in the test above"

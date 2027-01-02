@@ -667,6 +667,8 @@ _written_guard = threading.Lock()
 #: an eviction only skips or repeats a projection: never a correctness question.
 _written: dict[str, set[int]] = {}
 _WRITTEN_KEYS_MAX = 256
+#: The most marks that saves which only add rows let one chat grow to.
+_WRITTEN_MARKS_MAX = 20_000
 _written_local = threading.local()
 
 
@@ -700,19 +702,35 @@ def note_written_lines(history_key: str, lines: list[str]) -> None:
     if sum(len(line) for line in pending) > _QUEUE_MAX_CHARS:
         # The queue would refuse it anyway: those rows are judged on first read.
         pending = []
-    _written_local.pending = (history_key, pending, set(live))
+    _written_local.pending = (history_key, pending, set(live), False)
 
 
-def take_pending() -> tuple[str, list[str], set[int]] | None:
+def note_added_lines(history_key: str, lines: list[str]) -> None:
+    """:func:`note_written_lines` for a save that only adds *lines* to the file.
+
+    The rows that the file holds already stay judged. Forgotten here, the next save that writes
+    the whole file would have every row of the chat judged again.
+    """
+    note_written_lines(history_key, lines)
+    if (item := getattr(_written_local, "pending", None)) is not None:
+        _written_local.pending = (*item[:3], True)
+
+
+def take_pending() -> tuple[str, list[str], set[int], bool] | None:
     item = getattr(_written_local, "pending", None)
     _written_local.pending = None
     return item
 
 
-def commit_written(history_key: str, live: set[int]) -> None:
-    """Remember the window rows as projected (only the rows still in the window)."""
+def commit_written(history_key: str, live: set[int], *, added: bool = False) -> None:
+    """Remember the window rows as projected: only the rows still in the window, or with *added*
+    those of the file before as well."""
     with _written_guard:
-        if history_key not in _written and len(_written) >= _WRITTEN_KEYS_MAX:
+        held = _written.get(history_key)
+        if added and held is not None and len(held) < _WRITTEN_MARKS_MAX:
+            held |= live
+            return
+        if held is None and len(_written) >= _WRITTEN_KEYS_MAX:
             _written.pop(next(iter(_written)))
         _written[history_key] = live
 
@@ -740,14 +758,14 @@ def submit_committed() -> None:
     item = take_pending()
     if item is None or _persist is None:
         return
-    history_key, pending, live = item
+    history_key, pending, live, added = item
     with _written_guard:
         # Nothing projected for this transcript in this process (a restart, an
         # eviction): the window offered is the whole transcript, most of it
         # judged before. The projection reads the stored set first, so it
         # neither re-scans those rows nor appends their tags again.
         first = history_key not in _written
-    commit_written(history_key, live)
+    commit_written(history_key, live, added=added)
     if not pending:
         return
     size = sum(len(line) for line in pending)

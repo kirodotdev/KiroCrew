@@ -776,6 +776,8 @@ def test_the_empty_window_merge_mirrors_the_full_saves_slot_owned_fields(tmp_pat
         # A running turn's anchor lives in ``history_turn_state``; no save puts it
         # on the line, and no turn runs here.
         "turn_in_flight_anchor",
+        # What fast desktop runs did: on the line only until the chat's agent is told.
+        "desktop_run",
     }
     for key in sorted(SLOT_OWNED_META_KEYS - excluded):
         assert key in meta, f"slot-owned field {key!r} missing after an empty-window forced save"

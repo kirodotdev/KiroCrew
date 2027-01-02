@@ -24,7 +24,7 @@ from kiro_crew.dashboard.crew_api_chat_event_records import ChatLog
 from kiro_crew.dashboard.crew_api_event_records import Resync
 from kiro_crew.dashboard.crew_api_instance_events import OWNER_STREAM, InstanceLog
 from kiro_crew.dashboard.handlers import browser_card_ask
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, await_until
 
 client = kit.client  # the route fixture of the question routes
 _hermetic_home = kit._hermetic_home
@@ -227,6 +227,26 @@ async def test_an_event_that_cannot_be_written_never_changes_the_answer(client, 
     assert status == 200
     await await_until(client.turns[0])
     client.sent.assert_awaited_once_with("rid", "accept", {"confirm": True})
+
+
+@pytest.mark.asyncio
+async def test_a_question_follows_the_chat_lists_that_were_taken_before_it(
+    client, logs, monkeypatch
+):
+    """Its reader has heard of the chat, and of what it was called then."""
+    monkeypatch.setattr(list_events, "SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
+    slot = client.state._slots[kit.SLOT]
+
+    def takes(row: "dict[str, Any]") -> None:
+        list_events.observe(client.state, [{**client.state.serialize_slot(slot), **row}])
+
+    takes({})
+    question = await kit._ask(client, index.FORM)
+    takes({"running": True})
+    assert (await kit._answer(client, question, {"action": "decline"}))[0] == 200
+    await _settle(client.state)
+    told = [line["type"] for line in logs.owner.events_after(OWNER_STREAM, 0, 1000)["events"]]
+    assert told == ["chat.created", "question.requested", "chat.updated", "question.resolved"]
 
 
 # -- a disk that stalls --------------------------------------------------------------------

@@ -21,6 +21,8 @@ through the real desktop.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 
 from kiro_crew import platform_compat
@@ -48,7 +50,10 @@ _REC = ElementRec(index=0, role="Button", title="Save")
 
 
 @pytest.fixture
-def driver() -> WindowsBackend:
+def driver(monkeypatch) -> WindowsBackend:
+    """The driver on a desktop where no window says its title. A snapshot asks for it last, and
+    off Windows that question without a fake makes each one ``ok=False``."""
+    monkeypatch.setattr(windows_driver.windows_ffi, "window_text", lambda hwnd: "")
     return WindowsBackend()
 
 
@@ -159,14 +164,36 @@ class TestObservationReachesTheDriver:
         assert driver.resolve_app("explorer").app == _APP
         assert seen == ["explorer"]
 
-    def test_snapshot_returns_the_walk(self, driver: WindowsBackend, monkeypatch) -> None:
-        snap = Snapshot(app=_APP, elements=(_REC,), captured_at=1.0)
+    @pytest.mark.parametrize("want_image", [False, True], ids=["rows", "picture"])
+    @pytest.mark.parametrize(
+        ("by_then", "told"),
+        [("Family Vault", "Family Vault"), ("", "Documents")],
+        ids=["another", "none"],
+    )
+    def test_snapshot_returns_the_walk_with_the_title_read_last(
+        self, driver: WindowsBackend, monkeypatch, by_then: str, told: str, want_image: bool
+    ) -> None:
+        """A page can turn while its rows are read or its picture is taken. The target policy
+        is asked about this title, so it has to be that of what the two show. It is asked about
+        the one from before as well. A window that says none by then keeps the one it had."""
+        snap = Snapshot(app=_APP, elements=(_REC,), window_title="Documents", captured_at=1.0)
+        titles = {_APP.window_id: "Documents"}
+
+        def turning(*_args: object, **_kwargs: object) -> Snapshot:
+            titles[_APP.window_id] = by_then
+            return snap
+
+        monkeypatch.setattr(windows_driver.windows_ffi, "window_text", titles.__getitem__)
         monkeypatch.setattr(
             windows_driver.snapshot_windows, "build_snapshot", lambda app, req: snap
         )
-        result = driver.snapshot(_APP, SnapshotRequest(want_image=False))
+        last = (windows_driver.snapshot_windows, "build_snapshot")
+        if want_image:
+            last = (windows_driver.capture_windows, "capture_snapshot_image")
+        monkeypatch.setattr(*last, turning)
+        result = driver.snapshot(_APP, SnapshotRequest(want_image=want_image))
         assert result.ok is True
-        assert result.snapshot is snap
+        assert result.snapshot == replace(snap, window_title=told, walked_title="Documents")
 
     def test_a_capture_is_a_separate_step_from_the_walk(
         self, driver: WindowsBackend, monkeypatch
@@ -189,9 +216,9 @@ class TestObservationReachesTheDriver:
         )
         monkeypatch.setattr(windows_driver.capture_windows, "capture_snapshot_image", capture)
 
-        driver.snapshot(_APP, SnapshotRequest(want_image=False))
+        assert driver.snapshot(_APP, SnapshotRequest(want_image=False)).ok
         assert captured == []
-        driver.snapshot(_APP, SnapshotRequest(want_image=True))
+        assert driver.snapshot(_APP, SnapshotRequest(want_image=True)).ok
         assert captured == [snap]
 
 

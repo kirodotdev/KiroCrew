@@ -96,9 +96,9 @@ _STEM = "decisions-"
 #: bounds an enabled install's disk use to a known number of small files.
 RETENTION_DAYS = 14
 
-#: Ceiling on one day-file. A row is a few hundred bytes, so this is tens of
-#: thousands of decisions in a day -- far past any real session count -- and it
-#: turns a runaway caller into a bounded file plus one warning, not a full disk.
+#: Ceiling on one day-file. A row is a few hundred bytes, and up to 20 KB where a quick
+#: task asks about a whole window, so this is hundreds of those in a day and far more of
+#: the others. It turns a runaway caller into a bounded file plus one warning, not a full disk.
 MAX_FILE_BYTES = 8 * 1024 * 1024
 
 #: Day-files already reported full, so the warning fires once per file, not once
@@ -114,10 +114,9 @@ _swept_on: date | None = None
 
 #: Most answers written to one row. The gate writes answers only when they match
 #: the questions one for one, so this is at least the most questions any point asks
-#: at once (``memory_recall.MAX_CANDIDATES``, 20, and
-#: ``compaction_keep.QUESTIONS_PER_REQUEST``, 25; a test holds it there) and a
+#: at once (``computer.task``, which asks about a whole window: one request takes 127) and a
 #: real row keeps every answer. It bounds a caller that hands ``build_row`` more.
-_MAX_ANSWERS = 25
+_MAX_ANSWERS = 127
 
 #: Longest rendered answer ``value``. A ``Choice`` value is one of the options the
 #: point declared, so this is not a truncation anyone should ever see -- it is the

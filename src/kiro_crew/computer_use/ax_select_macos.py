@@ -8,7 +8,9 @@ on a Finder row that launches the file, where a pointer click only selects it. S
 :func:`routes` first, and a click it routes becomes one write of ``AXSelected``, read
 back through the element it wrote. The ladder still runs, as before, for a double
 click, a right click, a row that offers ``AXPress``, a row whose ``AXSelected``
-accessibility reports cannot be written, and a row on a web page.
+accessibility reports cannot be written, and a row on a web page. A fast run
+(``structured.guarded``) is held to the selection, so for it nothing runs in the place of
+the last two.
 
 The order, inside the caller's ``_addressed`` scope:
 
@@ -21,10 +23,14 @@ The order, inside the caller's ``_addressed`` scope:
    that reports disabled right now as a press is refused.
 4. **The state before**: the element's ``AXSelected`` and, when it already reads
    selected, whether its container lists it alone.
-5. **The write**: ``AXSelected`` set to true under the element's own messaging
-   timeout. An error refuses, and nothing is sent in its place: opening the item
-   instead would be a different action from the click. A write that got no answer
-   before its timeout is an ok result whose Effect reports ``timed_out``.
+5. **The write**: a row becomes the whole selection of its list, where the list lets
+   that be set, and else ``AXSelected`` of the element is set to true. Finder's side bar
+   shows a row with the second as selected and does not go there. Either goes out under
+   its element's own messaging timeout, once the driver's last question (*ask*) let it
+   through, with nothing read in between. An error refuses, and nothing is sent in its
+   place: opening the item instead would be a different action from the click. A write
+   that got no answer before its timeout is an ok result whose Effect reports
+   ``timed_out``.
 6. **The state after**, with :func:`effect.reread`'s bounded rereads, then **the
    container's selection** (the nearest table, outline, list or browser at most
    :data:`CONTAINER_HOPS` parents up). A pointer click makes the row the whole
@@ -46,7 +52,7 @@ from __future__ import annotations
 import time
 from typing import Callable
 
-from kiro_crew.computer_use import disabled_target, effect, macos_ffi, served_call, set_value_macos
+from kiro_crew.computer_use import disabled_target, effect, macos_ffi, set_value_macos
 from kiro_crew.computer_use.types import (
     AX_PRESS_ACTION,
     AX_ROLE,
@@ -94,12 +100,13 @@ ERR_SELECT_UNREAD = (
     "selects it, so nothing was sent. Call computer_get_state and try again. " + _NEXT_ROUTE
 )
 #: The write answered success, and the element still reads as not selected after the
-#: rereads.
+#: rereads. Finder answers so for a place in its side bar while the Command key is down: it opens
+#: the place in a new tab.
 ERR_SELECT_NOT_APPLIED = (
-    "element {index} was not selected: it still reads as not selected, so nothing "
-    "changed. " + _NEXT_ROUTE
+    "element {index} was not selected: it still reads as not selected. The app can have done "
+    "something else with it, such as open it in a new tab. " + _NEXT_ROUTE
 )
-_OTHERS_SELECTED = "; other items in its list are selected too"
+OTHERS_SELECTED = "; other items in its list are selected too"
 
 
 def routes(rec: ElementRec, button: str, count: int) -> bool:
@@ -118,14 +125,20 @@ def routes(rec: ElementRec, button: str, count: int) -> bool:
 
 
 def select(
-    app: AppRef, rec: ElementRec, element: object, *, disabled: Callable[[object], bool]
+    app: AppRef,
+    rec: ElementRec,
+    element: object,
+    *,
+    disabled: Callable[[object], bool],
+    ask: Callable[[], None],
 ) -> "DriverResult | None":
     """Select *element* and read it back, or ``None`` to hand the click to the ladder.
 
     ``None`` means nothing was sent: accessibility reports that ``AXSelected`` cannot
     be written there, or the row is on a web page. A result is the click's own answer:
     ok with an :class:`EffectFact`, or a refusal. *disabled* is the driver's live
-    enabled read, so one function owns that read for every click.
+    enabled read, so one function owns that read for every click. *ask* raises when the
+    write may not be sent any more.
     """
     deadline = time.monotonic() + set_value_macos.READBACK_BUDGET_SECS
     settable = macos_ffi.ax_settable_opt(element, AX_SELECTED)
@@ -141,8 +154,7 @@ def select(
     before = _selected(element, deadline)
     attribute = SELECTION_ATTRIBUTE[rec.role]
     alone_before = _selection_alone(element, attribute, deadline) if before else None
-    served_call.check()
-    err, timed_out = macos_ffi.ax_set_true_bounded(element, AX_SELECTED)
+    err, timed_out = _write(rec, element, attribute, deadline, ask)
     if timed_out:
         return DriverResult(ok=True, text=_sent_text(rec.index), app=app, effect=effect.TIMED_OUT)
     if err != macos_ffi.AX_ERR_SUCCESS:
@@ -159,12 +171,25 @@ def select(
             )
         return _ok(app, _sent_text(rec.index), READBACK_INCONCLUSIVE)
     alone = _selection_alone(element, attribute, deadline)
-    text = f"selected element {rec.index}" + ("" if alone is not False else _OTHERS_SELECTED)
+    text = f"selected element {rec.index}" + ("" if alone is not False else OTHERS_SELECTED)
     if alone is not True:
         return _ok(app, text, READBACK_INCONCLUSIVE)
     if before and alone_before is True:
         return _ok(app, text, READBACK_UNCHANGED)
     return _ok(app, text, READBACK_MATCHED)
+
+
+def _write(
+    rec: ElementRec, element: object, attribute: str, deadline: float, ask: Callable[[], None]
+) -> "tuple[int, bool]":
+    """Make *element* the selection: ``(ax_error, timed_out)``."""
+    around = _container(element, deadline) if rec.role == "AXRow" else None
+    try:
+        if around is not None and macos_ffi.ax_settable_opt(around, attribute):
+            return macos_ffi.ax_set_only_bounded(around, attribute, element, ask=ask)
+        return macos_ffi.ax_set_true_bounded(element, AX_SELECTED, ask=ask)
+    finally:
+        macos_ffi.release_all([around])
 
 
 def _ok(app: AppRef, text: str, readback: str) -> DriverResult:
@@ -240,6 +265,7 @@ __all__ = [
     "ERR_SELECT_NOT_APPLIED",
     "ERR_SELECT_REFUSED",
     "ERR_SELECT_UNREAD",
+    "OTHERS_SELECTED",
     "SELECTION_ATTRIBUTE",
     "SELECT_ACTION",
     "routes",
