@@ -4901,6 +4901,7 @@
       }
     },
     "onboardingChapterShell": {
+      "chapter_load_failed": "Impossible de charger la configuration. Vérifie la connexion à la passerelle, puis réessaie.",
       "end_not_saved": "Tes choix de configuration sont enregistrés, mais la configuration n’a pas pu être marquée comme terminée. Recharge la page pour réessayer.",
       "kiro_crew": "{{productName}}",
       "skip_all": "Tout ignorer",
@@ -6404,6 +6405,7 @@
       "deployment_available_under_feature_previews": "Le déploiement est disponible dans Paramètres → Développeur → Aperçus de fonctionnalités."
     },
     "webPreviewPanel": {
+      "panel_load_failed": "Impossible de charger l’aperçu local. Vérifie la connexion à la passerelle, puis réessaie.",
       "back": "Retour",
       "browser_live": "Navigateur — en direct",
       "can_t_preview_this_dashboard_here": "Impossible de prévisualiser ce tableau de bord ici",

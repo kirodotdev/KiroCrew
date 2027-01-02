@@ -3,7 +3,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { screen, fireEvent, act, within, waitFor } from '@testing-library/react'
 
 import { renderWithProviders } from './helpers'
-import WebPreviewPanel from '../components/WebPreviewPanel'
+import WebPreviewPanel from '../components/WebPreviewPanelView'
 
 /**
  * A navigation inside the preview frame that the dashboard's own CSP refuses
