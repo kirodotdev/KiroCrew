@@ -10659,8 +10659,9 @@ mode is on record first (`desktop_chat_defaults.opening`), because Approve for m
 the engine's process and cannot be added to a running one. The model can: where only this
 chat's own start brought the account's model list, the session is put on the model the panel
 prefers as the start ends (`desktop_chat_defaults.model_now`), and nobody takes the chat
-meanwhile. A question that comes before that start ends runs on the default model, as the
-first one after a start of the gateway does without this.
+meanwhile. Where the question comes before that start ends, or the ask opens the chat itself
+with no list there yet, the chat's own first turn puts the session on that model, once it is up
+and before the question goes out (`desktop_chat_defaults.settle_model`).
 
 It is closed, with its engine, when
 - what it was made with has changed: the config or the policy in force (the folder, the

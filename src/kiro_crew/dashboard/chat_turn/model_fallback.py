@@ -933,6 +933,7 @@ async def _settle_session_model(
     resumed: bool,
     _is_refusal_retry_turn: bool,
     _synthetic_recovery_turn: bool,
+    turn: Any = None,
 ) -> bool:
     """Settle the model a turn's session runs on before anything model-dependent.
 
@@ -941,7 +942,9 @@ async def _settle_session_model(
     the session withheld the slot's pin.
 
     A slot with no pick of its own is never written, whether it inherits the
-    default or its Bot's model: ``slot.model`` holds only a person's pick.
+    default or its Bot's model: ``slot.model`` holds only a person's pick, and in
+    an Ask Kiro Crew chat the model the panel starts it on
+    (``desktop_chat_defaults``), which its first turn can still owe.
     """
     # ── Refusal-fallback restore (agent.refusal_fallback_model) ──
     # A refusal retry swapped the live session for ONE message; at the
@@ -963,6 +966,10 @@ async def _settle_session_model(
         and not _synthetic_recovery_turn
     ):
         await _restore_refusal_fallback(slot, client)
+    if getattr(slot, "_panel_model_due", False):
+        from kiro_crew.dashboard import desktop_chat_defaults
+
+        await desktop_chat_defaults.settle_model(slot, client, turn)
     withheld_pin = False
     # None = no verdict this spawn: either nothing is pinned or the pin is
     # unjudgeable here (see `_pinned_model_verdict`).

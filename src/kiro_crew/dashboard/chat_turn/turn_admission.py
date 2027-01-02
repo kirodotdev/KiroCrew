@@ -1654,6 +1654,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         resumed=resumed,
         _is_refusal_retry_turn=_is_refusal_retry_turn,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
+        turn=turn,
     )
     # Append-only the session's log (flag-gated, fail-soft). Written HERE rather
     # than at session acquisition, because `model` has to name what the session
