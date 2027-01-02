@@ -268,6 +268,15 @@ describe('SearchFilterBar contract', () => {
     expect(two.getByTestId('b-clear').style.right).toBe('56px')
   })
 
+  it('draws the field as a pill whose trailing buttons are round', () => {
+    const { getByTestId } = render(<SearchFilterBar placeholder="p" clearLabel="c" value="" onChange={() => {}} trailing={<FilterMenuButton title="Sort" testId="t" />} />)
+    const pane = getByTestId('search-field-glass')
+    // Half of the 32px field: a smaller radius is a rounded rectangle again.
+    expect(parseFloat(pane.style.borderRadius)).toBeGreaterThanOrEqual(16)
+    // A square hover fill would cut across the round end.
+    expect(getByTestId('t').parentElement!.className).toContain('[&_button]:rounded-full')
+  })
+
   it('FilterMenuButton is the sidebar\'s 24px trigger with a capped corner badge', () => {
     const { getByTestId, rerender } = render(<FilterMenuButton title="Sort and filter" testId="t" badge={3} />)
     const btn = getByTestId('t')

@@ -83,6 +83,12 @@ describe('SettingsSearch', () => {
     expect(screen.getByText('Start New Chats in conductor mode')).toBeInTheDocument()
   })
 
+  it.each(['header', 'nav'] as const)('draws the boxed search as a pill and keeps its focus ring (%s)', dock => {
+    setup('/settings', dock)
+    expect(input().parentElement!.className).toContain('[&>input]:rounded-full')
+    expect(input()).toHaveClass('focus-ring')
+  })
+
   it('shows matching rows for a query against a stable registry entry', () => {
     setup()
     fireEvent.change(input(), { target: { value: 'zoom' } })

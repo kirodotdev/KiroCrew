@@ -170,7 +170,7 @@ export default function SettingsSearch() {
         // The capsule host owns the chrome, so this input stays borderless;
         // SearchInput has no way to drop its own box.
         <>
-          <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted pointer-events-none" />
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-muted pointer-events-none" />
           <input
             {...inputProps}
             // focus-cue-ok: maintainer decision -- the SidePanelLayout glass
@@ -182,7 +182,9 @@ export default function SettingsSearch() {
           />
         </>
       ) : (
-        <SearchInput {...inputProps} className={inNav ? 'w-full' : 'w-44 sm:w-56'} />
+        // The list search field's pill and insets (components/SearchFilterBar), so
+        // the icon clears the round end; the box and its focus ring stay.
+        <SearchInput {...inputProps} className={`[&>input]:rounded-full [&>input]:pl-8 [&>svg]:left-3 ${inNav ? 'w-full' : 'w-44 sm:w-56'}`} />
       )}
       {open && (
         <div

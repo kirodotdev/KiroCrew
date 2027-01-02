@@ -13,8 +13,8 @@ import { cn } from '../lib/utils'
  * roster so both lists carry the same field; `src/test/searchFilterBar.parity.test.tsx`
  * pins both pages to it.
  *
- * The field is a Liquid Glass pane (components/Glass.tsx, the chip recipe at a
- * 10px radius) and floats over the list inside a `ListDock`,
+ * The field is a Liquid Glass pane (components/Glass.tsx, the chip recipe as a
+ * pill) and floats over the list inside a `ListDock`,
  * so the rows scroll under it the way the transcript scrolls under the
  * composer. The `<input>` inside is transparent: the pane IS the field's
  * surface. Like every glass pane (the composer, the mobile Settings capsule)
@@ -31,9 +31,9 @@ import { cn } from '../lib/utils'
 const INPUT_PAD_RIGHT = [12, 36, 56] as const
 const CLEAR_RIGHT = [8, 32, 56] as const
 const CLEAR_WIDTH = 20
-/** Rounded, not a capsule: the list rows under it are `rounded-md` boxes, and a
- *  32px field at the composer's 16px would read as a pill among rectangles. */
-const FIELD_RADIUS = 10
+/** A pill: half the field's 32px height. Its trailing buttons are round too, so a
+ *  hover fill follows the field's end instead of cutting across it. */
+const FIELD_RADIUS = 16
 
 export function SearchFilterBar({
   value, onChange, placeholder, clearLabel, trailing, trailingCount, className, inputTestId, ...inputProps
@@ -83,7 +83,7 @@ export function SearchFilterBar({
           </button>
         )}
         {trailing && (
-          <div className="absolute right-1 inset-y-0 flex items-center gap-0.5">
+          <div className="absolute right-1 inset-y-0 flex items-center gap-0.5 [&_button]:rounded-full">
             {trailing}
           </div>
         )}
