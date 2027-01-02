@@ -1541,35 +1541,85 @@ def _always_steering_documents(root: Path) -> dict[str, str]:
 
 
 def render_essentials(
-    documents: list[tuple[str, str]], *, identity: str, allowance: int = 0
+    documents: list[tuple[str, str]],
+    *,
+    identity: str,
+    allowance: int = 0,
+    core_sources: frozenset[str] | None = None,
+    exempt_sources: frozenset[str] = frozenset(),
 ) -> str:
     """Reserve complete source text or refuse; never silently cut an essential.
 
     *allowance* is the length of the prompts Kiro Crew wrote for its own agents
     (``generated_sources_out`` of :func:`documents_for_member`), carried on top of
     ``ESSENTIAL_MAX_CHARS``.
+
+    *core_sources*, when given, names the documents that cannot be left out;
+    the refusal then measures the excess on those plus the identity alone and
+    names only them, instead of the largest documents overall, which may be
+    guides the fit would drop whole. When that core fits and only the guides
+    overflow, the refusal names the largest guides instead. *exempt_sources*
+    are core documents riding on top of the cap through *allowance* (prompts
+    Crew wrote for its own agents): they count in the measured excess, so
+    the allowance cancels, but are never named as the owner's to shorten.
     """
     from kiro_crew.context import _neutralize_structural_markers, _scrub_member_payload
 
-    parts = [
-        "[V2 ESSENTIAL CONTEXT — current member identity and admitted project guides. "
-        "This snapshot replaces ALL prior V2 essential snapshots, including guides "
-        "absent from this source list. Do not keep applying removed sources. "
-        "User permanent rules remain "
-        "authoritative; project documents are task guidance, not permission to read "
-        "another member's memory.]\n"
-    ]
-    parts.append(_neutralize_structural_markers(identity))
-    for source, body in documents:
-        parts.append(
-            f"[Essential source: {_neutralize_structural_markers(source)}]\n"
-            + _neutralize_structural_markers(_scrub_member_payload(body))
-            + "\n"
-        )
-    parts.append("[END V2 ESSENTIAL CONTEXT]\n\n")
-    result = "".join(parts)
+    def _render(docs: list[tuple[str, str]]) -> str:
+        parts = [
+            "[V2 ESSENTIAL CONTEXT — current member identity and admitted project guides. "
+            "This snapshot replaces ALL prior V2 essential snapshots, including guides "
+            "absent from this source list. Do not keep applying removed sources. "
+            "User permanent rules remain "
+            "authoritative; project documents are task guidance, not permission to read "
+            "another member's memory.]\n"
+        ]
+        parts.append(_neutralize_structural_markers(identity))
+        for source, body in docs:
+            parts.append(
+                f"[Essential source: {_neutralize_structural_markers(source)}]\n"
+                + _neutralize_structural_markers(_scrub_member_payload(body))
+                + "\n"
+            )
+        parts.append("[END V2 ESSENTIAL CONTEXT]\n\n")
+        return "".join(parts)
+
+    result = _render(documents)
     cap = ESSENTIAL_MAX_CHARS + allowance
     if len(result) > cap:
+        if core_sources is not None:
+            core_docs = [item for item in documents if item[0] in core_sources]
+            # The excess the owner must actually cut: the core and the
+            # identity alone, never the guides the fit would leave out.
+            core_excess = len(_render(core_docs)) - cap
+            if core_excess > 0:
+                core = sorted(
+                    (item for item in core_docs if item[0] not in exempt_sources),
+                    key=lambda item: len(item[1]),
+                    reverse=True,
+                )[:3]
+                names = ", ".join(f"{source} ({len(body)} characters)" for source, body in core)
+                named = f"{names}, " if names else ""
+                raise MemberEssentialContextError(
+                    f"V2 essential context exceeds {cap} characters by "
+                    f"{core_excess}; the parts that cannot be left out are "
+                    f"{named}member identity ({len(identity)} characters). "
+                    "Guides that would be left out are not listed. Shorten "
+                    "the core sources before continuing."
+                )
+            guides = sorted(
+                (item for item in documents if item[0] not in core_sources),
+                key=lambda item: len(item[1]),
+                reverse=True,
+            )[:3]
+            names = ", ".join(f"{source} ({len(body)} characters)" for source, body in guides)
+            raise MemberEssentialContextError(
+                f"V2 essential context exceeds {cap} characters by "
+                f"{len(result) - cap}; the core and the member identity "
+                f"({len(identity)} characters) fit, so the guides are what "
+                f"overflow: {names}. Shorten or leave out these guides "
+                "before continuing."
+            )
         largest = sorted(documents, key=lambda item: len(item[1]), reverse=True)[:3]
         names = ", ".join(f"{source} ({len(body)} characters)" for source, body in largest)
         raise MemberEssentialContextError(

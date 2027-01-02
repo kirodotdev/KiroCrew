@@ -1082,6 +1082,13 @@ def build_v2_essentials(
     # user's: it rides on top of the cap too, so a grant never fails the desk.
     # Measured from what the identity build inserted, never looked up again.
     allowance += sum(len(ctx._neutralize_structural_markers(text)) + 1 for text in crew_text)
+    # The refusal diagnostic names only what cannot be left out: every
+    # document that is not a droppable guide (the core, the memory anchors
+    # and the recall note), never a guide the fit would drop whole. A prompt
+    # Crew wrote for its own agent rides on top of the cap through
+    # *allowance* above, so it is exempt: counted, never named to shorten.
+    diagnostic_core = frozenset(source for source, _ in documents if source not in guide_sources)
+    diagnostic_exempt = frozenset(generated_sources)
 
     def _fit(
         documents: list[tuple[str, str]], allowance: int, *, held: frozenset[str], quiet: bool
@@ -1131,16 +1138,32 @@ def build_v2_essentials(
         )
         native_form = _fit(native_form, native_allowance, held=held, quiet=False)
         native_envelope = render_essentials(
-            _header_only(native_form), identity=identity, allowance=native_allowance
+            _header_only(native_form),
+            identity=identity,
+            allowance=native_allowance,
+            core_sources=diagnostic_core,
+            exempt_sources=diagnostic_exempt,
         )
-    envelope = render_essentials(complete, identity=identity, allowance=allowance)
+    envelope = render_essentials(
+        complete,
+        identity=identity,
+        allowance=allowance,
+        core_sources=diagnostic_core,
+        exempt_sources=diagnostic_exempt,
+    )
     if briefing_out is not None and briefing:
         # Neutralized as render_essentials neutralizes the identity around it.
         briefing_out.append(ctx._neutralize_structural_markers(briefing[0]))
     if native_envelope_out is not None:
         native_envelope_out.append(
             native_envelope
-            or render_essentials(_header_only(complete), identity=identity, allowance=allowance)
+            or render_essentials(
+                _header_only(complete),
+                identity=identity,
+                allowance=allowance,
+                core_sources=diagnostic_core,
+                exempt_sources=diagnostic_exempt,
+            )
         )
     return envelope
 
