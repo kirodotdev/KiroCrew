@@ -2,11 +2,13 @@ const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
 const {
   isAppOrigin,
+  registerTunnelDocument,
   requestsVideo,
   isNoteworthyDenial,
   createPermissionRequestHandler,
   createPermissionCheckHandler,
 } = require("../permission-handler");
+const { tunnelOrigin } = require("../app-window-gateways");
 
 /** webContents stub whose getURL() returns `url`. */
 const wcAt = (url) => ({ getURL: () => url });
@@ -52,16 +54,53 @@ describe("isAppOrigin — two sources", () => {
     assert.equal(isAppOrigin(null, "http://evil.example"), false);
   });
 
-  it("recognises ONLY the configured name, not any loopback spelling", () => {
-    // The dashboard document is always `http://localhost:<port>`, so the check
-    // stays an exact hostname match. Recognising other loopback spellings would
-    // widen an authorization surface for a document this app never opens: a
-    // scripted page served on a literal address by anything else on the machine
-    // would be treated as the app itself.
+  it("recognises ONLY the names the shell opens, not any loopback spelling", () => {
+    // The shell's own dashboard is `http://localhost:<port>` and a remote crew's
+    // windows are `http://127.0.0.1:<port>` (tunnelOrigin), so the check stays an
+    // exact match on those two hostnames. Recognising other loopback spellings
+    // would widen an authorization surface for a document this app never opens.
     assert.equal(isAppOrigin(wcAt("http://localhost:5476/chat/x?token=abc"), undefined), true);
     assert.equal(isAppOrigin(undefined, "http://localhost:5476/"), true);
-    assert.equal(isAppOrigin(wcAt("http://127.0.0.1:5476/chat"), undefined), false);
+    const panel = wcAt(`${tunnelOrigin(7778)}/app-windows/mochi/panel.html`);
+    assert.equal(registerTunnelDocument(panel, tunnelOrigin(7778)), true);
+    assert.equal(isAppOrigin(panel, undefined), true);
     assert.equal(isAppOrigin(null, "http://[::1]:5476/"), false);
+    assert.equal(isAppOrigin(null, "http://127.0.0.2:5476/"), false);
+    assert.equal(isAppOrigin(null, "http://kirocrew.localhost:5476/"), false);
+  });
+
+  it("trusts 127.0.0.1 only on the exact origin registered for that window", () => {
+    // A remote crew's gateway chooses what its window loads: a redirect to
+    // another loopback port must not inherit the window's microphone grant.
+    let url = `${tunnelOrigin(7778)}/app-windows/mochi/panel.html`;
+    const panel = { getURL: () => url };
+    registerTunnelDocument(panel, `${tunnelOrigin(7778)}/`);
+    assert.equal(isAppOrigin(panel, tunnelOrigin(7778)), true);
+    url = "http://127.0.0.1:9999/evil.html";
+    assert.equal(isAppOrigin(panel, "http://127.0.0.1:9999"), false);
+    assert.equal(isAppOrigin(wcAt(`${tunnelOrigin(7778)}/`), tunnelOrigin(7778)), false);
+    assert.equal(isAppOrigin(null, tunnelOrigin(7778)), false);
+    assert.equal(registerTunnelDocument(wcAt("x"), "http://localhost:7778/"), false);
+    assert.equal(registerTunnelDocument(wcAt("x"), "not a url"), false);
+  });
+
+  it("refuses a registered tunnel window redirected to localhost", () => {
+    // The remote gateway can redirect its panel to a `localhost` page; that
+    // page must not keep the panel's grants just because `localhost` is the
+    // shell's own name.
+    let url = `${tunnelOrigin(7778)}/app-windows/mochi/panel.html`;
+    const panel = { getURL: () => url };
+    registerTunnelDocument(panel, `${tunnelOrigin(7778)}/`);
+    assert.equal(isAppOrigin(panel, undefined), true);
+    url = "http://localhost:7778/evil.html";
+    assert.equal(isAppOrigin(panel, undefined), false);
+    assert.equal(isAppOrigin(panel, "http://localhost:7778"), false);
+    // The document is back on the tunnel, but the requesting origin is not.
+    url = `${tunnelOrigin(7778)}/app-windows/mochi/panel.html`;
+    assert.equal(isAppOrigin(panel, "http://localhost:7778"), false);
+    assert.equal(isAppOrigin(panel, "not a url"), false);
+    // Unregistered windows keep the `localhost` rule.
+    assert.equal(isAppOrigin(wcAt("http://localhost:7778/"), undefined), true);
   });
 
   it("compares hostname, never a substring (no localhost.evil bypass)", () => {
