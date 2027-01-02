@@ -1,8 +1,9 @@
 """The relay client's frames against the protocol v1 fixtures, field by field.
 
-The fixtures under ``test/fixtures/relay_protocol_v1`` are copied unchanged from the
-contract, so the relay (built from the same files) and this client cannot drift
-apart without one of these tests failing.
+The fixtures under ``test/fixtures/relay_protocol_v1`` are copied from the contract,
+so the relay (built from the same files) and this client cannot drift apart without
+one of these tests failing. The ``request`` and ``ws-upgrade`` fixtures also carry the
+required ``accessToken`` the hosted relay forwards.
 """
 
 from __future__ import annotations
@@ -105,6 +106,15 @@ def test_every_valid_inbound_frame_parses(name: str) -> None:
     for case in fixture(name)["valid"]:
         parsed = parse_inbound(json.dumps(case["message"]))
         assert parsed["type"] == case["message"]["type"], case["name"]
+
+
+@pytest.mark.parametrize("name", ["frames/request", "frames/ws-upgrade"])
+def test_every_valid_request_and_upgrade_carries_the_required_access_token(name: str) -> None:
+    """The fixtures match the ingress: a frame without ``accessToken`` is refused."""
+    shape = fixture(name)
+    assert shape["fields"]["accessToken"]["required"] is True
+    for case in shape["valid"]:
+        assert isinstance(case["message"].get("accessToken"), str), case["name"]
 
 
 @pytest.mark.parametrize("name", _INBOUND)
