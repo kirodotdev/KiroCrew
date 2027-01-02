@@ -3838,6 +3838,12 @@ jobs:
       - name: Enable unprivileged user namespaces
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
 
+      - name: Let a process read the others of its user
+        # Ubuntu's default (1) refuses some reads between unrelated processes of one
+        # user, so test_process_view_real_sandbox.py could not tell the sandbox's own
+        # refusal apart. The step fails if the setting cannot be made.
+        run: sudo sysctl -w kernel.yama.ptrace_scope=0
+
       - name: Verify the namespace sandbox is actually available
         # Fail LOUDLY if the runner image ever stops allowing this, rather than
         # letting the suite silently skip and the gate go green having asserted
@@ -3860,6 +3866,10 @@ jobs:
         # files -- but that needs this job's data uploaded as an artifact and
         # `coverage-combine` taught to consume it, which couples the coverage gate to a
         # job it does not depend on today. Separate change; the omit carries the pointer.
+        env:
+          # test_process_view_real_sandbox.py fails here, not skips, when the host cannot
+          # show what the sandbox does.
+          KIROCREW_PROCESS_VIEW_REQUIRED: "1"
         run: |
           # Same as backend-test (#7296): the `python` matcher annotates any
           # traceback in the log, including one printed inside a warning, and
@@ -3905,6 +3915,7 @@ jobs:
             test/test_sandbox_session_bus_real_sandbox.py \
             test/test_desktop_peer_real_userns.py \
             test/test_mcp_sent_file_real_sandbox.py \
+            test/test_process_view_real_sandbox.py \
             test/test_file_grep.py
 
       - name: Require real V1 vector acceleration regressions
