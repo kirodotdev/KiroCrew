@@ -69,9 +69,13 @@ const FIRST_RUN_WAIT_MS = 1000
 /** How often the suggestions are read again while the answer is for another language. */
 const OTHER_LANGUAGE_REREAD_MS = 15_000
 /** Whether an answer's suggestions were written for another language than `language`,
- *  the page's own choice ('' is Auto). An answer without a tag counts as written for none. */
-const forOtherLanguage = (answer: { language?: string } | undefined, language: string) =>
-  answer !== undefined && (answer.language || '') !== language
+ *  the page's own choice. On Auto ('') the page goes by the language it shows, and an
+ *  answer without a tag belongs to any page, unless the gateway says it is another's. */
+const forOtherLanguage = (answer: { language?: string; language_changed?: boolean } | undefined, language: string) => {
+  if (answer === undefined) return false
+  if (language) return (answer.language || '') !== language
+  return answer.language ? answer.language !== activeLocale() : answer.language_changed === true
+}
 
 /** The three first-run cards, each with its own icon and tint, and the three
  *  "Show more ideas" adds under them. Built at render, like the fallback set. */
@@ -166,7 +170,7 @@ function SuggestedCards({ setInput, onSend, tryTodayCount = 0, chatKey = '', mor
   // it draws them again, the one case in which cards on screen are replaced.
   const { language: stored, resolved } = useLanguage()
   // The choice as this page draws it: a tag it has no catalog for (a padded one
-  // included) is no language set, so only a set written for none matches it.
+  // included) is no language set, so the page counts as on Auto.
   const language = isSupportedLanguage(stored) && !isDevOnlyLanguage(stored) ? stored : ''
   // The chosen language's texts are on the page: until then no card is drawn
   // (also when they never come), as its text would be the old language's.

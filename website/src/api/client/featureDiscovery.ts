@@ -3,6 +3,7 @@
  * Explore panel's feature videos, and tips.
  */
 
+import { activeLocale } from '../../i18n/format'
 import type { ClientTransport } from './transport'
 
 /** Category of a welcome-screen suggestion; drives its icon tile. */
@@ -141,9 +142,10 @@ export function createFeatureDiscoveryEndpoints({ get, post, j, jfetch: fetch, j
 
   const suggestions = {
     // Items are a bare string (legacy / cached payloads) or `{ text, kind }`.
-    // `language` is the tag the set was written for ('' or absent: none was set);
-    // `language_changed` says the gateway has another one set now.
-    suggestions: (force?: boolean) => fetch(`/api/suggestions${force ? '?force=1' : ''}`).then(j) as Promise<{ suggestions: SuggestionItem[]; generated_at: number; stale: boolean; language?: string; language_changed?: boolean; github_signed_in?: boolean }>,
+    // `X-UI-Lang` is the language this tab renders, the gateway's only language signal
+    // while none is saved in Settings. `language` is the tag the set was written for
+    // ('' or absent: none was known); `language_changed` says this request's is another.
+    suggestions: (force?: boolean) => fetch(`/api/suggestions${force ? '?force=1' : ''}`, { headers: { 'X-UI-Lang': activeLocale() } }).then(j) as Promise<{ suggestions: SuggestionItem[]; generated_at: number; stale: boolean; language?: string; language_changed?: boolean; github_signed_in?: boolean }>,
   }
 
   const featureVideos = {

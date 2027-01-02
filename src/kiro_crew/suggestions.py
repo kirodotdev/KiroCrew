@@ -20,7 +20,7 @@ from kiro_crew import github_runner
 from kiro_crew.agent_sdk.user_rate_limit_pause import user_rate_limit_pauses_background
 from kiro_crew.background_failure_log import log_background_failure
 from kiro_crew.config.paths import data_home, run_with_data_home
-from kiro_crew.context import ContextBuilder
+from kiro_crew.context import ContextBuilder, normalize_ui_language_tag
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.dashboard.chat_title import _ui_language
 from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
@@ -85,9 +85,9 @@ Example: [{"text": "Continue refactoring auth module", "kind": "code"}, \
 {"text": "Draft the release notes", "kind": "write"}]
 """
 
-# Filled into the ``{language}`` slot when the workspace has an explicit UI
-# language. The cards sit under a heading and a refresh link rendered in the UI
-# language, so the cards are UI chrome too: they follow the configured tag, not
+# Filled into the ``{language}`` slot when the UI language is known: the one saved
+# in Settings, else the one the asking page shows (``_card_language``). The cards sit under a heading and a refresh link rendered in the UI
+# language, so the cards are UI chrome too: they follow that tag, not
 # the conversation, exactly as chat titles do (``chat_title_prompt._TITLE_LANGUAGE_TEMPLATE``).
 # The raw BCP-47 tag is injected for the reason ``context._build_ui_language_section``
 # gives: the frontend's SUPPORTED_LANGUAGES registry is the one list of languages.
@@ -99,9 +99,8 @@ _LANGUAGE_TEMPLATE = (
     "of the fixed English tags listed below."
 )
 
-# Filled in when no UI language is configured (``ui_language_tag`` returns ""):
-# the dashboard then follows the browser, which the backend cannot see, so the
-# best available signal is the user's own preferences and messages.
+# Filled in when no UI language is saved and the request names none the dashboard
+# ships: the best available signal is then the user's own preferences and messages.
 _LANGUAGE_INFERRED = (
     'LANGUAGE: Write every suggestion\'s "text" in the language the user writes and '
     "prefers: a preferred/response language stated in the context below, else the "
@@ -113,12 +112,22 @@ _LANGUAGE_INFERRED = (
 def _build_prompt(context: str, ui_language: str) -> str:
     """Render the suggestions prompt for ``context`` in ``ui_language``.
 
-    ``ui_language`` is a validated tag from ``chat_title._ui_language``; ``""`` keeps
+    ``ui_language`` is a validated tag from :func:`_card_language`; ``""`` keeps
     the inference wording. The language line is filled first, so a context that
     quotes the ``{language}`` slot cannot steer it.
     """
     language = _LANGUAGE_TEMPLATE.format(lang=ui_language) if ui_language else _LANGUAGE_INFERRED
     return _PROMPT_TEMPLATE.replace("{language}", language).replace("{context}", context)
+
+
+def _card_language(page_language: str) -> str:
+    """The tag the cards are written in, or ``""`` when it is unknown. Blocking.
+
+    The language saved in Settings wins. With none saved the page follows its
+    browser, so its ``X-UI-Lang`` (*page_language*) is used, for this request only.
+    Both pass the same gate, so client text never reaches the prompt.
+    """
+    return _ui_language() or normalize_ui_language_tag(page_language, source="X-UI-Lang")
 
 
 @dataclass
@@ -131,6 +140,11 @@ class SuggestionsCache:
     # current tag differs regenerates instead of serving the old language's
     # cards for the rest of the refresh interval.
     language: str = ""
+    # The last set written for each UI language, with its time. With no language
+    # saved, two browsers can show two languages: each gets its own set back
+    # (``_view``) instead of having the other's rewritten on every read. One entry
+    # per shipped tag and one for "" at most: ``_card_language`` lets no other through.
+    written: dict[str, tuple[list[Suggestion], float]] = field(default_factory=dict)
     # Card texts offered by recent sets, newest last. A browser keeps showing a
     # set until its next poll, so a card sent after a refresh replaced it must
     # still read as the model's own text. shortcut: held in memory only, so a
@@ -227,7 +241,10 @@ def _build_context(state: DashboardState) -> str:
     try:
         if state.conversation_log:
             # A card sent unchanged is the model's own text, not a user request.
-            offered = set(get_suggestions_cache(state).offered)
+            # A kept set can be served again after newer ones pushed it out of `offered`.
+            cache = get_suggestions_cache(state)
+            kept = [s["text"].strip() for cards, _ in list(cache.written.values()) for s in cards]
+            offered = {*cache.offered, *kept}
             sessions = state.conversation_log.list_sessions_indexed()
             if sessions:
                 session_parts: list[str] = []
@@ -376,8 +393,23 @@ async def generate_suggestions(state: DashboardState, *, ui_language: str) -> li
     return []
 
 
-async def refresh_suggestions(state: DashboardState, cache: SuggestionsCache) -> None:
-    """Background task: regenerate suggestions.
+def _view(cache: SuggestionsCache, language: str) -> SuggestionsCache:
+    """A copy of ``cache`` for one request: the last set in ``language``, else the current one.
+
+    A copy, so a read never changes what another request is answering with. The set
+    is returned at any age: an old one shows until its replacement is written.
+    """
+    view = copy.copy(cache)
+    if cache.language != language and language in cache.written:
+        view.suggestions, view.generated_at = cache.written[language]
+        view.language = language
+    return view
+
+
+async def refresh_suggestions(
+    state: DashboardState, cache: SuggestionsCache, *, page_language: str = ""
+) -> None:
+    """Background task: regenerate suggestions, in ``_card_language(page_language)``.
 
     Not while Kiro's per-user rate limit is in force: the cache is left as it is
     (a failed call would hold an empty set for the whole interval), so the welcome
@@ -387,34 +419,39 @@ async def refresh_suggestions(state: DashboardState, cache: SuggestionsCache) ->
         return
     async with cache._lock:
         try:
-            language = await asyncio.to_thread(_ui_language)
+            language = await asyncio.to_thread(_card_language, page_language)
             suggestions = await generate_suggestions(state, ui_language=language)
             cache.suggestions = suggestions
             cache.offered.extend(s["text"].strip() for s in suggestions)
             cache.generated_at = time.time()
             cache.language = language
+            cache.written[language] = (suggestions, cache.generated_at)
         except Exception as exc:
             log_background_failure(logger, "Suggestions generation failed", exc)
 
 
 async def maybe_refresh(
-    state: DashboardState, cache: SuggestionsCache, *, language_changed: bool = False
+    state: DashboardState,
+    cache: SuggestionsCache,
+    *,
+    language: str,
+    page_language: str = "",
 ) -> None:
-    """Trigger a background refresh if suggestions are stale or in another language.
+    """Trigger a background refresh if the set for ``language`` is stale or missing.
 
     A language switch takes this background path too, never the blocking one:
     the request keeps the cached set, and a slow generation finishes on its own
     instead of being cut off and retried by every page view.
     """
-    now = time.time()
-    if not language_changed and now - cache.generated_at < _REFRESH_INTERVAL_SECS:
+    view = _view(cache, language)
+    if view.language == language and time.time() - view.generated_at < _REFRESH_INTERVAL_SECS:
         return
     # A started task that has not reached the lock yet counts as running too.
     if cache._lock.locked() or (cache._task is not None and not cache._task.done()):
         return
 
     # Fire and forget
-    task = asyncio.create_task(refresh_suggestions(state, cache))
+    task = asyncio.create_task(refresh_suggestions(state, cache, page_language=page_language))
     cache._task = task
     state._background_tasks.add(task)
     task.add_done_callback(state._background_tasks.discard)
@@ -476,14 +513,16 @@ async def api_suggestions(request: web.Request) -> web.Response:
     Query params:
         force=1  — force a fresh generation (ignores cache age)
 
+    The ``X-UI-Lang`` header is the language the page shows (``_card_language``).
+
     In the first session (``_first_session``) nothing is generated, ``force`` included.
     """
     state: DashboardState = request.app["state"]
     cache = get_suggestions_cache(state)
     force = request.query.get("force") == "1"
+    page_language = request.headers.get("X-UI-Lang", "")
     # A set generated for another UI language is stale whatever its age.
-    current = await asyncio.to_thread(_ui_language)
-    language_changed = bool(cache.generated_at) and cache.language != current
+    current = await asyncio.to_thread(_card_language, page_language)
     # A first or forced generation is waited for below, and the language can
     # change during that wait: then it is read again for the answer, as after the
     # GitHub check. Without that check a cached set is answered with no wait, before
@@ -495,7 +534,9 @@ async def api_suggestions(request: web.Request) -> web.Response:
         cache = SuggestionsCache()
     elif force:
         try:
-            await asyncio.wait_for(refresh_suggestions(state, cache), timeout=45)
+            await asyncio.wait_for(
+                refresh_suggestions(state, cache, page_language=page_language), timeout=45
+            )
         except (asyncio.TimeoutError, Exception):
             pass
     elif cache.generated_at == 0:
@@ -507,14 +548,18 @@ async def api_suggestions(request: web.Request) -> web.Response:
                 pass
         if cache.generated_at == 0 and not cache._lock.locked():
             try:
-                await asyncio.wait_for(refresh_suggestions(state, cache), timeout=45)
+                await asyncio.wait_for(
+                    refresh_suggestions(state, cache, page_language=page_language), timeout=45
+                )
             except (asyncio.TimeoutError, Exception):
                 pass
     else:
-        await maybe_refresh(state, cache, language_changed=language_changed)
+        await maybe_refresh(state, cache, language=current, page_language=page_language)
 
     if waits:
-        current = await asyncio.to_thread(_ui_language)
+        current = await asyncio.to_thread(_card_language, page_language)
+    # Taken once: a refresh or another page's read from here on is for the next answer.
+    cache = _view(cache, current)
     signed_in = False
     # Asked only while the code card can show: it fills up to three cards, and the page
     # holds back a set for another language. A set of three from which the page leaves
@@ -523,7 +568,6 @@ async def api_suggestions(request: web.Request) -> web.Response:
     # The host's sign-in is for who may read it elsewhere: the owner gate's callers,
     # and never a pane relayed from another Crew.
     if can_show and is_owner_dashboard_request(request) and not relayed_by_pane(request):
-        cache = copy.copy(cache)  # a refresh that ends during the check is for the next answer
         try:
             # The thread can outlive this request, so its data home is resolved here.
             signed_in = await asyncio.wait_for(
@@ -532,14 +576,17 @@ async def api_suggestions(request: web.Request) -> web.Response:
             )
         except asyncio.TimeoutError:
             pass  # the thread ends on its own; the suggestions go out without it
-        current = await asyncio.to_thread(_ui_language)
+        current = await asyncio.to_thread(_card_language, page_language)
     changed = bool(cache.generated_at) and cache.language != current
+    # After a change in Settings the old set shows until the new one is written. With
+    # no language saved it is another browser's, so the page draws its own cards.
+    others = changed and not await asyncio.to_thread(_ui_language)
     return web.json_response(
         {
-            "suggestions": cache.suggestions,
+            "suggestions": [] if others else cache.suggestions,
             "generated_at": cache.generated_at,
-            # The tag the set was written for ("" when none was set); a set that
-            # was never written is for the language set now. The first-run cards
+            # The tag the set was written for ("" when none was known); a set that
+            # was never written is for the language of this request. The first-run cards
             # hold back a set written for another language than their page's.
             "language": cache.language if cache.generated_at else current,
             "language_changed": changed,

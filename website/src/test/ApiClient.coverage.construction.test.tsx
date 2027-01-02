@@ -159,6 +159,8 @@ describe('query-string builders', () => {
     expect(call().url).toBe('/api/suggestions')
     await api.suggestions(true)
     expect(call(1).url).toBe('/api/suggestions?force=1')
+    // The language this tab renders: the gateway's only signal while none is saved.
+    expect(call(1).headers['X-UI-Lang']).toBe('en')
   })
 
   it('instanceStatus opts into the diagnosis probe', async () => {
