@@ -743,7 +743,7 @@ def test_the_preview_off_places_nothing(monkeypatch):
 
     async def scenario():
         with patch("kiro_crew.config.live.snapshot", return_value=_cfg(False)):
-            return await resolve_chat_share(
+            return await chat_share.resolve_chat_share(
                 _Provider(WORKER_A, member=False),
                 work_dir="/w",
                 agent="kirocrew-worker",

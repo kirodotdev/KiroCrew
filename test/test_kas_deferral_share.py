@@ -263,11 +263,7 @@ class _Admitted(_Specs):
         provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
         provider._tool_search_settings = lambda: _ON
         provider._owning_session_key = lambda: _CHAT.format(n)
-
-        async def none(*_a, **_k):
-            return False
-
-        monkeypatch.setattr(placing, "_refuses_native_subagents", none)
+        monkeypatch.setattr(placing, "_refuses_native_subagents", lambda *_a: False)
         return asyncio.run(
             placing.resolve_chat_share(
                 provider,

@@ -496,8 +496,9 @@ asks the same question through `child_may_ride` (below). The idle sweep
 (`session_hibernate`) asks `may_hibernate_early` and the HTTP front's session setup
 (`fabric_runtime_session_setup`) asks `http_replace_scope`.
 The share placement reads the facts off the event loop, since an edition's masks may read the
-filesystem, keeps them on the provider for that one placement, and reads them again after
-the acquisition with the other keyed inputs. Each fact has one owner. The share
+filesystem, keeps them on the provider for that one placement, and reads them again
+whenever it reads the other keyed inputs again (an **eligible sharing** chat start,
+below). Each fact has one owner. The share
 placement owns `masks` and `engine_native`, which decide joining; the HTTP front's
 session setup owns `registry_declared` and `org_rule_start`, which decide the HTTP
 scope; the idle sweep owns `resumable` (`session_hibernate.resumable`), which
@@ -597,9 +598,9 @@ be read counts as YES; an agent no file defines counts as NO, since its start is
 Only KAS is asked: every other harness answers NO and keeps main's seam for its own
 servers. A registry-class `mcp.json` entry is no condition of its own, because the engine
 does not start it while the opt-in is off. None of the agents Crew ships answers YES.
-The spec is read at the admission and again after the acquisition; the agent budget
-charges such a session one slot, not an engine's weight, because the claim is granted
-before the agent file is read.
+The spec is read at the admission, and again after the acquisition when the keyed inputs
+are (an **eligible sharing** chat start, below); the agent budget charges such a session one
+slot, not an engine's weight, because the claim is granted before the agent file is read.
 
 **Crew declares an agent's `mcp.json` servers** (`acp/kas_file_servers_fabric.py`). For an
 opted-in or legacy agent the projection puts each file server the agent's `tools` reach in
@@ -746,7 +747,16 @@ spec generation, the account era, the governed sandbox tier, the
 SSH_AUTH_SOCK-forwarding consent and, with the runtime fabric on, whether the session has
 masks) are keyed before the acquisition and re-read
 after it; a mismatch releases and retries on the fresh key, and a joiner also
-passes the fork-governance admission the founder passed inside `spawn()`. On codex the key
+passes the fork-governance admission the founder passed inside `spawn()`.
+With the runtime fabric on, one trip to a worker thread reads the rules that refuse a start
+and every keyed input but the account era (`resolve_chat_share`). A start that joins a running
+engine within 50 ms of that reading goes by it (`_READING_HOLDS_SECS`, about as long as a
+second reading takes) and asks for the account alone; what else changes within them counts
+from the next start on. Every other start reads everything again after the acquisition: one
+that anything held for longer (its own preparation, a place, another start's launch, the end
+of its own dead engine, the table's look at the histories, the account's store), one that
+launched the engine, and one whose first placement moved. So a setting or an agent's file that
+changed while a start was held counts. On codex the key
 also holds `agent.codex_external_sandbox`, read and re-read the same way, because Codex is
 told at spawn whether to offer the mode. At most
 `START_BURST` (4) starts are in flight on one process, a founding included: a KAS
@@ -807,8 +817,8 @@ the web places. The places the engine's other chats ask for (`web_places_beside`
 re-open whether its session must be parked before it is loaded
 ([acp-client](acp-client.md)). A KAS
 key carries no spec, so the spec-decided admission (native sub-agents, a pinned
-tool surface) is read again after the acquisition by the same rule as before it
-(`_refuses_native_subagents`): on an engine that routes native sub-agent frames a
+tool surface) is read again with the keyed inputs, by the same rule as before the
+acquisition (`_refuses_native_subagents`): on an engine that routes native sub-agent frames a
 chat whose agent starts them still joins. The key
 carries the raw `agent.sandbox` value the spawn starts with beside the governed
 tier, so a chat recycled for a stricter value founds its own process rather than

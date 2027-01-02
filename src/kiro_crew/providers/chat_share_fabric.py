@@ -24,7 +24,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, NamedTuple, cast
 
 from kiro_crew import (
     engine_skill_folders_fabric,
@@ -90,6 +90,21 @@ if TYPE_CHECKING:
 #: The head logged these lines under main's module name; they keep it.
 logger = logging.getLogger("kiro_crew.providers.chat_share")
 
+#: The skill folders a chat sees now (``engine_skill_folders_fabric.read_skill_folders``).
+_SkillFoldersSeen = dict[str, engine_skill_folders_fabric.FolderId | None]
+
+#: How long a start goes by what it read: about as long as reading it all again takes. What
+#: changes within it counts from the next start on.
+_READING_HOLDS_SECS = 0.05
+
+
+class _Reading(NamedTuple):
+    """What :func:`resolve_chat_share` read for a start beside its key, and when it was done."""
+
+    facts: SessionFacts
+    skills: _SkillFoldersSeen
+    at: float
+
 
 async def _settle_release(lease: str) -> AcpRuntime | None:
     """Release *lease* and return the runtime the release hands back, through any cancellation.
@@ -127,6 +142,9 @@ def _in_instance_slice(
 
 class ChatSharePlacement:
     """One eligible chat start's placement: its key, its lease, and whether it joined."""
+
+    #: ``None`` once a placement found the key changed: what was read with it is out of date.
+    reading: _Reading | None = None
 
     def __init__(
         self,
@@ -338,6 +356,40 @@ class ChatSharePlacement:
         telemetry, codex_sandbox = await asyncio.to_thread(self._read_backend_settings)
         return generation, era, tier, forward, telemetry, codex_sandbox
 
+    async def _account_now(self) -> str:
+        """The raw era as it stands now. The session layer read the account before it prepared
+        this start, or before a first try that hung, so the start's own reading leaves it out."""
+        if self._self_signed_backend or self._identity_reader is None:
+            return self._raw_era
+        from kiro_crew.kiro_prerequisite import pre_spawn_identity
+
+        return await pre_spawn_identity(self._identity_reader)
+
+    def _fresh_reading(self) -> _Reading | None:
+        """What this start read, while it holds (:data:`_READING_HOLDS_SECS`)."""
+        read = self.reading
+        return read if read and time.monotonic() - read.at < _READING_HOLDS_SECS else None
+
+    def _read_again(self) -> tuple[str, tuple[tuple[str, ...], tuple[bool, bool]], SessionFacts]:
+        """Re-read what :meth:`_read_confirmation` leaves out: :meth:`_deferral_key`,
+        :func:`_folder_inputs` and the facts. Blocking."""
+        backend = self._provider._client.backend
+        surface = ""
+        if self._tool_surface_pinned:
+            # Where no list fits its spec now, the chat keys the spec instead.
+            surface = self._deferral_key() or agent_spec_generation(self._work_dir, self._agent)
+        return (
+            surface,
+            _folder_inputs(self._work_dir, backend, self._sandbox_mode),
+            fabric_session_verdict.facts_at_placement(
+                self.session_key,
+                remote_workspace=False,
+                backend=backend,
+                agent=self._agent,
+                work_dir=self._work_dir,
+            ),
+        )
+
     def _read_backend_settings(self) -> tuple[bool, bool]:
         """KAS's telemetry and codex's sandbox setting, in one worker call. Blocking."""
         backend = self._provider._client.backend
@@ -386,7 +438,13 @@ class ChatSharePlacement:
             raise
 
     async def _place(self, spawn: Callable[[], Awaitable[AcpRuntime]]) -> AcpRuntime:
-        """Take a lease on a compatible runtime (or found one), then confirm the placement."""
+        """Take a lease on a compatible runtime (or found one), then confirm the placement.
+
+        A join right after the reading its key was built from needs no second one, but for the
+        account. An engine's launch, and whatever else held the start (its own preparation, a
+        place, another start's launch, the look at the histories), leave time for a setting or
+        an agent's file to change, so the inputs are read again then.
+        """
         from kiro_crew.mate_worker import MATE_WORKER_AGENT
 
         if runtime_recovery_fabric.starts_alone(self.session_key):
@@ -395,7 +453,8 @@ class ChatSharePlacement:
             )
         spawn_shared = _in_instance_slice(self._closed_below_the_floor(spawn))
         table = cast(FabricRuntimeOwnership, runtime_ownership.table())
-        skills = await self._leave_replaced_skills(table)
+        reading = self._fresh_reading()
+        skills = await self._leave_replaced_skills(table, reading and reading.skills)
         for _ in range(_PLACEMENT_ATTEMPTS):
             if (
                 self._tool_surface_pinned
@@ -418,44 +477,34 @@ class ChatSharePlacement:
                 )
             turn_timing.lap("place", "acquire")
             try:
-                (
-                    generation,
-                    era,
-                    tier,
-                    forward,
-                    telemetry,
-                    codex_sandbox,
-                ) = await self._read_confirmation()
-                if self._tool_surface_pinned:
-                    # Where no list fits its spec now, the chat keys the spec instead.
-                    generation = (
-                        await asyncio.to_thread(self._deferral_key)
-                        or generation
-                        or await asyncio.to_thread(
-                            agent_spec_generation, self._work_dir, self._agent
-                        )
-                    )
-                turn_timing.lap("place", "_read_confirmation")
-                # A KAS key carries no spec, so the spec-decided admission (native
-                # subagents, tool surface) is read again here, inside the same
-                # release guard.
-                native = not self._keys_spec and await self._spec_needs_own_process_now()
-                turn_timing.lap("place", "_spec_needs_own_process_now")
-                seal, chat_flags = await asyncio.to_thread(
-                    _folder_inputs,
-                    self._work_dir,
-                    self._provider._client.backend,
-                    self._sandbox_mode,
-                )
-                turn_timing.lap("place", "_folder_inputs")
-                facts = await _read_facts(
-                    self._provider,
-                    self.session_key,
-                    remote_workspace=False,
-                    agent=self._agent,
-                    work_dir=self._work_dir,
-                )
-                turn_timing.lap("place", "_read_facts")
+                era = ""
+                if placed.joined and self._fresh_reading():
+                    era = await self._account_now()
+                    turn_timing.lap("place", "_account_now")
+                if era and (reading := self._fresh_reading()):  # the account's store may be slow
+                    facts, native = reading.facts, False
+                    generation, tier = self._spec_generation, self._sandbox_tier
+                    forward, telemetry = self._forward_ssh, self._kas_telemetry
+                    codex_sandbox = self._codex_external_sandbox
+                    seal, chat_flags = self._sealed_paths, self._kas_chat_flags
+                else:
+                    (
+                        generation,
+                        era,
+                        tier,
+                        forward,
+                        telemetry,
+                        codex_sandbox,
+                    ) = await self._read_confirmation()
+                    turn_timing.lap("place", "_read_confirmation")
+                    # A KAS key carries no spec, so the spec-decided admission (native
+                    # subagents, tool surface) is read again here, inside the same
+                    # release guard.
+                    native = not self._keys_spec and await self._spec_needs_own_process_now()
+                    turn_timing.lap("place", "_spec_needs_own_process_now")
+                    surface, (seal, chat_flags), facts = await asyncio.to_thread(self._read_again)
+                    generation = surface or generation
+                    turn_timing.lap("place", "_read_again")
             except BaseException:
                 await _kill_stranded(
                     await _settle_release(placed.lease),
@@ -538,6 +587,7 @@ class ChatSharePlacement:
                 "chat runtime sharing: placement moved before confirm",
             )
             turn_timing.lap("place", "_kill_stranded")
+            self.reading = None
             self._spec_generation = generation
             self._raw_era = era
             self._era = era or f"unverified-{uuid.uuid4().hex}"
@@ -553,17 +603,16 @@ class ChatSharePlacement:
         )
 
     async def _leave_replaced_skills(
-        self, table: FabricRuntimeOwnership
-    ) -> dict[str, engine_skill_folders_fabric.FolderId | None]:
+        self, table: FabricRuntimeOwnership, now: _SkillFoldersSeen | None = None
+    ) -> _SkillFoldersSeen:
         """Close the engines whose skill folders were replaced since they read them, and
-        return the folders this chat sees. Empty off KAS: no other engine keeps one skill
-        list for all its sessions."""
-        now: dict[str, engine_skill_folders_fabric.FolderId | None] = {}
-        if self._provider._client.backend == ACP_BACKEND_KAS:
+        return the folders this chat sees (*now*, read here when ``None``)."""
+        if now is None:
             now = await asyncio.to_thread(
-                engine_skill_folders_fabric.read_skill_folders, self._work_dir
+                _skill_folders_seen, self._work_dir, self._provider._client.backend
             )
             turn_timing.lap("place", "read_skill_folders")
+        if now:
             if closed := table.close_where_skills_were_replaced(now):
                 logger.info(
                     "chat-runtime-sharing skill folder replaced: %d engines take no more chats",
@@ -626,21 +675,20 @@ class ChatSharePlacement:
         was built without. A key that holds what its engine is sent is read again by
         :meth:`_deferral_key`.
         """
-        backend = self._provider._client.backend
-        try:
-            if await _refuses_native_subagents(
-                self._provider, self._work_dir, self._agent, backend
-            ):
-                return True
-            if self._tool_surface_pinned or not keys_tool_surface(backend):
-                return False
-            return await asyncio.to_thread(
-                agent_pins_tool_surface,
-                self._work_dir,
-                self._agent,
-                self._provider._tool_search_settings(),
-                session_key=self.session_key,
+        provider, work_dir, agent = self._provider, self._work_dir, self._agent
+        backend = provider._client.backend
+        reads_surface = keys_tool_surface(backend) and not self._tool_surface_pinned
+
+        def read() -> bool:
+            return _refuses_native_subagents(provider, work_dir, agent, backend) or (
+                reads_surface
+                and agent_pins_tool_surface(
+                    work_dir, agent, provider._tool_search_settings(), session_key=self.session_key
+                )
             )
+
+        try:
+            return await asyncio.to_thread(read)
         except Exception:  # noqa: BLE001 - unreadable admission keeps its own process
             return True
 
@@ -1002,23 +1050,12 @@ def _live_surfaces() -> tuple[str, ...]:
     )
 
 
-async def _read_facts(
-    provider: AcpProvider,
-    session_key: str,
-    *,
-    remote_workspace: bool,
-    agent: str,
-    work_dir: str | Path,
-) -> SessionFacts:
-    """This placement's facts (``fabric_session_verdict``), read off the event loop."""
-    return await asyncio.to_thread(
-        fabric_session_verdict.facts_at_placement,
-        session_key,
-        remote_workspace=remote_workspace,
-        backend=provider._client.backend,
-        agent=agent,
-        work_dir=work_dir,
-    )
+def _skill_folders_seen(work_dir: str | Path, backend: str) -> _SkillFoldersSeen:
+    """The skill folders a chat in *work_dir* sees now. Empty off KAS: no other engine keeps
+    one skill list for all its sessions. Blocking."""
+    if backend == ACP_BACKEND_KAS:
+        return engine_skill_folders_fabric.read_skill_folders(work_dir)
+    return {}
 
 
 def _folder_inputs(
@@ -1149,9 +1186,10 @@ async def resolve_chat_share(
     """This start's placement, or ``None`` to spawn its own process as before.
 
     A refusal is also kept on *provider* for its launch (:func:`carry_refusal`).
-    ``None`` for every start the eligibility rules refuse, logged naming the rule. Only an
-    eligible start makes the placement reads (KAS engine readiness, spec generation,
-    sandbox tier, forwarding consent), in one hop off the event loop.
+    ``None`` for every start the eligibility rules refuse, logged naming the rule. What the
+    rules that need a read ask for, and what the placement does (spec generation, sandbox
+    tier, forwarding consent), is read in one hop off the event loop, as far as the first
+    rule that refuses.
     """
     setattr(provider, "_join_refusal", "")
     _keep_facts(provider, None)
@@ -1201,52 +1239,49 @@ async def resolve_chat_share(
         setattr(provider, "_join_refusal", refusal)
         return None
     principal = share_principal_of(session_key)
-    kas_ready = False
-    if backend == ACP_BACKEND_KAS and harness_enabled:
-        pin = getattr(provider, "_harness_pin", "") or ""
-        kas_ready = await asyncio.to_thread(kas_chat_sharing_ready, pin)
-        # The agent budget's lean price reads this answer (``last_kas_ready``).
-        note_kas_ready(pin, kas_ready)
-    # The member record: a Bot session whose record is unreadable is refused, and
-    # off KAS the Bot and store split the key (``trust_scope_for``). Read off the loop.
-    member_scope = await asyncio.to_thread(member_scope_of, session_key)
-    refusal = chat_sharing_ineligible_reason(
-        session_key=session_key,
-        memory_mode=provider.memory_mode,
-        sharing_enabled=True,
-        backend=backend,
-        member_context=provider.member_context,
-        remote_workspace=remote_workspace,
-        kas_engine_ready=kas_ready,
-        member_scope_known=bool(member_scope[0]),
-        harness_enabled=harness_enabled,
-    )
-    if not refusal and _seeds_auto_permission_mode(provider, backend):
-        refusal = "auto_permission_mode"
-    if not refusal and await _refuses_native_subagents(provider, work_dir, agent, backend):
-        refusal = "native_subagents"
-    if not refusal:
-        facts = await _read_facts(
-            provider,
-            session_key,
-            remote_workspace=remote_workspace,
-            agent=agent,
-            work_dir=work_dir,
-        )
-        _keep_facts(provider, facts)
-        refusal = fabric_session_verdict.join_refusal(facts)
-    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
-    # An engine that may still hold this session is the only one that can serve it, so an
-    # agent that now has the engine start MCP servers goes back there, those held back.
-    goes_back = refusal == SESSION_ENGINE_NATIVE and bool(table.resident_engines(session_key))
-    if refusal and not goes_back:
-        _refuse(provider, refusal, backend, session_key)
-        return None
     from kiro_crew.acp.agent_env import agent_env_overlay
     from kiro_crew.sandbox import _forward_ssh_auth_sock, effective_sandbox_mode
 
+    pin = getattr(provider, "_harness_pin", "") or ""
+    asks_engine = backend == ACP_BACKEND_KAS and harness_enabled
+    table = cast(FabricRuntimeOwnership, runtime_ownership.table())
+    # An engine that may still hold this session is the only one that can serve it, so an
+    # agent that now has the engine start MCP servers goes back there, those held back.
+    resident = bool(table.resident_engines(session_key))
     per_session = per_session_fields(backend)
     live_surfaces = _live_surfaces()
+
+    def _read_admission() -> tuple[str, bool, tuple[str, str], SessionFacts | None]:
+        """The code of the first rule that refuses, with what the rules read."""
+        kas_ready = asks_engine and kas_chat_sharing_ready(pin)
+        # The member record: a Bot session whose record is unreadable is refused, and
+        # off KAS the Bot and store split the key (``trust_scope_for``).
+        member_scope = member_scope_of(session_key)
+        refusal = chat_sharing_ineligible_reason(
+            session_key=session_key,
+            memory_mode=provider.memory_mode,
+            sharing_enabled=True,
+            backend=backend,
+            member_context=provider.member_context,
+            remote_workspace=remote_workspace,
+            kas_engine_ready=kas_ready,
+            member_scope_known=bool(member_scope[0]),
+            harness_enabled=harness_enabled,
+        )
+        if not refusal and _seeds_auto_permission_mode(provider, backend):
+            refusal = "auto_permission_mode"
+        if not refusal and _refuses_native_subagents(provider, work_dir, agent, backend):
+            refusal = "native_subagents"
+        if refusal:
+            return refusal, kas_ready, member_scope, None
+        facts = fabric_session_verdict.facts_at_placement(
+            session_key,
+            remote_workspace=remote_workspace,
+            backend=backend,
+            agent=agent,
+            work_dir=work_dir,
+        )
+        return fabric_session_verdict.join_refusal(facts), kas_ready, member_scope, facts
 
     def _read_placement_inputs() -> tuple[
         str,
@@ -1260,6 +1295,7 @@ async def resolve_chat_share(
         tuple[str, ...],
         tuple[bool, bool],
         tuple[int, frozenset[str]],
+        _SkillFoldersSeen,
     ]:
         configured_env = agent_env_overlay()
         telemetry = _kas_telemetry_for(backend, work_dir, configured_env, extra_env)
@@ -1290,8 +1326,23 @@ async def resolve_chat_share(
                 if backend == ACP_BACKEND_KAS
                 else (0, frozenset())
             ),
+            _skill_folders_seen(work_dir, backend),
         )
 
+    def _read_once() -> tuple[Any, Any, float]:
+        admission = _read_admission()
+        goes_on = not admission[0] or (resident and admission[0] == SESSION_ENGINE_NATIVE)
+        return admission, _read_placement_inputs() if goes_on else None, time.monotonic()
+
+    admission, inputs, read_at = await asyncio.to_thread(_read_once)
+    refusal, kas_ready, member_scope, facts = admission
+    if asks_engine:
+        # The agent budget's lean price reads this answer (``last_kas_ready``).
+        note_kas_ready(pin, kas_ready)
+    _keep_facts(provider, facts)
+    if inputs is None:
+        _refuse(provider, refusal, backend, session_key)
+        return None
     (
         generation,
         tier,
@@ -1304,7 +1355,8 @@ async def resolve_chat_share(
         sealed_paths,
         chat_flags,
         servers,
-    ) = await asyncio.to_thread(_read_placement_inputs)
+        skills,
+    ) = inputs
     from kiro_crew.limits_off import arriving
 
     with arriving(backend):  # the per-process session cap judges this chat's backend
@@ -1335,10 +1387,11 @@ async def resolve_chat_share(
         kas_chat_flags=chat_flags,
         servers=servers,
     )
-    if goes_back and not table.goes_back(share.key, session_key, cap):
+    if refusal and not table.goes_back(share.key, session_key, cap):
         # That engine cannot take it (another key, full): refused as any other start.
         _refuse(provider, refusal, backend, session_key)
         return None
+    share.reading = _Reading(facts, skills, read_at)
     return share
 
 
@@ -1353,21 +1406,19 @@ def _refuse(provider: AcpProvider, refusal: str, backend: str, session_key: str)
     setattr(provider, "_join_refusal", refusal)
 
 
-async def _refuses_native_subagents(
+def _refuses_native_subagents(
     provider: AcpProvider, work_dir: str | Path, agent: str, backend: str
 ) -> bool:
     """Whether *agent*'s native sub-agents keep this chat off a shared process.
 
-    Off the loop. A KAS engine at or above ``KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE``
+    Blocking. A KAS engine at or above ``KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE``
     names the parent's session on every sub-agent frame, so the frames route to
     this chat beside its co-tenants and the spec is not read at all. Every other
     harness, and an older or unreadable KAS engine, keeps a process per such chat.
     """
     if backend == ACP_BACKEND_KAS:
-        if await asyncio.to_thread(
-            chat_runtime_sharing_fabric.kas_chat_sharing_ready,
-            getattr(provider, "_harness_pin", "") or "",
-            KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE,
+        if chat_runtime_sharing_fabric.kas_chat_sharing_ready(
+            getattr(provider, "_harness_pin", "") or "", KAS_NATIVE_SUBAGENT_SHARING_MIN_ENGINE
         ):
             return False
         # Below the floor on this chat's own route, the engine's sub-agent mount
@@ -1378,7 +1429,7 @@ async def _refuses_native_subagents(
 
         if kas_subagents_preview_on(live.snapshot()):
             return True
-    return await asyncio.to_thread(agent_spawns_native_subagents, work_dir, agent, backend)
+    return agent_spawns_native_subagents(work_dir, agent, backend)
 
 
 __all__ = [

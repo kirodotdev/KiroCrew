@@ -324,9 +324,6 @@ class _Starts:
             ),
         )
 
-        async def native_never(*_args: Any) -> bool:
-            return False
-
         async def holds(self: Any) -> tuple[Any, ...]:
             era, tier, ssh = self._raw_era, self._sandbox_tier, self._forward_ssh
             read = self._kas_telemetry, self._codex_external_sandbox
@@ -337,7 +334,7 @@ class _Starts:
             chat_share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True
         )
         monkeypatch.setattr(chat_share_fabric, "member_scope_of", lambda key: ("", ""))
-        monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", native_never)
+        monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", lambda *_a: False)
         monkeypatch.setattr(chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds)
         monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)
         self.shared = shared

@@ -14,11 +14,17 @@ import shutil
 from pathlib import Path
 
 import pytest
-from chat_runtime_sharing_helpers import PlacementGateway, _PlacementProvider, make_placement
+from chat_runtime_sharing_helpers import (
+    PlacementGateway,
+    SessionPlacementProvider,
+    _PlacementProvider,
+    make_placement,
+)
 
 import kiro_crew.runtime_ownership as ro
 from kiro_crew import engine_skill_folders_fabric as skill_folders
 from kiro_crew.acp.chat_runtime_sharing import set_share_tree_placement_reader
+from kiro_crew.providers import chat_share_fabric
 
 pytestmark = pytest.mark.usefixtures("runtime_fabric_on")
 
@@ -73,6 +79,20 @@ def test_a_replaced_folder_sends_the_next_chat_to_a_new_engine(places, tmp_path,
         assert ro.table().leases_on_runtime(old) == 1
         third, again = await _chat(tmp_path / "work")
         assert again is new and third.joined, "one new engine for one replaced folder"
+
+    asyncio.run(scenario())
+
+
+def test_a_folder_replaced_while_the_start_is_prepared_counts(places, tmp_path, monkeypatch):
+    places["kiro home"].mkdir(parents=True)
+    monkeypatch.setattr(chat_share_fabric, "_READING_HOLDS_SECS", 0)  # that took longer
+
+    async def scenario():
+        _, old = await _chat(tmp_path / "work")
+        gateway = PlacementGateway(str(tmp_path / "work"))
+        share = await gateway.resolve(SessionPlacementProvider("dashboard:chat-0-1790000000"))
+        _replace(places["kiro home"])
+        assert await gateway.place(share) is not old
 
     asyncio.run(scenario())
 

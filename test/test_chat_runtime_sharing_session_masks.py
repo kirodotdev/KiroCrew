@@ -131,7 +131,9 @@ def test_a_session_whose_masks_cannot_be_read_keeps_an_engine_of_its_own(edition
 
 
 @pytest.mark.parametrize("late", [_hidden("a"), OSError("unreadable")])
-def test_masks_that_change_during_a_placement_leave_the_shared_engine(edition, late):
+def test_masks_that_change_during_a_placement_leave_the_shared_engine(edition, monkeypatch, late):
+    monkeypatch.setattr(chat_share_fabric, "_READING_HOLDS_SECS", 0)  # it was held for longer
+
     async def scenario():
         gateway = PlacementGateway()
         _, pool = await gateway.start(B1)

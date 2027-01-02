@@ -405,8 +405,6 @@ def test_an_older_kas_route_refuses_while_the_engine_mount_may_be_on(monkeypatch
     cfg = SimpleNamespace(dashboard=SimpleNamespace(feature_previews=previews))
     monkeypatch.setattr(live, "snapshot", lambda: cfg)
     provider = _PlacementProvider(backend=ACP_BACKEND_KAS)
-    assert asyncio.run(share_fabric._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS))
+    assert share_fabric._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS)
     previews.clear()
-    assert not asyncio.run(
-        share_fabric._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS)
-    )
+    assert not share_fabric._refuses_native_subagents(provider, "/w", "a", ACP_BACKEND_KAS)

@@ -131,7 +131,7 @@ async def _holds(self):
     )
 
 
-async def _native_never(*_args) -> bool:
+def _native_never(*_args) -> bool:
     return False
 
 

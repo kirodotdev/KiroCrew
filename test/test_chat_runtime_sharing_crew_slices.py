@@ -151,7 +151,9 @@ def test_hard_limits_turn_never_starts_in_instance_slice(config):
     assert launched == [(containment.principal_slice_name(p), False) for p in (OWNER, MATE)]
 
 
-def test_hard_limits_turned_on_during_a_placement_leave_the_shared_engine(config):
+def test_hard_limits_turned_on_during_a_placement_leave_the_shared_engine(config, monkeypatch):
+    monkeypatch.setattr(chat_share_fabric, "_READING_HOLDS_SECS", 0)  # it was held for longer
+
     async def scenario():
         gateway = _Gateway()
         _, pool = await gateway.start(OWNER_CHAT)

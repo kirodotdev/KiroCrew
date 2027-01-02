@@ -269,7 +269,7 @@ class _Chat(_PlacementProvider):
 @pytest.fixture
 def gateway(monkeypatch):
     """``start(n, agent, during=None)``: chat *n*'s placement and engine; *during* runs
-    between the admission and the engine it takes."""
+    between the admission and the engine it takes, which holds the start for long."""
     ro._reset_for_tests()
     config = SimpleNamespace(
         dashboard=SimpleNamespace(feature_previews={"chat_runtime_sharing": True}),
@@ -280,9 +280,6 @@ def gateway(monkeypatch):
     )
     refused = MagicMock()
     pids = iter(range(UNALLOCATABLE_PID + 1, UNALLOCATABLE_PID + 20))
-
-    async def native_never(*_args) -> bool:
-        return False
 
     async def holds(self):
         return (
@@ -301,7 +298,7 @@ def gateway(monkeypatch):
     monkeypatch.setattr(chat_share_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
     monkeypatch.setattr(chat_share_fabric, "member_scope_of", lambda key: ("", ""))
     monkeypatch.setattr(chat_share_fabric, "record_refused", refused)
-    monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", native_never)
+    monkeypatch.setattr(chat_share_fabric, "_refuses_native_subagents", lambda *_a: False)
     monkeypatch.setattr(chat_share_fabric.ChatSharePlacement, "_read_confirmation", holds)
     monkeypatch.setattr("kiro_crew.agent.require_fork_governance", lambda *_a: None)
 
@@ -321,6 +318,7 @@ def gateway(monkeypatch):
         )
         if during is not None:
             during()
+            monkeypatch.setattr(chat_share_fabric, "_READING_HOLDS_SECS", 0)
         return provider, share, None if share is None else await share.place(spawn)
 
     start.refused = refused

@@ -1660,7 +1660,7 @@ class TestResolveChatShare:
         monkeypatch.setattr(sharing_fabric, "kas_chat_sharing_ready", lambda pin="", floor=(): True)
         monkeypatch.setattr(share_fabric, "agent_spawns_native_subagents", lambda w, a, b="": True)
         provider = _PlacementProvider(backend=backend)
-        answer = asyncio.run(share_fabric._refuses_native_subagents(provider, "/w", "a", backend))
+        answer = share_fabric._refuses_native_subagents(provider, "/w", "a", backend)
         assert answer is refused
 
     @pytest.mark.parametrize(
