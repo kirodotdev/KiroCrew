@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import os
 import threading
 import time
 from pathlib import Path
 
 import pytest
 
+from conftest import requires_symlinks
 from kiro_crew.dashboard.handlers import _shared as skill_catalog
 from kiro_crew.dashboard.handlers import agent_capabilities as handler
 from kiro_crew.testing.wait import wait_until
@@ -220,6 +222,7 @@ def test_a_long_root_list_is_answered_but_not_cached(monkeypatch, roots):
     assert handler._CATALOG_CACHE == {}
 
 
+@requires_symlinks
 def test_removing_a_linked_skill_target_reads_as_changed(tmp_path):
     root = _skill_tree(tmp_path)
     outside = tmp_path / "outside"
@@ -227,12 +230,27 @@ def test_removing_a_linked_skill_target_reads_as_changed(tmp_path):
     (outside / "SKILL.md").write_text("# linked\n", encoding="utf-8")
     (root / "linked").mkdir()
     (root / "linked" / "SKILL.md").symlink_to(outside / "SKILL.md")
+    # Fixed times far apart, so no filesystem clock tick can make them equal.
+    os.utime(outside, ns=(1_000_000_000_000, 1_000_000_000_000))
     snapshot = _walk(root)
     assert "kiro-user/linked" in snapshot.entries
     assert not snapshot.changed()
 
     (outside / "SKILL.md").unlink()
+    os.utime(outside, ns=(2_000_000_000_000, 2_000_000_000_000))
     assert snapshot.changed()
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="POSIX non-root")
+def test_a_skill_root_that_can_no_longer_be_listed_reads_as_changed(tmp_path):
+    root = _skill_tree(tmp_path)
+    snapshot = _walk(root)
+    assert not snapshot.changed()
+    root.chmod(0o311)  # traversable, not listable; the mtime stays as it was
+    try:
+        assert snapshot.changed()
+    finally:
+        root.chmod(0o755)
 
 
 def test_a_later_visit_does_not_clear_a_failed_one(tmp_path, monkeypatch):

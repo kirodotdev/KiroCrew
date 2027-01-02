@@ -267,8 +267,10 @@ class SkillCatalogSnapshot(NamedTuple):
         of them has a different mtime (a skill directory created or removed, a
         ``SKILL.md`` added to or taken from one, a root that appeared), or when
         one was modified within :data:`_CATALOG_SETTLE_NS` of the walk, where an
-        equal mtime cannot prove nothing landed. ``False`` means the snapshot's
-        ``entries`` are still what a walk would return.
+        equal mtime cannot prove nothing landed. Also ``True`` when this process
+        cannot list or enter one of them now: a permission change leaves the
+        mtime as it was, and the walk would skip that directory now. ``False``
+        means the snapshot's ``entries`` are still what a walk would return.
         """
         if not self.complete:
             return True
@@ -278,6 +280,8 @@ class SkillCatalogSnapshot(NamedTuple):
             if current != recorded:
                 return True
             if current is not None and current >= settled_before:
+                return True
+            if current is not None and not os.access(path, os.R_OK | os.X_OK):
                 return True
         return False
 
