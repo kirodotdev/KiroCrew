@@ -138,9 +138,11 @@ def fabric_predicate(data: ModuleType, src: Path = SRC) -> Callable[[str], bool]
 
 def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
     out: dict[ast.AST, ast.AST] = {}
-    for node in ast.walk(tree):
+    nodes = [tree]
+    for node in nodes:
         for child in ast.iter_child_nodes(node):
             out[child] = node
+            nodes.append(child)
     return out
 
 
@@ -177,7 +179,8 @@ class _Names:
         for name, home in proxies.items():
             if module == home:
                 self.switch.add(name)
-        for node in ast.walk(tree):
+        nodes = list(ast.walk(tree))
+        for node in nodes:
             if isinstance(node, ast.ImportFrom):
                 src = _resolve_from(module, is_package, node)
                 for alias in node.names:
@@ -201,7 +204,7 @@ class _Names:
                         if alias.name == home and alias.asname:
                             self.proxy_mods.setdefault(alias.asname, set()).add(name)
         # ``x = runtime_fabric_on``: a second name for the same switch.
-        for node in ast.walk(tree):
+        for node in nodes:
             if isinstance(node, ast.Assign) and self.is_switch_ref(node.value):
                 for target in node.targets:
                     if isinstance(target, ast.Name):

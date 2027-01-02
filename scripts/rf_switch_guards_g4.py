@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import ast
 import difflib
+import functools
 import hashlib
 import subprocess
 import sys
@@ -286,15 +287,31 @@ def _drop_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     return body
 
 
-def find_function(tree: ast.Module, qual: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+def functions_of(tree: ast.Module) -> dict[str, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Every function of *tree* by qualified name."""
     parents = _parents(tree)
-    found = [
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, _FUNCS) and _qualname(_scope_chain(node, parents) + [node]) == qual
-    ]
-    # The last definition is the one the name binds (an ``@overload`` stub comes first).
-    return max(found, key=lambda node: node.lineno, default=None)
+    found: dict[str, ast.FunctionDef | ast.AsyncFunctionDef] = {}
+    for node in parents:
+        if isinstance(node, _FUNCS):
+            qual = _qualname(_scope_chain(node, parents) + [node])
+            # The last definition is the one the name binds (an ``@overload`` stub comes first).
+            if qual not in found or found[qual].lineno < node.lineno:
+                found[qual] = node
+    return found
+
+
+def find_function(tree: ast.Module, qual: str) -> ast.FunctionDef | ast.AsyncFunctionDef | None:
+    return functions_of(tree).get(qual)
+
+
+@functools.lru_cache(maxsize=4)
+def _read_module(
+    source: str, module: str, is_package: bool, proxies: frozenset[tuple[str, str]]
+) -> tuple[dict[str, ast.FunctionDef | ast.AsyncFunctionDef], _Names]:
+    """One module's functions and the names it binds to the switch. Kept for its next
+    function: the rows come sorted by module, and main's side alternates with ours."""
+    tree = ast.parse(source)
+    return functions_of(tree), _Names(tree, module, is_package, dict(proxies))
 
 
 def _in_truth_position(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> bool:
@@ -391,13 +408,10 @@ def project(
     :class:`Inexact` for a shape the fold cannot make exact."""
     import copy
 
-    tree = ast.parse(source)
-    fn = find_function(tree, qual)
-    proxies = _PROXIES
-    if fn is None:
+    functions, names = _read_module(source, module, is_package, frozenset(_PROXIES.items()))
+    if qual not in functions:
         raise KeyError(f"{module}:{qual}")
-    names = _Names(tree, module, is_package, proxies)
-    fn = copy.deepcopy(fn)
+    fn = copy.deepcopy(functions[qual])
     fold = _Fold(names, copies, _aliases(fn, names), _assigned_once(fn))
     (out,) = fold.stmt(fn) or [ast.Pass()]
     text = ast.unparse(ast.fix_missing_locations(out))
