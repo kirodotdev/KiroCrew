@@ -380,15 +380,22 @@ function createNavigationGuard(deps) {
   };
 }
 
+// Turns a `will-navigate`-shaped `(event, url)` listener into a `will-redirect`
+// listener that rules on main-frame redirects only. Iframe redirects are left
+// alone, since an iframe's own load is not the window's document; an unknown
+// frame counts as main.
+function mainFrameRedirect(listener) {
+  return function onRedirect(details) {
+    if (details && details.isMainFrame === false) return;
+    listener(details, details && details.url);
+  };
+}
+
 // The `will-redirect` listener: the same exact-origin refusal for a main-frame
 // server redirect, including main-process loads (which `will-navigate` never
-// sees). Iframe (pane) redirects are left alone; an unknown frame counts as main.
+// sees).
 function createRedirectGuard(deps) {
-  const guard = createNavigationGuard(deps);
-  return function guardRedirect(details) {
-    if (details && details.isMainFrame === false) return;
-    guard(details, details && details.url);
-  };
+  return mainFrameRedirect(createNavigationGuard(deps));
 }
 
 module.exports = {
@@ -399,6 +406,7 @@ module.exports = {
   createNavigationGuard,
   createRedirectGuard,
   createWindowOpenHandler,
+  mainFrameRedirect,
   sendOpenFailed,
   isEditorLink,
   openExternalSafely,
