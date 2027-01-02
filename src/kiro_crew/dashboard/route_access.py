@@ -1315,4 +1315,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # The owner or a teammate, like the install routes (the theme write gate, no
     # internal-path entry); the same governance admission, audited as `api_themes_refresh`.
     ("POST", "/api/themes/{slug}/refresh"): RouteAccess("themes.refresh", UNSTABLE),
+    # Owner dashboard only, gated like the other /api/source reads
+    # (handlers/source_providers.py). Reads one change or issue title for a chip
+    # hover; writes nothing.
+    ("POST", "/api/source/title"): RouteAccess("source.title.read", UNSTABLE),
 }
