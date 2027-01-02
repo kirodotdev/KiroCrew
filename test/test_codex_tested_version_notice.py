@@ -1,8 +1,8 @@
 """A codex-acp outside the range Crew tested it on gets one warning row; it still runs.
 
-The tested range is 2.6.0 to 2.x: the Real Adapter Contract lane pins codex-acp 2.15.0
+The tested range is 2.6.0 to 2.x: the Real Adapter Contract lane pins codex-acp 2.16.1
 in ``test/real_adapters/package.json``, and every live codex capture reports it. 2.6.0
-is the first release whose ``stripShellPrefix`` spells an approval's command as 2.15.0
+is the first release whose ``stripShellPrefix`` spells an approval's command as 2.16.1
 does; 2.0.0 to 2.5.0 drop the first and last apostrophe of the whole wrapped line.
 """
 

@@ -32,7 +32,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.15.0",
+    "agent_version": "2.16.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -161,12 +161,12 @@
         "is_shell": true,
         "kind": "tool_call",
         "raw_tool_params": {
-          "command": "echo hello-from-corpus",
+          "command": "/usr/bin/bash -lc 'echo hello-from-corpus'",
           "cwd": "~/work"
         },
-        "title": "echo hello-from-corpus",
+        "title": "/usr/bin/bash -lc 'echo hello-from-corpus'",
         "tool_call_id": "call_0",
-        "tool_input": "{\n  \"command\": \"echo hello-from-corpus\",\n  \"cwd\": \"~/work\"\n}",
+        "tool_input": "{\n  \"command\": \"/usr/bin/bash -lc 'echo hello-from-corpus'\",\n  \"cwd\": \"~/work\"\n}",
         "tool_kind": "execute",
         "wire_title": "echo hello-from-corpus"
       }
@@ -203,13 +203,13 @@
         ],
         "raw_params_trusted": true,
         "raw_tool_params": {
-          "command": "echo hello-from-corpus",
+          "command": "/usr/bin/bash -lc 'echo hello-from-corpus'",
           "cwd": "~/work"
         },
         "shell_classified": true,
         "title": "echo hello-from-corpus",
         "tool_call_id": "call_0",
-        "tool_input": "{\n  \"command\": \"echo hello-from-corpus\",\n  \"cwd\": \"~/work\"\n}",
+        "tool_input": "{\n  \"command\": \"/usr/bin/bash -lc 'echo hello-from-corpus'\",\n  \"cwd\": \"~/work\"\n}",
         "tool_kind": "execute"
       }
     ],
@@ -219,12 +219,6 @@
       "once": "allow_once",
       "reject": "cancel"
     }
-  },
-  {
-    "action": "update",
-    "events": [],
-    "frame": "session/update",
-    "session_update": "session_info_update"
   },
   {
     "action": "update",
@@ -255,6 +249,12 @@
       258400
     ],
     "usage_cost": null
+  },
+  {
+    "action": "update",
+    "events": [],
+    "frame": "session/update",
+    "session_update": "session_info_update"
   },
   {
     "action": "update",

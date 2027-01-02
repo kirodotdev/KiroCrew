@@ -32,7 +32,7 @@
         "title": {}
       }
     },
-    "agent_version": "2.15.0",
+    "agent_version": "2.16.1",
     "frame": "response",
     "id": 1,
     "protocol_version": 1
@@ -222,9 +222,20 @@
     }
   },
   {
+    "error": {
+      "code": -32603,
+      "data": {
+        "codexErrorInfo": {
+          "httpConnectionFailed": {
+            "httpStatusCode": 503
+          }
+        },
+        "message": "Codex turn failed."
+      },
+      "message": "Internal error"
+    },
     "frame": "response",
-    "id": 4,
-    "stop_reason": "end_turn"
+    "id": 4
   },
   {
     "action": "update",

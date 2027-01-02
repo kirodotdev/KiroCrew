@@ -265,7 +265,7 @@ PI_ACP_TESTED_RANGE = ((0, 0, 36), (0, 0, 37))
 #: it. The install command below still names the major, whose latest release is in range.
 #: Here, so the not-found message (``acp/client_spawn_env.py``) reads the install command
 #: below without importing the turn-control module, which sits above it.
-CODEX_ACP_TESTED_VERSION = "2.15.0"
+CODEX_ACP_TESTED_VERSION = "2.16.1"
 CODEX_ACP_TESTED_RANGE = ((2, 6, 0), (3, 0, 0))
 
 #: Harness id -> the fixed facts of LAUNCHING it, for the harnesses whose own binary

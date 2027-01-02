@@ -96,7 +96,7 @@ def test_the_notice_uses_the_settings_label_and_a_real_heading():
 
 
 def test_the_released_adapter_crew_pins_gets_the_notice():
-    # codex-acp 2.15.0, the Real Adapter lane's pin, as recorded.
+    # codex-acp 2.16.1, the Real Adapter lane's pin, as recorded.
     assert known_limitation_issue(CODEX, _live_config_options())
 
 
