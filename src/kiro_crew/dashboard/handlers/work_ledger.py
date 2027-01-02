@@ -268,6 +268,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         session_control_replay,
         session_managers,
         trace_binding,
+        wake_lineage,
     )
     from kiro_crew.dashboard.handlers._shared import (  # noqa: F401
         _is_restricted_session,
@@ -314,5 +315,6 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
         WORK_MAX_DEPTH_MAX,
         WORK_MAX_DEPTH_MIN,
         WORK_MAX_RETIRE_REASON_CHARS,
+        WORK_MAX_WAKE_REF_CHARS,
         merge_deliverables,
     )

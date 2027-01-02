@@ -442,6 +442,13 @@ def put_back(
     return wanted
 
 
+async def all_written(state: Any) -> bool:
+    """Whether the record on disk has every change, after one more try when it has not."""
+    wanted = generation(state)
+    landed = getattr(state, "_mate_pending_written_generation", 0) >= wanted
+    return landed or await _retry_written(state, wanted)
+
+
 async def written(state: Any, wanted: int) -> bool:
     result = getattr(state, "_mate_pending_write_result", (-1, False))
     if result[0] >= wanted:

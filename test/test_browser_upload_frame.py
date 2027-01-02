@@ -70,6 +70,8 @@ class _Relay:
             return {"result": self.field}
         if method == "DOM.setFileInputFiles":
             self.given = params
+        if method == "DOM.performSearch":  # no slot on the page
+            return {"searchId": "s", "resultCount": 0}
         return {}
 
 

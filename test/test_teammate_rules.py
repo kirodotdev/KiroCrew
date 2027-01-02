@@ -133,6 +133,7 @@ OPEN = (
     # A tool grant: a teammate writes it for the whole machine (a maintainer's ruling).
     ("POST", "/api/security/tool-grants"),
     ("POST", "/api/security/tool-grants/remove"),
+    ("POST", "/api/security/tool-grants/later"),
     # A steer stays open; only the steered run's chat mode is the owner's (its row).
     ("POST", "/api/spawn/run-1/steer"),
     # Web Push: storing a subscription is the owner's (its row); these two are not.
@@ -253,6 +254,27 @@ def test_the_questions_of_a_chat_have_a_row_their_handler_holds(method: str, pat
     rule = owner_rule_for(method, path)
     assert rule is not None and rule.action == "chat_questions.answer"
     assert rule.held_in == "kiro_crew.dashboard.crew_api_questions"
+    assert rule.action in owner_only_actions()
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [
+        ("GET", "/v1/crew/owner/decision-cards"),
+        ("HEAD", "/v1/crew/owner/decision-cards"),
+        ("GET", "/v1/crew/owner/decision-cards/c1"),
+        ("HEAD", "/v1/crew/owner/decision-cards/c1"),
+        ("GET", "/v1/crew/owner/decision-cards/c1/pictures/p.webp"),
+        ("POST", "/v1/crew/owner/decision-cards/c1/answer"),
+    ],
+)
+def test_the_decision_cards_of_the_crew_api_have_a_row_their_handler_holds(
+    method: str, path: str
+) -> None:
+    """The refusal itself: ``test_crew_api_decision_cards.py``."""
+    rule = owner_rule_for(method, path)
+    assert rule is not None and rule.action == "decision_cards_api.answer"
+    assert rule.held_in == "kiro_crew.dashboard.crew_api_decision_cards"
     assert rule.action in owner_only_actions()
 
 

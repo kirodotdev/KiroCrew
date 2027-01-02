@@ -1,0 +1,47 @@
+# Toolchain for scripts/build-vendored-libggml-cpu.sh: conda-forge GCC 13.4 against a
+# glibc 2.17 sysroot (the manylinux2014 floor), plus cmake, ninja and patchelf.
+# micromamba create --file <this file>; each URL is pinned by its md5.
+# platform: linux-64
+@EXPLICIT
+https://conda.anaconda.org/conda-forge/linux-64/libgomp-16.2.0-he0feb66_10.conda#bf4c46a4dd4a9451faa0829433aa37ca
+https://conda.anaconda.org/conda-forge/linux-64/_openmp_mutex-4.5-20_gnu.conda#a9f577daf3de00bca7c3c76c0ecbd1de
+https://conda.anaconda.org/conda-forge/linux-64/ld_impl_linux-64-2.46.1-bootstrap_ha15bf96_3.conda#e82d33173910cc8da8da4e51d732ff3e
+https://conda.anaconda.org/conda-forge/noarch/kernel-headers_linux-64-3.10.0-he073ed8_18.conda#ad8527bf134a90e1c9ed35fa0b64318c
+https://conda.anaconda.org/conda-forge/noarch/tzdata-2026e-h5d301ff_0.conda#abccc3810d2b97e570dee487f2b46e38
+https://conda.anaconda.org/conda-forge/noarch/sysroot_linux-64-2.17-h0157908_18.conda#460eba7851277ec1fd80a1a24080787a
+https://conda.anaconda.org/conda-forge/linux-64/binutils_impl_linux-64-2.46.1-bootstrap_h59bd682_3.conda#c4b991a2e723a54a64391c729951e5c7
+https://conda.anaconda.org/conda-forge/linux-64/binutils_linux-64-2.46.1-bootstrap_h4852527_3.conda#c69c5b5c980321c28bf54d6e770a20c9
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-16.2.0-ha9f2e26_10.conda#dbef2e45329b079f4d861b667eb59146
+https://conda.anaconda.org/conda-forge/linux-64/bzip2-1.0.8-hda65f42_10.conda#e675fabcf81499adc7edf58124fb1e01
+https://conda.anaconda.org/conda-forge/linux-64/c-ares-1.34.9-hebe6cf0_0.conda#78b505af04bf7a87ca957ef0cb5946f5
+https://conda.anaconda.org/conda-forge/noarch/ca-certificates-2026.11.20-hbd8a1cb_0.conda#05f63e1cbcb57e737619f989a2b8c8b3
+https://conda.anaconda.org/conda-forge/linux-64/keyutils-1.6.3-hebe6cf0_2.conda#b2a084770f7173be21349e862c6d7cbe
+https://conda.anaconda.org/conda-forge/linux-64/ncurses-6.6-hdb14827_1.conda#ee6c0cd80a60961a1f48aa3e0b91f986
+https://conda.anaconda.org/conda-forge/linux-64/libedit-3.1.20260512-pl5321h373387f_0.conda#27dbd7e2984b8fe48e069379636ccfdd
+https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-16.2.0-h934c35e_10.conda#0052466f2ef18ecca8cc7957861bd732
+https://conda.anaconda.org/conda-forge/linux-64/openssl-4.1.1-h781a0a9_0.conda#9e2a9c3c501ecea86fdcd8e6abf67e75
+https://conda.anaconda.org/conda-forge/linux-64/krb5-1.22.5-h3cb89aa_2.conda#3124865f59d6f3a7f7042a35e748dc37
+https://conda.anaconda.org/conda-forge/linux-64/libev-4.33-h280c20c_3.conda#7bc31538d6e3fb349e897353969237ec
+https://conda.anaconda.org/conda-forge/linux-64/libzlib-1.3.2-hc0fcb76_4.conda#81a4f5e446f547da7bdf1f5317e48c1b
+https://conda.anaconda.org/conda-forge/linux-64/libnghttp2-1.72.0-he03f0d0_0.conda#d755555d0d4d880a57ca61afa97c8f69
+https://conda.anaconda.org/conda-forge/linux-64/icu-79.1-py314hb486520_0.conda#0be836734696f6476615ef0e97b388a3
+https://conda.anaconda.org/conda-forge/linux-64/libpsl-0.23.3-h7fe8442_0.conda#69a440e3b440f72a06f924519b82b617
+https://conda.anaconda.org/conda-forge/linux-64/libssh2-1.11.1-h2c64611_3.conda#1cbe4d2eb653a21297b2208b6e38a4cb
+https://conda.anaconda.org/conda-forge/linux-64/zstd-1.6.0-h5c3369b_0.conda#8002e3b2017e23ae83c2952332582a29
+https://conda.anaconda.org/conda-forge/linux-64/libcurl-8.24.0-h7d1792d_0.conda#8aecf38fd9673a2c122769bb8865f984
+https://conda.anaconda.org/conda-forge/linux-64/libexpat-2.11.0-hd2095e1_0.conda#47c5c4a042f288a54654ebe79bafd1b3
+https://conda.anaconda.org/conda-forge/linux-64/liblzma-5.8.5-h7cc23a3_0.conda#80a9f8c93cdc9aa695506875239d04b7
+https://conda.anaconda.org/conda-forge/linux-64/libuv-1.52.1-h280c20c_1.conda#01c4ed87826af55996768af6dbc936b4
+https://conda.anaconda.org/conda-forge/linux-64/rhash-1.4.6-hb03c661_2.conda#007602d697e07c11ff9864964eba5ee3
+https://conda.anaconda.org/conda-forge/linux-64/cmake-3.31.11-h971dffa_0.conda#ae64be03056304077004d74da96135a9
+https://conda.anaconda.org/conda-forge/noarch/libgcc-devel_linux-64-13.4.0-hd1d28cc_120.conda#44af9c8ef5cc70a85a39621d7269d26d
+https://conda.anaconda.org/conda-forge/linux-64/libsanitizer-13.4.0-hf18ac3d_20.conda#605f9e5fa9594fdcc7a7d118a4dc92e9
+https://conda.anaconda.org/conda-forge/noarch/libstdcxx-devel_linux-64-13.4.0-h6963c3b_120.conda#1fd9c3ee8b91a467378f09da6dfbbe1c
+https://conda.anaconda.org/conda-forge/linux-64/gcc_impl_linux-64-13.4.0-h649a46b_20.conda#0f17341183ccd1c98e193cad45681036
+https://conda.anaconda.org/conda-forge/linux-64/gcc_linux-64-13.4.0-h5174b15_28.conda#a24872d166cb708ddb01386fe0e9e082
+https://conda.anaconda.org/conda-forge/linux-64/gxx_impl_linux-64-13.4.0-h5415f34_20.conda#9e6c78e79360614519b2602c631d612b
+https://conda.anaconda.org/conda-forge/linux-64/gxx_linux-64-13.4.0-hb11295d_28.conda#8dab174551ee329cb75a3307fc853bb4
+https://conda.anaconda.org/conda-forge/linux-64/libgcc-ng-16.2.0-h69a702a_10.conda#2f69a342ca50e665d9ddf2c8d4b3adc8
+https://conda.anaconda.org/conda-forge/linux-64/libstdcxx-ng-16.2.0-hdf11a46_10.conda#ca54fad21282ffc017adacbe39a2c87f
+https://conda.anaconda.org/conda-forge/linux-64/ninja-1.13.2-h171cf75_1.conda#2db7a395d7dc2b6ed5effaf68fb99443
+https://conda.anaconda.org/conda-forge/linux-64/patchelf-0.17.2-h58526e2_0.conda#ba76a6a448819560b5f8b08a9c74f415

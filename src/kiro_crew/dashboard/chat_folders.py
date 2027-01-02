@@ -1407,6 +1407,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _WSL_SHARE,
         MAX_FOLDER_STEERING_DIR_LEN,
         MAX_FOLDER_STEERING_DIRS,
+        _comparable,
         _drive_spelling,
         _folder_declared_project,
         _folder_project_overlap_denied,

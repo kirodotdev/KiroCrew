@@ -42,12 +42,13 @@ const KEYBOARD_MIN_PX = 80
 // On a phone with a keyboard up the page has under half of the screen's height, and without one over four fifths.
 const SHORT_PAGE_SHARE = 2 / 3
 // The spring rate of the iOS keyboard, up and down alike, measured frame by frame at 60 fps.
-const KEYBOARD_RATE = 23.5
+export const KEYBOARD_RATE = 23.5
 // The keyboard has been moving this long when the page is first laid out for it.
-const REPORT_LAG_MS = 35
+// The decision tray times its own reply box by it too (decisionCards/tray/DecisionTray.tsx).
+export const REPORT_LAG_MS = 35
 // The keyboard sets off this long after the tap. Any other time was not measured on one.
 const SHORTEST_LEAD_MS = 20
-const LONGEST_LEAD_MS = 250
+export const LONGEST_LEAD_MS = 250
 // Until a frame tells when the keyboard sets off (`keyboardStart`), the slide is timed this much after the last one was: if
 // it is ahead of the keyboard, all of what it is ahead by is seen in one step.
 const LEAD_SPARE_MS = 25
@@ -56,18 +57,18 @@ const LEAD_SPARE_MS = 25
 const FIRST_SHARE = 0.35
 const FIRST_LEAD_MS = 90
 // Two frames this far apart had the page busy between them. What it was told then came late.
-const BUSY_MS = 50
+export const BUSY_MS = 50
 // A field left by its own Done key loses focus as the keyboard sets off. One left this
 // soon after a touch in the page was left by that, and the keyboard follows a little later.
-const TAP_BLUR_MS = 500
-const BLUR_LEADS_MS = 32
+export const TAP_BLUR_MS = 500
+export const BLUR_LEADS_MS = 32
 // Tapped again on its way down, the page is not shown until the keyboard has turned round. What went on
 // down meanwhile would be seen as one jump, so it stays, for no longer than a keyboard takes to come.
-const TURN_WAIT_MS = LONGEST_LEAD_MS + REPORT_LAG_MS
+export const TURN_WAIT_MS = LONGEST_LEAD_MS + REPORT_LAG_MS
 // The phone shows none of the page's frames for a while after the keyboard sets off (measured: 53 to 71 ms),
 // though the page may draw them. It shows them again as the page gets its height back. One that
 // has not been told of that by now goes anyway.
-const LONGEST_STILL_MS = 100
+export const LONGEST_STILL_MS = 100
 // The blur can come late. When the page's height tells of a start this far from the
 // one taken, it is right: the phone has drawn nothing of the slide by then.
 const BLUR_LATE_MS = 25
@@ -77,13 +78,15 @@ const KEYBOARD_GAP_PX = 20
 // A page that ends this little above the end of the view has only its own margin there.
 const PAGE_MARGIN_PX = 16
 // A tapped field whose keyboard has not shown by now has a hardware keyboard.
-const EXPECT_MS = 700
+export const EXPECT_MS = 700
 // No phone is wider than this, upright. A tablet can have a keyboard of its own, or one that floats.
 const PHONE_MAX_PX = 700
 // While the pane is held above a keyboard, look again this often: the phone can
 // put the keyboard away without a last event.
 const RECHECK_MS = 250
 const LONGEST_SLIDE_MS = 1000
+// The decision cards, whose reply box brings a keyboard up over the same page.
+const CARDS = '[data-testid="decision-tray-area"]'
 const KEYBOARD_LS_KEY = 'mc-keyboard-size'
 
 /** The last keyboard at one viewport width: its height, and how long after the tap it moved. */
@@ -93,13 +96,13 @@ function readAllSeen(): Record<string, SeenKeyboard | null | undefined> {
   try { return JSON.parse(safeGetItem(KEYBOARD_LS_KEY) ?? '{}') ?? {} } catch { return {} }
 }
 
-function readSeen(width: number): SeenKeyboard | undefined {
+export function readSeen(width: number): SeenKeyboard | undefined {
   const seen = readAllSeen()[Math.round(width)]
   return seen && seen.height > KEYBOARD_MIN_PX && seen.lead >= 0 ? seen : undefined
 }
 
 /** *seen* null: a tap brought none up, so none is waited for until one is seen. */
-function writeSeen(width: number, seen: SeenKeyboard | null): void {
+export function writeSeen(width: number, seen: SeenKeyboard | null): void {
   safeSetItem(KEYBOARD_LS_KEY, JSON.stringify({ ...readAllSeen(), [Math.round(width)]: seen }))
 }
 
@@ -110,7 +113,7 @@ const pageScale = () => window.visualViewport?.scale || 1
  * How far the keyboard travels before it reaches the bottom of the page, on a phone that
  * lays the page out above it. *height*: the page's own, with no keyboard, at *width*.
  */
-function keyboardBelow(width: number, height: number): number {
+export function keyboardBelow(width: number, height: number): number {
   if (!pansToFocusedField() || width > height) return 0
   // The screen's own sides may or may not turn with it, and the browser's own zoom makes the page taller than either.
   const scale = pageScale(), bar = Math.max(window.screen.height, window.screen.width) - height * scale
@@ -118,7 +121,7 @@ function keyboardBelow(width: number, height: number): number {
 }
 
 /** The keyboard a tap on an upright phone brings up, as far as is known before it is seen. */
-function likelyKeyboard(width: number): SeenKeyboard | undefined {
+export function likelyKeyboard(width: number): SeenKeyboard | undefined {
   const seen = readSeen(width), { height, width: across } = window.screen
   if (seen && isLead(seen.lead)) return seen
   if (!pansToFocusedField() || readAllSeen()[Math.round(width)] === null || !(Math.min(height, across) <= PHONE_MAX_PX) || width > window.innerHeight) return undefined
@@ -128,7 +131,7 @@ function likelyKeyboard(width: number): SeenKeyboard | undefined {
 /** The time kept for the next tap. A phone's differs from tap to tap, and too early shows as a big first step, too late as a covered box. One no keyboard takes is not counted. */
 export const nextLead = (now: number, last?: number) => (!last || !isLead(last) ? now : isLead(now) ? Math.round((now + last) / 2) : last)
 
-const isLead = (ms: number) => ms >= SHORTEST_LEAD_MS && ms <= LONGEST_LEAD_MS
+export const isLead = (ms: number) => ms >= SHORTEST_LEAD_MS && ms <= LONGEST_LEAD_MS
 
 interface Motion {
   spring: Spring
@@ -205,6 +208,8 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
     // The tap whose keyboard has yet to be told of by a frame, and how long the last one took.
     let tapped: { at: number; lead: number } | undefined
     let remembered = 0
+    // The most of the page the keyboard has taken since it last came up.
+    let taken = 0
     // How far the pane goes on under the end of what is seen, with a keyboard up.
     let sunk = 0
     // How far the app frame goes on under it after a turn, when it is not held.
@@ -260,6 +265,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
     const cover = () => inner.querySelector<HTMLElement>('[data-keyboard-cover]')
     const isTyping = () => isTypingElement(deepActiveElement())
     const isFocused = () => outer.contains(document.activeElement) && isTyping()
+    const inCards = () => isTyping() && !!document.activeElement?.closest(CARDS)
     /** The pane's height with no keyboard over it. */
     const fullHeight = () => {
       const css = getComputedStyle(outer)
@@ -338,7 +344,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
       if (heldAt === undefined) return
       const waited = !motion && performance.now() - heldAt > EXPECT_MS
       const covered = Math.max(shortened(), restingViewportHeight - vv.height) > KEYBOARD_MIN_PX
-      const elsewhere = isTyping() && !isFocused()
+      const elsewhere = isTyping() && !isFocused() && !inCards()
       if (Math.abs(viewportWidth - vv.width) < 0.5 && !elsewhere && !(waited && !(covered && isTyping()))) return
       release()
       // The blur moved no keyboard, so it must not hold the frame again.
@@ -348,8 +354,10 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
 
     /** Keep the size of the keyboard on screen for the next tap. */
     const remember = () => {
-      const height = restingViewportHeight - vv.height
-      if (!isFocused() || height <= KEYBOARD_MIN_PX || height === remembered) return
+      const height = restingViewportHeight - vv.height, before = taken
+      taken = isFocused() && height > KEYBOARD_MIN_PX ? Math.max(taken, height) : 0
+      // One that got lower can be on its way out, in steps.
+      if (!taken || height < before || height === remembered) return
       remembered = height
       const last = readSeen(vv.width)?.lead
       writeSeen(vv.width, { height, lead: lead === undefined ? last ?? 0 : nextLead(lead, last) })
@@ -510,7 +518,8 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
         content = list.scrollHeight > list.clientHeight + 1 ? messagesHeight() + above : next
         setHeight(height ? parseFloat(height) : undefined)
       }
-      if (distance <= DEFAULT_BOTTOM_THRESHOLD) return h => Math.max(0, content - distance - Math.max(h, least))
+      // A list with an end of its own depth says so.
+      if (distance <= (Number(list.dataset.keyboardMessages) || DEFAULT_BOTTOM_THRESHOLD)) return h => Math.max(0, content - distance - Math.max(h, least))
       return h => Math.min(before, Math.max(0, content - h))
     }
     /** Draw this frame of the way down, and the ones after it until it is there. Between two frames (*waits*) it is put where it was: a step is for a frame. */
@@ -652,6 +661,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
         viewportWidth = vv.width
         expected = undefined
         lead = undefined
+        taken = 0
       }
       restingViewportHeight = Math.max(restingViewportHeight, vv.height)
       const top = inner.getBoundingClientRect().top
@@ -720,7 +730,7 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
     }
     /** Look again now and then, but only while the pane is moving or held above a keyboard. */
     const watch = () => {
-      const held = !!motion || heldAt !== undefined || (isFocused() && (laysOut || target < outer.getBoundingClientRect().height - 0.5))
+      const held = !!motion || heldAt !== undefined || (isFocused() && (laysOut || target < fullHeight() - 0.5))
       if (held && !recheck) {
         recheck = window.setInterval(() => {
           const slides = motion?.animations[0]
@@ -766,9 +776,10 @@ export function useKeyboardChatViewport(slot: RefObject<HTMLElement | null>, pan
       expected = undefined
       schedule()
     }
-    /** A field anywhere takes or loses focus. */
+    /** A field anywhere takes or loses focus. The cards' reply box holds the frame as the composer does. */
     const refocus = () => {
       refocusedAt = performance.now()
+      if (heldAt === undefined && inCards()) { turnBeforeUse(); hold() }
       if (heldAt === undefined) return
       heldAt = performance.now()
       schedule()

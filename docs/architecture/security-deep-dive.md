@@ -222,7 +222,8 @@ agent can use the operator's ssh-agent there, including a forwarded one. Under
 records consent in the keystone leaf `ssh_auth_sock_consent.json`. A shared MCP
 gateway backend never gets it unless the operator names that backend in the
 same leaf (`mcp_gateway_backends`), and then only the socket the gateway was
-started with.
+started with. In a Coder workspace the `CODER_AGENT_*` variables are scrubbed
+on every tier unless the owner sets `coder_agent_env` in that leaf.
 
 To grant that consent, the dashboard owner presses **Allow** in Settings →
 Security → SSH agent; the owner-gated `POST /api/ssh-agent/consent` writes the

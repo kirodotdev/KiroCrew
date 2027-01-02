@@ -116,6 +116,9 @@ jobs:
       # `pod-boot-windows` then runs the full scenario suite as if it carried
       # the `ci:pod-scenarios` label.
       pod_scenarios: ${{ steps.filter.outputs.pod_scenarios }}
+      # 'true' when a diff touches the browser tool or a test that drives a real
+      # Chromium; `backend-test-browser` runs only then.
+      browser_harness: ${{ steps.filter.outputs.browser_harness }}
       leaf_tests: ${{ steps.leaf.outputs.leaf_tests }}
       leaf_targets: ${{ steps.leaf.outputs.leaf_targets }}
       leaf_gates: ${{ steps.leaf.outputs.leaf_gates }}
@@ -378,6 +381,16 @@ jobs:
             pod_scenarios:
               - 'src/kiro_crew/pod/**'
               - 'test/e2e/scenarios/**'
+            # Independent of the buckets above: the browser tool's own code, the
+            # desktop overlay that shares its secret rule, and its tests. A hit
+            # runs them in a real Chromium (`backend-test-browser`).
+            browser_harness:
+              - 'src/kiro_crew/browser_harness/**'
+              - 'website/electron/browser-page-helpers.js'
+              - 'website/electron/browser-annotate.js'
+              - 'test/test_browser_*.py'
+              - 'test/fixtures/walker_*'
+              - '.github/workflows/ci.yml'
 
       - name: Decide surface
         id: decide
@@ -1350,12 +1363,17 @@ jobs:
       # from GITHUB_BASE_REF / GITHUB_REF_NAME, so the ref fetched here is the
       # one it probes.
       #
-      # If the base has moved further than the window, unshallow instead of
+      # A fork PR's run starts when a maintainer approves it, and by then the
+      # base has often moved past the 50-commit window. Its HEAD^1 is a commit of
+      # the base branch, so the second fetch goes back to HEAD^1's own date,
+      # however many commits that is. Only the ancestry probe decides whether
+      # that was enough.
+      #
+      # If it was not (a merge group queued behind another, a base branch
+      # rewritten since, or commits dated out of order), unshallow instead of
       # accepting the whole-tree fallback, so this job is never WORSE than the
-      # full-history checkout it replaces -- it just stops paying for one in the
-      # common case. Measured on this repo: 537 MiB of pack for full history
-      # against ~296 MiB for depth 2 plus a 50-commit base, and a live PR's
-      # merge ref sat 8 commits behind main.
+      # full-history checkout it replaces. That is the last resort: it took
+      # 609 s and 636 s of this job's 25 minutes on two fork PRs.
       - name: Give the baselined gates their diff base (bounded)
         if: steps.scope.outputs.lint == 'true'
         env:
@@ -1370,7 +1388,17 @@ jobs:
           if [ "$(git rev-parse --is-shallow-repository)" = true ]; then
             git fetch --no-tags --quiet --depth=50 origin "$BASE_BRANCH"
             if ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null; then
-              echo "::notice::the base moved past the 50-commit window; unshallowing so the gates stay diff-scoped."
+              # A push checks out a commit of the base branch. When that commit is
+              # the 50th from the tip, the fetch above ends at it and drops
+              # HEAD^1: there is no date to read, and the last resort runs.
+              if since="$(git log -1 --format=%cI HEAD^1 2>/dev/null)"; then
+                echo "::notice::the base moved past the 50-commit window; fetching it back to $since."
+                git fetch --no-tags --quiet --shallow-since="$since" origin "$BASE_BRANCH" ||
+                  echo "::notice::the fetch by date failed."
+              fi
+            fi
+            if ! git merge-base --is-ancestor HEAD^1 "refs/remotes/origin/$BASE_BRANCH" 2>/dev/null; then
+              echo "::notice::the base is not reached yet; unshallowing so the gates stay diff-scoped."
               git fetch --no-tags --quiet --unshallow origin "$BASE_BRANCH"
             fi
           fi
@@ -3155,6 +3183,80 @@ jobs:
           path: .coverage.kernel-lock-owner
           include-hidden-files: true
           if-no-files-found: error
+
+  # The browser tool's tests that need a real Chromium. In the ordinary shards they
+  # skip: no runner image has the browser, and a shard must not download one. Here
+  # the product's own installer fetches the build it ships, by its pinned digest,
+  # and the run fails if any of them still skips for want of a browser.
+  #
+  # An ordinary hosted VM, like the lane above: no fleet image is known to carry
+  # every library this build links.
+  backend-test-browser:
+    name: Backend Tests (real Chromium)
+    needs: [changes, await-fast-gate, lint-gate]
+    if: ${{ !cancelled() && needs.lint-gate.result == 'success' && needs.changes.outputs.browser_harness == 'true' }}
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            setup.cfg
+      - name: Install dependencies
+        run: uv pip install --system -e . --group dev
+      - name: Install the Chromium the product ships
+        timeout-minutes: 6
+        run: |
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from kiro_crew.browser_harness import chromium
+
+          found = chromium.download_chromium(Path(os.environ["RUNNER_TEMP"]) / "browser-harness")
+          assert found.present and found.executable, found
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"KIROCREW_TEST_CHROMIUM={found.executable}\n")
+          PY
+      - name: Run the tests that need a real Chromium
+        run: |
+          set -euo pipefail
+          echo "::remove-matcher owner=python::"
+          "$KIROCREW_TEST_CHROMIUM" --version
+          mapfile -t FILES < <(grep -lE 'KIROCREW_TEST_CHROMIUM|CHROMIUM_ENV' test/test_*.py)
+          [ "${#FILES[@]}" -gt 0 ] || { echo "::error::no test file names the browser"; exit 1; }
+          # Two at a time: each worker drives a browser of several processes, and one answer
+          # of a page has 15 s (`relay.SEND_TIMEOUT_SECS`). Four starved the longest of them.
+          python -m pytest -q -n 2 --dist loadfile --no-cov --durations=10 \
+            --junitxml="$RUNNER_TEMP/real-chromium.xml" ${FILES[@]+"${FILES[@]}"}
+          python - <<'PY'
+          import os
+          from pathlib import Path
+
+          from defusedxml import ElementTree
+
+          report = Path(os.environ["RUNNER_TEMP"]) / "real-chromium.xml"
+          cases = ElementTree.parse(report).findall(".//testcase")
+          assert cases, "no test ran"
+          blind = [
+              case.attrib["name"]
+              for case in cases
+              for skip in case.findall("skipped")
+              if "KIROCREW_TEST_CHROMIUM" in (skip.attrib.get("message") or "")
+          ]
+          assert not blind, f"skipped for want of a browser: {blind}"
+          PY
 
   # `kirocrew pod` on Windows, booted for real under Task Scheduler.
   #

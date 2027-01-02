@@ -26,6 +26,8 @@ DELETES = [
     "find . -name '*.log' -exec rm {} +",
     "find old -type f -exec rm {} \\;",
     "find . -name cat -exec sh -c 'rm \"$1\"' _ {} +",
+    "for x do rm $x; done",
+    "dropdb shop",
     "fd -e log -x rm",
     "sudo -u cat rm -rf old",
     "systemd-run -M cat rm -rf old",
@@ -151,6 +153,11 @@ SENDS = [
     "gh pr merge 12 --squash",
     "gh pr comment 12 --body hi",
     "gh api -X DELETE repos/o/r",
+    'gh api -X "$M" repos/o/r/issues/1',
+    "gh api --method=$M repos/o/r/issues/1",
+    'gh api graphql -f query="$Q"',
+    'gh api graphql -f query="$(cat close.graphql)"',
+    "npm unpublish shop@1.0.0",
     "gh repo delete o/r --yes",
     "gh -R o/r issue delete 12 --yes",
     "gh issue -R o/r delete 12 --yes",
@@ -366,7 +373,17 @@ SENDS += [
     "npm install git@example.com:o/ana.git",
 ]
 
-ENDS = ["kill -9 123", "pkill node", "docker stop web", "systemctl stop nginx", "sudo reboot"]
+ENDS = [
+    "kill -9 123",
+    "pkill node",
+    "docker stop web",
+    "systemctl stop nginx",
+    "sudo reboot",
+    "tmux kill-session -t dev",
+    "tmux kill-server",
+    "fuser -k 3000/tcp",
+    "kubectl drain node-1",
+]
 
 WORK = [
     "ls -la src",

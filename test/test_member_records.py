@@ -128,6 +128,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         kept_app_crons,
         protected_app_ui,
     )
+    from kiro_crew.dashboard import remote_woken
 
     assert member_records.RECORD_KINDS == (
         members.RULES_DIR_NAME,
@@ -157,6 +158,7 @@ def test_the_spelled_names_match_their_owners() -> None:
         mate_pending_reports.KIND,
         protected_app_state.APP_UPDATE_TREES_KIND,
         kept_app_crons.KIND,
+        remote_woken.KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,

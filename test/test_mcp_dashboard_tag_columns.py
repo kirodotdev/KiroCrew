@@ -171,8 +171,12 @@ class TestColumnCreate:
         assert out.startswith("Error:") and "chat_tag_list" in out
 
     def test_name_and_tag_are_required(self) -> None:
-        assert _call("chat_tag_column_create", {"name": "X"})[0] == "Error: tag: required"
-        assert _call("chat_tag_column_create", {"tag": "Active"})[0] == "Error: name: required"
+        assert _call("chat_tag_column_create", {"name": "X"})[0].startswith(
+            "Error: tag: required by tool 'chat_tag_column_create'; "
+        )
+        assert _call("chat_tag_column_create", {"tag": "Active"})[0].startswith(
+            "Error: name: required by tool 'chat_tag_column_create'; "
+        )
 
     def test_blank_name_is_refused(self) -> None:
         out, dash = _call("chat_tag_column_create", {"name": "   ", "tag": "Active"})

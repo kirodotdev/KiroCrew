@@ -188,6 +188,7 @@ async def test_a_spec_write_failure_during_validation_never_strands_the_row(
     await mint._dispose_mint(mint._mints["notion"])
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 @pytest.mark.asyncio
 async def test_validation_bounds_readiness_and_both_commands_with_one_deadline(
     monkeypatch: pytest.MonkeyPatch,

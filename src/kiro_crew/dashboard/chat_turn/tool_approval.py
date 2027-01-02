@@ -1704,7 +1704,9 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     # the call below, where Trust and YOLO do, so every check above has already run
     # on it, and only while the owner check holds for this session and turn. Asked
     # before the two are read: it awaits, and either may be turned on meanwhile.
-    _afm_by = str(getattr(event, "kas_auto_approval", "") or "")
+    from kiro_crew.dashboard.typed_commands import check_allows
+
+    _afm_by = await check_allows(turn, event)
     afm_allows = bool(
         _afm_by and not _card_turn and await _approve_for_me_allows(state, session_key, event)
     )

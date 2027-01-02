@@ -192,6 +192,71 @@ class TestAdoptingAnOwnerlessStore:
         assert slot is not None and slot.agent == "scout"
 
     @pytest.mark.asyncio
+    async def test_a_remote_credential_that_woke_the_deleted_bot_has_no_say_over_the_new_one(
+        self, tmp_path, monkeypatch
+    ) -> None:
+        from chat_test_helpers import _make_state
+        from members_dm_thread_helpers import _make_members_app
+
+        from kiro_crew.dashboard import remote_woken
+
+        state = _make_state(tmp_path)
+        app = _make_members_app(state)
+        for route in _app().router.routes():
+            app.router.add_route(route.method, route.resource.canonical, route.handler)
+        async with TestClient(TestServer(app)) as client:
+            store, slug = await _created_then_deleted(client, "reviewer")
+            key = member_slot_key(slug, store)
+            assert await remote_woken.mark(state, key, "grt_one", 0) is True
+            real = remote_woken.retire
+
+            async def still_runs(_state, _key) -> bool:
+                return False
+
+            async def disk_full(_state, _key) -> bool:
+                raise OSError("disk full")
+
+            for refuses in (still_runs, disk_full):
+                monkeypatch.setattr(remote_woken, "retire", refuses)
+                assert (await _create(client, "scout", adopt_memory_store=store)).status >= 400
+                assert remote_woken.limited(state, f"dashboard:{key}") is True
+            monkeypatch.setattr(remote_woken, "retire", real)
+            assert (await _create(client, "scout", adopt_memory_store=store)).status == 200
+            assert remote_woken.limited(state, f"dashboard:{key}") is False
+
+    @pytest.mark.asyncio
+    async def test_the_end_of_that_credential_pauses_no_later_bot(self, tmp_path) -> None:
+        from chat_test_helpers import _make_state
+        from members_dm_thread_helpers import _make_members_app
+
+        from kiro_crew import crew_pause
+        from kiro_crew.dashboard import remote_woken
+
+        state = _make_state(tmp_path)
+        app = _make_members_app(state)
+        for route in _app().router.routes():
+            app.router.add_route(route.method, route.resource.canonical, route.handler)
+        async with TestClient(TestServer(app)) as client:
+            store, slug = await _created_then_deleted(client, "reviewer")
+            key = member_slot_key(slug, store)
+            assert await remote_woken.mark(state, key, "grt_one", 0) is True
+            crew_pause.pause(key, [], [], owner_only=True)  # the end stops what still runs
+            remote_woken._change(key, lambda row: {**row, "stage": remote_woken.PAUSED_BOT})
+
+            # Meanwhile the owner makes a Bot of the same name, and pauses it.
+            body = await (await _create(client, "reviewer")).json()
+            other = member_slot_key(body["member_id"], body["memory_store"])
+            assert other != key and not crew_pause.holds_turn(other)
+            crew_pause.pause(other, [], [])
+            assert (await _create(client, "scout", adopt_memory_store=store)).status == 409
+
+            remote_woken._change(key, lambda _row: None)  # the end is over
+            assert (await _create(client, "scout", adopt_memory_store=store)).status == 200
+            assert crew_pause.record(key) is None
+            owners = crew_pause.record(other)
+            assert owners is not None and "owner_only" not in owners
+
+    @pytest.mark.asyncio
     async def test_an_adopt_after_a_delete_no_gateway_saw_gives_none_of_the_old_reports(
         self, tmp_path, monkeypatch
     ) -> None:

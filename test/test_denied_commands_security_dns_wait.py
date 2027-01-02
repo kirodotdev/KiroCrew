@@ -267,6 +267,7 @@ def test_a_name_with_no_dns_record_gets_its_later_answer_on_the_first_check(
         return route_proven
 
     monkeypatch.setattr(_ssh_config_route, "route_is_not_self", _route_is_not_self)
+    monkeypatch.setattr(_argv_floor_hosts, "_route_verdict", lambda _h: "route")
     first = _denied_by("ss* README.md")
     assert first == expected
     assert routed == ["readme.md"]
@@ -301,6 +302,7 @@ def test_a_route_proof_slower_than_the_dns_wait_still_answers_the_first_check(dn
 
     monkeypatch.setattr(settled, "wait_for", _wait_for)
     monkeypatch.setattr(_ssh_config_route, "route_is_not_self", _slow_route_proof)
+    monkeypatch.setattr(_argv_floor_hosts, "_route_verdict", lambda _h: "route")
     assert _denied_by("ssh desk.corp.example id") is None
     assert _denied_by("ssh desk.corp.example id") is None
 

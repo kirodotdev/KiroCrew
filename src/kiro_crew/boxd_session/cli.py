@@ -84,7 +84,8 @@ class BoxdCLI:
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 env=_scrubbed_env(),
-                start_new_session=True,
+                start_new_session=platform_compat.IS_POSIX,
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
             )
         except OSError as exc:
             raise BoxdError(f"could not run the boxd CLI ({type(exc).__name__})") from exc

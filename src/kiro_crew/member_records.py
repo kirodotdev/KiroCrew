@@ -57,8 +57,8 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: ``kept_app_crons.KIND``,
 #: ``crew_api_idempotency.IDEMPOTENCY_KIND``, ``app_slack_posts.KIND``,
 #: ``member_space.SOUL_DIR_NAME``, ``crew_api_file_records.FILES_KIND``,
-#: ``crew_api_conversations.WORK_FOLDERS_KIND``, ``session_import_keys.KIND`` and
-#: ``protected_app_state.APP_UPDATE_TREES_KIND``;
+#: ``crew_api_conversations.WORK_FOLDERS_KIND``, ``session_import_keys.KIND``,
+#: ``protected_app_state.APP_UPDATE_TREES_KIND`` and ``dashboard.remote_woken.KIND``;
 #: a test pins them. Only
 #: :data:`MIGRATED_KINDS` had an old layout under ``trust/``.
 RECORD_KINDS: tuple[str, ...] = (
@@ -89,6 +89,7 @@ RECORD_KINDS: tuple[str, ...] = (
     "worker-reports",
     "app-update-trees",
     "app-crons-kept",
+    "remote-woken",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept

@@ -226,9 +226,11 @@ async def stop_turns_of_grant(request: web.Request, grant_id: str) -> int:
     The owner's revoke route calls this with the grant it revoked. The routes where a
     grant ends another way call :func:`stop_turns_of_ended_grants`.
     """
+    from kiro_crew.dashboard import remote_woken
     from kiro_crew.dashboard.crew_api_workflows import cancel_runs_of_grant, settle
 
     state = request.app.get("state")
+    remote_woken.grant_ended(state, grant_id)
     # Every run is told to stop first and the turns stop next; only then is there a wait.
     stopped, ending = await cancel_runs_of_grant(state, grant_id)
     store: ResponseStore | None = request.app.get(STORE_KEY)
@@ -243,8 +245,9 @@ async def end_grant_turns(request: web.Request, grant_id: str) -> int:
     first (``crew_api_app_chats.settle_revoked``: the app's queued messages are taken back,
     the owner's stay held), so no drain starts one when a stopped turn ends, then stop its
     turns (:func:`stop_turns_of_grant`). A pause stops the turns alone."""
-    from kiro_crew.dashboard import crew_api_app_chats
+    from kiro_crew.dashboard import crew_api_app_chats, remote_woken
 
+    remote_woken.grant_ended(request.app.get("state"), grant_id, remote_woken.REVOKED)
     crew_api_app_chats.settle_revoked(request.app.get("state"), grant_id)
     return await stop_turns_of_grant(request, grant_id)
 

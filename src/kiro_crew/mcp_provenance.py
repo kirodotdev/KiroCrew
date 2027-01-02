@@ -138,14 +138,54 @@ MOUNT_ONLY_KEY = "x-kirocrew-mount-only"
 ASK_TOOLS_KEY = "x-kirocrew-ask-tools"
 
 
-def ask_tools(entry: Any) -> list[str] | None:
-    """The tools a stamped store *entry* keeps on Ask, or ``None`` when it holds no list."""
+# A NINTH reserved key, in the Ask list's place beside the same stamp: the only tools of
+# the server the rebuild may grant by name. A tool that is not on it asks, one the server
+# gains later too. Read from the page's store alone, as the Ask list is, so a build without
+# this key asks for every tool it has no grant for.
+CHOSEN_TOOLS_KEY = "x-kirocrew-chosen-tools"
+
+_TOOL_LIST_KEYS = (ASK_TOOLS_KEY, CHOSEN_TOOLS_KEY)
+
+
+def _is_tool_name(name: Any) -> bool:
+    """Whether *name* is one tool's exact name, as a per-tool grant takes it: no wildcard, no
+    ``/``, no control character and no space around it."""
+    return (
+        isinstance(name, str)
+        and bool(name)
+        and name == name.strip()
+        and not any(ch in "*?[/" or ord(ch) < 32 for ch in name)
+    )
+
+
+def _tool_list(entry: Any, key: str) -> list[str] | None:
     if not isinstance(entry, dict) or entry.get(MOUNT_ONLY_KEY) is not True:
         return None
-    listed = entry.get(ASK_TOOLS_KEY)
-    if not isinstance(listed, list) or not all(isinstance(t, str) for t in listed):
+    listed = entry.get(key)
+    if not isinstance(listed, list) or not all(map(_is_tool_name, listed)):
         return None
     return listed
+
+
+def ask_tools(entry: Any) -> list[str] | None:
+    """The tools a stamped store *entry* keeps on Ask, or ``None`` when it holds no list."""
+    return _tool_list(entry, ASK_TOOLS_KEY)
+
+
+def chosen_tools(entry: Any) -> list[str] | None:
+    """The only tools a stamped store *entry* lets run unasked, or ``None`` with no list."""
+    return _tool_list(entry, CHOSEN_TOOLS_KEY)
+
+
+def tool_choice_unreadable(entry: Any) -> bool:
+    """Whether *entry* holds tool lists that cannot be read: one that is not a list of exact
+    names or has no stamp beside it, or both kinds at once, which contradict each other. Such a
+    server gets no grant at all until a person saves a new one.
+    """
+    if not isinstance(entry, dict):
+        return False
+    held = [key for key in _TOOL_LIST_KEYS if key in entry]
+    return len(held) > 1 or any(_tool_list(entry, key) is None for key in held)
 
 
 def asked_by_mount(
@@ -161,14 +201,46 @@ def asked_by_mount(
     for name, mount in mounts.items():
         if (listed := ask_tools(store.get(name))) is not None:
             asked.setdefault(mount, set()).update(listed)
+    return _without_undecided(asked, store, mounts, mount_only)
+
+
+def chosen_by_mount(
+    store: Mapping[str, Any], mounts: Mapping[str, str], mount_only: frozenset[str]
+) -> dict[str, set[str]]:
+    """The only tools that may run unasked on each mount *store* keeps such a list for.
+
+    Read as :func:`asked_by_mount` reads its list; names that share a mount leave the
+    tools every one of their lists holds. A list that cannot be read
+    (:func:`tool_choice_unreadable`) leaves none.
+    """
+    chosen: dict[str, set[str]] = {}
     for name, mount in mounts.items():
-        if name in mount_only and ask_tools(store.get(name)) is None:
-            asked.pop(mount, None)
-    return asked
+        if (listed := chosen_tools(store.get(name))) is not None:
+            chosen[mount] = chosen.get(mount, set(listed)) & set(listed)
+    chosen = _without_undecided(chosen, store, mounts, mount_only)
+    for name, mount in mounts.items():
+        if tool_choice_unreadable(store.get(name)):
+            chosen[mount] = set()
+    return chosen
+
+
+def _without_undecided(
+    lists: dict[str, set[str]],
+    store: Mapping[str, Any],
+    mounts: Mapping[str, str],
+    mount_only: frozenset[str],
+) -> dict[str, set[str]]:
+    """*lists* less each mount a *mount_only* name with no list shares."""
+    for name, mount in mounts.items():
+        entry = store.get(name)
+        if name in mount_only and ask_tools(entry) is None and chosen_tools(entry) is None:
+            lists.pop(mount, None)
+    return lists
 
 
 def mount_only_entry_names(*scopes: Mapping[str, Any]) -> frozenset[str]:
-    """The server names any of *scopes* lists with the :data:`MOUNT_ONLY_KEY` stamp.
+    """The server names any of *scopes* lists with the :data:`MOUNT_ONLY_KEY` stamp, or
+    with a tool list that cannot be read (:func:`tool_choice_unreadable`).
 
     Every scope counts: an unstamped copy of the entry in another file must not
     hand back the grant the stamp withholds.
@@ -177,7 +249,8 @@ def mount_only_entry_names(*scopes: Mapping[str, Any]) -> frozenset[str]:
         name
         for scope in scopes
         for name, entry in scope.items()
-        if isinstance(entry, dict) and entry.get(MOUNT_ONLY_KEY) is True
+        if isinstance(entry, dict)
+        and (entry.get(MOUNT_ONLY_KEY) is True or tool_choice_unreadable(entry))
     )
 
 

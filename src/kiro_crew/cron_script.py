@@ -1775,6 +1775,10 @@ if TYPE_CHECKING:  # the names an owner serves, for type checkers and IDEs
         refuse_unaudited_on_dead_fs,
         run_limited,
     )
+    from kiro_crew.sandbox_tiers import (  # noqa: F401
+        _CODER_AGENT_ENV_PREFIX,
+        scrub_prefixes_for,
+    )
     from kiro_crew.secrets import SecretVault  # noqa: F401
     from kiro_crew.security import (  # noqa: F401
         _REDACTED_CREDENTIAL_TAG,

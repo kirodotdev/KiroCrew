@@ -6,8 +6,9 @@ import asyncio
 import hashlib
 import json
 import logging
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Coroutine, Iterable, Iterator, Mapping
 from concurrent.futures import Executor
+from datetime import datetime
 from typing import Any
 
 from kiro_crew.notifications import inbox
@@ -323,6 +324,53 @@ def _remove_keyed_notes(state: Any, source: Any, key: Any) -> None:
     ]
 
 
+#: An unread note said again within this long only counts up. Past it the repeat is
+#: delivered as a note of its own, so a fault nobody looked at is heard again.
+REPEAT_QUIET_SECS = 3600.0
+
+#: What two deliveries of the same news differ in: when each came, and what was
+#: recorded on the first one since.
+_REPEAT_IGNORES = frozenset({"ts", "tag", "repeats", "repeated_at", "acked", "feedback"})
+
+
+def _repeated_note(state: Any, note: dict[str, Any]) -> dict[str, Any] | None:
+    """The unread stored note that *note* says again, word for word; else ``None``.
+
+    Only what an app or an edition publishes is folded. The gateway's own notes
+    (``source`` ``system``) carry reminders, job results and agents' messages, where the
+    same words again are a new event the person asked for. A keyed note already has a
+    way to take its last one's place.
+    """
+    if note.get("source") in (None, "", "system") or note.get("key"):
+        return None
+    said = {k: v for k, v in note.items() if k not in _REPEAT_IGNORES}
+    for held in reversed(state._notification_log):
+        if (
+            held.get("source") == note["source"]
+            and held.get("title") == note.get("title")
+            and not held.get("acked")
+            and isinstance(held.get("ts"), str)
+            and {k: v for k, v in held.items() if k not in _REPEAT_IGNORES} == said
+        ):
+            return held
+    return None
+
+
+def _times_said(note: dict[str, Any]) -> int:
+    """How often the stored *note* was said; once for a count that is no count."""
+    times = note.get("repeats")
+    return times if type(times) is int and times > 1 else 1
+
+
+def _seconds_between(earlier: Any, later: Any) -> float | None:
+    """The seconds from one note stamp to another; ``None`` for one that is no time."""
+    try:
+        gap = datetime.fromisoformat(later) - datetime.fromisoformat(earlier)
+    except (TypeError, ValueError):
+        return None
+    return gap.total_seconds()
+
+
 class NotificationCoordinator:
     """Coordinate notification state while the DashboardState facade owns it."""
 
@@ -487,6 +535,12 @@ class NotificationCoordinator:
             ),
         )
         self._sweep_expired(state._notification_log)
+        if loop is not None and _repeated_note(state, note) is not None:
+            # Marks the note as one whose commit the bridge waits for; the count itself is
+            # read under the lock.
+            note["repeats"] = 2
+            self._in_order(state, self._repeat_once_written(state, note))
+            return
         # A keyed note always takes the locked write-then-commit path below, even
         # when nothing holds its key yet: its publisher may replace or dismiss it
         # next, and that change must queue behind this one rather than race it.
@@ -533,12 +587,75 @@ class NotificationCoordinator:
                     finally:
                         self._keyed_write_in_flight = False
 
-        operation = asyncio.create_task(_replace_once_written())
+        self._in_order(state, _replace_once_written())
+
+    @staticmethod
+    def _in_order(state: Any, write: Coroutine[Any, Any, bool]) -> None:
+        """Start one locked write-then-commit and make it the delivery's persist job."""
+        operation = asyncio.create_task(write)
         # The loop holds tasks weakly; once a caller cancels the shield, this set
         # is what keeps the write-then-commit alive until it finishes.
         state._background_tasks.add(operation)
         operation.add_done_callback(state._background_tasks.discard)
         state.last_notification_persist = asyncio.shield(operation)
+
+    async def _repeat_once_written(self, state: Any, note: dict[str, Any]) -> bool:
+        """Count *note* on the unread note it says again, or let it take that one's place.
+
+        The match is made under the rewrite lock, so a note being deleted or read is never
+        counted on. Nothing changes and nobody is told unless the file was written.
+        """
+        loop = asyncio.get_running_loop()
+        async with self._rewrite_lock():
+            self._keyed_write_in_flight = True
+            try:
+                repeated = _repeated_note(state, note)
+                note.pop("repeats", None)
+                if repeated is not None:
+                    note["repeats"] = _times_said(repeated) + 1
+                    gap = _seconds_between(repeated.get("ts"), note.get("ts"))
+                    if gap is not None and 0 <= gap < REPEAT_QUIET_SECS:
+                        return await self._count_repeat(state, note, repeated)
+                # Heard again: the new note stands for every earlier one.
+                replaced = [] if repeated is None else [repeated]
+                rows, held_snapshot, evicted = self._rows_with(state, note, replaced)
+                if not await loop.run_in_executor(
+                    self._executor_provider(), self._rewrite_all, rows
+                ):
+                    return False
+                state._notification_log[:] = [
+                    held for held in state._notification_log if held is not repeated
+                ]
+                self._commit_replacement(state, note, held_snapshot, evicted)
+                if repeated is not None:
+                    state.broadcast_ws("notification_dismiss", {"ts": repeated["ts"]})
+                state._broadcast(note)
+                self._send_to_web_push(note)
+                return True
+            finally:
+                try:
+                    self._trim_held_notes(state)
+                finally:
+                    self._keyed_write_in_flight = False
+
+    async def _count_repeat(
+        self, state: Any, note: dict[str, Any], repeated: dict[str, Any]
+    ) -> bool:
+        """Count *note* on the listed *repeated*, which keeps its place and its stamp, so a
+        card open on it stays open. ``quiet`` keeps the bridge from sending it again."""
+        fields = {"repeats": note["repeats"], "repeated_at": note["ts"]}
+        rows = [
+            {**held, **fields} if held is repeated else dict(held)
+            for held in state._notification_log
+        ]
+        if not await asyncio.get_running_loop().run_in_executor(
+            self._executor_provider(), self._rewrite_all, rows
+        ):
+            return False
+        repeated.update(fields)
+        note.update(ts=repeated["ts"], quiet=True)
+        state.broadcast_ws("notification_repeat", {"ts": repeated["ts"], **fields})
+        return True
 
     def _handed_to_serving_loop(self, state: Any, note: dict[str, Any]) -> bool:
         """Queue a worker thread's delivery on the gateway's serving loop.
@@ -612,15 +729,16 @@ class NotificationCoordinator:
         """The rows to write, the live notes they were read from, and the notes the ring
         evicts: decided once, so the setting changing during the write cannot make memory
         evict another note than the file did."""
-        source = note.get("source")
-        key = note.get("key")
-        replaced = _notes_held_under(state, source, key)
+        replaced = _notes_held_under(state, note.get("source"), note.get("key"))
         self._stamp_replacement(note, replaced)
-        held_snapshot = [
-            held
-            for held in state._notification_log
-            if not (held.get("key") == key and held.get("source") == source)
-        ]
+        return self._rows_with(state, note, replaced)
+
+    def _rows_with(
+        self, state: Any, note: dict[str, Any], replaced: list[dict[str, Any]]
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+        """:meth:`_replacement_rows` for *note* in the place of the *replaced* notes."""
+        gone = {id(held) for held in replaced}
+        held_snapshot = [held for held in state._notification_log if id(held) not in gone]
         live = [*held_snapshot, note]
         kept = set(inbox.kept_now(live, self._max_persisted))
         rows = [dict(held) for index, held in enumerate(live) if index in kept]
@@ -634,7 +752,8 @@ class NotificationCoordinator:
         held_snapshot: list[dict[str, Any]],
         evicted: list[dict[str, Any]],
     ) -> None:
-        _remove_keyed_notes(state, note.get("source"), note.get("key"))
+        if note.get("key"):
+            _remove_keyed_notes(state, note.get("source"), note.get("key"))
 
         # Matched by identity: the snapshot keeps these rows alive, so their ids are unique.
         snapshot_ids = {id(snapshot_row) for snapshot_row in held_snapshot}

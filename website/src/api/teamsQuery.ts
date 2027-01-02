@@ -1,4 +1,5 @@
 import { api, type CrewTeam } from './client'
+import { ofBotsFirstScreen } from './readGate'
 import { refetchWhileFailed, retryThroughRestart } from './queryClient'
 
 /**
@@ -15,7 +16,7 @@ const TEAMS_STALE_MS = 30_000
 
 export const teamsQuery = {
   queryKey: TEAMS_QUERY_KEY,
-  queryFn: async (): Promise<CrewTeam[]> => (await api.teams.list()).teams,
+  queryFn: async (): Promise<CrewTeam[]> => (await ofBotsFirstScreen(() => api.teams.list())).teams,
   staleTime: TEAMS_STALE_MS,
   // A failed read is a standing notice on the page, so a gateway restart is
   // ridden out quietly first (see `retryThroughRestart`).

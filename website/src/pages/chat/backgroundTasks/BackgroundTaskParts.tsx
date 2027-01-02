@@ -5,7 +5,7 @@
  * The dock section above the composer, the side panel's list and the tool row
  * draw a task with these, so a task reads the same wherever it appears.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { AlertCircle, Bot, CheckCircle, CircleDashed, CircleSlash, Clock, Loader2, PauseCircle, Square, TerminalSquare, Wrench } from 'lucide-react'
 import { api } from '../../../api/client'
@@ -175,19 +175,31 @@ export function TaskRunFigure({ task, now }: { task: BackgroundTask; now: number
 
 export const smallBtn = 'shrink-0 gap-1 text-[11px] px-1.5 py-0.5 rounded'
 
-/** Stop one task. The `cancelled` end arrives on the live channel; until then
- *  the button reads as asked. */
+/** Stop one task. Each request retains its failure callback, also once the
+ *  caller has unmounted. The `cancelled` end arrives on the live channel. */
 export function useStopTask(slot: string) {
   const client = useBgQueryClient()
-  // Held here, not read off the mutation: a second Stop pressed before the
-  // first settles replaces the observed mutation, and its success would hide
-  // the first one's failure.
+  // Requests settle independently, even after another Stop becomes the newest mutation.
+  const pending = useRef(new Set<string>())
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set())
   const [failed, setFailed] = useState(false)
-  const m = useMutation({ mutationFn: async (taskId: string) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)), onError: () => setFailed(true) }, client)
-  const stop = useCallback((taskId: string) => m.mutate(taskId), [m])
+  const m = useMutation({
+    mutationFn: async ({ taskId }: { taskId: string; onFailed?: () => void }) => assertStopConfirmed(await api.backgroundTaskCancel(slot, taskId)),
+    onError: (_e, { onFailed }) => { setFailed(true); onFailed?.() },
+    onSettled: (_data, _error, { taskId }) => {
+      pending.current.delete(taskId)
+      setPendingIds(new Set(pending.current))
+    },
+  }, client)
+  const stop = useCallback((taskId: string, onFailed?: () => void) => {
+    if (pending.current.has(taskId)) return
+    pending.current.add(taskId)
+    setPendingIds(new Set(pending.current))
+    m.mutate({ taskId, onFailed })
+  }, [m])
   const { reset: resetMutation } = m
   const reset = useCallback(() => { setFailed(false); resetMutation() }, [resetMutation])
-  return { stop, pendingId: m.isPending ? m.variables ?? null : null, failed, reset }
+  return { stop, pendingIds, failed, reset }
 }
 
 /** Stop every task of the chat at once (one `cancel-all` call, which also stops

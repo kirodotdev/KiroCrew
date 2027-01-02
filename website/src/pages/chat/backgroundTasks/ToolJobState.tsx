@@ -32,7 +32,7 @@ export function taskPillIcon(task: BackgroundTask): { Icon: LucideIcon; classNam
 export function ToolJobLine({ slot, task }: { slot: string; task: BackgroundTask }) {
   const dispatch = useAppDispatch()
   const now = useTick(task.status === 'running' && !isEndUnknown(task))
-  const { stop, pendingId, failed, reset } = useStopTask(slot)
+  const { stop, pendingIds, failed, reset } = useStopTask(slot)
   const cause = taskStopCause(task)
   return (
     <>
@@ -45,7 +45,7 @@ export function ToolJobLine({ slot, task }: { slot: string; task: BackgroundTask
           <FileText size={11} /> {i18nT('pages.chat.backgroundTasks.view_output')}
         </Btn>
       )}
-      <StopTaskBtn task={task} onStop={stop} pending={pendingId === task.id} />
+      <StopTaskBtn task={task} onStop={stop} pending={pendingIds.has(task.id)} />
     </div>
     {/* Its own row: the notice brings two controls of its own. */}
     {failed && <div className="ml-5 mt-1"><ErrorNotice variant="inline" message={i18nT('pages.chat.backgroundTasks.stop_failed')} askAgent onDismiss={reset} testId="tool-job-stop-error" /></div>}

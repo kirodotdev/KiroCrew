@@ -28,7 +28,7 @@
  * `dashboard/dev_switches_at_start.py`). Five rows are the owner's (`OwnerOnly`,
  * `config.security`): webhook messages through the chat's inbox
  * (`channel_servers.webhook_wake_inbox`, nested under the webhook inbox row as a choice under
- * it), and the last four: Loop check-ins on the quiet-time schedule
+ * it), and the last four: loops on the quiet-time schedule
  * (`channel_servers.loops_on_schedule`), a scheduled message rechecked each time it
  * reaches the chat (`channel_servers.wake_policy_at_claim`), a repeating scheduled message
  * missed just before a start, sent once late (`channel_servers.missed_minute_at_start`), and a
@@ -451,7 +451,7 @@ export function DevSwitchesSection() {
           {/* The owner's (`config.security`): it picks which rights new loops' wakes
               run with. An LTS build runs no schedule, so it is held as the inbox rows are.
               */}
-          <OwnerOnly action="config.security">
+          <OwnerOnly action="config.security" message={i18nT('pages.settings.devSwitchesSection.loops_on_schedule_owner_only')}>
             <div>
               <SettingsToggle
                 label={i18nT('pages.settings.devSwitchesSection.loops_on_schedule')}

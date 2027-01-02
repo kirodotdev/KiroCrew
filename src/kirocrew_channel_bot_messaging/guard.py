@@ -1,7 +1,8 @@
 """Who is calling, what they may list, and what they may pass.
 
-The Slack server's guard (``kirocrew_channel_kit.guard``) with one more caller
-kind. Three keys, told apart by the bearer key on each HTTP request:
+The Slack server's callers and keys (``kirocrew_channel_kit.guard``), with this
+server's own UI tools and scoped facade. Three keys, told apart by the bearer key on
+each HTTP request:
 
 * a bot's action key: the model tools (send, read, react, list);
 * a bot's events key: the SEP-3415 ``events/*`` methods and ``set_posting``,
@@ -29,37 +30,15 @@ from mcp_types import CallToolResult, ListToolsResult, TextContent
 
 from kirocrew_channel_kit.events import gate as events_gate
 
-#: ``_meta`` key that marks which caller kind a tool is for.
-AUDIENCE = "io.kirocrew/audience"
-AUDIENCE_MODEL = "model"
-AUDIENCE_HARNESS = "harness"
-AUDIENCE_UI = "ui"
-
-
-class Keys:
-    """Bearer key -> (who, audience). For a UI key, *who* is a label only."""
-
-    def __init__(
-        self,
-        action: Mapping[str, str],
-        events: Mapping[str, str],
-        ui: Mapping[str, str] | None = None,
-    ):
-        self._by_key: dict[str, tuple[str, str]] = {}
-        for key, bot in action.items():
-            self._by_key[key] = (bot, AUDIENCE_MODEL)
-        for key, bot in events.items():
-            self._by_key[key] = (bot, AUDIENCE_HARNESS)
-        for key, label in (ui or {}).items():
-            self._by_key[key] = (label, AUDIENCE_UI)
-
-    def lookup(self, headers: Mapping[str, str] | None) -> tuple[str, str] | None:
-        raw = ""
-        if headers is not None:
-            raw = headers.get("authorization") or headers.get("Authorization") or ""
-        key = raw.removeprefix("Bearer ").strip()
-        return self._by_key.get(key) if key else None
-
+# One caller table with the Slack server's: this guard adds only the scoped facade.
+# AUDIENCE_UI is re-exported for ``ui_tools``.
+from kirocrew_channel_kit.guard import (  # noqa: F401
+    AUDIENCE,
+    AUDIENCE_HARNESS,
+    AUDIENCE_MODEL,
+    AUDIENCE_UI,
+    Keys,
+)
 
 #: Set by Kiro Crew's scoped facade (``kiro_crew.channel_host.facade_bridge``).
 ONLY_HEADER = "x-bot-messaging-only"

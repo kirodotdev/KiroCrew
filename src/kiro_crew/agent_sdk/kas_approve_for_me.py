@@ -11,11 +11,12 @@ from collections.abc import Callable
 from typing import Any
 
 
-def register_owner_check(check: Callable[[str], bool]) -> None:
-    """Install the dashboard's answer to "may this session keep approve-for-me on?"."""
+def register_owner_check(check: Callable[[str], bool], at_start: Callable[[str], bool]) -> None:
+    """Install the dashboard's answers to "may this session keep approve-for-me on?" and
+    "may its engine start with it?"."""
     from kiro_crew.acp import kas_approve_for_me
 
-    kas_approve_for_me.register_owner_check(check)
+    kas_approve_for_me.register_owner_check(check, at_start)
 
 
 def engine_supported() -> bool:

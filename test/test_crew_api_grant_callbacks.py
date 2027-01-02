@@ -272,7 +272,9 @@ async def test_a_grants_session_hands_no_work_on(claim, refused):
     ids=["grant", "grant_slot_gone", "installed_app", "owner"],
 )
 def test_a_grants_session_schedules_nothing_and_still_lists_and_stops(claim, refused):
-    request = make_mocked_request("POST", "/api/crons/tools")
+    app = web.Application()
+    app["state"] = SimpleNamespace(_slots={}, get_slot=lambda _key: None)
+    request = make_mocked_request("POST", "/api/crons/tools", app=app)
     request["app"] = claim
 
     def refusal(tool: str):

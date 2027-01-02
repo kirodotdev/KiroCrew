@@ -782,6 +782,7 @@ async def test_a_chat_the_list_does_not_show_is_not_found(crew) -> None:
 # ── the answer is what was true when the gateway looked ─────────────────────
 
 
+@pytest.mark.usefixtures("no_disk_sync")
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("time", "end", "status"),

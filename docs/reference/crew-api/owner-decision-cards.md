@@ -10,12 +10,12 @@ List the decision cards that wait for an answer.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner only |
 | Tier | Owner |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Planned. Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The decision cards of every Bot that wait for an answer, oldest first. A card is listed whether or not its Bot's chat is open. These are not the change cards of /v1/crew/owner/cards, and a tool approval is never among them. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. The decision cards of every Bot that wait for an answer, oldest first. A card is listed whether or not its Bot's chat is open. These are not the change cards of /v1/crew/owner/cards, and a tool approval is never among them. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
 
 Query parameters:
 
@@ -67,12 +67,12 @@ Read one decision card, with its page and its drawings.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner only |
 | Tier | Owner |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Planned. Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One open card with everything a client needs to draw it. A card that was answered, withdrawn or has expired is 404; the answer stays in the chat (crew.decision_card of its item). Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. One open card with everything a client needs to draw it. A card that was answered, withdrawn or has expired is 404; the answer stays in the chat (crew.decision_card of its item). Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
 
 Path parameters:
 
@@ -138,12 +138,12 @@ Read one picture of a decision card.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner only |
 | Tier | Owner |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Planned. Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A picture file the open card names. Any other name is 404. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. A picture file the open card names. Any other name is 404. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
 
 Path parameters:
 
@@ -188,12 +188,12 @@ Answer a decision card.
 
 | About | This endpoint |
 |---|---|
-| Status | Planned |
+| Status | Available now: owner only |
 | Tier | Owner |
 | Stability | preview |
 | Callers the API defines | The owner, with the owner's own sign-in. |
 
-Planned. Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. Sends the answer as the dashboard does, as a message in the Bot's own chat, which is opened first when it is not open. The first answer wins, from here or from the dashboard. The same answer sent again for the same open_id is 200 with already true and sends nothing, while the gateway has the answer among the chat's loaded messages or in its queue; later it is 404. So a client that got no reply sends the same body again; Idempotency-Key is not read. An answer is never the answer to a tool approval, a permission prompt or a question. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
+Amendment, 2027-01-01, a refinement of the RFC amendment accepted by maintainer buluoray on 2027-01-01, as recorded in https://github.com/kirodotdev/KiroCrew/pull/63667#issuecomment-8286269154; the detail here is proposed by this change. Sends the answer as the dashboard does, as a message in the Bot's own chat, which is opened first when it is not open. The first answer wins, from here or from the dashboard. The same answer sent again for the same open_id is 200 with already true and sends nothing, while the gateway has the answer among the chat's loaded messages or in its queue; later it is 404. So a client that got no reply sends the same body again; Idempotency-Key is not read. An answer is never the answer to a tool approval, a permission prompt or a question. Only the machine owner may call it: a Shared Crew teammate, an app credential, a remote owner credential and a loopback internal caller get 403 owner_only before a card is read. The answer is Cache-Control: no-store.
 
 Path parameters:
 

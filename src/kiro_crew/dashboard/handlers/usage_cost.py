@@ -8,11 +8,14 @@ family that holds the name.
 
 from __future__ import annotations
 
+import contextlib
 import heapq
 import json
 import math
 import time
-from typing import Any, Iterator
+from datetime import date, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterator
 
 from kiro_crew import model_registry
 from kiro_crew.dashboard.handlers.usage_sessions import (
@@ -28,9 +31,14 @@ from kiro_crew.dashboard.handlers.usage_store import (
     is_session_slot,
     session_category,
     usage_channel_of,
+    usage_day,
+    usage_zone,
 )
 from kiro_crew.jsonl_util import bounded_records
 from kiro_crew.messaging.link import telemetry_channel_of
+
+if TYPE_CHECKING:
+    from kiro_crew.dashboard.handlers.telemetry_spend_day_table import DayTable
 
 _COST_CACHE: dict[str, Any] | None = None
 
@@ -115,10 +123,15 @@ def _billed(obj: dict[str, Any], key: str) -> bool:
     return value is not None and value > 0
 
 
+def _skips(own_billed: bool, other_billed: bool, leave_unbilled: bool) -> bool:
+    """:func:`_skip_spend_row`'s rule over whether the row billed each unit."""
+    return not own_billed and (other_billed or leave_unbilled)
+
+
 def _skip_spend_row(obj: dict[str, Any], field: str, split: bool) -> bool:
     """Exclude other-unit turns and leave unbilled split turns to the credits view."""
     other = "credits" if field == "cost" else "cost"
-    return not _billed(obj, field) and (_billed(obj, other) or (split and field == "cost"))
+    return _skips(_billed(obj, field), _billed(obj, other), split and field == "cost")
 
 
 def _per_turn(e: dict[str, Any], places: int = 1) -> float:
@@ -228,10 +241,250 @@ def _slot_spend(
     }
 
 
+#: How a row counts in each mode, for :func:`_day_tables`: ``(field, split)`` of
+#: :func:`_skip_spend_row`, in the order of the table's ``MODES``.
+_MODE_RULES: tuple[tuple[str, bool], ...] = (("credits", False), ("cost", True), ("cost", False))
+
+
+def _shard_rows(
+    shard_path: Path, failed: list[Path] | None = None
+) -> Iterator[tuple[dict[str, Any], str, float]]:
+    """Each token row of the shard with a parseable stamp, in file order.
+
+    A shard that cannot be read to its end yields the rows before the failure and is added
+    to *failed*.
+    """
+    try:
+        with shard_path.open("rb") as fh:
+            for line in bounded_records(fh, shard_path, label="usage"):
+                try:
+                    obj = json.loads(line)
+                except (ValueError, RecursionError):  # past the nesting limit
+                    continue
+                if not isinstance(obj, dict) or obj.get("_type") != "tokens":
+                    continue
+                ts_raw = str(obj.get("ts") or "")
+                ts_epoch = _parse_row_ts(ts_raw)
+                if ts_epoch is None:
+                    continue
+                yield obj, ts_raw, ts_epoch
+    except (OSError, UnicodeDecodeError):
+        if failed is not None:
+            failed.append(shard_path)
+
+
+def _day_tables(shard_path: Path, failed: list[Path]) -> Iterator[DayTable]:
+    """The shard's rows that count in some mode, classified, as :class:`DayTable` chunks.
+
+    What a row is (its model, channel, category, purpose, and what it adds in each unit) is
+    decided here, once, so the pass that adds the window up never looks at a row again. A
+    chunk is given once it holds ``CHUNK_ROWS`` rows, so a day is never held whole.
+    """
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_table as day_table
+
+    table = day_table.DayTable()
+    # What one key decides is remembered for the shard, so a session's hundreds of turns
+    # classify it once.
+    is_session: dict[str, bool] = {}
+    models: dict[tuple[str, str], str] = {}
+    channels: dict[tuple[str, str], str] = {}
+    categories: dict[tuple[str, str], str] = {}
+    purposes: dict[tuple[str, str], str] = {}
+    scanned = 0
+    for obj, ts_raw, ts_epoch in _shard_rows(shard_path, failed):
+        scanned += 1
+        if scanned % day_table.CHUNK_ROWS == 0:
+            # Whatever the rows held, the memos hold no more than a chunk's worth of keys.
+            is_session.clear()
+            models.clear()
+            channels.clear()
+            categories.clear()
+            purposes.clear()
+        slot = str(obj.get("slot") or "")
+        # Dropped here, before ANY accumulator sees it, so every figure on the page is
+        # computed over one population. A subagent is a fragment of another session's turn
+        # rather than a session, and it carries no field pointing back at the session that
+        # spawned it, so it can be neither listed nor attributed. Filtering at the grouping
+        # step instead would leave it in the totals and force a reconciling footnote for
+        # money with no row.
+        if slot:
+            ok = is_session.get(slot)
+            if ok is None:
+                ok = is_session[slot] = is_session_slot(slot)
+            if not ok:
+                continue
+        billed_credits, billed_cost = _billed(obj, "credits"), _billed(obj, "cost")
+        values: list[float | None] = []
+        for field, split in _MODE_RULES:
+            own, other = (billed_credits, billed_cost)[:: 1 if field == "credits" else -1]
+            if _skips(own, other, split and field == "cost"):
+                values.append(None)
+                continue
+            raw_credits = obj.get(field)
+            # Shards written before the persist-side guard can already hold `NaN` /
+            # `Infinity` -- `json.loads` accepts those bare tokens even though they are not
+            # valid JSON. Letting one through would poison every total it touches and make
+            # `web.json_response` emit a body no browser can parse, so the row is dropped
+            # rather than counted as free. A string or an int wider than a double is dropped
+            # the same way; a row with no credits is a turn that billed none.
+            values.append(0.0 if not raw_credits else _finite_number(raw_credits))
+        if all(v is None for v in values):
+            continue
+        provider = str(obj.get("provider") or "")
+        model_raw = str(obj.get("model") or "")
+        model = models.get((model_raw, provider))
+        if model is None:
+            # Same canonicalisation the daily chart and the series apply, so a model that
+            # crossed a provider id migration never splits into two rows.
+            model = models[(model_raw, provider)] = (
+                model_registry.canonicalize_for_provider(model_raw, provider) or "unknown"
+            )
+        # The app that owns the session, stamped at write time from `slot._app`. Read per
+        # row and grouped over every row in the window, so an app's total does not depend
+        # on its sessions surviving the `_COST_TOP_CONVOS` cut below.
+        app_raw = obj.get("app")
+        app = app_raw if isinstance(app_raw, str) else ""
+        agent_raw = obj.get("agent")
+        agent = agent_raw if isinstance(agent_raw, str) else ""
+        channel = channels.get((slot, agent))
+        if channel is None:
+            channel = channels[(slot, agent)] = usage_channel_of(slot, agent)
+        category = categories.get((slot, app))
+        if category is None:
+            category = categories[(slot, app)] = session_category(slot, app)
+        surface = str(obj.get("surface") or "")
+        purpose = purposes.get((surface, slot))
+        if purpose is None:
+            purpose = purposes[(surface, slot)] = _purpose_of(obj, slot)
+        table.add(
+            ts_raw,
+            ts_epoch,
+            (  # in the order of the table's ``KINDS``
+                slot,
+                model,
+                channel,
+                category,
+                purpose,
+                app,
+                str(obj["transcript"]) if obj.get("transcript") else "",
+            ),
+            _coerce_int(obj.get("context_used")),
+            _coerce_int(obj.get("context_window")),
+            billed_credits,
+            billed_cost,
+            values,
+        )
+        if table.n >= day_table.CHUNK_ROWS or table.size >= day_table.CHUNK_BYTES:
+            yield table
+            table = day_table.DayTable()
+    if table.n:
+        yield table
+
+
+def _classification_fingerprint() -> str:
+    """A digest of what the classifiers answer for a fixed set of keys.
+
+    A day's table keeps each row's channel, category, purpose and model as classified when
+    it was built. The cache is tied to the release, but the classifiers can change between
+    releases (a new transport, a renamed purpose); a change the probes can see changes this
+    digest, so tables built before it are rebuilt. The answers of a key the probes do not
+    reach are not covered: delete ``usage/tokens-derived/`` after such an edit.
+    """
+    import hashlib
+
+    # A shape of every transport the session key can name, and the surfaces and models the
+    # rules tell apart.
+    slots = (
+        "", "chat-1-1700000000", "telegram_1", "slack:C1:1", "discord:1", "cron:nightly",
+        "cron:nightly:run-a", "_hb", "subagent:w1", "member-ops.memory-member-ops-1a2b",
+        "thread:member-ops.memory-member-ops-1a2b:9", "task-review-x", "taskrunner:t0",
+        "notes-1", "kas-1", "workflow:w", "unrecognised",
+    )  # fmt: skip
+    surfaces = (
+        *("", "dashboard", "bg:chat_title", "bg:x_auto_title", "bg:session_summary"),
+        *("bg:consolidation", "bg:skill_merge", "bg:other"),
+    )
+    models = ("opus", "claude-sonnet-4-5", "global.anthropic.claude-opus-4-1", "kiro-auto")
+    seen: list[Any] = []
+    for slot in slots:
+        seen.append(
+            (
+                is_session_slot(slot),
+                usage_channel_of(slot, ""),
+                usage_channel_of(slot, "kirocrew-mate-worker"),
+                session_category(slot),
+                session_category(slot, "notes"),
+                [_purpose_of({"surface": surface}, slot) for surface in surfaces],
+            )
+        )
+    for provider in ("claude_code", "acp"):
+        seen.append([model_registry.canonicalize_for_provider(m, provider) for m in models])
+    # The code that decides what a row adds, so an edit to it between two releases counts too.
+    from kiro_crew.dashboard.handlers.telemetry_spend_day_table import DayTable
+
+    seen.append((_day_tables.__code__.co_code, DayTable.add.__code__.co_code))
+    return hashlib.sha256(repr(seen).encode("utf-8")).hexdigest()[:16]
+
+
+def _shard_tables(
+    shard_path: Path, today: date, build: str, *, cached: bool = True
+) -> Iterator[DayTable]:
+    """The :class:`DayTable` chunks of one shard, in file order.
+
+    A closed day's come from the derived cache while it holds them for the shard as it is
+    now; when it does not, they are built from the shard and written as they are made. A
+    shard is closed when it is named for a usage day before *today*: nothing appends to it
+    any more, and a late append that does happen changes its size, which the cache notices.
+    The open day's shard, and any shard not named for a day, is read every time and kept
+    nowhere. A file whose frame cannot be used raises the cache's ``CacheFault``.
+    """
+    from kiro_crew.dashboard.handlers import telemetry_spend_day_cache as day_cache
+    from kiro_crew.dashboard.handlers.telemetry_spend_day_table import DayTable
+
+    try:
+        named = date.fromisoformat(shard_path.stem)
+    except ValueError:
+        named = None
+    closed = cached and named is not None and named < today
+    if closed:
+        frames = day_cache.open_frames(shard_path, build)
+        if frames is not None:
+            with contextlib.closing(frames):  # the file is shut before a fault is handled
+                for doc in frames:
+                    try:
+                        table = DayTable.from_json(doc)
+                    except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+                        raise day_cache.CacheFault(shard_path) from exc
+                    yield table
+            return
+    writer = None
+    if closed:
+        try:
+            writer = day_cache.begin(shard_path, build, shard_path.stat())
+        except OSError:
+            writer = None
+    failed: list[Path] = []
+    finished = False
+    try:
+        for table in _day_tables(shard_path, failed):
+            if writer is not None:
+                writer.add(table.to_json())
+            yield table
+        finished = not failed
+    finally:
+        if writer is not None:
+            if finished:
+                writer.commit()
+            else:
+                writer.abort()
+
+
 def cost_breakdown(
     days: float = SPEND_WINDOW_DAYS,
     until: float | None = None,
     spend_field: str | None = None,
+    *,
+    _sums: tuple[dict[str, Any], bool, bool] | None = None,
 ) -> dict[str, Any]:
     """Aggregate per-turn spend from the token row store into a cost view.
 
@@ -281,7 +534,8 @@ def cost_breakdown(
     except OSError:
         cache_key = None
     if (
-        cache_key is not None
+        _sums is None
+        and cache_key is not None
         and _COST_CACHE_KEY == cache_key
         and _COST_CACHE is not None
         and (now - _COST_CACHE_TS) < _COST_CACHE_TTL
@@ -294,50 +548,49 @@ def cost_breakdown(
         HIGH_CONTEXT_TOKENS,
         spend_advice,
     )
+    from kiro_crew.dashboard.handlers.telemetry_spend_day_cache import build_id
+    from kiro_crew.dashboard.handlers.telemetry_spend_day_table import MODES, replay
     from kiro_crew.dashboard.handlers.telemetry_subagent_credits import subagent_credit_parts
 
-    def _blank() -> dict[str, Any]:
-        return {"credits": 0.0, "turns": 0}
+    nested = _sums is not None
+    # Every unit's sums over the window, from ONE pass over its rows. A closed day's rows
+    # come from the derived per-day cache, the open day's from its shard. The nested dollar
+    # view of a window with both units is handed the credits view's pass: its answer is part
+    # of the outer one, so it is neither looked up in nor kept in the memo.
+    build = build_id(HIGH_CONTEXT_TOKENS, _classification_fingerprint())
+    today = usage_day(datetime.fromtimestamp(now), usage_zone())
 
-    cur_tot, prev_tot = _blank(), _blank()
-    by_model: dict[str, dict[str, Any]] = {}
-    by_channel: dict[str, dict[str, Any]] = {}
-    prev_model: dict[str, float] = {}
-    prev_channel: dict[str, float] = {}
-    bands: dict[int, list[float]] = {}
-    convos: dict[str, dict[str, Any]] = {}
-    by_category: dict[str, dict[str, Any]] = {}
-    prev_category: dict[str, float] = {}
-    by_purpose: dict[str, dict[str, Any]] = {}
-    prev_purpose: dict[str, float] = {}
-    # Per-session spend for the folder roll-up. The current period reads
-    # ``convos``; these hold what it does not: prior-period credits per session,
-    # and current spend on rows with no slot.
-    prev_slot: dict[str, float] = {}
-    prev_transcript: dict[str, str] = {}
-    no_slot = _blank()
-    priciest: dict[str, Any] = {"credits": 0.0, "slot": "", "ts": ""}
-    high_context = 0.0
+    def _pass(modes: tuple[str, ...]) -> tuple[dict[str, Any], bool, bool]:
+        from kiro_crew.dashboard.handlers.telemetry_spend_day_cache import CacheFault, discard
 
-    def _window_rows() -> Iterator[tuple[dict[str, Any], str, float]]:
-        """Each token row stamped inside the window or the one before it."""
-        for shard_path in shard_paths:
+        faults = 0
+        while True:
             try:
-                with shard_path.open("rb") as fh:
-                    for line in bounded_records(fh, shard_path, label="usage"):
-                        try:
-                            obj = json.loads(line)
-                        except (ValueError, RecursionError):  # past the nesting limit
-                            continue
-                        if not isinstance(obj, dict) or obj.get("_type") != "tokens":
-                            continue
-                        ts_raw = str(obj.get("ts") or "")
-                        ts_epoch = _parse_row_ts(ts_raw)
-                        if ts_epoch is None or ts_epoch < prior_cutoff or ts_epoch >= upper:
-                            continue
-                        yield obj, ts_raw, ts_epoch
-            except (OSError, UnicodeDecodeError):
-                continue
+                return replay(
+                    (
+                        table
+                        for shard_path in shard_paths
+                        for table in _shard_tables(shard_path, today, build, cached=faults < 3)
+                    ),
+                    prior_cutoff,
+                    cutoff,
+                    upper,
+                    HIGH_CONTEXT_TOKENS,
+                    modes,
+                )
+            except CacheFault as fault:
+                # A frame passed the file's checks and still cannot be used: drop the file and
+                # add the window up again, that day now from its shard. After three such
+                # passes the cache is left out of it.
+                discard(fault.shard)
+                faults += 1
+
+    if _sums is None:
+        if spend_field is None:
+            _sums = _pass(MODES)
+        else:
+            _sums = _pass((MODES[0] if spend_field == "credits" else MODES[1],))
+    states, saw_credits, saw_cost = _sums
 
     # The unit is read off the rows rather than the configured harness: a
     # dollar-billed harness records `cost` and leaves `credits` empty, and the
@@ -353,15 +606,6 @@ def cost_breakdown(
     if spend_field is not None:
         field = spend_field
     else:
-        saw_credits = saw_cost = False
-        for obj, _ts_raw, ts_epoch in _window_rows():
-            row_slot = str(obj.get("slot") or "")
-            if ts_epoch < cutoff or (row_slot and not is_session_slot(row_slot)):
-                continue
-            saw_credits = saw_credits or _billed(obj, "credits")
-            saw_cost = saw_cost or _billed(obj, "cost")
-            if saw_credits and saw_cost:
-                break
         field = "cost" if saw_cost and not saw_credits else "credits"
         mixed = saw_credits and saw_cost
     unit = "usd" if field == "cost" else "credits"
@@ -372,116 +616,19 @@ def cost_breakdown(
     split = mixed or spend_field is not None
     # Dollars keep their cents; credits read to one decimal as before.
     places = 4 if unit == "usd" else 1
-    for obj, ts_raw, ts_epoch in _window_rows():
-        if _skip_spend_row(obj, field, split):
-            continue
-        raw_credits = obj.get(field)
-        # Shards written before the persist-side guard can already
-        # hold `NaN` / `Infinity` — `json.loads` accepts those bare
-        # tokens even though they are not valid JSON. Letting one
-        # through would poison every total it touches and make
-        # `web.json_response` emit a body no browser can parse, so
-        # the row is dropped rather than counted as free. A string
-        # or an int wider than a double is dropped the same way; a
-        # row with no credits is a turn that billed none.
-        credits = 0.0 if not raw_credits else _finite_number(raw_credits)
-        if credits is None:
-            continue
-        # Same canonicalisation the daily chart and the series apply, so a model
-        # that crossed a provider id migration never splits into two rows.
-        model = (
-            model_registry.canonicalize_for_provider(
-                str(obj.get("model") or ""), str(obj.get("provider") or "")
-            )
-            or "unknown"
-        )
-        slot = str(obj.get("slot") or "")
-
-        # Dropped here, before ANY accumulator sees it, so every
-        # figure on the page is computed over one population. A
-        # subagent is a fragment of another session's turn rather
-        # than a session, and it carries no field pointing back at
-        # the session that spawned it, so it can be neither listed
-        # nor attributed. Filtering at the grouping step instead
-        # would leave it in the totals and force a reconciling
-        # footnote for money with no row.
-        if slot and not is_session_slot(slot):
-            continue
-        # The app that owns the session, stamped at write time from `slot._app`.
-        # Read per row and grouped here, over every row in the window, so an
-        # app's total does not depend on its sessions surviving the
-        # `_COST_TOP_CONVOS` cut below.
-        app_raw = obj.get("app")
-        app = app_raw if isinstance(app_raw, str) else ""
-        agent_raw = obj.get("agent")
-        ch = usage_channel_of(slot, agent_raw if isinstance(agent_raw, str) else "")
-
-        if ts_epoch < cutoff:
-            prev_tot["credits"] += credits
-            prev_tot["turns"] = int(prev_tot["turns"]) + 1
-            prev_model[model] = prev_model.get(model, 0.0) + credits
-            prev_channel[ch] = prev_channel.get(ch, 0.0) + credits
-            cat = session_category(slot, app)
-            prev_category[cat] = prev_category.get(cat, 0.0) + credits
-            purpose = _purpose_of(obj, slot)
-            prev_purpose[purpose] = prev_purpose.get(purpose, 0.0) + credits
-            prev_slot[slot] = prev_slot.get(slot, 0.0) + credits
-            if slot and obj.get("transcript"):
-                prev_transcript[slot] = str(obj["transcript"])
-            continue
-
-        cur_tot["credits"] += credits
-        cur_tot["turns"] = int(cur_tot["turns"]) + 1
-        if credits > float(priciest["credits"]):
-            priciest = {"credits": credits, "slot": slot, "ts": ts_raw}
-
-        for bucket, name in (
-            (by_model, model),
-            (by_channel, ch),
-            (by_category, session_category(slot, app)),
-            (by_purpose, _purpose_of(obj, slot)),
-        ):
-            e = bucket.setdefault(name, {"name": name, "credits": 0.0, "turns": 0})
-            e["credits"] = float(e["credits"]) + credits
-            e["turns"] = int(e["turns"]) + 1
-
-        used = _coerce_int(obj.get("context_used"))
-        if used > 0 and credits > 0:
-            bands.setdefault(min(used // 200_000, 5), []).append(credits)
-            if used >= HIGH_CONTEXT_TOKENS:
-                high_context += credits
-
-        if slot:
-            c = convos.setdefault(
-                slot,
-                {
-                    "slot": slot,
-                    "credits": 0.0,
-                    "turns": 0,
-                    "peak_pct": 0.0,
-                    "first_ts": ts_epoch,
-                    "last_ts": ts_epoch,
-                    "_occ": [],
-                    "transcript": "",
-                    "app": "",
-                },
-            )
-            if app:
-                c["app"] = app
-            if obj.get("transcript"):
-                c["transcript"] = str(obj["transcript"])
-            c["credits"] = float(c["credits"]) + credits
-            c["turns"] = int(c["turns"]) + 1
-            c["first_ts"] = min(float(c["first_ts"]), ts_epoch)
-            c["last_ts"] = max(float(c["last_ts"]), ts_epoch)
-            window = _coerce_int(obj.get("context_window"))
-            if used > 0 and window > 0:
-                pct = used / window * 100.0
-                c["peak_pct"] = max(float(c["peak_pct"]), pct)
-                c["_occ"].append((ts_epoch, pct))
-        else:
-            no_slot["credits"] += credits
-            no_slot["turns"] = int(no_slot["turns"]) + 1
+    # A window with no credits counts every turn no unit billed too (`_skip_spend_row`).
+    sums = states[MODES[0] if field == "credits" else MODES[1 if split else 2]]
+    cur_tot, prev_tot = sums.cur_tot, sums.prev_tot
+    by_model, by_channel = sums.by_model, sums.by_channel
+    by_category, by_purpose = sums.by_category, sums.by_purpose
+    prev_model, prev_channel = sums.prev_model, sums.prev_channel
+    prev_category, prev_purpose = sums.prev_category, sums.prev_purpose
+    bands, convos, no_slot = sums.bands, sums.convos, sums.no_slot
+    # Per-session spend for the folder roll-up. The current period reads
+    # ``convos``; these hold what it does not: prior-period credits per session,
+    # and current spend on rows with no slot.
+    prev_slot, prev_transcript = sums.prev_slot, sums.prev_transcript
+    priciest, high_context = sums.priciest, sums.high_context
 
     def _store(result: dict[str, Any]) -> dict[str, Any]:
         global _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS
@@ -489,8 +636,8 @@ def cost_breakdown(
             # Built before this view is memoised: the nested call stores its
             # own result in the same single-entry cache, replaced just below
             # unless a prime is pending.
-            result["usd"] = cost_breakdown(days, until, spend_field="cost")
-        if cache_key is not None and not priming:
+            result["usd"] = cost_breakdown(days, until, spend_field="cost", _sums=_sums)
+        if cache_key is not None and not priming and not nested:
             _COST_CACHE, _COST_CACHE_KEY, _COST_CACHE_TS = result, cache_key, now
         return result
 

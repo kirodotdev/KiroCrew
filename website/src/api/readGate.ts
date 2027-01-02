@@ -45,7 +45,7 @@
  *
  * While a page load puts its first screen together (`lib/firstScreen`), only the reads
  * that screen is made of go out (`asFirstScreenRead`): the session list, the open chat and
- * the workspace's look, and in a browser that never finished setup the reads that say
+ * the workspace's look, on the Bots page the Bots and their teams (`ofBotsFirstScreen`), and in a browser that never finished setup the reads that say
  * whether it gets a setup screen instead (`setupRead`). Every other read is kept back whole, holding no place, and they all
  * go out when the first screen is over: what a person may have to decide first, then
  * the front reads, then the ordinary ones.
@@ -56,7 +56,7 @@
 import type { QueryFunctionContext } from '@tanstack/react-query'
 import { registerModuleStateReset } from '../lib/moduleStateReset'
 import { holdDeadline } from '../lib/withDeadline'
-import { firstScreenOver, noteFirstScreenStatus, onFirstScreenOver } from '../lib/firstScreen'
+import { botsFirstScreen, firstScreenOver, noteFirstScreenStatus, onFirstScreenOver } from '../lib/firstScreen'
 
 export const READ_GATE_WIDTH = 4
 /** With one of the browser's six connections left for a send. */
@@ -74,6 +74,9 @@ const gates = new Map<string, Gate>()
 let frontDepth = 0
 /** How many `asFirstScreenRead` calls are on the stack right now. */
 let firstScreenDepth = 0
+
+/** How many `asBackgroundRead` calls are on the stack right now. */
+let backgroundDepth = 0
 
 /** A read kept back until the first screen is over, and its place in that order. */
 interface KeptBack {
@@ -97,6 +100,7 @@ export function __resetReadGateForTests(): void {
   gates.clear()
   frontDepth = 0
   firstScreenDepth = 0
+  backgroundDepth = 0
   keptBack = []
 }
 registerModuleStateReset(__resetReadGateForTests)
@@ -128,6 +132,26 @@ export function asFirstScreenRead<T>(read: () => T): T {
   } finally {
     firstScreenDepth -= 1
   }
+}
+
+/** Run *read* for a chat nobody is opening: one the gateway said has moved. What it starts
+ *  before it returns is no part of the first screen, and leaves the chat `index.html` asked
+ *  for to the pane that opens it. */
+export function asBackgroundRead<T>(read: () => T): T {
+  backgroundDepth += 1
+  try {
+    return read()
+  } finally {
+    backgroundDepth -= 1
+  }
+}
+
+export const inBackgroundRead = (): boolean => backgroundDepth > 0
+
+/** Run *read* as the Bots page's first screen does while a load puts that page together: the
+ *  page draws no row without it. In the ordinary line at any other time and on any other page. */
+export function ofBotsFirstScreen<T>(read: () => T): T {
+  return botsFirstScreen() ? asFirstScreenRead(() => asFrontRead(read)) : read()
 }
 
 /**
