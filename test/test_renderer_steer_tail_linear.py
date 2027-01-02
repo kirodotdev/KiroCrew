@@ -21,7 +21,9 @@ from kiro_crew.telegram import renderer_display as telegram_display
 
 #: Each renderer's unclosed-frame literal before the tail was bounded, oracle only.
 OLD_DISCORD_TAIL = re.compile(r"\[STEERING\b[^\]\r\n]*$")
-OLD_TELEGRAM_TAIL = re.compile(r"\[STEERING\b[^\]]*$")
+#: Telegram cuts a frame head with its colon to the end (it may span lines), then a
+#: bare ``[STEERING`` word on the last line only, as Discord does.
+TELEGRAM_HEAD_TAIL = re.compile(r"\[STEERING\s+(?i:steer)-[0-9a-f-]+\s*:[^\]]*$")
 
 
 def oracle_discord(text: str) -> str:
@@ -30,7 +32,8 @@ def oracle_discord(text: str) -> str:
 
 
 def oracle_telegram(text: str) -> str:
-    cleaned = OLD_TELEGRAM_TAIL.sub("", strip_steering_acks(text))
+    cleaned = TELEGRAM_HEAD_TAIL.sub("", strip_steering_acks(text))
+    cleaned = OLD_DISCORD_TAIL.sub("", cleaned)
     return re.sub(r"\n{3,}", "\n\n", cleaned).strip()
 
 
@@ -126,7 +129,7 @@ class _RecordingRe:
 
 TAIL_READERS = [
     pytest.param(discord_text, OLD_DISCORD_TAIL.pattern, oracle_discord, id="discord"),
-    pytest.param(telegram_display, OLD_TELEGRAM_TAIL.pattern, oracle_telegram, id="telegram"),
+    pytest.param(telegram_display, OLD_DISCORD_TAIL.pattern, oracle_telegram, id="telegram"),
 ]
 
 

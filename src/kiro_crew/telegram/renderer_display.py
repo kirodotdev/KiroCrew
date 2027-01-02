@@ -150,7 +150,15 @@ def _strip_steering(text: str) -> str:
     # A match cannot start before the last ``]``, so the literal runs on the text
     # after it only; every opener before it would scan to that bracket and fail.
     bound = cleaned.rfind("]") + 1
-    tail = re.sub(r"\[STEERING\b[^\]]*$", "", cleaned[bound:])  # unclosed, still streaming
+    # A frame head with its colon (``steer-<id>:``) may run over several lines, as
+    # the closed frame does; the first such head matches to the end, so this is linear.
+    head = r"\[STEERING\s+(?i:steer)-[0-9a-f-]+\s*:[^\]]*$"
+    cleaned = cleaned[:bound] + re.sub(head, "", cleaned[bound:])  # unclosed, streaming
+    # A bare ``[STEERING`` word is cut on its own last line only, so prose after it
+    # stays. As in the Discord renderer, the literal reads only that last line.
+    last_end = max(cleaned.rfind("]"), cleaned.rfind("\r"))
+    bound = max(last_end, cleaned.rfind("\n", 0, len(cleaned) - 1)) + 1
+    tail = re.sub(r"\[STEERING\b[^\]\r\n]*$", "", cleaned[bound:])  # unclosed, streaming
     cleaned = cleaned[:bound] + tail
     # Collapse the gaps left behind, outside code: a blank line inside a code block
     # separates code, so only the prose is capped.
