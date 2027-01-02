@@ -24,6 +24,7 @@ from kiro_crew.session_storage_parts.batch_manifest import (
 from kiro_crew.session_storage_parts.crew_staging import (
     _crew_staging,
     _discard_crew_staging,
+    _retry_crew_discards,
     _unlisted_crew_staging,
 )
 from kiro_crew.session_storage_parts.file_moves import _batch_dir, _mutation_lock, _unlisted_files
@@ -575,6 +576,7 @@ def _empty_trash_locked(
     else:
         targets = [_batch_dir(batch_id) for batch_id in batch_ids]
 
+    _retry_crew_discards()
     freed = 0
     for target in targets:
         try:
