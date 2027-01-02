@@ -127,13 +127,15 @@ it, and the background session and the warm pool start once the share pass is ap
 
 A start with a PreToolUse hook on one MCP tool holds nothing, and Slack connects behind the
 round. Until that tool's server has listed it, such a hook asks on the whole server, or on
-every tool when it gives the tool's bare name, and a chat keeps the rules it began with: one
-begun too early would show a card for each of those calls.
+every tool when it gives the tool's bare name, and a chat keeps the rules it began with. In a
+dashboard chat the owner's grants still answer that ask ([security](security.md),
+"Batch-guard grant"); a channel chat begun too early would show a card for each call.
 `acp/fabric_kas_hook_coverage.a_hook_reads_tool_lists` decides it over the hooks of the Hooks
-page, of the user's hook files and of every agent file. It does not see a hook in a project
-folder's own `.kiro/hooks`, nor one on a server no start has heard from. The grants a hook
-holds back and the tools a chat keeps loaded need no wait: until a server has answered, they
-come from its stored names (`known_tool_names`).
+page, of the user's hook files and of every agent file. It does not see a hook on a server no
+start has heard from, nor one in a project folder's own `.kiro/hooks`: a channel chat that
+works in such a folder can still begin too early. The grants a hook holds back and the tools a
+chat keeps loaded need no wait: until a server has answered, they come from its stored names
+(`known_tool_names`).
 `test_cautious_boot_person_first_fabric.py`, `test_gateway_start_mcp_round_fabric.py` and
 `test_kas_tool_names_before_probe_fabric.py` pin this.
 
