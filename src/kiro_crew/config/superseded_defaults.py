@@ -765,6 +765,25 @@ SUPERSEDED_DEFAULTS: tuple[SupersededDefault, ...] = (
             "restart the gateway"
         ),
     ),
+    # The protected copy of app UI scripts went from off to on. Old full saves wrote
+    # false on every install, so most upgraded installs store it without having chosen it.
+    #
+    # REPORT-ONLY: false is also the owner's way to read scripts from the app's
+    # folder, so adopting would override an explicit choice. The report says how to
+    # turn it on; the owner decides.
+    SupersededDefault(
+        dotted_key="agent.apps_ui_protected_copy",
+        old_default=False,
+        new_default=True,
+        changed_in="#48798",
+        note=(
+            "this setting serves app UI scripts from a copy no sandboxed process can "
+            "write; to turn it on, run `kirocrew config set agent.apps_ui_protected_copy "
+            "true`; it applies on the next script request. The copy follows no link, so "
+            "a script reached only through a directory link in ui/ is not served "
+            "while it is on"
+        ),
+    ),
     # A chat's browser window closed after 15 minutes without a step, and an unsent form
     # and a sign-in kept in the tab went with it. It stays open now unless the owner names
     # a time. Whole-document saves wrote the 15 nobody chose into most installs.

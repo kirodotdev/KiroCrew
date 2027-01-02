@@ -667,9 +667,11 @@ POST /api/apps/register
 ```
 
 The call is idempotent: registering again with a newer version updates the entry.
-With `agent.apps_ui_protected_copy` on (off by default), the dashboard runs the UI
+With `agent.apps_ui_protected_copy` on (the default), the dashboard runs the UI
 scripts (`.js`, `.mjs`) that were in the app's folder at its last registration, so
-an app that changes its UI registers again to ship it.
+an app that changes its UI registers again to ship it. The copy follows no link,
+so a script reached only through a directory link inside `ui/` is not served while
+the setting is on; keep scripts in real directories.
 `resources` and `lifecycle` default to `app` when omitted; the gateway always
 records `origin` as `external` and ignores any `origin` in the body. Use this when the app has its own build or package system, needs
 runtime-dynamic agent configuration, or manages its own agent, skill, and MCP

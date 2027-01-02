@@ -29,17 +29,6 @@ INSTALLED = b"export default () => 'installed'\n"
 CHANGED = b"export default () => 'changed on disk'\n"
 
 
-@pytest.fixture(autouse=True)
-def _protected_copy_on():  # type: ignore[no-untyped-def]
-    """Every test here is about the opt-in protected copy, so it is switched on;
-    the default (off) is pinned by the two tests that patch it back."""
-    from kiro_crew.apps import protected_app_ui
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(protected_app_ui, "enabled", lambda: True)
-        yield
-
-
 def _source_with_ui(tmp_path, *, name="test-app", version="1.0.0", body=INSTALLED):
     src = _make_app_source(
         tmp_path / version, name=name, version=version, ui={"entry": "index.mjs"}
@@ -468,6 +457,120 @@ async def test_a_failed_ui_copy_still_answers_the_committed_registration(app_hom
     assert resp.status == 201
     assert body["secret"]
     assert body["code"] == "app_ui_copy_failed"
+    assert "does not load until it is registered again" in body["warning"]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_ui_copy_with_the_setting_off_says_the_folder_is_served(app_home):
+    """With the setting off the folder is served, so the warning names no outage."""
+    from kiro_crew.apps import protected_app_ui
+
+    def _full_disk(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    (apps_dir() / "self-app" / "ui").mkdir(parents=True)
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(protected_app_ui, "record_folder", _full_disk)
+        mp.setattr(protected_app_ui, "enabled", lambda: False)
+        async with TestClient(TestServer(_make_routes_app(dashboard_user="owner"))) as client:
+            resp = await client.post(
+                "/api/apps/register",
+                json={"name": "self-app", "version": "1.0.0", "displayName": "Self App"},
+            )
+            body = await resp.json()
+    assert resp.status == 201
+    assert body["code"] == "app_ui_copy_failed"
+    assert "still served from its folder" in body["warning"]
+    assert "does not load" not in body["warning"]
+
+
+@pytest.mark.parametrize("on", [True, False])
+def test_a_copy_failure_note_follows_the_setting(monkeypatch, on):
+    """The note a registry install and an HTTP registration both report."""
+    from kiro_crew.apps import protected_app_ui
+
+    monkeypatch.setattr(protected_app_ui, "enabled", lambda: on)
+    note = protected_app_ui.copy_failure_note("disk full")
+    assert "disk full" in note
+    assert ("does not load until it is registered again" in note) is on
+    assert ("still served from its folder" in note) is not on
+
+
+@pytest.mark.asyncio
+async def test_a_failed_copy_on_re_registration_serves_no_earlier_scripts(app_home):
+    """The new version is committed, so the copy of the old one must not run for it."""
+    from kiro_crew.apps import protected_app_ui
+
+    ui = apps_dir() / "self-app" / "ui"
+    ui.mkdir(parents=True)
+    (ui / "index.mjs").write_bytes(INSTALLED)
+
+    def _full_disk(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk full")
+
+    async with TestClient(TestServer(_make_routes_app(dashboard_user="owner"))) as client:
+        first = {"name": "self-app", "version": "1.0.0", "displayName": "Self App"}
+        assert (await client.post("/api/apps/register", json=first)).status == 201
+        assert await _get("/apps/self-app/ui/index.mjs") == (200, INSTALLED)
+        (ui / "index.mjs").write_bytes(CHANGED)
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(protected_app_ui, "record_folder", _full_disk)
+            resp = await client.post("/api/apps/register", json={**first, "version": "2.0.0"})
+            assert (await resp.json())["code"] == "app_ui_copy_failed"
+
+    status, _ = await _get("/apps/self-app/ui/index.mjs")
+    assert status == 404
+
+
+def test_an_installed_folder_keeps_scripts_under_build_input_names(app_home):
+    """A self-managed UI may import from its own ``node_modules``; the folder read
+    served it, so the copy holds it. Gateway-owned trees and VCS data stay out."""
+    from kiro_crew.apps import protected_app_ui
+
+    folder = apps_dir() / "self-app"
+    dep = folder / "ui" / "node_modules" / "pkg"
+    dep.mkdir(parents=True)
+    (folder / "ui" / "index.mjs").write_bytes(INSTALLED)
+    (dep / "browser.js").write_bytes(INSTALLED)
+    (folder / "ui" / ".git").mkdir()
+    (folder / "ui" / ".git" / "hook.js").write_bytes(CHANGED)
+
+    protected_app_ui.record_folder(apps_dir(), "self-app")
+
+    copy = protected_app_ui.copy_root("self-app")
+    assert (copy / "node_modules" / "pkg" / "browser.js").read_bytes() == INSTALLED
+    assert not (copy / ".git").exists()
+
+
+def test_an_install_source_still_leaves_build_inputs_out(tmp_path):
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "node_modules").mkdir(parents=True)
+    (ui / "node_modules" / "dep.mjs").write_bytes(CHANGED)
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert not (dest / "node_modules").exists()
+
+
+def test_a_script_reached_only_through_a_directory_link_is_not_copied(tmp_path):
+    """The copy reads no link, so such a script is not served while the copy is on;
+    following contained links is left to its own change."""
+    from kiro_crew.apps import protected_app_ui
+
+    ui = tmp_path / "ui"
+    (ui / "build").mkdir(parents=True)
+    (ui / "build" / "index.mjs").write_bytes(INSTALLED)
+    make_dir_link(ui / "dist", ui / "build")
+
+    dest = tmp_path / "copy"
+    dest.mkdir()
+    protected_app_ui._copy_scripts(ui, dest)
+
+    assert (dest / "build" / "index.mjs").read_bytes() == INSTALLED
+    assert not (dest / "dist").exists()
 
 
 @pytest.mark.asyncio
@@ -524,7 +627,20 @@ def test_off_by_default_an_uninstall_goes_ahead_when_the_mark_cannot_be_written(
     assert not (app_dir("test-app") / "installed.json").exists()
 
 
-def test_the_config_setting_is_off_by_default(app_home):
+def test_a_fresh_config_has_the_protected_copy_on(app_home):
+    from kiro_crew.apps import protected_app_ui
     from kiro_crew.config.loader import KiroCrewConfig
 
+    assert KiroCrewConfig.load().agent.apps_ui_protected_copy is True
+    assert protected_app_ui.enabled() is True
+
+
+def test_an_explicit_stored_false_is_respected(app_home):
+    from kiro_crew.apps import protected_app_ui
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    cfg = KiroCrewConfig.load()
+    cfg.agent.apps_ui_protected_copy = False
+    cfg.save()
     assert KiroCrewConfig.load().agent.apps_ui_protected_copy is False
+    assert protected_app_ui.enabled() is False

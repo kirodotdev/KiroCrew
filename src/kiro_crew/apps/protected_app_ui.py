@@ -67,6 +67,8 @@ _WITHDRAWN_PREFIX = ".withdrawn-"
 #: The UI route refuses larger files (``routes_static._UI_MAX_BYTES``), so none is kept.
 _MAX_BYTES = 8 * 1024 * 1024
 _INSTALLED_META = "installed.json"
+#: What an install leaves out as build input, yet an app's own folder may serve as UI.
+_BUILD_INPUT_DIRS = frozenset({"node_modules", ".venv", "__pycache__"})
 
 
 def _kind_dir() -> Path:
@@ -104,7 +106,9 @@ def _inside(path: str, root: Path) -> bool:
     return Path(path).is_relative_to(root)
 
 
-def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = False) -> None:
+def _copy_scripts(
+    src_root: Path, dest_root: Path, *, allow_hardlinks: bool = False, installed: bool = False
+) -> None:
     """Copy every regular script file under *src_root* into *dest_root*.
 
     Links are never followed, at a file or a directory, so nothing outside the tree
@@ -112,7 +116,9 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
     install copies whatever its link count; an app's own folder never gets it, since
     a hard link there could stand for a file outside the tree. shortcut: a script
     reached only through an in-tree directory link is not copied, so it is not
-    served; follow contained links if an app ever needs one.
+    served; follow contained links if an app ever needs one. *installed* is for an
+    app's own folder, which no install filtered: only the gateway's own trees and
+    VCS data are left out, so every script the folder read served is kept.
     """
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     flags |= getattr(os, "O_BINARY", 0)
@@ -126,7 +132,10 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
 
     def _skipped_dir(dir_path: str, name: str) -> bool:
         # The same names an install leaves out of the app tree (build inputs,
-        # dependency trees, VCS data), and every link or junction.
+        # dependency trees, VCS data; less the build inputs for an installed
+        # folder), and every link or junction.
+        if installed and name in _BUILD_INPUT_DIRS:
+            return is_link_or_junction(Path(dir_path) / name)
         return copy_skips_name(name) or is_link_or_junction(Path(dir_path) / name)
 
     for dir_path, dirs, files in os.walk(src_root, onerror=_raise, followlinks=False):
@@ -168,14 +177,20 @@ def _copy_scripts(src_root: Path, dest_root: Path, *, allow_hardlinks: bool = Fa
 
 
 def record(
-    app_name: str, ui_dir: Path | None, container: Path, *, allow_hardlinks: bool = False
+    app_name: str,
+    ui_dir: Path | None,
+    container: Path,
+    *,
+    allow_hardlinks: bool = False,
+    installed: bool = False,
 ) -> Path | None:
     """Replace *app_name*'s copy with the scripts in *ui_dir*; return the previous copy.
 
     ``None`` for *ui_dir* records a copy with no script, reading nothing.
     *container* is the tree *ui_dir* belongs to: a *ui_dir* that resolves outside it
     (a dev-mode link, an escaping link) copies nothing. *allow_hardlinks* is set
-    only for the source an install or update copies from (:func:`_copy_scripts`).
+    only for the source an install or update copies from, *installed* only for an
+    app's own folder (:func:`_copy_scripts`).
     The previous copy is kept
     aside and returned, so a caller inside a transaction can put it back
     (:func:`restore`) or drop it (:func:`discard`). Raises ``OSError`` or
@@ -194,7 +209,7 @@ def record(
             and ui_real.is_relative_to(os.path.realpath(container))
             and ui_real.is_dir()
         ):
-            _copy_scripts(ui_real, tmp, allow_hardlinks=allow_hardlinks)
+            _copy_scripts(ui_real, tmp, allow_hardlinks=allow_hardlinks, installed=installed)
         if target.exists():
             previous = kind / f"{_OLD_PREFIX}{app_name}-{secrets.token_hex(4)}"
             replace_with_retry(target, previous)
@@ -236,15 +251,15 @@ def discard_set_aside(app_name: str) -> None:
 
 
 def enabled() -> bool:
-    """Whether ``agent.apps_ui_protected_copy`` is on. Off, the default, is main's
-    behaviour: scripts are served from the app's folder. Blocking (a config read)."""
+    """Whether ``agent.apps_ui_protected_copy`` is on. On is the default; off serves
+    scripts from the app's folder. Blocking (a config read)."""
     from kiro_crew.config.loader import KiroCrewConfig
 
     try:
-        return bool(getattr(KiroCrewConfig.load().agent, "apps_ui_protected_copy", False))
+        return bool(getattr(KiroCrewConfig.load().agent, "apps_ui_protected_copy", True))
     except Exception:  # noqa: BLE001 - an unreadable config keeps the default
         logger.warning("agent.apps_ui_protected_copy: config load failed", exc_info=True)
-        return False
+        return True
 
 
 def ui_roots(
@@ -350,7 +365,43 @@ def record_folder(apps_root: Path, app_name: str) -> None:
         # folder that is itself a link would vouch for a ``ui`` outside the install.
         raise ValueError(f"app folder {app_name} is a link; its UI scripts are not copied")
     with app_record_lock(app_name):
-        discard(record(app_name, folder / "ui", folder))
+        discard(record(app_name, folder / "ui", folder, installed=True))
+
+
+def record_registration(apps_root: Path, app_name: str) -> str | None:
+    """Copy the scripts of a registration that has committed; return why it failed.
+
+    On failure the copy of an earlier registration is withdrawn, so the version just
+    registered never runs another version's scripts; the next registration that
+    copies serves again (:func:`record`). ``None`` on success. Blocking.
+    """
+    try:
+        record_folder(apps_root, app_name)
+    except (OSError, ValueError) as exc:
+        logger.warning("could not copy app %s's UI scripts", app_name, exc_info=True)
+        try:
+            withdraw(app_name)
+        except (OSError, ValueError):
+            logger.warning("could not withdraw app %s's earlier UI scripts", app_name)
+        return str(exc)
+    return None
+
+
+def copy_failure_note(reason: str) -> str:
+    """Say what a failed copy of a registration's scripts means for its UI.
+
+    While the setting is on no scripts are served until a copy succeeds; while it
+    is off the folder is served, so the UI still loads. Blocking (a config read).
+    """
+    if enabled():
+        return (
+            f"could not keep a copy of its UI scripts ({reason}); "
+            "its UI does not load until it is registered again"
+        )
+    return (
+        f"could not refresh the protected copy of its UI scripts ({reason}); "
+        "its UI is still served from its folder while agent.apps_ui_protected_copy is off"
+    )
 
 
 def _recover_set_aside(app_name: str) -> None:

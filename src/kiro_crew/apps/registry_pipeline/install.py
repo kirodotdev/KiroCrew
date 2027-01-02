@@ -77,6 +77,7 @@ from kiro_crew.apps.registry_pipeline.install_clone import (
     _refuse_identity_mismatch,
     _report_retained_stale_checkouts,
 )
+from kiro_crew.apps.registry_pipeline.install_consent import _clear_earlier_memory_consent
 from kiro_crew.apps.registry_pipeline.install_desktop_gate import (
     DESKTOP_BUILD_STEP_UNSUPPORTED,
     _desktop_build_refusal,
@@ -280,35 +281,6 @@ def _adoption_pending(name: str) -> str | None:
     from kiro_crew.apps.builtin_adoption import pending_install_refusal
 
     return pending_install_refusal(pin)
-
-
-async def _clear_earlier_memory_consent(name: str) -> str:
-    """Remove memory consent an earlier app under *name* left, off the loop; the refusal.
-
-    Only for a new registration (no install record there): an update keeps its consent,
-    and so does a record that is there but does not read, which ``register_external_app``
-    refuses before anything changes. A worker may wait for the consent lock, where the
-    loop could only try it once; ``register_external_app`` then finds nothing left to clear.
-    """
-
-    def clear() -> None:
-        from kiro_crew.apps.manager import (
-            INSTALLED_META_FILENAME,
-            _read_installed,
-            _record_absent,
-            app_dir,
-        )
-        from kiro_crew.memory_provider.consent import revoke_app
-
-        record = app_dir(name) / INSTALLED_META_FILENAME
-        if _record_absent(record) and _read_installed(name) is None:
-            revoke_app(name)
-
-    try:
-        await asyncio.to_thread(clear)
-    except (OSError, ValueError) as exc:
-        return f"could not clear earlier memory consent for {name!r}: {exc}"
-    return ""
 
 
 async def install_from_registry(
@@ -1758,6 +1730,11 @@ async def install_from_registry(
                 }
                 return outcome
 
+            from kiro_crew.apps import protected_app_ui  # noqa: PLC0415
+
+            ui_copy_error = await asyncio.to_thread(
+                protected_app_ui.record_registration, app_dir(name).parent, name
+            )
             log_lines.append("Pre-registered from cloned manifest (self-managed)")
             log_lines.append("App will update its own registration on next launch")
             # Retained moved-aside checkouts (the user can recover local edits;
@@ -1793,6 +1770,9 @@ async def install_from_registry(
             ):
                 log_lines.extend(ignored)
                 outcome["warnings"] = list(ignored)
+            if ui_copy_error:
+                note = await asyncio.to_thread(protected_app_ui.copy_failure_note, ui_copy_error)
+                outcome.setdefault("warnings", []).append(note)
             return outcome
 
         # Managed by Kiro Crew: copy to ~/.kiro/crew/apps/ and register resources

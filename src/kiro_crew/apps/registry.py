@@ -617,6 +617,7 @@ _PART_MODULES: tuple[str, ...] = tuple(
         "indexes",
         "manifests",
         "catalog",
+        "install_consent",
         "install_desktop_gate",
         "install_rollback",
         "install_clone",
@@ -980,7 +981,6 @@ if _typing.TYPE_CHECKING:
         Awaitable,
         StreamingLogLines,
         _adoption_pending,
-        _clear_earlier_memory_consent,
         _install_script_platform_refusal,
         _official_entry,
         _redact_log_via_context,
@@ -1011,6 +1011,9 @@ if _typing.TYPE_CHECKING:
         _report_retained_stale_checkouts,
         app_admission_denied,
         sel,
+    )
+    from kiro_crew.apps.registry_pipeline.install_consent import (  # noqa: F401
+        _clear_earlier_memory_consent,
     )
     from kiro_crew.apps.registry_pipeline.install_desktop_gate import (  # noqa: F401
         _DESKTOP_BUILD_REFUSAL,
