@@ -96,8 +96,9 @@ class LocalModel:
     jev_relative_pct: int
     #: The same ratio on the hard tier alone.
     hard_relative_pct: int
-    #: Peak resident memory of the server, measured, in GB, in the dtype its launcher
-    #: loads that holds the most on any host.
+    #: Peak resident memory of the server, measured, in GB. The card shows the peak
+    #: of the dtype the gateway predicts the preset's launcher loads on this host, or,
+    #: where it predicts none, of the dtype that holds the most on any host.
     peak_ram_gb: float
     #: Median seconds per decision on a CPU, measured. Also the preset's declared
     #: typical answer time where it is above the local spec's (``gate.capabilities``).
