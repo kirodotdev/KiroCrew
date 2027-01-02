@@ -645,7 +645,7 @@ _MAIN_OFF_DIGESTS = {
         _keep,
     ),
     ("dashboard/server.py", "start_dashboard"): (
-        "bec77ee194333098284be5465d84979dec74b4f6177d1b17bdcb670c697310a4",
+        "82bd052692854bb1768bd4428e1dca386ca22eea8142a9a6181a8f673797b15d",
         _other_lanes_boot_lines,
     ),
 }
