@@ -116,6 +116,7 @@ describe('browser.choice across the picker and the no-window switch', () => {
     expect(pickerValueOf('headless')).toBe('kiro_chromium')
     expect(pickerValueOf('kiro_chromium')).toBe('kiro_chromium')
     expect(pickerValueOf('user_chrome')).toBe('user_chrome')
+    expect(pickerValueOf('edge')).toBe('edge')
     expect(pickerValueOf('nonsense')).toBe('auto')
   })
 
@@ -124,6 +125,9 @@ describe('browser.choice across the picker and the no-window switch', () => {
     expect(choiceFromPicker('auto', 'auto')).toBeNull()
     expect(choiceFromPicker('headless', 'auto')).toBe('auto')
     expect(choiceFromPicker('auto', 'kiro_chromium')).toBe('kiro_chromium')
+    expect(choiceFromPicker('auto', 'edge')).toBe('edge')
+    expect(choiceFromPicker('headless', 'edge')).toBe('edge')
+    expect(choiceFromPicker('edge', 'edge')).toBeNull()
   })
 
   it('the switch writes headless on and Kiro’s Chromium (with a window) off', () => {
@@ -178,6 +182,19 @@ describe('BrowserPanel - main card', () => {
     expect(within(card).getByText('Chrome is asking. Click Allow there.')).toBeTruthy()
     fireEvent.click(within(card).getByTestId('browser-primary-action'))
     await waitFor(() => expect(mocked.testBrowser).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
+    ['user_chrome', 'Chrome is asking. Click Allow there.', 'Allow in Chrome'],
+    ['edge', 'Edge is asking. Click Allow there.', 'Allow in Edge'],
+  ] as const)('waiting for Allow names the browser that asks: %s', async (kind, line, button) => {
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind, headless: false }, connection: 'waiting_allow' }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect(within(card).getByTestId('browser-status-line').textContent).toBe(line)
+    expect(within(card).getByTestId('browser-primary-action').textContent).toBe(button)
+    // The card explains nothing; the browser's name is in the line and the button alone.
+    expect(within(card).queryByRole('button', { name: 'More information' })).toBeNull()
   })
 
   it('connection error: red, the gateway detail verbatim in an ErrorNotice, Retry re-attaches', async () => {
@@ -236,6 +253,23 @@ describe('BrowserPanel - main card', () => {
     renderWithProviders(<BrowserPanel />)
     const card = await screen.findByTestId('browser-status-card')
     expect((await within(card).findByTestId('browser-choice-reason')).textContent).toBe(reason)
+  })
+
+  it('shows why a pinned Edge cannot start before any connect, verbatim', async () => {
+    const reason = 'Edge is not installed on this machine'
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind: 'edge', headless: false, reason }, connection: 'disconnected' }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect((await within(card).findByTestId('browser-choice-reason')).textContent).toBe(reason)
+  })
+
+  it('shows a pinned Edge\u2019s failed start once, as the failure, not also as the reason line', async () => {
+    const reason = 'Edge is not installed on this machine'
+    mocked.getBrowserStatus.mockResolvedValue(status({ browser: { kind: 'edge', headless: false, reason }, connection: 'error', detail: reason }))
+    renderWithProviders(<BrowserPanel />)
+    const card = await screen.findByTestId('browser-status-card')
+    expect((await within(card).findByTestId('browser-status-error')).textContent).toContain(reason)
+    expect(within(card).queryByTestId('browser-choice-reason')).toBeNull()
   })
 
   it('shows no fallback reason when the gateway gives none', async () => {
@@ -396,7 +430,7 @@ describe('BrowserPanel - controls and More', () => {
   })
 
   it.each([
-    ['Which browser', 'Automatic', ['Your browser where possible, else Kiro’s own.', 'Can use your logins, except in isolated chats.', 'Its own profile, apart from your Chrome.']],
+    ['Which browser', 'Automatic', ['Your browser where possible, else Kiro’s own.', 'Can use your logins, except in isolated chats.', 'Your Edge logins, except in isolated chats.', 'Its own profile, apart from your Chrome.']],
     ['Browser isolation', 'Shared browser', ['Chats share its logins.', 'Forgets its logins when the chat ends.']],
   ])('%s says what each option means for logins in the open menu, not on the page', async (name, picked, lines) => {
     renderWithProviders(<BrowserPanel />)

@@ -269,9 +269,11 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, an agent may start a Task Runner run (``task_run``); off, every start refuses.
     "taskrunner.enabled": (False, True),
     "telemetry.beacon_enabled": (False, True),
-    # Kiro's own Chromium holds none of the person's logins; ``auto`` and
-    # ``user_chrome`` hand the agent the person's Chrome, signed in.
-    "browser.choice": ("headless", "kiro_chromium", "auto", "user_chrome"),
+    # Kiro's own Chromium holds none of the person's logins; ``auto``, ``user_chrome``
+    # and ``edge`` hand the agent the person's browser, signed in. Those three can reach
+    # different profiles, so a move between any two of them is ranked widen by
+    # ``change_card_catalog_plans._PERSON_BROWSER_CHOICES``, not by this order.
+    "browser.choice": ("headless", "kiro_chromium", "auto", "user_chrome", "edge"),
     # ``shared`` lets a chat use whatever the one browser is already signed in
     # to; ``per_session`` gives each chat a container no other chat can see.
     "browser.isolation": ("per_session", "shared"),

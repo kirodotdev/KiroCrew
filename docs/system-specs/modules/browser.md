@@ -461,7 +461,7 @@ child only, never its descendants, and carries no command line or path.
 | Host | Browser | First run |
 |---|---|---|
 | macOS, Linux desktop, Windows with Chrome | the user's Chrome | enable `chrome://inspect/#remote-debugging` once, then Allow |
-| Windows without Chrome | Edge | same |
+| Windows without Chrome | Edge | enable `edge://inspect/#remote-debugging` once, then Allow |
 | Server, no display, remote gateway | Kiro's Chromium, `--headless=new --disable-gpu --user-agent=<windowed string> --remote-debugging-pipe --user-data-dir=<data-home>/browser-profile` (on Windows plus `--remote-debugging-io-pipes=<in>,<out>`; `--remote-debugging-port=0` only where that launch fails) | none |
 | Chrome's `RemoteDebuggingAllowed` policy is off | Kiro's Chromium | none |
 | Windows without Chrome, Edge's own `RemoteDebuggingAllowed` policy (`SOFTWARE\Policies\Microsoft\Edge`) is off | Kiro's Chromium, with a window | none |
@@ -563,8 +563,8 @@ cannot read the file. Tabs do not survive a relaunch of Kiro's Chromium: before
 each launch the supervisor removes the profile's session files
 (`Default/Sessions/` and the older `Current`/`Last` `Session`/`Tabs` files), so
 pages from closed chats are not reopened; cookies and logins are kept. The
-user's own Chrome or Edge is never touched. `browser.choice` (`auto|user_chrome|kiro_chromium|headless`)
-overrides the order by hand.
+user's own Chrome or Edge is never touched. `browser.choice`
+(`auto|user_chrome|edge|kiro_chromium|headless`) overrides the order by hand.
 
 **A gateway inside WSL.** WSL is a Linux host to the order: it looks for a Linux
 Chrome only and never probes or drives the Windows Chrome or Edge under `/mnt/c`.
@@ -572,7 +572,9 @@ When `auto` or `user_chrome` then falls back to Kiro's Chromium with no Linux Ch
 found (with or without a display, or under a Linux Chrome policy that turns
 debugging off), the choice carries `reason` (`discover.WSL_REASON`, detected with
 `sandbox_probe.is_wsl`), and Settings -> Browser shows it verbatim under the main
-card. Which browser is chosen does not change.
+card. Which browser is chosen does not change. A pinned `edge` means a Linux Edge
+here; with none found, its "not installed" reason ends with a sentence that says
+only a Linux Edge is used here.
 
 **Private-network addresses (`browser.local_network_access`, on by default).**
 Chromium's Local Network Access check asks a page in the public address space for
@@ -621,7 +623,19 @@ held, status reports it. Otherwise status makes the same choice again, skipping
 the browsers the last start refused, and every start checks the person's
 browsers again. If Kiro's Chromium is not downloaded yet, the start fails
 saying so, and Settings shows Install on the main card. A hand pick of
-`user_chrome` never falls back: it fails with the remote-debugging step.
+`user_chrome` whose Chrome is found never falls back after a refusal: it fails
+with the remote-debugging step.
+A hand pick of `edge` is the person's Edge on Windows, macOS and Linux, whatever
+the display, Chrome or Chrome's policy, and it never uses another browser.
+(A pinned `user_chrome` differs: with no usable Chrome, no display or Chrome's
+policy off it goes to Kiro's Chromium, and it fails only at the attach.) A pinned
+Edge's start fails with the reason: Edge is not installed; on Windows, Edge's own
+`RemoteDebuggingAllowed` policy is off; Edge is not accepting debugging
+connections, which names `edge://inspect/#remote-debugging`; or Edge's profiles name a live debugging port and none passes the first listener check described below, which gives the last refusal's reason and asks to quit Edge and open it again. The first two are
+known without a start, so the choice carries them as `reason` and Settings ->
+Browser shows it under the main card. An Edge that is found but has no profile
+directory (one that never ran) is not a pre-connect reason: its start fails with
+"Edge has no profile directory on this machine".
 On Linux a live port is attached only when the program holding it runs outside
 the agent's sandbox (`user_browser_proof.py` places it by user namespace); one
 the sandbox started, or one whose place cannot be read, is treated as remote
@@ -3285,7 +3299,7 @@ One card and three controls; everything else is under a collapsed More group.
   `chromium.downloaded` is false. A failed job or install request while no
   install is needed (a Redownload) is an `ErrorNotice` on the Engine row, not
   the card. A button whose request is in flight is disabled and `aria-busy`.
-- **Which browser** (`browser.choice`) offers `auto`, `user_chrome`,
+- **Which browser** (`browser.choice`) offers `auto`, `user_chrome`, `edge`,
   `kiro_chromium`. **Browser isolation** (`browser.isolation`) offers Shared
   browser and Isolated browser per chat, the gateway's `shared` and `per_session`; the
   picker's value list is `ISOLATIONS` in `browserStatus.ts`, in the gateway's
@@ -3342,7 +3356,7 @@ option uses (`optionSublines`); the provider sign-in says its cookie risk on the
 The rest is in the guide, per [the Settings text rule](../../../website/docs/frontend-conventions.md#settings-pages-a-name-and-a-control).
 The one info tip is on the sign-in sites.
 
-`browser.choice` keeps four values and the CLI may write any of them. The page
+`browser.choice` keeps five values and the CLI may write any of them. The page
 splits it: the picker reads `headless` as `kiro_chromium`, and picking
 `kiro_chromium` while `headless` writes nothing; the no-window switch writes
 `headless` on and `kiro_chromium` off (the same browser, with a window) -- it never

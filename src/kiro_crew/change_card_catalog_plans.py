@@ -180,6 +180,12 @@ _LISTENER_PORT_SETTINGS = frozenset({"dashboard.shared_crew.tailnet_direct_https
 #: restarts with no one watching; off, new ones arm on the old engine, whose wakes take
 #: the chat's mode whoever set them.
 _EITHER_WAY_WIDENS_SETTINGS = frozenset({"channel_servers.loops_on_schedule"})
+#: The ``browser.choice`` values that can hand the agent a signed-in browser of the
+#: person's. Chrome and Edge keep separate profiles, and Automatic can attach the Chrome
+#: the Chrome pin uses or, on Windows, an Edge that pin never reaches. A card between two
+#: different values of this group widens whichever way it goes; the order alone would call
+#: ``user_chrome`` to ``auto`` and ``edge`` to either of the other two a tightening.
+_PERSON_BROWSER_CHOICES = ("auto", "user_chrome", "edge")
 
 
 def _listener_port_risk(before: Any, after: Any) -> str:
@@ -216,6 +222,13 @@ def _setting_risk(path: str, before: Any, after: Any) -> str:
         before, after = effective_pin_scope(before), effective_pin_scope(after)
     if path == "computer_use.desktop_agent.start_mode" and after == "trust_reads" != before:
         # Reads runs where Approve for me cannot and the chat starts on Normal: wider there.
+        return RISK_WIDEN
+    if (
+        path == "browser.choice"
+        and before != after
+        and before in _PERSON_BROWSER_CHOICES
+        and after in _PERSON_BROWSER_CHOICES
+    ):
         return RISK_WIDEN
     if order is not None and before in order and after in order:
         return _order_risk(order, before, after)

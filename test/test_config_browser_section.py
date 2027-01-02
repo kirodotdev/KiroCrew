@@ -98,7 +98,13 @@ class TestDefaults:
         assert sum("browser.isolation" in r.getMessage() for r in caplog.records) == 1
 
     def test_the_enums_are_the_contract_values(self):
-        assert BROWSER_CHOICES == ("auto", "user_chrome", "kiro_chromium", "headless")
+        assert BROWSER_CHOICES == (  # flake-ok: browser.choice settings contract
+            "auto",
+            "user_chrome",
+            "edge",
+            "kiro_chromium",
+            "headless",
+        )
         assert LIVE_QUALITIES == ("auto", "high", "medium", "low")
         assert LIVE_MAX_FPS_CHOICES == (15, 30, 60)
 
@@ -331,6 +337,7 @@ class TestPatchRoute:
         ("path", "value"),
         [
             ("browser.choice", "user_chrome"),
+            ("browser.choice", "edge"),
             ("browser.isolation", "per_session"),
             ("browser.live.enabled", False),
             ("browser.live.quality", "low"),

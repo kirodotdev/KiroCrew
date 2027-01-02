@@ -3,7 +3,8 @@
 The order is fixed and the reasons are the person's: their own Chrome carries their
 logins and is the one they can watch and take over; Edge is the same browser under
 another name on a Windows machine without a usable Chrome, unless Edge's own
-``RemoteDebuggingAllowed`` policy is off; Kiro's own Chromium, headless, is for a host
+``RemoteDebuggingAllowed`` policy is off (a hand pick of ``edge`` pins it on any
+desktop); Kiro's own Chromium, headless, is for a host
 with no display, a gateway reached from another machine, or a Chrome whose
 ``RemoteDebuggingAllowed`` policy is off. A snap-packaged Chromium is skipped because
 snap confinement breaks the debugging port. A gateway inside WSL is a Linux host: it
@@ -38,9 +39,23 @@ BrowserKind = Literal["user_chrome", "edge", "kiro_chromium"]
 #: ``browser.choice`` values (the Settings contract). ``auto`` is the order above.
 CHOICE_AUTO = "auto"
 CHOICE_USER_CHROME = "user_chrome"
+CHOICE_EDGE = "edge"
 CHOICE_KIRO_CHROMIUM = "kiro_chromium"
 CHOICE_HEADLESS = "headless"
-CHOICES: tuple[str, ...] = (CHOICE_AUTO, CHOICE_USER_CHROME, CHOICE_KIRO_CHROMIUM, CHOICE_HEADLESS)
+CHOICES: tuple[str, ...] = (
+    CHOICE_AUTO,
+    CHOICE_USER_CHROME,
+    CHOICE_EDGE,
+    CHOICE_KIRO_CHROMIUM,
+    CHOICE_HEADLESS,
+)
+
+#: Each of the person's browsers the supervisor attaches to, by the choice's ``kind``:
+#: its name, and its page with the debugging switch.
+USER_BROWSER_PAGES: dict[str, tuple[str, str]] = {
+    "user_chrome": ("Chrome", "chrome://inspect/#remote-debugging"),
+    "edge": ("Edge", "edge://inspect/#remote-debugging"),
+}
 
 #: Each browser's user-data directory per platform key, relative to the platform's
 #: base directories (:func:`_profile_roots`). The debugging port file lives in one
@@ -103,6 +118,11 @@ WSL_REASON = (
     "This gateway runs inside WSL, which uses a Linux Chrome only: "
     "the Windows Chrome and Edge are not used."
 )
+#: What a hand-picked Edge that is not installed adds inside WSL: the pick attaches to
+#: a Linux Edge, and the Windows Edge under ``/mnt/c`` is another host's program.
+WSL_EDGE_REASON = (
+    "This gateway runs inside WSL, which uses a Linux Edge only: the Windows Edge is not used."
+)
 
 
 @dataclass(frozen=True)
@@ -116,7 +136,8 @@ class BrowserChoice:
     #: Other existing directories it may use instead, checked after ``user_data_dir``.
     more_data_dirs: tuple[Path, ...] = ()
     #: Why the order fell back to Kiro's Chromium when that is not obvious from the
-    #: host, in words the status shows as is; ``None`` when there is nothing to say.
+    #: host, or why a pinned browser cannot start, in words the status shows as is;
+    #: ``None`` when there is nothing to say.
     reason: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
@@ -140,6 +161,8 @@ class HostFacts:
     edge_policy_off: bool = False
     chrome_is_snap: bool = False
     wsl: bool = False
+    #: Other existing Edge directories, checked after ``edge_profile`` by a hand pick.
+    edge_more_profiles: tuple[Path, ...] = ()
 
 
 def platform_key(system: str | None = None) -> str:
@@ -171,6 +194,7 @@ def probe_host(
         chrome_more_profiles=tuple(chrome_dirs[1:]),
         edge=_find_edge(key, home, env),
         edge_profile=next(iter(edge_dirs), None),
+        edge_more_profiles=tuple(edge_dirs[1:]),
         has_display=_has_display(key, env),
         policy_off=_policy_off(key),
         edge_policy_off=_edge_policy_off(key),
@@ -203,7 +227,8 @@ def choose_browser(
     connections; under ``auto`` the order skips them, and skips an Edge whose own policy
     is off the same way; a hand pick ignores *refused*. On a display host whose Chrome
     policy allows debugging, when a refused browser is still here and nothing is left,
-    Kiro's Chromium gets a window.
+    Kiro's Chromium gets a window. A hand pick of ``edge`` is always Edge; one that
+    cannot attach carries the ``reason``.
     """
     key = platform_key(platform)
     facts = facts if facts is not None else probe_host(platform)
@@ -213,6 +238,16 @@ def choose_browser(
         return kiro_headless
     if choice == CHOICE_KIRO_CHROMIUM:
         return BrowserChoice("kiro_chromium", kiro_chromium, not facts.has_display, kiro_profile)
+    if choice == CHOICE_EDGE:
+        # A pinned Edge never falls back: the start says why it cannot attach.
+        return BrowserChoice(
+            "edge",
+            facts.edge,
+            False,
+            facts.edge_profile,
+            facts.edge_more_profiles,
+            reason=_edge_pin_refusal(facts),
+        )
     has_chrome = facts.chrome is not None and not facts.chrome_is_snap
     # A WSL gateway that found no Linux browser says so, with or without a display and
     # under a Linux Chrome policy: a Windows Chrome or Edge may be installed, and the
@@ -240,6 +275,31 @@ def choose_browser(
         # The person's browser is here but refused: they are at a display, so a window.
         return BrowserChoice("kiro_chromium", kiro_chromium, False, kiro_profile)
     return wsl_fallback
+
+
+def pre_attach_refusal(choice: BrowserChoice) -> str | None:
+    """Why the person's browser cannot be attached, known before its port is read.
+
+    The choice's own ``reason`` (an Edge that is missing, or whose policy is off)
+    comes first; then a browser found without a profile directory, which has no
+    port file to read.
+    """
+    if choice.reason:
+        return choice.reason
+    if choice.user_data_dir is None:
+        name = USER_BROWSER_PAGES[choice.kind][0]
+        return f"{name} has no profile directory on this machine"
+    return None
+
+
+def _edge_pin_refusal(facts: HostFacts) -> str | None:
+    """Why a hand-picked Edge cannot attach on this host, or ``None``."""
+    if facts.edge is None:
+        missing = "Edge is not installed on this machine"
+        return f"{missing}. {WSL_EDGE_REASON}" if facts.wsl else missing
+    if facts.edge_policy_off:
+        return f"Edge's {_POLICY_KEY} policy is off on this machine. Choose another browser."
+    return None
 
 
 # ── probes ──

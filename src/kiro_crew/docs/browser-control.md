@@ -30,8 +30,9 @@ next chat message.
 | Where Kiro Crew runs | Browser the agent drives | First run |
 |---|---|---|
 | A desktop with Chrome | your own Chrome, with your logins | enable **Allow remote debugging** at `chrome://inspect/#remote-debugging` once, then click **Allow** when Chrome asks |
-| Windows without Chrome | Edge | same |
-| A server, no display, or a remote gateway | Kiro's own Chromium, headless | none |
+| Windows without Chrome | Edge | enable **Allow remote debugging** at `edge://inspect/#remote-debugging` once, then click **Allow** when Edge asks |
+| Any desktop, with **Which browser** set to **Your Edge** | your own Edge, with your logins | enable **Allow remote debugging** at `edge://inspect/#remote-debugging` once, then click **Allow** when Edge asks |
+| A server, no display, or a remote gateway, unless **Which browser** is **Your Edge** | Kiro's own Chromium, headless | none |
 | Chrome's remote-debugging policy is off | Kiro's own Chromium | none |
 
 On Windows, Chrome or Edge is found in the usual install folders, in any other folder
@@ -480,7 +481,7 @@ code or a password you do not want in the chat.
 | Part | What it holds |
 |---|---|
 | Status card | which browser is connected and its state, Test, Disconnect |
-| Main rows | **Which browser** (Automatic, Your Chrome, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
+| Main rows | **Which browser** (Automatic, Your Chrome, Your Edge, Kiro's Chromium), **Browser isolation** (shared, or isolated per chat), **Show the live view in chat**, and **Use <provider> sign-in** when your edition has a sign-in provider |
 | **More** (collapsed) | **Quality**, **Max frame rate**, **Local addresses for the Preview tab and Kiro’s browser**, **Sign-in sites** (with a sign-in provider), **Engine** (versions, Download or Redownload), **Run with no window** |
 
 What the rows do not say on the page:
@@ -488,7 +489,9 @@ What the rows do not say on the page:
 - **Automatic** tries your Chrome, then Edge on Windows, then Kiro's Chromium. Picking
   one skips that order. **Your Chrome** also falls back to Kiro's Chromium when Chrome is
   not installed, when an organization's policy blocks remote debugging in it, and on a
-  computer with no display.
+  computer with no display. **Your Edge** never falls back: with Edge not installed, its
+  remote-debugging policy off on Windows, or Edge found but not accepting connections or
+  without a profile folder, the start fails and the card says which.
 - **Show the live view in chat** adds a live card to a turn that uses the browser. Click
   the picture to take over. On a slow link, **Quality** on Auto lowers the frame rate
   before the sharpness, and nothing is sent while the card is off screen.

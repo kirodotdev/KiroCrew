@@ -9,7 +9,7 @@
  * `api` methods the panel calls.
  *
  * Query string:
- *   ?state=connected|installing|waiting_allow|error|install_failed
+ *   ?state=connected|installing|waiting_allow|edge_waiting_allow|error|install_failed
  *   &theme=dark|light
  *   &cred=applied|applied_none|needs_refresh   (an edition sign-in provider is present)
  *   ?state=wsl   a WSL gateway that fell back to headless Kiro Chromium, with its reason
@@ -50,6 +50,7 @@ const STATES: Record<string, BrowserStatusData> = {
     chromium: { downloaded: false, version: null }, install_job: { status: 'running', stage: 'chromium' },
   },
   waiting_allow: { ...base, connection: 'waiting_allow' },
+  edge_waiting_allow: { ...base, browser: { kind: 'edge', headless: false }, connection: 'waiting_allow' },
   wsl: {
     ...base, connection: 'disconnected', platform: 'linux',
     browser: {
@@ -88,7 +89,7 @@ const status: BrowserStatusData = {
 
 const config = {
   browser: {
-    choice: 'auto',
+    choice: state === 'edge_waiting_allow' ? 'edge' : 'auto',
     live: { enabled: true, quality: 'auto', max_fps: 60, mask_passwords: true },
     credentials: { enabled: null, domains: cred ? ['example.com', 'example.org'] : [] },
   },
@@ -99,6 +100,8 @@ const config = {
 const stub = api as unknown as Record<string, unknown>
 stub.getBrowserStatus = async () => status
 stub.kirocrewConfig = async () => config
+stub.dashboardConfig = async () => ({ browse_enabled: true })
+stub.viewerOwnerOk = async () => true
 stub.patchConfig = async () => ({ ok: true })
 stub.installBrowserHarness = async () => status
 stub.testBrowser = async () => ({ ok: true, connection: status.connection, detail: null })

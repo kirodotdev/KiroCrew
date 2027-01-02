@@ -82,16 +82,16 @@ def listener_refusal(url: str, kind: discover.BrowserKind) -> str:
     return why
 
 
-def not_attached(name: str, why: str) -> tuple[str, str]:
+def not_attached(name: str, why: str, page: str) -> tuple[str, str]:
     """What the status line and the failed start say of browser *name* that is not attached:
-    its port failed the check for the reason *why*, or there is none (``""``)."""
+    its port failed the check for the reason *why*, or there is none (``""``), in which case
+    the person is sent to *page*, the browser's own remote-debugging page."""
     if why:
         detail = f"{name}'s debugging port is not used: {why}"
         return detail, f"{detail}. Quit {name}, open it again, then try again"
     return f"turn on {name}'s remote debugging", (
-        f"{name} is not accepting debugging connections: open "
-        "chrome://inspect/#remote-debugging and turn on 'Allow remote debugging', "
-        "then try again"
+        f"{name} is not accepting debugging connections: open {page} "
+        "and turn on 'Allow remote debugging', then try again"
     )
 
 

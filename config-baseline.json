@@ -8390,11 +8390,12 @@
       "sensitive": false,
       "tags": [],
       "label": "Browser",
-      "help": "Which browser the agent drives. `auto` picks your Chrome (with your logins, once you allow remote debugging in it), then Edge on Windows, then Kiro's own Chromium without a window on a machine with no display. `user_chrome` and `kiro_chromium` pin one of those; `headless` runs Kiro's Chromium without a window even on a desktop.",
+      "help": "Which browser the agent drives. `auto` picks your Chrome (with your logins, once you allow remote debugging in it), then Edge on Windows, then Kiro's own Chromium without a window on a machine with no display. `user_chrome` and `kiro_chromium` pin one of those; `headless` runs Kiro's Chromium without a window even on a desktop. `edge` attaches to your Edge on any desktop and fails, never falling back, when Edge is missing, refuses debugging connections, or Windows policy forbids it.",
       "hasChildren": false,
       "enumValues": [
         "auto",
         "user_chrome",
+        "edge",
         "kiro_chromium",
         "headless"
       ],

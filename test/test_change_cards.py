@@ -86,6 +86,19 @@ def test_a_secret_card_has_no_value_field_at_all():
                 ("session.pool_agent", "", "builder", "code_exec"),
                 ("telemetry.enabled", False, True, "normal"),
                 ("browser.choice", "kiro_chromium", "user_chrome", "widen"),
+                ("browser.choice", "kiro_chromium", "edge", "widen"),
+                ("browser.choice", "auto", "edge", "widen"),
+                ("browser.choice", "user_chrome", "edge", "widen"),
+                # ``auto``, ``user_chrome`` and ``edge`` can reach different signed-in
+                # profiles (Automatic on Windows can attach Edge): a move between any two
+                # widens either way; a move to Kiro's own Chromium or headless tightens.
+                ("browser.choice", "edge", "user_chrome", "widen"),
+                ("browser.choice", "edge", "auto", "widen"),
+                ("browser.choice", "edge", "kiro_chromium", "tighten"),
+                ("browser.choice", "edge", "headless", "tighten"),
+                ("browser.choice", "user_chrome", "auto", "widen"),
+                ("browser.choice", "auto", "user_chrome", "widen"),
+                ("browser.choice", "headless", "edge", "widen"),
                 # On, an older build that takes a waiting wake runs it unjudged.
                 ("channel_servers.wake_policy_at_claim", False, True, "widen"),
                 ("channel_servers.wake_policy_at_claim", True, False, "tighten"),
@@ -116,6 +129,21 @@ def test_a_secret_card_has_no_value_field_at_all():
 def test_a_setting_reads_its_risk_from_the_diff(path, before, after, risk):
     p = {"path": path, "value": after}
     assert catalog.build_preview("setting.change", p, {"value": before}, {})["risk"] == risk
+
+
+def test_a_card_off_edge_to_a_chrome_choice_widens_at_every_gate():
+    """The dashboard's confirm, the owner-only press rule and the audit marker read the
+    card's risk, so a card that leaves Edge for Chrome asks, is held and is marked."""
+    from kiro_crew.change_card_catalog_kinds import RISK_WIDEN
+    from kiro_crew.dashboard import change_card_channel, crew_api_owner_cards
+    from kiro_crew.dashboard.handlers import change_cards_press_rules
+
+    p = {"path": "browser.choice", "value": "user_chrome"}
+    card = catalog.build_preview("setting.change", p, {"value": "edge"}, {})
+    assert card["risk"] == RISK_WIDEN
+    assert change_card_channel._confirm_missing(card, None)
+    assert change_cards_press_rules.widens(card)
+    assert crew_api_owner_cards._widens(card, crew_api_owner_cards.DECISION_APPLY)
 
 
 def test_risk_ignores_the_kind_the_agent_chose():

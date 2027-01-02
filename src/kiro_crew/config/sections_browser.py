@@ -23,11 +23,12 @@ logger = logging.getLogger("kiro_crew.config.loader")
 
 #: Which browser the agent drives. ``auto`` is the discovery order the RFC fixes
 #: (the user's Chrome, then Edge on Windows, then Kiro's headless Chromium when
-#: there is no display or the Chrome policy forbids remote debugging). The three
-#: hand picks each pin one rung of that ladder; ``headless`` is Kiro's Chromium
-#: with no window even on a desktop.
+#: there is no display or the Chrome policy forbids remote debugging). The other
+#: values are hand picks that each pin one rung of that ladder; ``edge`` pins Edge
+#: on any desktop and fails instead of falling back, and ``headless`` is Kiro's
+#: Chromium with no window even on a desktop.
 BROWSER_CHOICE_AUTO = "auto"
-BROWSER_CHOICES = (BROWSER_CHOICE_AUTO, "user_chrome", "kiro_chromium", "headless")
+BROWSER_CHOICES = (BROWSER_CHOICE_AUTO, "user_chrome", "edge", "kiro_chromium", "headless")
 
 #: How chats share the browser's sign-ins. ``shared``: every chat's tabs live in the
 #: browser's default context, with the person's own cookies. ``per_session``: each
@@ -482,7 +483,9 @@ class BrowserConfig:
             "logins, once you allow remote debugging in it), then Edge on Windows, "
             "then Kiro's own Chromium without a window on a machine with no display. "
             "`user_chrome` and `kiro_chromium` pin one of those; `headless` runs "
-            "Kiro's Chromium without a window even on a desktop.",
+            "Kiro's Chromium without a window even on a desktop. `edge` attaches to "
+            "your Edge on any desktop and fails, never falling back, when Edge is "
+            "missing, refuses debugging connections, or Windows policy forbids it.",
             enum=list(BROWSER_CHOICES),
         ),
     )

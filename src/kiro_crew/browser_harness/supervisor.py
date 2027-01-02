@@ -1159,12 +1159,13 @@ class HarnessSupervisor:
         return True
 
     async def _user_browser_ws_url(self, choice: discover.BrowserChoice) -> str:
-        name = "Chrome" if choice.kind == "user_chrome" else "Edge"
-        if choice.user_data_dir is None:
-            raise BrowserUnavailable(f"{name} has no profile directory on this machine")
+        refusal = discover.pre_attach_refusal(choice)
+        if refusal:
+            raise BrowserUnavailable(refusal)
+        name, page = discover.USER_BROWSER_PAGES[choice.kind]
         url, why = await _user_browser_url(choice)
         if url is None:
-            detail, told = user_browser_proof.not_attached(name, why)
+            detail, told = user_browser_proof.not_attached(name, why, page)
             self._set(DISCONNECTED, detail)
             raise BrowserUnavailable(told)
         return url

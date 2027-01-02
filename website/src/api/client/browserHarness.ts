@@ -77,7 +77,8 @@ export interface BrowserStatusData {
   version: string | null
   /** `reason` is server-authored prose saying why the order fell back to Kiro's
    *  Chromium when the host does not make it obvious (a WSL gateway skips the
-   *  Windows Chrome and Edge); absent when there is nothing to say. */
+   *  Windows Chrome and Edge), or why a pinned Edge cannot start; absent when
+   *  there is nothing to say. */
   browser: { kind: BrowserKind; headless: boolean; reason?: string } | null
   connection: BrowserConnection
   detail: string | null

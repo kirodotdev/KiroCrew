@@ -249,7 +249,13 @@ def test_linux_ignores_a_config_variable_that_is_not_an_absolute_path(
 
 
 def test_the_choice_values_match_the_settings_contract() -> None:
-    assert discover.CHOICES == ("auto", "user_chrome", "kiro_chromium", "headless")
+    assert discover.CHOICES == (  # flake-ok: browser.choice settings contract
+        "auto",
+        "user_chrome",
+        "edge",
+        "kiro_chromium",
+        "headless",
+    )
 
 
 def test_a_refused_chrome_moves_auto_to_edge_on_windows_only() -> None:
@@ -284,6 +290,97 @@ def test_a_refusal_for_a_browser_no_longer_found_keeps_the_headless_default(
 ) -> None:
     picked = choose_browser(None, "linux", facts=facts, refused=frozenset({"user_chrome"}))
     assert (picked.kind, picked.headless) == ("kiro_chromium", True)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+@pytest.mark.parametrize(
+    "diverts",
+    [{}, {"has_display": False}, {"policy_off": True}, {"chrome": None}, {"wsl": True}],
+    ids=["chrome-found", "no-display", "chrome-policy-off", "no-chrome", "wsl"],
+)
+def test_a_pinned_edge_is_edge_on_every_desktop(platform: str, diverts: dict) -> None:
+    """Nothing about Chrome or the display moves the pin, and neither does a refusal."""
+    found = {"chrome": _CHROME, "edge": _EDGE, "edge_profile": Path("/p/edge")}
+    picked = choose_browser(
+        {"choice": "edge"},
+        platform,
+        facts=HostFacts(**{**found, **diverts}),
+        kiro_chromium=_KIRO,
+        kiro_profile=_PROFILE,
+        refused=frozenset({"edge"}),
+    )
+    assert picked == BrowserChoice("edge", _EDGE, False, Path("/p/edge"), reason=None)
+
+
+@pytest.mark.parametrize("platform", ["darwin", "linux", "win32"])
+def test_a_pinned_edge_that_is_not_installed_stays_edge_and_says_so(platform: str) -> None:
+    picked = _choose({"choice": "edge"}, platform, HostFacts(chrome=_CHROME))
+    assert (picked.kind, picked.executable) == ("edge", None)
+    assert picked.as_dict() == {
+        "kind": "edge",
+        "headless": False,
+        "reason": "Edge is not installed on this machine",
+    }
+
+
+def test_a_pinned_edge_missing_under_wsl_also_says_the_windows_edge_is_not_used() -> None:
+    picked = _choose({"choice": "edge"}, "linux", HostFacts(wsl=True))
+    assert picked.kind == "edge"
+    assert picked.reason == (
+        "Edge is not installed on this machine. This gateway runs inside WSL, "
+        "which uses a Linux Edge only: the Windows Edge is not used."
+    )
+
+
+def test_a_pinned_edge_whose_own_policy_is_off_stays_edge_and_names_the_policy() -> None:
+    facts = HostFacts(
+        chrome=_CHROME, edge=_EDGE, edge_profile=Path("/p/edge"), edge_policy_off=True
+    )
+    picked = _choose({"choice": "edge"}, "win32", facts)
+    assert (picked.kind, picked.executable) == ("edge", _EDGE)
+    assert picked.reason == (
+        "Edge's RemoteDebuggingAllowed policy is off on this machine. Choose another browser."
+    )
+
+
+def test_a_pinned_edge_on_linux_keeps_every_edge_profile_directory(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An Edge started from the desktop keeps its port under ``~/.config`` even when the
+    gateway's shell moved the config directory, as for Chrome."""
+    monkeypatch.setattr(discover, "_SYSTEM_ROOT", tmp_path / "root")
+    edge = tmp_path / "bin/microsoft-edge"
+    monkeypatch.setattr(
+        discover.shutil, "which", lambda n: str(edge) if n == "microsoft-edge" else None
+    )
+    moved, plain = tmp_path / "xdg/microsoft-edge", tmp_path / "home/.config/microsoft-edge"
+    moved.mkdir(parents=True)
+    plain.mkdir(parents=True)
+    facts = discover.probe_host(
+        "linux", home=tmp_path / "home", env={"XDG_CONFIG_HOME": str(tmp_path / "xdg")}
+    )
+    picked = _choose({"choice": "edge"}, "linux", facts)
+    assert (picked.executable, picked.reason) == (edge, None)
+    assert (picked.user_data_dir, picked.more_data_dirs) == (moved, (plain,))
+
+
+@pytest.mark.parametrize(
+    ("facts", "reason"),
+    [
+        # No Edge: there is nothing for the policy to stop, so the missing Edge is named.
+        (HostFacts(edge_policy_off=True), "Edge is not installed on this machine"),
+        # A profile directory left behind is not an installed Edge.
+        (HostFacts(edge_profile=Path("/p/edge")), "Edge is not installed on this machine"),
+        # An Edge that never ran has no profile yet: the start says so, not the pick.
+        (HostFacts(edge=_EDGE), None),
+    ],
+    ids=["missing-and-policy-off", "profile-without-edge", "edge-without-profile"],
+)
+def test_a_pinned_edge_is_missing_by_its_executable_and_before_its_policy(
+    facts: HostFacts, reason: str | None
+) -> None:
+    picked = _choose({"choice": "edge"}, "darwin", facts)
+    assert (picked.kind, picked.reason) == ("edge", reason)
 
 
 _EDGE_POLICY = r"SOFTWARE\Policies\Microsoft\Edge"

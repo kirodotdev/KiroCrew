@@ -7969,6 +7969,7 @@
         "cred_domains_tip": "Other sites a page opens can still use their own sign-in.",
         "choice_auto_note": "Your browser where possible, else Kiro’s own.",
         "choice_user_chrome_note": "Can use your logins, except in isolated chats.",
+        "choice_edge_note": "Your Edge logins, except in isolated chats.",
         "choice_kiro_chromium_note": "Its own profile, apart from your Chrome.",
         "isolation_shared_note": "Chats share its logins.",
         "isolation_per_session_note": "Forgets its logins when the chat ends.",

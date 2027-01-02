@@ -1007,6 +1007,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BOOL_VALUES,
         _EITHER_WAY_WIDENS_SETTINGS,
         _LISTENER_PORT_SETTINGS,
+        _PERSON_BROWSER_CHOICES,
         _TOOLS_SHOWN,
         _WEEKDAY_NAMES,
         CHECK_IN_LABELS,

@@ -1668,7 +1668,11 @@ from its capability impact. A setting whose value is a command this machine runs
 (`agent.acp_backend`), or the agent spec a warm-pool session starts with
 (`session.pool_agent`), is `code_exec` whatever its before/after. Every card-editable config
 path (`_EDITABLE_CONFIG`) is in exactly one of `change_card_catalog._SETTING_ORDER` (values
-ordered tightest to widest, so a move toward the end is `widen`), `_CODE_EXEC_SETTINGS` or
+ordered tightest to widest, so a move toward the end is `widen`; the order does not rank
+`browser.choice` between two different values of `auto`, `user_chrome` and `edge`, which
+`change_card_catalog_plans._PERSON_BROWSER_CHOICES` reads as `widen` whichever way it goes:
+Chrome and Edge keep separate profiles, and Automatic can attach either on Windows; a move from
+any of the three to Kiro's own Chromium or headless stays `tighten`), `_CODE_EXEC_SETTINGS` or
 `_CANNOT_WIDEN_SETTINGS`, and `test/test_change_card_setting_classes.py` fails on a new path
 until it is placed in one. `skills.extra_paths` (a `str_list`) sits in `_CANNOT_WIDEN_SETTINGS` only for that exactly-one completeness: no card can reach it today, because a card carries no config-list value (`setting.change.value` is scalar-only and `op`/`item` is confined to the dashboard-store list controls), and `resolve_setting` refuses every `str_list` config key `no_write_path` before any value is read, so `find_setting` answers it not writable. A list of skill directories can widen what an agent loads, so if cards ever carry list values it must move to a widening class with a type-guarded list comparator; `test_change_cards_settings.py` keeps the list `value` rejected, both card routes refused `no_write_path` and the catalog's own `op`/`item` refusal, so that extension fails loudly rather than being silently classified. `dashboard.tailscale.pin_scope`, which the route takes as any short string, is ranked on
 the value the loader applies (`config.sections.effective_pin_scope`: case, spaces,
