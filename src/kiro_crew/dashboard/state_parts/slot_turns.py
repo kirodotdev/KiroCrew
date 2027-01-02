@@ -36,7 +36,7 @@ Writes: ``_acp_client``, ``_active_turn_session_key``, ``_approval_futures``,
 ``_turn_in_flight_prompt``, ``_turn_lineage``,
 ``_turn_project_pin``, ``_turn_reply_mids``, ``_turns_started``, ``_unsent_resends``, ``_unstarted_generation``,
 ``_wake_starting_task``, ``_session_starting``,
-``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
+``_window_replace_pending``, ``_window_swap_applying``, ``_window_swap_epoch``, ``credential_evidence``,
 ``event``,
 ``linked_session_key``, ``segment_message_id``, ``segment_raw_text``,
 ``segment_removed``, ``segment_shown_sha``.
@@ -593,6 +593,7 @@ def init_turns_fields(self: _ChatSlot) -> None:
     self._window_swap_epoch = 0
     self._swap_in_flight = False
     self._window_swap_applying = None
+    self._window_replace_pending = False
     self._lock = asyncio.Lock()
     self._file_changes = (
         []

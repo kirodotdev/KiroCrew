@@ -55,6 +55,10 @@ from kiro_crew.dashboard.slot_ownership import (
     deny_app_slot_session_access,
     slot_not_found,
 )
+from kiro_crew.dashboard.slot_persistence.write_guards import (
+    finish_window_replace,
+    publish_window_replace,
+)
 from kiro_crew.dashboard.state import TURN_OPENING_INJECT_KINDS, DashboardState, _ChatSlot
 from kiro_crew.dashboard.system_notices import is_system_notice
 from kiro_crew.history_schema import (
@@ -1500,6 +1504,7 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                finish_window_replace(slot)
                 retire_cut_cards(slot, slot.messages)
                 withdraw_put_backs(state, slot, gone)
                 delivered_pending_ids = pre_await_pending_ids - {id(row) for row in slot._pending}
@@ -1615,6 +1620,9 @@ async def api_chat_slot_edit_resend(request: web.Request) -> web.Response:
                     # recheck plus the takeover watch the helper opens cover
                     # everything that lands after dispatch.
                     expected_slot_name=name,
+                    # Memory keeps the old window until the commit below: a
+                    # save re-copying it meanwhile must refuse instead.
+                    after_commit_under_lock=lambda: publish_window_replace(slot),
                 )
             )
             try:

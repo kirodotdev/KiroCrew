@@ -871,6 +871,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_welcome_preview": ("type", "builtins.tuple"),
     "_welcomed_agent": ("value", "''"),
     "_window_loader_thread": ("value", "None"),
+    "_window_replace_pending": ("value", "False"),
     "_window_swap_applying": ("value", "None"),
     "_window_swap_epoch": ("value", "0"),
     "backend": ("value", "''"),

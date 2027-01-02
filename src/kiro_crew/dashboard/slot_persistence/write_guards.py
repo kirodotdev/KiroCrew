@@ -882,6 +882,19 @@ def finish_swap(slot: _ChatSlot) -> None:
     slot._window_swap_applying = None
 
 
+def publish_window_replace(slot: _ChatSlot) -> None:
+    """Record that a rewind or edit committed its own window to disk. Call it
+    under the transcript lock, as the write's ``after_commit_under_lock`` hook:
+    until memory adopts that window, the live one still holds the rows the
+    write removed, so a save that re-copies it must not write it."""
+    slot._window_replace_pending = True
+
+
+def finish_window_replace(slot: _ChatSlot) -> None:
+    """Memory now shows the committed window: a copy taken from here on is safe."""
+    slot._window_replace_pending = False
+
+
 def snapshot_predates_swap(slot: _ChatSlot, basis: tuple[int, AppliedSwap | None]) -> bool:
     """Whether a window copied at *basis* may hold rows a committed swap retired.
 

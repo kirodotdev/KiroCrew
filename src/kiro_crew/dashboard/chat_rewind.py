@@ -67,6 +67,10 @@ from kiro_crew.dashboard.slot_ownership import (
     deny_app_slot_access,
     slot_not_found,
 )
+from kiro_crew.dashboard.slot_persistence.write_guards import (
+    finish_window_replace,
+    publish_window_replace,
+)
 from kiro_crew.dashboard.slot_registry import SlotRegistry
 from kiro_crew.dashboard.state import _TRANSIENT_ROLES, DashboardState
 from kiro_crew.dashboard.system_notices import is_system_notice
@@ -1119,6 +1123,7 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                     if slot._question_pending.pop(question_id, None) is not None
                 ]
                 slot.messages = prospective_slot.messages + arrived_rows
+                finish_window_replace(slot)
                 retire_cut_cards(slot, slot.messages)
                 # Remove only the entries captured in the pre-await snapshot:
                 # an entry queued while the boundaries were pending belongs to
@@ -1353,6 +1358,9 @@ async def api_chat_slot_rewind(request: web.Request) -> web.Response:
                             expected_live_tail=live_tail,
                             expected_slot_name=name,
                             takeover_basis=takeover_basis,
+                            # Memory keeps the old window until the commit below:
+                            # a save re-copying it meanwhile must refuse instead.
+                            after_commit_under_lock=lambda: publish_window_replace(slot),
                         )
                     )
                     # This is the one truncating write that does not go through

@@ -597,10 +597,40 @@ def _save_slot_to_history(
             )
 
             # ── Stale-queue guard ───────────────────────────────────────────
-            # Refuse rather than put an older queue back: nothing is written, the
-            # queue stays owed by the drift check, and the next pass re-decides
-            # against the state that exists.
+            # Another writer committed a newer queue while this save waited. A save
+            # that made its own copy copies again. While the slot still routes to
+            # this transcript, every queue writer commits under this lock, so the
+            # witness read now is the last commit, and a copy taken after it holds
+            # that queue or a newer one, with the rows (a finished reply, a pin) the
+            # first copy carried; a slot rebound meanwhile is refused below. A
+            # caller's own snapshot cannot be re-taken, so it is refused: nothing
+            # is written, the queue stays owed by the drift check, and the caller
+            # re-decides.
             refusal = _stale_queue_refusal(existing_meta)
+            if refusal is not None and messages is None and slot._window_replace_pending:
+                # A rewind or edit committed its own window and memory still holds
+                # the rows it removed: a new copy would write them back, so the
+                # save is refused as before. Read before the copy; once it is
+                # False, memory already shows that window.
+                logger.warning("Slot %s save refused: %s", slot.key, refusal)
+                _keep_owed_after_refusal(slot)
+                return False
+            if refusal is not None and messages is None:
+                queue_write_basis = slot._queue_persisted_sig
+                # Captured before the copy, as the swap guard above does.
+                applying = slot._window_swap_applying
+                retaken = _write_guards.paired_window_snapshot(slot, None, None)
+                if retaken is None:
+                    _keep_owed_after_refusal(slot)
+                    return False
+                window, queue_snapshot, queue_candidates, disk_older = retaken
+                window = _write_guards.drop_notes_authorized_elsewhere(slot, window, note_auth_key)
+                window = _write_guards.apply_committed_swap(window, applying)
+                refusal = _stale_queue_refusal(existing_meta)
+                if refusal is None and slot_history_key(slot) != history_key:
+                    # Rebound while this save waited: the new copy may hold another
+                    # transcript's queue, whose writer took that transcript's lock.
+                    refusal = "the slot was rebound while this save waited for the lock"
             if refusal is not None:
                 logger.warning("Slot %s save refused: %s", slot.key, refusal)
                 _keep_owed_after_refusal(slot)

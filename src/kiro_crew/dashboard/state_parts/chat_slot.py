@@ -368,6 +368,7 @@ class _ChatSlot:
         "_swap_in_flight",
         "_window_swap_epoch",
         "_window_swap_applying",
+        "_window_replace_pending",
         "_lock",
         "forked_from",
         "forked_from_created_at",
@@ -836,6 +837,9 @@ class _ChatSlot:
     # window's front trim waits (``slot_transcript.append``).
     _swap_in_flight: bool
     _window_swap_applying: Any
+    # A rewind or edit committed its own window and memory does not show it
+    # yet (``slot_persistence.write_guards``): a save must not re-copy the window.
+    _window_replace_pending: bool
     _lock: asyncio.Lock
     _file_changes: list[dict[str, Any]]
     _git_repos: list[str]
