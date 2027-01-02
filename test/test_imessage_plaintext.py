@@ -333,6 +333,10 @@ class TestOneLineAndInfoStringFences:
         out = to_plaintext("```python title\n**keep**\n```\n**gone**")
         assert out == "**keep**\ngone"
 
+    def test_a_tab_indented_fence_line_is_kept_as_text(self) -> None:
+        out = to_plaintext("Intro.\n\t```python title\n**b**")
+        assert out == "Intro.\n\t```python title\nb"
+
     def test_a_backtick_run_with_text_does_not_close_a_fence(self) -> None:
         out = to_plaintext("```\n**a**\n```x\n**b**\n```\n**c**")
         assert out == "**a**\n```x\n**b**\nc"

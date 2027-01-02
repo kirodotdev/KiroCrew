@@ -73,6 +73,9 @@ def _read_fences(text: str, in_code: bool | str) -> tuple[tuple[bool, ...], str]
 
 
 _PLAIN_OPEN = re.compile(r"^ {0,3}```(?!`)")
+#: Any line starting with three or more backticks closes a plain fence, as on
+#: main; only the opener must be exactly three.
+_PLAIN_CLOSE = re.compile(r"^ {0,3}```")
 
 
 def _fence_roles(source: str) -> list[tuple[str, str]]:
@@ -97,7 +100,7 @@ def _fence_roles(source: str) -> list[tuple[str, str]]:
         for k, (line, role) in enumerate(rows):
             if role == FENCE_OPEN:
                 plain = bool(_PLAIN_OPEN.match(line))
-            elif role == FENCE_BODY and plain and _PLAIN_OPEN.match(line):
+            elif role == FENCE_BODY and plain and _PLAIN_CLOSE.match(line):
                 cut = k
                 break
             elif role != FENCE_BODY:

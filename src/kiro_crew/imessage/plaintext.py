@@ -26,7 +26,7 @@ from kiro_crew.messaging.graphemes import joins_previous as _joins_previous
 #: Fence delimiter line: three or more backticks or tildes, optional info string.
 #: A backtick fence's info string holds no backtick, so a one-line ```x``` is
 #: inline code, not an opener; a closer carries no info string at all.
-_FENCE_RE = re.compile(r"^\s{0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}(?=[^`]*$)|~{3,})(.*)$")
 
 #: ATX heading marker, e.g. "### ".
 _HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+")

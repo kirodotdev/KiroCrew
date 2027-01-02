@@ -192,6 +192,11 @@ def test_a_plain_fence_holding_a_lang_fence_line_closes_at_the_next_fence_line()
     assert to_slack_mrkdwn(text) == text.replace("**after**", "*after*")
 
 
+def test_a_longer_lang_backtick_run_closes_a_plain_fence_as_on_main():
+    text = "```\necho hi\n````bash\n[a](https://example.com)"
+    assert to_slack_mrkdwn(text) == "```\necho hi\n````bash\n<https://example.com|a>"
+
+
 def test_a_label_with_a_gt_in_a_code_span_stays_as_typed():
     text = "[see `a > b`](https://example.com)"
     assert to_slack_mrkdwn(text) == text
