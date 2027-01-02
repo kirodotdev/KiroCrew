@@ -413,6 +413,11 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
         0 if mate_limited_reports.carries_unsent(turn) else _local_turn_marker_generation,
         getattr(turn, "_current_message", None),
     )
+    if runtime_fabric_on():
+        from kiro_crew.dashboard import turn_order_fabric  # noqa: PLC0415 -- on only
+
+        # After the save: what the person sent is kept if the gateway stops meanwhile.
+        await turn_order_fabric.wait(turn)  # given back by ``_person_wait_over``
 
     # Resolve agent bindings early so we pass the correct kiro-cli
     # agent name (e.g. "kirocrew") instead of the Kiro Crew slot name

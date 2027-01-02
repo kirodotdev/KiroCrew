@@ -9841,6 +9841,27 @@ engine that dies of a descriptor shortage sends all its chats back at once, and 
 could fail on its first file with "send again" (7 to 20 turns in a one-minute shortage with 64
 chats, 0 to 10 with the wait: a turn past the check can still meet it).
 
+**Turns sent to one engine together are prepared one after another.** With the Runtime Fabric on,
+`_turn_admit` lets a turn a person sent wait for its place in the order of its chat's engine
+(`dashboard/turn_order_fabric.py`), because preparing it is work for the event loop's one thread: of
+thirty turns prepared side by side even the first is ready late. The engine takes `BUSY_TURNS` (4)
+side by side, as many as share one when chats are opened together, and those that come then go in
+one by one, the chat with the least history first; one with a MiB of history or more yields only to
+those that come within `YIELD_SECS` (10 s) of it. Preparation runs from the save of the message and
+its in-flight mark until the prompt is built, before the person's hooks (`_person_wait_over`); a
+turn that stands still holds the others up for `HOLD_SECS` (1 s) at most, a Stop ends its wait at
+once, and the end of the engine ends it for all. A turn that still waits when a stopping gateway
+closes memory ends as one whose claim comes too late (`SessionClosingError`): without an error row,
+so the next start says that the restart interrupted it. No order begins while more than
+`OTHER_TURNS` (25) turns run on the gateway's engines, and when a turn comes, every turn goes that
+waits for an engine with less than two thirds (`MOST`) of those in preparation and in wait: then the event loop's thread is
+what all of them wait for, and it gets through them sooner side by side. A background turn, one that
+waited in its chat's own queue and one whose claim has to open its session take no part, and no
+second queue stands in front of an engine, which keeps up with the prompts once it adds a history in
+one pass. Measured with such an engine, the median and the slowest first word: 30 chats of 2,000
+rounds 5.4 and 6.0 s side by side, 3.4 and 4.8 s in order; 30 chats of 20 rounds 3.9 and 4.5 s, then
+2.5 and 4.3 s; a short chat that comes 2.5 s after 30 long ones 3.4 s, then 1.7 s.
+
 **A turn's start reads in one trip.** With the Runtime Fabric on, `_turn_admit` asks what the start
 of a turn has to know from disk in one hand-over to a worker thread (`turn_facts_fabric.prepare`):
 the agent's bindings, the chat's execution record and saved sandbox floor, the default model, who is

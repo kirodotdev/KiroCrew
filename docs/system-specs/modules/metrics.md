@@ -2830,6 +2830,9 @@ the calls announced in that window once 16 were held. A call after the line is i
 neither, so neither field is a denominator for a turn's tool calls; a per-call
 record is not kept. `start_place_wait_ms` is the turn's waits for a start place
 (runtime-ownership.md, "A founding priced on the agent budget's room").
+`turn_order_wait_ms` is the turn's wait for its place in the order of its engine
+(session.md, "Turns sent to one engine together are prepared one after another").
+Only a turn that waited has it, and `admit_prelude_ms` counts that time too.
 Tests: `test/test_turn_timing_probe.py`.
 
 ## Circular-import rule

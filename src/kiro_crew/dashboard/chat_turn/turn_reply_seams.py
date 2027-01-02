@@ -999,9 +999,11 @@ def _person_wait_over(turn, *, build: bool = False, frame: bool = False) -> None
     """
     if runtime_fabric_on():
         from kiro_crew import cpu_lane  # noqa: PLC0415 -- on only
+        from kiro_crew.dashboard import turn_order_fabric  # noqa: PLC0415 -- on only
 
         if build:
             cpu_lane.person_turn_end(turn)
+            turn_order_fabric.give_back(turn)  # the next person's turn is prepared
         if frame:
             cpu_lane.person_frame_close(turn)
 

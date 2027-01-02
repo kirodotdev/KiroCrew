@@ -238,11 +238,13 @@ def _wanted() -> tuple[str, ...]:
         "kiro_crew.dashboard.memory_guard_report",
         "kiro_crew.dashboard.setup_failure_report",
         "kiro_crew.dashboard.tool_rows_fabric",
+        "kiro_crew.dashboard.turn_order_fabric",
         "kiro_crew.dashboard.worker_recovery",
         "kiro_crew.learned_throttle_cap",
         "kiro_crew.limits_off",
         "kiro_crew.slack.mcp_broker_early_fabric",
         "kiro_crew.slack.mcp_broker_fabric",
+        "kiro_crew.turn_facts_fabric",
     )
 
 
