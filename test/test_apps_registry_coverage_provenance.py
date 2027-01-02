@@ -436,7 +436,7 @@ class TestExternalRegistryCacheIdentity:
         secret = "LegacyFileSecret"
         raw_name = (
             f"https://user:{secret}@git.example.com/"
-            + "/".join(["deeply-nested-group"] * 8)
+            + "/".join(["deeply-nested-group"] * 4)
             + "/org/apps.git"
         )
         reg = _reg(raw_name, raw_name)

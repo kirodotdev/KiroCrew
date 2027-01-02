@@ -1168,13 +1168,13 @@ class ChannelServersConfig:
     loops_on_schedule: bool = field(
         default=False,
         metadata=_meta(
-            "Loop check-ins on the quiet-time schedule",
-            "When on, a chat's plain Loop check-ins (the Loop button, monitor_start, a "
+            "Loops on the quiet-time schedule",
+            "When on, a chat's plain loops (Start loop in the Loop popover, monitor_start, a "
             "workflow's ctx.nudge; not PR, gated, judged, work-ledger, patrol or channel "
             "loops) run on the chat's quiet-time schedule, so a restart or an older build no "
             "longer stops them; running ones move there at the next restart. Each wake runs "
             "with the rights of the turn that set it, so one set by a card or an app asks "
-            "before its tools run. Off (the default), new check-ins run as before; ones that "
+            "before its tools run. Off (the default), new loops run as before; ones that "
             "already moved keep running there until they end or are cleared. Not in an LTS "
             "build. Takes effect after a restart.",
             restart=True,

@@ -21,6 +21,16 @@ from kiro_crew import platform_compat
 
 
 @pytest.fixture
+def no_disk_sync(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make ``os.fsync`` return at once for a test that is not about durability.
+
+    A test that waits on a dashboard turn or a store write with a deadline waits on
+    every fsync in that path, so a stalled runner disk fails it while nothing is hung.
+    """
+    monkeypatch.setattr(os, "fsync", lambda _fd: None)
+
+
+@pytest.fixture
 def keep_interpreter_signals(monkeypatch: pytest.MonkeyPatch) -> None:
     """Make the reset a process does before an ``exec`` a no-op for this test.
 

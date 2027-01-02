@@ -86,15 +86,24 @@ def test_fall_continues_reads_the_watch_and_is_true_without_one() -> None:
     notifier, _calls = _notifier([], [0.0])
     assert notifier.fall_continues() is True
     rearmed: list[bool] = []
-    watch = SimpleNamespace(levelled_off=False, rearm=lambda: rearmed.append(True))
+    goes_on = [True]
+    watch = SimpleNamespace(fall_goes_on=lambda: goes_on[0], rearm=lambda: rearmed.append(True))
     notifier._fall_watch = watch  # type: ignore[assignment]
     assert notifier.fall_continues() is True
     assert rearmed == []
-    # Levelled off: the guard stops nothing and the watch is re-armed, so a fall
-    # that resumes signals at its next reading.
-    watch.levelled_off = True
+    # The fresh read shows the fall slowed: on a retry the watch keeps its window;
+    # on the pass's last read it is re-armed, so a fall that resumes signals at its
+    # next reading.
+    goes_on[0] = False
+    assert notifier.fall_continues(False) is False
+    assert rearmed == []
     assert notifier.fall_continues() is False
     assert rearmed == [True]
+    # Given up (the guard off, free memory rose, or under critical): re-armed on
+    # any read, the last or not.
+    goes_on[0] = None  # type: ignore[call-overload]
+    assert notifier.fall_continues(False) is None
+    assert rearmed == [True, True]
 
 
 def test_critical_wins_over_a_fall() -> None:

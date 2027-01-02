@@ -1141,6 +1141,7 @@ async def _reset_slot_session(
     *,
     skip_if_busy: bool = False,
     refuse_if: Callable[[], bool] | None = None,
+    wake_jobs: bool = True,
 ) -> bool:
     """Reset a slot's agent session, releasing anything blocked on the old one.
 
@@ -1172,7 +1173,12 @@ async def _reset_slot_session(
     workspace) or restarts it outright, so keeping the old report would leave
     the UI presenting a dead session's server list as the live one's — the
     stale-evidence failure that report exists to remove.
+
+    A background job ends with the session, and the turn its end would start never
+    comes, so a chat with one gets a turn that names it
+    (``interrupted_job_turns.wake_after_reset``) unless *wake_jobs* is False.
     """
+    from kiro_crew.dashboard import interrupted_job_turns
     from kiro_crew.dashboard.warm_task_brief import cancel_warm_task_brief
 
     cancel_warm_task_brief(state, slot.key)
@@ -1186,6 +1192,8 @@ async def _reset_slot_session(
         # so this is the position from which a test can hold one teardown open and
         # put a second in flight over the same key.
         await _test_interleave("reset:pre_pop")
+    jobs = interrupted_job_turns.running_jobs(state, slot.key) if wake_jobs else []
+    provider = state.sessions.get_provider(session_key) if jobs else None
     try:
         # ``forget_unused_start``: a session no turn ever prompted (an eager
         # prewarm the person switched away from before typing) holds no
@@ -1202,6 +1210,10 @@ async def _reset_slot_session(
         # cannot vouch for, so neither is its verdict. Unknown fails open.
         slot.forget_session_model_state()
         raise
+    finally:
+        # A raise can come once the session, and its jobs with it, is gone.
+        if jobs and state.sessions.get_provider(session_key) is not provider:
+            interrupted_job_turns.wake_after_reset(state, slot, jobs)
     if _test_interleave is not None:
         # The far side of the pop, ahead of the verdict-gated bookkeeping below.
         # That bookkeeping describes the session this call just tore down, and a

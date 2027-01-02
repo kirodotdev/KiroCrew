@@ -9,6 +9,10 @@ have, so a user who later removes either keeps that choice. Each set has its own
 marker: an install that already received the guide still receives the mate set
 the first time it rebuilds on a build that ships it.
 
+A spec that took the mate set before ``command_picture`` shipped gains that one
+grant, once, and only beside a ``decision_card`` grant the user still keeps
+(``kiro_crew.command_picture_grant``, which only a rebuild imports for it).
+
 An edition-supplied server (``extra_mcp_servers()``) gets the same treatment per
 server: one the edition starts supplying after the first install gains its
 ``@name`` ref in ``tools`` once, recorded by name, and never again after.

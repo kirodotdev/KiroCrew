@@ -82,6 +82,11 @@ function focusOutOfSight(field: HTMLTextAreaElement): boolean {
   return true
 }
 
+/** Focus *field* from code, inside a press, without iOS sliding the page up to show it. */
+export function focusInPlace(field: HTMLTextAreaElement): void {
+  if (!pansToFocusedField() || !takeover.trusted || !focusOutOfSight(field)) field.focus({ preventScroll: true })
+}
+
 /**
  * Call `onTap` for a plain tap on a text box that matches `fields` and does not
  * have focus yet. It returns whether the box took focus. When it did not, the same

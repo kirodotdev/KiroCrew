@@ -10,7 +10,7 @@ and the handler wiring on project set.
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
 from eager_spawn_helpers import (  # noqa: F401 -- fixtures are used by name
@@ -423,7 +423,7 @@ class TestEagerSpawn:
         with patch.object(chat_runner.KiroCrewConfig, "load", _cfg(True)):
             await _eager_spawn(state, slot)
         state.sessions.reset.assert_awaited_once_with(
-            "dashboard:t1", skip_if_busy=True, forget_unused_start=True
+            "dashboard:t1", skip_if_busy=True, forget_unused_start=True, refuse_if=ANY
         )
         assert slot._pending_reset_history_key is None
         state.sessions.get_or_create.assert_awaited_once()

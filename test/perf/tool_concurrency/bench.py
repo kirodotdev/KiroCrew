@@ -20,8 +20,11 @@ reports the latest start (``late_ms_max``). Every call of a search tool asks a
 question no earlier call of that tool asked, warm-up included, as agents do, so a
 cache that only answers repeats does not make a search look fast.
 ``local_knowledge_search`` rows count the searches that answered from keywords alone
-(``keyword_only``), and ``learn_add`` rows count the saves left without a vector
-(``no_vector``): both are what a full model queue costs besides time.
+(``keyword_only``), ``memory_recall`` rows the recalls whose notice says they had no
+vector (``words_only``), those whose rows all lack a cosine (``words_only_est``, for
+targets that send no notice) and those with no rows (``recall_empty``), and
+``learn_add`` rows count the saves left without a vector (``no_vector``): all are
+what a full model queue costs besides time.
 
 A ``knowledge.db`` beside ``--store-copy`` becomes the gateway's Knowledge Library.
 ``memory_recall`` rows also say which path answered: the gateway's recall children
@@ -578,6 +581,9 @@ def _measure(client, slots, tool, args, levels, work, report, gateway) -> None:
             if tool == "local_knowledge_search":
                 # Only this tool says when it answered from keywords alone.
                 line["keyword_only"] = sum(bool(row.get("keyword_only")) for row in rows)
+            if tool == "memory_recall":
+                for key in ("words_only", "words_only_est", "recall_empty"):
+                    line[key] = sum(bool(row.get(key)) for row in rows)
             if tool == "learn_add":
                 # Counted right after the level's last round; the repair sweep may
                 # already have filled a few.

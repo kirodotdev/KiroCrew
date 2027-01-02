@@ -370,6 +370,11 @@ AROUND = {
         "</filter></svg><div style='width:300px;filter:url(#m)'>@</div>",
         "",
     ),
+    "drawn twice by what is around it": (
+        "<div style='width:300px;-webkit-box-reflect:below'>@</div>",
+        "",
+    ),
+    "clipped by the page": ("@", "clip-path:circle(50%)"),
     "moving": (
         "<style>@keyframes m{to{transform:translate(400px,200px)}}</style>@",
         "animation:m 1s infinite alternate",
@@ -436,6 +441,10 @@ async def test_none_of_the_frame_is_in_the_picture_and_the_page_is_as_it_was(
 #: How the page shows its frame *f* for a moment: on and off again, each line in a task of its own.
 FOR_A_MOMENT = {
     "its own style": ("f.style.opacity = '1'", "f.style.setProperty('opacity', '0', 'important')"),
+    "the clip of its own style": (
+        "c = f.style.clipPath; f.style.clipPath = 'none'",
+        "f.style.setProperty('clip-path', c, 'important')",
+    ),
     "a style sheet": (
         "const x = document.createElement('style'); x.id = 'x'; document.head.append(x);"
         "x.sheet.insertRule('#f#f{opacity:1!important;transition:none!important}')",
@@ -505,6 +514,31 @@ async def test_a_frame_that_shows_for_a_moment_is_in_no_picture(
         else:
             assert out.get("code") == "unreadable_frame_on_page" and shots == 2, out
             assert not list(tmp_path.rglob("*.png"))
+
+
+@real
+@pytest.mark.asyncio
+async def test_a_frame_that_the_page_itself_clips_away_stays_so(
+    tmp_path: Path, ports: tuple[int, int]  # noqa: F811
+) -> None:
+    """Also where a frame came meanwhile, which has all frames of the page looked at again."""
+    hidden = (
+        '<iframe id=q style="clip-path: inset(100%) !important; opacity: -1 !important"></iframe>'
+    )
+    async with _tab(tmp_path) as tab:
+        await tab.open(_url(ports, "top", hidden + _frame(ports)), 1)
+        before = await tab.js("q.getAttribute('style')")
+
+        async def comes() -> None:
+            copy = "document.body.append(document.querySelector('#q').cloneNode())"
+            await tab.js(
+                f"{{ if (document.querySelectorAll('#q').length < 2) {copy} }}", world=False
+            )
+
+        out, red = await _picture(tab, tmp_path, meanwhile=comes)
+        assert out["ok"] is True and red == 0, out
+        styles = "[...document.querySelectorAll('#q')].map(f => f.getAttribute('style'))"
+        assert await tab.js(styles) == [before, before]
 
 
 @real

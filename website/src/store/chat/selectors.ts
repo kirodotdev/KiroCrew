@@ -3,7 +3,8 @@
  *  Continue / Resume predicates that mirror the backend's `_is_interrupted` /
  *  `is_turn_interrupted`. */
 import type { RootState } from '../index'
-import type { ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
+import type { ApprovalTarget, ChatMessage, ChatSlot, PendingApproval, ToolActivity } from '../../types'
+import { permissionRowTarget, sameApprovalTarget } from '../../types/approvalTarget'
 import { slotIsRemoteBound } from '../dashboardSlice'
 import { isSystemNoticeKind } from '../../lib/systemNotice'
 import { isStopEvent } from '../../lib/stopEvent'
@@ -97,13 +98,20 @@ export const selectSlotToolLog = (state: RootState, slot: string | null): ToolAc
 export const selectSlotPendingApproval = (state: RootState, slot: string | null): ChatMessage | null =>
   openApprovals(state, slot).first
 
+/** The open approval card of `slot` that is *target*'s own, wherever it stands among the open ones. */
+export const selectSlotApprovalOf = (state: RootState, slot: string, target: ApprovalTarget): ChatMessage | null => {
+  const { open } = openApprovals(state, slot)
+  return open.find(m => sameApprovalTarget(permissionRowTarget(m.meta as Record<string, unknown> | undefined, slot), target)) ?? null
+}
+
 /** How many approval cards of `slot` wait, the shown one included. */
 export const selectSlotOpenApprovalCount = (state: RootState, slot: string | null): number =>
   openApprovals(state, slot).total
 
-const NO_OPEN_APPROVALS: { first: ChatMessage | null; total: number } = { first: null, total: 0 }
+interface OpenApprovals { first: ChatMessage | null; total: number; open: readonly ChatMessage[] }
+const NO_OPEN_APPROVALS: OpenApprovals = { first: null, total: 0, open: [] }
 
-function openApprovals(state: RootState, slot: string | null): { first: ChatMessage | null; total: number } {
+function openApprovals(state: RootState, slot: string | null): OpenApprovals {
   const msgs = slot ? selectSlotMessages(state, slot) : state.chat.messages
   // Find the last NON-steer user message — steered messages don't start a new
   // turn, so they must not hide a pending approval bar (#1667). Nor does a send
@@ -129,7 +137,7 @@ function openApprovals(state: RootState, slot: string | null): { first: ChatMess
   // `above` is the oldest of the chat's own cards. Its age against a coordinator
   // card is not known, so a coordinator card already first keeps its place.
   const first = above && !(open[0] && isPendingCoordinatorApproval(open[0])) ? above : open[0]
-  return { first, total }
+  return { first, total, open: above ? [above, ...open] : open }
 }
 
 const NO_ROWS: ChatSlot[] = []
@@ -444,8 +452,12 @@ const lastTurnInterrupted = (msgs: readonly ChatMessage[]): boolean => {
     // A quiet end (`nothing_to_do`) is the turn's deliberate ending too, when it
     // is the turn's last tool row (a later tool row means the model kept working
     // past it; mirrors `saw_later_tool` in state_parts/transcript_rows.py).
+    // A turn that settled after such work says so on its newest tool row.
     if (isQuietEndRow(m)) { if (!sawLaterTool) return false }
-    else if (m.role === 'tool') sawLaterTool = true
+    else if (m.role === 'tool') {
+      if (m.meta?.quiet_end_settled === true && !sawLaterTool && !sawLaterOpener && !sawTrailingError) return false
+      sawLaterTool = true
+    }
     // The card a refused model's spent ladder ends on settles the turn, like a
     // Stop: Resume would send it to the same refused model again. Mirrors
     // `is_model_unavailable_row` in state_parts/transcript_rows.py.

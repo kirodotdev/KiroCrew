@@ -1788,7 +1788,7 @@ A Bot's goal record as the dashboard's Goals tab reads it (GET /api/members/{slu
 | `removed_goal` | object or null | yes |  |
 | `goal_id` | string | no |  |
 | `dropped_characters` | array of string | no |  |
-| `spend` | object or null | no | On the read only: what the Bot's workers used. Proposed amendment, 2027-01-01, not built yet: for the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says. |
+| `spend` | object or null | no | On the read only: what the Bot's workers used. For the machine owner, and for a remote owner credential with owner:read, it also carries wakes, wakes_omitted and no_wake_credits, as 'What the workers of a wake used' in the RFC says (amendment, 2027-01-01). |
 | `limits` | object | yes |  |
 
 ## OwnerBotHealth

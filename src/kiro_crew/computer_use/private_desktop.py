@@ -799,22 +799,22 @@ class Owner:
         """Whether the private desktop is offered here. Never raises.
 
         One read serves as long as the look for a desktop it was built on (:func:`_last_look`).
+        Beside a desktop session nothing is offered, so the host is read only without one.
 
         *fresh* reads the host again whatever the last read was, as the owner's Settings
         do. Blocking: it may look for a desktop session. The read is the native driver's,
         the only one the private desktop is offered under.
         """
         look = _last_look(self._ports.no_desktop, self._ports.clock, fresh=fresh)
+        if not look[1]:
+            return Offer(False, host.Availability(False))
         with self._lock:
             cached = self._offer
         if cached is not None and cached[0] is look:
             return cached[1]
-        no_desktop = look[1]
         try:
-            if no_desktop:
-                # Where it would be offered, the host check needs the registered leaf.
-                self._ready()
-            found = Offer(no_desktop, self._available())
+            self._ready()  # The host check needs the registered leaf.
+            found = Offer(True, self._available())
         except Exception:  # noqa: BLE001 -- an offer that cannot be read is not open
             logger.debug("private desktop offer could not be read", exc_info=True)
             found = Offer(False, host.Availability(False))
@@ -1403,6 +1403,7 @@ class Owner:
         return stuck
 
     def _stop(self, trigger: str, reason: str, outcome: str = OUTCOME_STOP) -> None:
+        global _presence
         running = self._running
         if running is None:
             return
@@ -1421,6 +1422,7 @@ class Owner:
             running.apps + running.helpers, running.gen, running.unregister_guard
         )
         self._ports.reset_index()
+        _presence = None  # A window read until now may have been one of this desktop.
         detail = f"token={running.gen.token}" + (f" reason={reason}" if reason else "")
         if stuck:
             with self._lock:
@@ -1589,8 +1591,9 @@ def _last_look(
 ) -> "tuple[float, bool]":
     """When a desktop was last looked for, and whether *find* found none. Never raises.
 
-    The one copy of that answer: it serves 30 s, or until :func:`window_seen`. *fresh* looks
-    again. A look that fails does not say there is none.
+    The one copy of that answer: it serves 30 s, and a window that was read counts as a look
+    that found one (:func:`window_seen`). *fresh* looks again. A look that fails does not say
+    there is none.
     """
     global _presence
     now, seen = clock(), _presence
@@ -1603,7 +1606,7 @@ def _last_look(
         none_found = False
     newer = _presence
     # Kept unless a window was seen, or a later look began, while this one ran.
-    if newer is None or newer is seen or -math.inf < newer[0] < now:
+    if newer is None or newer is seen or newer[0] < now:
         _presence = newer = (now, none_found)
     return newer
 
@@ -1640,9 +1643,9 @@ def no_desktop_here(backend: Any) -> "bool | None":
 
 
 def window_seen() -> None:
-    """The native driver read a window, so what an earlier look found is out of date."""
+    """The native driver read a window, so there is a desktop, whatever an earlier look found."""
     global _presence
-    _presence = (-math.inf, False)
+    _presence = (time.monotonic(), False)
 
 
 def _program_identity(name: str) -> str:

@@ -6,6 +6,7 @@ import { createAsyncThunk, isDraft, original, type ActionReducerMapBuilder, type
 import type { ChatMessage } from '../../types'
 import { mergePreservedPastes } from '../../utils/pasteTokens'
 import type { ChatState } from './state'
+import { asBackgroundRead } from '../../api/readGate'
 import { fetchSlotDetail, isUnsafeKey, safeKey, type SlotQueueItem } from './wire'
 import { publishCrewItems } from './crewApiItems'
 import { deduplicateByMid, endsInRunningCall, finalizeAllStreaming, finalizeTrailingStreaming, floorForGen, hasUnidentifiedDurableRow, idAnchorsOneRow, isDurableRow, mergePreservedClientTs, midOccurrences, olderHeadAbovePage, pageRegressesSupersededSteer, preserveSettledMcpOauth, preserveSettledStopState, preserveSettledUpsertRows, queueAfterSupersededDrain, raiseChunkSeq, reuseUnchangedRows, rowIdentities, serverRowCount, snapshotChunkGen, snapshotChunkSeq, tailNotInPage, transcriptTsMs, tsEpoch, withoutFinalizedFold } from './transcript'
@@ -455,7 +456,8 @@ export const warmSlotCache = createAsyncThunk(
     const legacyUnbounded = limit === undefined
     const pageLimit = limit ?? SLOT_DETAIL_MAX_LIMIT
     recordSlotRead(key)
-    const first = await fetchSlotDetail(key, pageLimit)
+    // Nobody opens a chat through this read, so a page load's first screen does not wait on it.
+    const first = await asBackgroundRead(() => fetchSlotDetail(key, pageLimit))
     /* Coverage, MEASURED against the rows this pane holds -- the same check
      * `switchSlot` runs after its bounded read, for the same reason: the window
      * extends BACKWARD from the newest row, so a pane parked on a head it paged into

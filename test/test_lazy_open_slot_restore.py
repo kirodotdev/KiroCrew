@@ -1057,6 +1057,18 @@ def test_a_pending_rows_tail_keeps_a_legacy_trust_rows_mode():
     assert is_restart_notice(row["role"], row["meta"])
 
 
+def test_a_pending_rows_tail_keeps_the_settled_quiet_end_mark():
+    from kiro_crew.dashboard.state import is_turn_interrupted
+
+    stored = [
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {"role": "tool", "content": "nothing_to_do", "ts": "t2", "meta": {"ends_turn": True}},
+        {"role": "tool", "content": "gh", "ts": "t3", "meta": {"quiet_end_settled": True}},
+    ]
+    # The sidebar row reads the tail until the chat is opened.
+    assert is_turn_interrupted(cp._display_tail(stored)) is False
+
+
 def test_a_pending_row_with_a_legacy_trust_row_keeps_its_times(seeded):
     # The transcript's newest rows are a boot's: one legacy kept row (no `kind`)
     # and one tagged. The sidebar row, built from the tail alone, keeps the times

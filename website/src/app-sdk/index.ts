@@ -139,6 +139,7 @@ const WS_GLOBAL_EVENT_TO_SCOPE: Record<string, string> = {
   notification_ack: 'notification',
   notification_unack: 'notification',
   notification_dismiss: 'notification',
+  notification_repeat: 'notification',
   notifications_clear: 'notification',
   notification_channel_settings: 'notification',
   notification_dnd: 'notification',

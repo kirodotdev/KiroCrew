@@ -21,10 +21,9 @@ one owed reload runs once however many turn ends start a try. A queued notice is
 queued message: it starts no turn, so no turn end would come.
 
 A background job that runs does not make a session busy: a setting its owner changed
-applies now, and the teardown stops the job. The chat then gets a turn that names what
-was stopped (``interrupted_job_turns.wake_after_reload``), since the end it waits for
-never comes. A job that has just ended does, until the turn its end starts has read the
-result, which the teardown would lose.
+applies now, and the teardown stops the job and starts a turn that names it
+(``interrupted_job_turns.wake_after_reset``). A job that has just ended does, until the
+turn its end starts has read the result, which the teardown would lose.
 """
 
 from __future__ import annotations
@@ -157,15 +156,8 @@ async def reload_if_idle(
     """
     from kiro_crew.dashboard.chat_handlers import reload_slot_session
     from kiro_crew.dashboard.chat_utils import effective_session_key
-    from kiro_crew.dashboard.interrupted_job_turns import running_jobs, wake_after_reload
 
     key = getattr(slot, "key", "")
-    jobs: list[tuple[str, str]] = []
-
-    def result_due(session_key: str) -> bool:
-        jobs[:] = running_jobs(state, key)  # the last read before the teardown stops them
-        return _result_due(state, session_key)
-
     try:
         if state._slots.get(key) is not slot:
             return GONE
@@ -189,7 +181,8 @@ async def reload_if_idle(
             still_ours=lambda _after: state._slots.get(key) is slot,
             denied=lambda _session_key: None,
             busy=lambda sk: _is_busy(state, slot, sk) or _result_due(state, sk),
-            refuse_if=result_due,  # a job can end while the reset waits for its lock
+            # A job can end while the reset waits for its lock.
+            refuse_if=lambda sk: _result_due(state, sk),
             notice=notice,
         )
     except Exception:  # noqa: BLE001 - a missed reload leaves the next spawn to read it
@@ -205,7 +198,6 @@ async def reload_if_idle(
     _mark(state, slot, False)
     logger.info("Bot session %s reloaded onto its updated spec", key)
     _run_on_reloaded(on_reloaded, key)
-    _run_on_reloaded(lambda: wake_after_reload(state, slot, jobs), key)
     return RELOADED
 
 

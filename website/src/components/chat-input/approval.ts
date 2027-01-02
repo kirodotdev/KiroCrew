@@ -2,10 +2,10 @@ import { createElement, useCallback, useEffect, useLayoutEffect, useMemo, useRef
 import { Trans } from 'react-i18next'
 import { useQueryClient } from '@tanstack/react-query'
 import { shallowEqual } from 'react-redux'
-import { useAppSelector, type useAppDispatch } from '../../store'
+import { useAppSelector, type useAppDispatch, type RootState } from '../../store'
 import { slotRowByKey } from '../../store/slotIndex'
 import { dashboardSessionKey } from '../../hooks/useSessionControls'
-import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTool, openActivityToTab, selectSlotMessages, selectSlotOpenApprovalCount, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
+import { pendingQuestionFor, resolveApprovalRow, resolveShownApprovalRow, openActivityToTool, openActivityToTab, selectSlotApprovalOf, selectSlotMessages, selectSlotOpenApprovalCount, selectSlotPendingApproval, selectSlotPendingSpawnApprovals, selectSlotSubagents, isSpawnApprovalGone, markSubagentApproving, markSubagentApprovalGone, reconcileGoneSubagent, sseSubagentDone } from '../../store/chatSlice'
 import { useToolPillVisible } from '../../store/toolPillRegistry'
 import { api } from '../../api/client'
 import { isNotFoundError, isTerminalApprovalRefusal, noPendingApprovalError } from '../../api/apiError'
@@ -21,7 +21,7 @@ import { alreadyResolvedDecision, decisionVerdict, mintResponseId, resolvedByLin
 import { truncateCommandLabel } from '../../utils/trustPatterns'
 import { permissionRowTarget } from '../../types/approvalTarget'
 import { APPROVAL_MODE_ADJUSTED_LS_KEY } from '../ApprovalModePicker'
-import type { CoordinatorApprovalTarget, SubagentActivity } from '../../types'
+import type { ApprovalTarget, CoordinatorApprovalTarget, SubagentActivity } from '../../types'
 import type { DenyOverrideOnly } from '../DenyOverrideDropdown'
 import { i18nT } from '../../i18n/t'
 import { usePaneOnline } from '../../lib/offlineReading'
@@ -198,24 +198,31 @@ export function callPayload(isShell: boolean, shown: string, input: string): str
   }
 }
 
-export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch, noticeWaits = false }: {
+export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, dispatch, noticeWaits = false, only, tell }: {
   slotId: string | null
   slotApprovalChrome: boolean
   approvalMode?: string
   dispatch: AppDispatch
   /** Nothing on screen can show the notice, so its eight seconds wait. */
   noticeWaits?: boolean
+  /** The one request to hold, when it is not simply the oldest open one. */
+  only?: ApprovalTarget
+  /** For a card that can be gone when its answer ends: what would be the notice here is told to this instead, and
+   *  stays out of here when it says true. `lesson`: the rejection stands and its lesson was not saved. `answer`: the
+   *  answer was not taken. Called even after the card is closed. */
+  tell?: (message: string, about: 'lesson' | 'answer') => boolean
 }) {
   const qc = useQueryClient()
   const paneOnline = usePaneOnline()
-  const pendingApprovalRaw = useAppSelector(s => selectSlotPendingApproval(s, slotId), shallowEqual)
+  const shownRow = (s: RootState) => (slotId && only ? selectSlotApprovalOf(s, slotId, only) : selectSlotPendingApproval(s, slotId))
+  const pendingApprovalRaw = useAppSelector(shownRow, shallowEqual)
   // Suppressed at the READ so every consumer (bar, ghost, pill, rounded-corner
   // class) follows one judgment instead of each render site re-deciding.
   const pendingApproval = slotApprovalChrome ? pendingApprovalRaw : null
   // Where the bar's row sits, so a refusal of a row that names no request
   // settles that row and no other (resolveShownApprovalRow).
   const pendingApprovalIndex = useAppSelector(s => {
-    const shown = selectSlotPendingApproval(s, slotId)
+    const shown = shownRow(s)
     return shown ? (slotId ? selectSlotMessages(s, slotId) : s.chat.messages).indexOf(shown) : -1
   })
   // Whether the chat's own row above the card says why the safety check flagged the call: a
@@ -228,6 +235,9 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   const hasApproval = !!pendingApproval
   const openApprovalCount = useAppSelector(s => selectSlotOpenApprovalCount(s, slotId))
   const [approvalSubmitting, setApprovalSubmitting] = useState(false)
+  /** How the last answer sent from here ended its request: the gateway took it (a lesson may still
+   *  have failed), or the request was over before it. Empty while it may still wait. */
+  const [approvalEnd, setApprovalEnd] = useState<'' | 'taken' | 'over'>('')
   // A2: bumping this opens the footer ApprovalModePicker with a spotlight
   // ring, so the approval bar's hint lands the user on the real control.
   const [approvalPickerSignal, setApprovalPickerSignal] = useState(0)
@@ -564,9 +574,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   // A failed spawn decision from the composer banner reports through this
   // same error surface, so the tool and spawn paths share one notice.
   const showApprovalError = useCallback((message: string) => {
+    if (tell?.(message, 'answer')) return
     setApprovalNoticeKind('error')
     setApprovalNotice(message)
-  }, [])
+  }, [tell])
   // A spawn decide that found its approval gone: status, like the tool
   // path's 404 below.
   const showApprovalStatus = useCallback((message: string) => {
@@ -589,6 +600,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     // comes through here: an embedded pane offline refuses them all.
     if (!approvalId || !paneOnline) return
     setApprovalSubmitting(true)
+    setApprovalEnd('')
     setApprovalNotice(null)
     const responseId = mintResponseId()
     // A security-rule override is bound to the card row it was clicked on.
@@ -608,6 +620,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     let lessonOutcome: LessonOutcome | undefined
     const finish = () => {
       settle(decision)
+      setApprovalEnd('taken')
       setApprovalSubmitting(false)
       // The card is gone the moment the decision lands, so one line says what
       // was decided: what a grant covers and when it ends, or that nothing
@@ -624,9 +637,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       if (lessonOutcome && !lessonOutcome.saved) {
         // A refused lesson is an error of its own, in the error notice; its
         // text says the rejection stands, so no receipt line repeats that.
-        if (shownSlot.current === activeSlot) {
+        const lost = i18nT('components.chatInput.receipt_rejected_lesson_failed', { error: lessonOutcome.error })
+        if (!tell?.(lost, 'lesson') && shownSlot.current === activeSlot) {
           setApprovalNoticeKind('error')
-          setApprovalNotice(i18nT('components.chatInput.receipt_rejected_lesson_failed', { error: lessonOutcome.error }))
+          setApprovalNotice(lost)
         }
       } else if (receipt && shownSlot.current === activeSlot && !(movedOn && !receipt.standing)) {
         setApprovalNoticeKind(receipt.kind)
@@ -659,15 +673,20 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     }
     const fail = (err: unknown) => {
       setApprovalSubmitting(false)
+      const say = (kind: Parameters<typeof setApprovalNoticeKind>[0], line: ReactNode) => {
+        if (tell?.(String(line), 'answer')) return
+        setApprovalNoticeKind(kind)
+        setApprovalNotice(line)
+      }
       // Another collaborator answered first: adopt their decision, say who.
       const settled = alreadyResolvedDecision(err)
       if (settled) {
         // It answered the request this tab clicked, not every row with that id.
         settle(decisionVerdict(settled))
-        setApprovalNoticeKind(settledNoticeKind(settled))
+        setApprovalEnd('over')
         markSettled(settled)
         resolvedLine.current = teamAttribution ? resolvedByLine(settled, viewerIds) : settledElsewhereLine(settled)
-        setApprovalNotice(resolvedLine.current)
+        say(settledNoticeKind(settled), resolvedLine.current)
         return
       }
       // A restart is still bringing chats back: the card stays, the mode is unchanged.
@@ -676,8 +695,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
         let code = ''
         try { code = JSON.parse(refused.body || '{}')?.code ?? '' } catch { /* not JSON */ }
         if (code === 'session_loading') {
-          setApprovalNoticeKind('status')
-          setApprovalNotice(pickRefusalNotice({ code }))
+          say('status', pickRefusalNotice({ code }))
           return
         }
       }
@@ -687,14 +705,14 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       // say why instead of only logging to the console.
       if (isNotFoundError(err)) {
         settle('stale')
+        setApprovalEnd('over')
         // Say WHOSE request timed out when it was unattended: those sources
         // deny-fast on a short window, so by the time a human reads the card
         // the job has usually been denied and moved on. Otherwise the sentence
         // every approval surface uses for a refused press: the request may have
         // expired, been decided elsewhere or been replaced, and a 404 does not
         // say which.
-        setApprovalNoticeKind('status')
-        setApprovalNotice(
+        say('status',
           approvalIsUnattended
             ? i18nT('components.chatInput.that_request_already_timed_out_and_was_denied', { source: approvalSource })
             : i18nT('components.approvalCard.approval_no_longer_pending')
@@ -703,8 +721,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       }
       // eslint-disable-next-line no-console -- surface real approval-resolution failures to the dev console
       console.error('Approval failed:', err)
-      setApprovalNoticeKind('error')
-      setApprovalNotice(i18nT('components.chatInput.could_not_submit_that_decision_see_the_console_f'))
+      say('error', i18nT('components.chatInput.could_not_submit_that_decision_see_the_console_f'))
     }
     // A card that names no request has nothing live behind it.
     if (!approvalTarget) {
@@ -772,7 +789,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
       const target = withReceipt ? asNamed(approvalTarget, approvalSessionAllow) : approvalTarget
       api.decideApproval(target, toApiDecision(decision), responseId).then(finish).catch(fail)
     }
-  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, lessonSessionKey, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc, paneOnline])
+  }, [approvalId, approvalKey, approvalTarget, approvalMeta, pendingApproval, pendingApprovalIndex, activeSlot, lessonSessionKey, approvalIsUnattended, approvalSource, approvalMode, approvalFullCommand, approvalBaseCommand, approvalBrowserTrustClass, approvalSessionAllow, dispatch, teamAttribution, viewerIds, markSettled, qc, paneOnline, tell])
 
   // The reject-approval chord reaches this pane's bar as an event on its action
   // row (`rejectPendingApproval`). State, not a ref: the row mounts with the
@@ -812,7 +829,7 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
   }, [ghostHeld, approvalActionsRow])
 
   return {
-    pendingApproval, safetyReasonInChat, hasApproval, approvalId, approvalSubmitting, approvalPickerSignal, setApprovalPickerSignal,
+    pendingApproval, safetyReasonInChat, hasApproval, approvalId, approvalSubmitting, approvalEnd, approvalPickerSignal, setApprovalPickerSignal,
     approvalModeAdjusted, approvalNudgeActive, dismissApprovalNudge, hideApprovalNudge,
     approvalNotice, setApprovalNotice, approvalNoticeKind, approvalReceiptKey, approvalReceiptSlot, showApprovalError, showApprovalStatus,
     approvalToolInput, approvalIsReadOnly, approvalFullCommand, approvalBaseCommand, approvalIsShell, approvalTakesReason, approvalMid, approvalKey,

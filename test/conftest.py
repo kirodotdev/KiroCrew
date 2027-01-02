@@ -238,6 +238,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     make_escaping_link,
     named_cron_caller,
     no_ambient_kiro_api_key,
+    no_disk_sync,
     nonbundled_python_with_user_site,
     nonbundled_python_without_user_site,
     opened,
@@ -962,6 +963,9 @@ def _empty_spawned_child_attribution(_floor_monkeypatch):
         _floor_monkeypatch.setattr(module, "_retiring_adopted", {})
         _floor_monkeypatch.setattr(module, "_verified_adopted", {})
         _floor_monkeypatch.setattr(module, "_spawned_job_roots", {})
+    shared = sys.modules.get("kiro_crew.dashboard.app_backend_pass")
+    if shared is not None:
+        _floor_monkeypatch.setattr(shared, "_last", None)
 
 
 @per_test_guard

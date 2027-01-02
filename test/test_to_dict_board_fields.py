@@ -4,6 +4,8 @@ import asyncio
 import json
 from types import SimpleNamespace
 
+import pytest
+
 from kiro_crew.dashboard.member_waiting import _option_items
 from kiro_crew.dashboard.state import _ChatSlot
 from kiro_crew.messaging.alternation_echo import OPENER
@@ -845,6 +847,58 @@ def test_a_quiet_end_followed_by_more_tool_work_does_not_close_the_turn():
         {"role": "tool", "content": "🔧 gh pr view", "ts": "t3", "meta": {"tool_call_id": "c"}},
     )
     assert s.to_dict()["interrupted"] is True
+
+
+def _settled_after_more_work() -> list[dict]:
+    """A quiet end, later tool work, then the turn's own end: ``turn_settle`` marks the
+    newest tool row."""
+    return [
+        {"role": "user", "content": "patrol", "ts": "t1"},
+        {
+            "role": "tool",
+            "content": "🔧 @kirocrew-core/nothing_to_do",
+            "ts": "t2",
+            "meta": {**_QUIET_META, "ends_turn": True},
+        },
+        {"role": "tool", "content": "🔧 gh run list", "ts": "t3", "meta": {"tool_call_id": "b"}},
+        {
+            "role": "tool",
+            "content": "🔧 gh pr view",
+            "ts": "t4",
+            "meta": {"tool_call_id": "c", "quiet_end_settled": True, "turn_end": True},
+        },
+    ]
+
+
+def test_a_quiet_end_that_settled_after_more_tool_work_is_not_interrupted():
+    assert _slot(*_settled_after_more_work()).to_dict()["interrupted"] is False
+
+
+@pytest.mark.parametrize(
+    "newer",
+    [
+        # A turn with no row of its own to open it, cut in its tool work.
+        [{"role": "tool", "content": "🔧 edit", "ts": "t5", "meta": {"tool_call_id": "c"}}],
+        [{"role": "error", "content": "The model failed to generate a response", "ts": "t5"}],
+        # The failed turn's file changes land on a row below its error.
+        [
+            {"role": "error", "content": "The model failed to generate a response", "ts": "t5"},
+            {"role": "assistant", "content": "", "ts": "t6", "meta": {"file_changes": []}},
+        ],
+        [{"role": "subagent", "content": "sub-agent finished", "ts": "t5"}],
+        [{"role": "nudge", "content": "patrol", "ts": "t5"}],
+    ],
+    ids=["tool", "error", "error-and-files", "subagent", "nudge"],
+)
+def test_a_settled_quiet_end_does_not_hide_a_newer_cut_turn(newer):
+    assert _slot(*_settled_after_more_work(), *newer).to_dict()["interrupted"] is True
+
+
+def test_closing_the_chat_after_a_quiet_end_stays_interrupted():
+    # A close marks the newest row ``turn_end`` too, so that mark alone settles nothing.
+    rows = _settled_after_more_work()
+    del rows[-1]["meta"]["quiet_end_settled"]
+    assert _slot(*rows).to_dict()["interrupted"] is True
 
 
 def test_quiet_end_needs_the_trusted_identity_not_the_title():

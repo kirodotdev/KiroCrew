@@ -855,6 +855,8 @@ class TestKasOnlyWorkerFields:
         _floor_monkeypatch.setattr(
             "kiro_crew.agent_sdk.agent_specs.load_agent_spec", lambda _d, _n: dict(state["spec"])
         )
+        # A worker base that holds nothing, so every field the file sets is its own.
+        _floor_monkeypatch.setattr("kiro_crew.mate_worker_kit._worker_base_or_none", lambda: {})
         return state
 
     def test_every_field_only_kas_carries_is_named(self, spec):

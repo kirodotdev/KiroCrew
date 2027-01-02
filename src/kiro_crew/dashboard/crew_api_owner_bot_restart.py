@@ -439,6 +439,7 @@ async def _reload(state: DashboardState, slot: _ChatSlot) -> web.Response:
         busy=_busy,
         notice=_SESSION_RELOAD_NOTICE,
         refuse_on_subagents=False,
+        wake_jobs=False,
         on_respawn_ended=lambda failure: failed.append(failure) if failure else None,
     )
     start = slot._eager_spawn_task

@@ -1987,15 +1987,19 @@ download, and the agent-state sidecar.
 
 It also hides the `KIROCREW_*` names that a developer's shell, or a shell a gateway or
 agent started, exports and that change what a test reads, such as
-`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin. `_SHELL_OVERRIDES` in
-`test/conftest_floor_home.py` lists them, and `_isolate_kirocrew_home` clears each one
-for the test; a test of one sets it itself with `monkeypatch`. They are also dropped
-once when the rootdir conftest loads that part: a module- or session-scoped fixture is
-set up before that clear, a gateway it starts copies the environment, and some of the
-names are read at import. A name that another process reads from a process's
-environment to find it stays off the list, such as `KIROCREW_POD_RUN_ID`, by which
-`pod down` finds a pod run's processes; a test it changes clears it itself. The legacy
-SSO probe name is cleared beside the profile pin in `_reset_platform_context` instead.
+`KIROCREW_KAS_VERSION`, which outranks the host's KAS pin, and `KIROCREW_BIND`, which
+turns a staged start off. `_SHELL_OVERRIDES` in `test/conftest_floor_home.py` lists
+them, and `_isolate_kirocrew_home` clears each one for the test; a test of one sets it
+itself with `monkeypatch`. They are also dropped once when the rootdir conftest loads
+that part: a module- or session-scoped fixture is set up before that clear, a gateway
+it starts copies the environment, and some of the names are read at import. A name
+that another process reads from a process's environment to find it stays off the
+list: `KIROCREW_POD_RUN_ID`, by which `pod down` finds a pod run's processes, and
+`KIROCREW_SPAWNED`, `KIROCREW_SPAWN_HOME` and `KIROCREW_SPAWN_INSTANCE`, by which the
+gateway's orphan sweep finds a session's leftover processes. A test one of them changes
+clears it itself. `KIROCREW_SCRATCH` stays off too, because the floor reads it when it
+loads. The legacy SSO probe name is cleared beside the profile pin in
+`_reset_platform_context` instead.
 
 The floor holds only in a run that loads that `conftest.py`. A shared helper can also be
 imported by a file outside the checkout, a `--noconftest` run or a plain script, where
@@ -3966,7 +3970,11 @@ about the code. Each is a hermeticity gap, and each has one fix:
   (89 added this pass — the conftest skips them only when the probe fails); tests that
   need a directory that resolves elsewhere use `make_dir_link` (a junction) and keep their
   Windows coverage; a test that needs a 240-character leaf probes the path first and skips
-  on the host that cannot hold it.
+  on the host that cannot hold it. An existing test gets no long-path skip or list entry
+  (`a-ratchet-may-only-tighten`): where its path is long only because of the names or the
+  temp folder it picks, shorten the names or take a shorter folder from
+  `tmp_path_factory.mktemp` until the path stays under 260 characters with a short temp
+  root, and keep what the test checks.
 - **`"python3"` is not on PATH on Windows.** Spawn the interpreter as `sys.executable`; a
   literal name fails with cmd's 9009 and every verdict downstream reads as a plain failure.
 - **A distribution can rewrite `sys.executable` outside a virtual environment.** Homebrew's
@@ -5255,6 +5263,10 @@ More shapes this class hides, all Windows-only and all green on every Linux run:
   turns and is not about durability stubs the sync
   (`monkeypatch.setattr(os, "fsync", lambda _fd: None)`, as `desk` in
   `test/webhook_connection_helpers.py` does). A longer timeout only moves the ceiling.
+  A test or module asks for the same stub with `usefixtures("no_disk_sync")`
+  (`test/conftest_opt_in.py`). To find such waits, price every fsync at 1 s: on 8 cores,
+  22 of 39 tests with a wait of at most 1 s per fsync it spans failed that way and all 39
+  passed unpriced; with their syncs stubbed, 39 of 39 passed priced.
 - **With Defender on, repeated opens of a growing file can dominate test setup, so set
   up big files in one write.** `test_crew_api_chat_list_events.py::test_a_first_start_with_many_chats_keeps_a_recent_cursor_and_happens_once`
   filled an event stream to near 8 MiB with some 35,000 announces; each one opens the
@@ -6668,6 +6680,42 @@ the spec would have hidden a real defect. So before you touch the spec, read the
   appears. Here the tab list appeared 150 ms after the 5 s deadline, with no error and no
   request refused. Measured on an 8-core Linux DevSpace, 4 workers, 6 cores held busy,
   `--repeat-each=50 --retries=0`: 36 of 50 before the fix (13 at this step), 50 of 50 after.
+
+- **Received is the state from before a tap that landed elsewhere.**
+  `sidebar-mobile-row-menu.spec.ts` tapped the phone sessions toggle as soon as it showed,
+  and it stayed `aria-expanded="false"`. The failure's page snapshot shows what took the
+  tap: the crew switcher's `Local dashboard` chip, focused, with its tooltip up. The
+  switcher mounts at the top bar's left end when the instances read or the Team Crews read
+  (`GET /api/relay-viewer/crews`) answers with something to show, and a failed Team Crews
+  read counts. The offline gate cannot reach the relay, so that read answers 502, and the
+  switcher moves the toggle right. Playwright checks the tap's target at the first touch
+  event only, so a move between the touch and the click it makes goes unseen. Before the
+  first tap on the bar's left group, settle the bar with
+  `website/playwright/helpers/phoneTopBar.ts` together with `goto` in `Promise.all`. It
+  waits for both reads, and for the switcher whenever the Team Crews answer mounts it (a
+  failure such as the offline gate's 502, or a list with a Crew, an `offDomain` count, or
+  a named account while the instances feature is on): its code is a lazy chunk that can
+  arrive after the read.
+
+  ```ts
+  // WRONG: the toggle can still move after it first shows
+  await page.goto('/chat')
+  await expect(toggle).toBeVisible({ timeout: 15000 })
+  await toggle.tap()
+
+  // RIGHT
+  await Promise.all([phoneTopBarSettled(page), page.goto('/chat')])
+  await expect(toggle).toBeVisible({ timeout: 15000 })
+  await toggle.tap()
+  ```
+
+  Measured on Linux x86_64, `--retries=0`, forced (the Team Crews read held, then
+  answered 502 as the first touch lands, with that touch held 250 ms): 29 of 30 red before
+  the fix, every one a tap on the chip; 30 of 30 green after. With the read answered at
+  once and the switcher's chunk held until the first touch instead, a wait for the two
+  reads alone was 10 of 10 red, and the helper 10 of 10 green. A person's quick tap can hit
+  the same move. If that ever matters, the fix is in the product, a bar that keeps the
+  switcher's place, not a wait.
 
 - **The error names `route.fetch` and no value.** `Target page, context or browser has been
   closed`: the test ended while its `page.route` handler was still inside `route.fetch()`.

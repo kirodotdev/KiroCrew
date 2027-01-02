@@ -6065,6 +6065,21 @@
       "notificationCard": {
         "from_app": "{{name}} tarafından"
       },
+      "muteKind": {
+        "button": "Bunu bir daha hatırlatma",
+        "covers": "Tüm “{{kind}}” bildirimlerini kapatır.",
+        "covers_crew": "{{crew}} üzerindeki tüm “{{kind}}” bildirimlerini kapatır.",
+        "covers_like": "“{{title}}” gibi bu türdeki tüm bildirimleri kapatır. Ayarlar'da adı {{kind}}.",
+        "covers_like_crew": "{{crew}} üzerinde “{{title}}” gibi bu türdeki tüm bildirimleri kapatır. Oradaki Ayarlar'da adı {{kind}}.",
+        "done": "“{{kind}}” bir daha hatırlatılmayacak. Ayarlar > Bildirimler bölümünden yeniden açabilirsin.",
+        "done_crew": "{{crew}} üzerindeki “{{kind}}” bir daha hatırlatılmayacak. {{crew}} üzerinde Ayarlar > Bildirimler bölümünden yeniden açabilirsin.",
+        "done_like": "“{{title}}” gibi bildirimler bir daha gelmeyecek. Ayarlar > Bildirimler bölümünde {{kind}} altından yeniden açabilirsin.",
+        "done_like_crew": "{{crew}} üzerinden “{{title}}” gibi bildirimler bir daha gelmeyecek. {{crew}} üzerinde Ayarlar > Bildirimler bölümünde {{kind}} altından yeniden açabilirsin.",
+        "failed": "Bu tür hatırlatma kapatılamadı. Tekrar dene.",
+        "crew_old": "Bunu buradan kapatabilmen için {{crew}} güncellenmeli.",
+        "repeated_one": "{{n}} kez · {{time}}",
+        "repeated_other": "{{n}} kez · {{time}}"
+      },
       "notificationInbox": {
         "approve_leads_to": "Bir kez onayla: bu tek çağrı şimdi çalışır. Onay gerektiren bir sonraki çağrı yeniden sorar.",
         "approve_request_leads_to": "Onayla: yukarıdaki istek şimdi çalışır. Onay gerektiren sonraki bir istek yeniden sorar.",
@@ -8859,7 +8874,25 @@
     "type_reply": "Yanıt yaz",
     "typed_placeholder": "Yanıtınız…",
     "viewing": "Görüntülenen",
-    "your_reply": "Yanıtınız"
+    "your_reply": "Yanıtınız",
+    "command_allow_title": "Bu komuta izin verilsin mi?",
+    "command_allowed": "İzin verildi",
+    "command_hidden": "Komut, gizli bilgiler gizlendi",
+    "command_lines": "{{n}} satır",
+    "command_locked": "Komutun tam metni",
+    "command_more": "{{n}} tane daha bekliyor",
+    "command_more_below": "Aşağıda devamı var",
+    "command_open_chat": "Sohbeti aç",
+    "command_reading": "Bu istek okunuyor",
+    "command_rejected": "Reddedildi",
+    "command_said": "{{name}} diyor ki: <words/>",
+    "command_trusted": "Güvenildi",
+    "tool_allow_title": "Bu araç çağrısına izin verilsin mi?",
+    "tool_locked": "İsteğin tam metni",
+    "tool_request": "İstek",
+    "command_asks": "{{name}} çalıştırmak istiyor",
+    "tool_asks": "{{name}} yapmak istiyor",
+    "tool_hidden": "İstek, gizli bilgiler gizlendi"
   },
   "hooks": {
     "frameLinkBridge": {
@@ -14534,7 +14567,6 @@
         "installed_app_crew_api_desc": "Yalnızca uygulamanın sayfasında işaretlediğiniz Bot'lar ve kendi Bot'ları.",
         "kas_subagents": "Kiro Agent alt ajanları",
         "kas_subagents_permissions": "Onaysız olarak yalnızca sohbetin yapabildiğini çalıştırırlar.",
-        "kas_background_jobs_cost": "Biten her iş bir tur başlatır ve kredi harcar.",
         "kas_auto_background": "Uzun komutları otomatik olarak arka plana taşı",
         "kas_auto_background_load_failed": "Bu anahtar yüklenemedi.",
         "kas_auto_background_save_failed": "Anahtar kaydedilemedi. Yeniden dene.",
@@ -16439,6 +16471,7 @@
       "roster_load_failed": "Botlarınız yüklenemedi.",
       "roster_load_failed_ask": "Bunu {{productName}} uygulamasına sorun (bir sohbet açar)",
       "roster_load_retry": "Yeniden dene",
+      "roster_refresh_failed": "Botlarınız yenilenemedi. Bu, son yüklenen listedir.",
       "roster_show": "Tüm listeyi göster",
       "row_goal": "Hedefi var",
       "schedule_failed": "başarısız",
@@ -19292,6 +19325,7 @@
         "widget_density": "Pencere öğesi yoğunluğu",
         "your_role": "Rolünüz",
         "background_compaction": "Uzun sohbetleri arka planda sıkıştır",
+        "auto_background_cost": "Taşınan bir komut bittiğinde veya uzun sürdüğünde ajan yeniden yanıt verebilir. Her seferinde yaklaşık bir yanıt kadar tutar.",
         "background_compaction_cost": "Her özet kredi kullanır.",
         "failed_to_save_background_compaction": "Arka plan sıkıştırması kaydedilemedi",
         "optimize_before_sending_note": "Optimize edilen her mesaj fazladan bir model çağrısı kullanır.",
@@ -21040,6 +21074,13 @@
           "remove_allow_label": "“{{command}}” için izni kaldır"
         },
         "sort_patterns_a_z": "A'dan Z'ye sırala",
+        "coder_token_title": "Oturumların Coder çalışma alanı belirtecinizi kullanmasına izin verin",
+        "coder_token_when": "Bunu yalnızca bir oturumda git push veya git pull “CODER_AGENT_URL must be set” hatasıyla başarısız olursa açın.",
+        "coder_token_risk": "Bir oturumun çalıştırdığı her şey belirteci ve Coder'ın Git hesabınız için kullandığı ayrı SSH anahtarını kopyalayabilir.",
+        "coder_token_row_label": "Coder çalışma alanı belirteciniz",
+        "coder_token_allow": "Coder belirtecine izin ver",
+        "coder_token_revoke": "Coder belirtecine izin vermeyi durdur",
+        "coder_token_save_failed": "Coder belirteci ayarı kaydedilemedi.",
         "ssh_agent_allow": "SSH aracısına izin ver",
         "ssh_agent_allowed_by_file": "{{productName}} ayar dosyasında izin verilmiş. Buradan da kaldırabilirsiniz.",
         "ssh_agent_applies_new_sessions": "Yeni oturumlar için geçerlidir.",
@@ -21225,8 +21266,9 @@
         "needs_webhook_inbox": "“Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler” açık olmalı: bu, o anahtarın altındaki bir seçimdir.",
         "needs_webhook_inbox_saved_on": "Açık olarak kaydedildi, ancak “Diğer programlardan gelen mesajlar meşgul bir sohbeti güvenle bekler” açılana kadar kapalı.",
         "webhook_wake_inbox_not_local": "Bu sohbet gelen kutusuyla olmaz: yalnızca bu bilgisayardaki bir kutuyla çalışır.",
-        "loops_on_schedule": "Bir sohbetin Loop kontrollerini yeniden başlatmadan sonra da çalışır tut",
-        "loops_on_schedule_effect": "Kapatmak yalnızca yenilerini değiştirir.",
+        "loops_on_schedule": "Bir sohbetin döngülerini yeniden başlatmadan sonra da çalışır tut",
+        "loops_on_schedule_effect": "Kapalıyken yeniden başlatma yeni bir döngüyü, Döngüyü sürdür'e basana kadar duraklatabilir.",
+        "loops_on_schedule_owner_only": "Aşağıdaki döngü anahtarını yalnızca bu Crew'un sahibi değiştirebilir.",
         "wake_policy_at_claim": "Bekleyen zamanlanmış mesajları yeniden denetle",
         "wake_policy_at_claim_effect": "Açıkken, artık izin verilmeyen bir ileti asla çalışmaz.",
         "missed_minute_at_start": "{{productName}} durdurulmuşken kaçırılan tekrarlanan mesajı gönder",
@@ -23501,7 +23543,8 @@
       "dictation_panel": "Dikte paneli",
       "max_tree_nodes": "En fazla ağaç düğümü",
       "slide_to_send": "Göndermek için yukarı ve sağa kaydır",
-      "streaming": "Akış"
+      "streaming": "Akış",
+      "loop_check_ins": "Bir sohbetin Loop kontrollerini yeniden başlatmadan sonra da çalışır tut"
     }
   },
   "sharedCrew": {
