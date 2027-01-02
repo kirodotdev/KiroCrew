@@ -1,10 +1,13 @@
 """The nudge timer's runtime-fabric part, loaded only with the switch on.
 
-:mod:`kiro_crew.autonudge_service.tick_bounds` keeps main's stand-down and
-:mod:`kiro_crew.autonudge_service.firing` main's ``fire_now``; their seams import this
-module only with ``runtime_fabric_on()`` true.
-Here: a work-ledger patrol whose board has open items backs off instead of standing
-down after failed cycles.
+:mod:`kiro_crew.autonudge_service.tick_bounds` keeps main's stand-down,
+:mod:`kiro_crew.autonudge_service.firing` main's ``fire_now`` and
+:mod:`kiro_crew.autonudge_service.timers` main's re-arm; their seams import this module
+only with ``runtime_fabric_on()`` true. Here, for a work-ledger patrol:
+
+* one whose board has open items backs off instead of standing down after failed cycles;
+* a fire its busy chat refused is owed one turn: the end of the turn that refused it runs
+  the patrol's tick, which starts that turn if the board has something for the conductor.
 """
 
 from __future__ import annotations
@@ -14,6 +17,10 @@ import time
 from collections.abc import Callable
 from contextvars import ContextVar
 from typing import TYPE_CHECKING
+
+from kiro_crew import ledger_attention
+from kiro_crew.autonudge_service.timers import _slot_turn_running
+from kiro_crew.probes.work_ledger import has_open_items as board_is_open
 
 if TYPE_CHECKING:
     from kiro_crew.autonudge import AutoNudgeService, NudgeLoop
@@ -75,3 +82,72 @@ async def ledger_backoff(
     if svc._loops.get(loop.id) is loop:
         svc._emit("updated", loop)
     return True
+
+
+def refused_fire_owed(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """Whether *loop*, a work-ledger patrol, owes the turn of a fire its chat refused.
+
+    ``followup_ticks`` is that mark, and it is on disk: for such a patrol only a refused
+    fire sets it.
+    """
+    monitor = loop.monitor
+    return monitor is not None and monitor.followup_ticks > 0 and svc._observes_work_ledger(loop)
+
+
+def bring_refused_fire_back(svc: AutoNudgeService, loop: NudgeLoop) -> None:
+    """A turn of *loop*'s chat has ended: if it refused a fire, the patrol's tick runs now.
+
+    Once for each such turn: the count of refusals is spent here, so the ends of later
+    turns leave the patrol to its deadline. A cleared deadline with the mark still standing
+    says that the turn took a later fire as a steer, which names its own news alone. A push
+    armed already reads the board a moment later and keeps its window.
+    """
+    if not refused_fire_owed(svc, loop):
+        return
+    refused = svc._rearm_fail_count.pop(loop.id, 0) > 0
+    if (refused or loop.next_due_ts <= 0) and loop.id not in svc._pushed_ticks:
+        svc._boot_replays.add(loop.id)
+
+
+async def patrol_tick_is_quiet(svc: AutoNudgeService, loop: NudgeLoop) -> bool:
+    """The gate's answer for this tick, with a refused fire paid from what the board says.
+
+    A report that lands while a tick reads the board cuts that reading after the probe has
+    counted what it read as told. So "nothing new" is not "nothing waits": a tick that owes
+    a refused fire reads the board first, and where it finds nothing new it fires all the
+    same if something is left for the conductor. A board that is done costs no turn.
+
+    That is a tick a push or a turn's end brought, or one that still holds the refused
+    fire's text. Any other tick (the back-off, the deadline) spends the mark as on main.
+
+    The turn such a tick starts pays, whatever made the gate fire. A steer does not, for it
+    names its own news alone. Nor does a board with nothing for the conductor: what was
+    lost may be news no list carries, and the deadline's turn tells it.
+    """
+    monitor, told = loop.monitor, loop.id in svc._pending_monitor_wake
+    reads_first = told or loop.id in svc._pushed_running
+    if monitor is None or not (reads_first and refused_fire_owed(svc, loop)):
+        return await svc._monitor_tick_is_quiet(loop)
+    svc._pushed_running.add(loop.id)
+    try:
+        if await svc._monitor_tick_is_quiet(loop) and not await asyncio.to_thread(
+            _still_waits, svc, monitor.target, told
+        ):
+            return True
+    except Exception:
+        monitor.followup_ticks = 0  # the caller fires on a defect, and that turn pays too
+        raise
+    if not _slot_turn_running(svc, loop.slot_key):
+        monitor.followup_ticks = 0
+    return False
+
+
+def _still_waits(svc: AutoNudgeService, conductor: str, told: bool) -> bool:
+    """Whether *conductor*'s board has something for a refused fire to call it for. Blocking.
+
+    With the fire's own text at hand (*told*), any open item. Without it, an item that
+    waits on the conductor: the ``[needs you]`` list, which opens the turn that follows.
+    """
+    if told:
+        return board_is_open(conductor)
+    return bool(ledger_attention.block_for(conductor, titles=False, service=svc))

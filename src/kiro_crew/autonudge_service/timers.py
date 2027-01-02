@@ -52,6 +52,7 @@ from kiro_crew.autonudge_service.model import (
 )
 from kiro_crew.autonudge_service.store import _STORE_VERSION
 from kiro_crew.autonudge_service.subject import loop_subject
+from kiro_crew.edition_locks import runtime_fabric_on
 from kiro_crew.monitoring.models import MONITOR_STATE_VERSION, MonitorDispatchResult
 
 if TYPE_CHECKING:
@@ -1030,6 +1031,10 @@ def _arm_and_announce_deadline(self: AutoNudgeService, loop: NudgeLoop) -> None:
     "not yet scheduled" until a reload re-seeds it from REST. Only a deadline this
     re-arm SET is announced: resuming an unchanged countdown publishes nothing new.
     """
+    if runtime_fabric_on():
+        from kiro_crew.fabric_autonudge_firing import bring_refused_fire_back  # noqa: PLC0415
+
+        bring_refused_fire_back(self, loop)
     cleared = loop.next_due_ts <= 0
     self._arm_from_deadline(loop, after_turn=True)
     if cleared and loop.next_due_ts > 0 and self._loops.get(loop.id) is loop:

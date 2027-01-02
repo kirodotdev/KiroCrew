@@ -499,6 +499,27 @@ per-loop wake text is held in `_pending_monitor_wake`, a `dict` keyed by loop id
 A report pulled forward while a wake is still owed adds its briefs to that text
 rather than replacing it, so the delivered wake names each item that moved.
 
+With the runtime fabric on, a refused fire that had no text is owed too, and one refused
+fire is owed one turn. A report that lands while a tick reads the board cuts that
+reading after the probe has counted what it read as told, so the next tick finds the
+reading cut (`poll_in_flight`) and fires with no text, which a running turn refuses
+because there is nothing to steer in. The refusal is on disk (`followup_ticks`), and the
+end of the turn that refused it runs the loop's tick at once
+(`fabric_autonudge_firing.bring_refused_fire_back`), unless a worker's push has one
+armed already; the ends of later turns bring nothing forward. A person's Stop of that
+turn brings it as well: Stop ends the turn, not the patrol, so what still waits on the
+conductor starts a turn right after it. A tick that a turn's end or a push brought, or
+that still holds the refused fire's text, reads the board before it spends that mark
+(`patrol_tick_is_quiet`; an owed floor turn fires unread, as always): news fires as
+always, and with nothing new it fires if the `[needs you]` list names an item, or, with
+the text held, if any item is open. The turn it starts spends the mark, also where the
+board could not be read; a wake steered into a running turn names its own news alone, so
+the mark stands and the end of that turn looks again. A board with nothing for the
+conductor gets no turn, and a gateway that dies after the refusal pays at its boot
+replay. Any other tick (the back-off, the deadline) spends the mark without reading, as
+with the fabric off, where a refused fire that had no text waits for the deadline once
+the turn ends. `test_autonudge_refused_fire_fabric.py` pins this.
+
 The steered wake keeps the ROW the fire writes. `steer_into_running_turn` takes the
 loop's `nudge_meta` (`{"cycle", "loop_id"}`) and persists the steer as a `nudge` row
 with `meta.steer`, so it draws as the nudge chip and never as a bubble the person
@@ -2025,7 +2046,8 @@ whose replay has not ticked yet is listed in `AutoNudgeService._boot_replays` an
 `_arm_from_deadline` re-arms it at delay zero instead, whichever path re-arms it
 (a turn's end, a settings update, a reconciler rescue); the first tick that
 starts drops it, and so do a pause, a removal and the service stopping, so a revive
-starts a fresh countdown. An overdue loop re-armed after a
+starts a fresh countdown. With the runtime fabric on, the end of a turn that
+refused a fire lists its loop there too. An overdue loop re-armed after a
 turn is overdue again and fires on the overdue beat. A host short of memory
 otherwise starts every woken session and its MCP servers in the same few seconds
 and crash-loops.

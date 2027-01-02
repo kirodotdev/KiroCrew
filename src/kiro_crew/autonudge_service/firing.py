@@ -203,6 +203,10 @@ async def _run_timer_callback(self: AutoNudgeService, loop: NudgeLoop) -> None:
     try:
         if keep is not None and await keep.owes(loop):
             tick_is_quiet = False
+        elif runtime_fabric_on():
+            from kiro_crew.fabric_autonudge_firing import patrol_tick_is_quiet  # noqa: PLC0415
+
+            tick_is_quiet = await patrol_tick_is_quiet(self, loop)
         else:
             tick_is_quiet = await self._monitor_tick_is_quiet(loop)
     except Exception:  # noqa: BLE001 - an escape here would kill the timer
