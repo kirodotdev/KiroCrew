@@ -1164,3 +1164,115 @@ async def test_a_cancellation_in_a_steps_claim_backoff_retires_its_key(fire: _Fi
 
     assert seen["register"] == ["cron:lj1:alpha"]
     assert seen["clear"] == ["cron:lj1:alpha"]
+
+
+# ── a leading @prompt mention in the job message ─────────────────────────────
+
+
+def _project_with_prompt(tmp_path: Any, name: str, body: str) -> str:
+    prompts = tmp_path / ".kiro" / "prompts"
+    prompts.mkdir(parents=True)
+    (prompts / f"{name}.md").write_text(body, encoding="utf-8")
+    return str(tmp_path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_a_leading_prompt_mention_in_the_job_message_is_expanded(
+    fire: _Fire, tmp_path: Any, sequence: bool
+) -> None:
+    """The model gets the prompt body and the text after the mention, as a chat turn does."""
+    project = _project_with_prompt(tmp_path, "cron-sop", "Step one: check the pipeline.")
+    job = _sequence_job() if sequence else _make_llm_job()
+    job.project_path = project
+    job.message = "@cron-sop\n1. pipeline 42"
+
+    await fire.fire(job)
+
+    calls = gw_mod.run_in_embed_pool.await_args_list
+    assert calls, "build_message was never called"
+    for call in calls:
+        built = call.args[1]
+        assert built.startswith("Execute the following instructions:")
+        assert "Step one: check the pipeline." in built
+        assert "1. pipeline 42" in built
+        assert "@cron-sop" not in built
+        # Skills match the job's own words, not the expanded prompt.
+        assert call.kwargs["skill_trigger_text"] == "@cron-sop\n1. pipeline 42"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_an_apps_job_keeps_its_leading_mention_literal(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch, tmp_path: Any, sequence: bool
+) -> None:
+    """An app cannot pull an owner's saved prompt into its own run, as in chat."""
+    # The agent check before the turn is not what this pins: an app's job that names
+    # one of the app's own agents passes it.
+    monkeypatch.setattr(gw_mod, "_app_job_lacks_agent", lambda *_a: False)
+    job = _sequence_job() if sequence else _make_llm_job()
+    job.project_path = _project_with_prompt(tmp_path, "cron-sop", "Owner's steps.")
+    job.message = "@cron-sop go"
+    job.created_by = "app:demo"
+
+    await fire.fire(job)
+
+    calls = gw_mod.run_in_embed_pool.await_args_list
+    assert calls, "build_message was never called"
+    assert all(call.args[1] == "@cron-sop go" for call in calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("sequence", [False, True], ids=["single", "sequence"])
+async def test_a_package_prompt_body_is_sent_as_context(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch, sequence: bool
+) -> None:
+    """Both sites re-segment the built message with the words typed beside the mention."""
+    from kiro_crew.cron_service import prompt_mention
+    from kiro_crew.prompt_segments import SOURCE_INJECTED, SOURCE_USER, SegmentedPrompt
+
+    keys: list[Any] = []
+
+    async def expand(message: str, *_a: Any, **kw: Any) -> str:
+        keys.append(kw.get("session_key"))
+        return SegmentedPrompt([(SOURCE_INJECTED, "the SOP"), (SOURCE_USER, "typed")])
+
+    seen: list[Any] = []
+
+    def context(full_message: str, typed: Any) -> str:
+        seen.append(typed)
+        return full_message
+
+    monkeypatch.setattr(prompt_mention, "expand_cron_prompt_mention", expand)
+    monkeypatch.setattr(prompt_mention, "body_as_context", context)
+    job = _sequence_job() if sequence else _make_llm_job()
+    job.message = "@agent-sop:x typed"
+
+    await fire.fire(job)
+
+    assert seen and all(typed == "typed" for typed in seen)
+    # Audited under the key each turn runs on: the run's, or each step's own.
+    expected = ["cron:lj1:alpha", "cron:lj1:beta"] if sequence else ["cron:lj1"]
+    assert keys == expected
+
+
+@pytest.mark.asyncio
+async def test_an_unknown_leading_mention_runs_as_written(fire: _Fire, tmp_path: Any) -> None:
+    job = _make_llm_job()
+    job.project_path = str(tmp_path)
+    job.message = "@here run the daily check"
+
+    await fire.fire(job)
+
+    assert gw_mod.run_in_embed_pool.await_args.args[1] == "@here run the daily check"
+
+
+@pytest.mark.asyncio
+async def test_a_mention_that_is_not_leading_is_not_expanded(fire: _Fire, tmp_path: Any) -> None:
+    job = _make_llm_job()
+    job.project_path = _project_with_prompt(tmp_path, "cron-sop", "Step one.")
+    job.message = "Run @cron-sop now"
+
+    await fire.fire(job)
+
+    assert gw_mod.run_in_embed_pool.await_args.args[1] == "Run @cron-sop now"
