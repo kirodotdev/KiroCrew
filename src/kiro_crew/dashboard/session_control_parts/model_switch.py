@@ -733,6 +733,13 @@ async def apply_deferred_model_switch(
                     "Slot %s deferred model switch waits: a turn holds the session", slot.key
                 )
                 return False
+
+        # The traced session a live switch would land on, read before its RPCs.
+        from kiro_crew.dashboard.trace_binding import registry_key
+        from kiro_crew.tracing import sessions as trace_sessions
+
+        traced_key = registry_key(state.sessions, session_key)
+        live_generation = trace_sessions.current(traced_key)
         try:
             # ``provider`` is read before this answer, so the live switch does not
             # reach a chat that takes the session key after it.
@@ -804,6 +811,7 @@ async def apply_deferred_model_switch(
         # safe to clear the marker, past the last await where a cancellation or
         # a newer pick could otherwise be lost.
         slot._deferred_model_switch_key = ""
+        trace_sessions.switched(traced_key, "model", generation=live_generation)
         _sync_served_model(slot, provider)
         _broadcast_context_reset(state, slot.key, provider)
         state.push_slots_update()
