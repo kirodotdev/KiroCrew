@@ -24,6 +24,7 @@ import logging
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import worker_tools
 from kiro_crew.agent_sdk import background_tasks
 from kiro_crew.kas_record_retirement import shutdown_retiring_unused
 from kiro_crew.messaging import turn_ceiling
@@ -863,6 +864,12 @@ async def destroy(
         owner._compact_timeout_backoff.pop(key, None)
         self._suppress_replay.discard(key)
         owner._compact_pending_verdict.pop(key, None)
+        # The conversation is gone, so is its worker-tools record. Not while a start
+        # holds the key's reservation: that start may already have recorded the mount
+        # of the session it is about to register, and dropping it would lift that
+        # worker's narrowing. Such a start replaces the record itself.
+        if not owner._has_allocation_reservation(key):
+            worker_tools.forget_mount(key)
         self.state.stop_requests.pop(canonical_key(key), None)
         self._discard_replay_gap(key)
         # The key's next session is another conversation: it is told no background-job

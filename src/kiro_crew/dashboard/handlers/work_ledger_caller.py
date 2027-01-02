@@ -137,6 +137,9 @@ async def _caller_key(
             "restricted_session",
             "The work ledger is not available in this session mode.",
         )
+    worker_only = _refuse_worker_tools_only(sk, operation)
+    if worker_only is not None:
+        return None, worker_only
     # Off the loop, right before the synchronous judgement: the code-channel store
     # and the dispatch switch's config-path reading (no-ops once loaded / while
     # code channels are off). Nothing else is awaited between this and the gate.
@@ -190,6 +193,36 @@ async def _caller_key(
         # the code channel. See :func:`_code_channel_caller`.
         request[_CODE_CHANNEL_CALLER] = True
     return session_ledger.ledger_key(sk), None
+
+
+#: The two routes a session holding the injected worker mount may call.
+_WORKER_TOOL_OPERATIONS = frozenset({"work_brief", "work_report"})
+
+
+def _refuse_worker_tools_only(sk: str, operation: str) -> web.Response | None:
+    """Refuse a conductor route to a session that holds only the injected worker mount.
+
+    The second line behind the ``include`` narrowing
+    (rfc-dispatched-agent-worker-tools.md §6.2): a session Kiro Crew gave
+    ``work_brief`` and ``work_report`` (``worker_tools.mounted_tools``) reaches no other
+    ledger route, by any server, so it can never open a ledger with ``goal`` and
+    dispatch on its own. A spec that declares ``kirocrew-work`` itself is not
+    such a session and keeps every route its spec gives it.
+    """
+    from kiro_crew.worker_tools import mounted_tools
+
+    # The record the session's own mount wrote, so the refusal holds as long as the
+    # mount does, whatever the setting reads now. A worker route is admitted only
+    # when the mount granted that tool.
+    granted = mounted_tools(sk)
+    if granted is None or (operation in _WORKER_TOOL_OPERATIONS and operation in granted):
+        return None
+    _audit(sk, operation, "denied", error="worker_tools_only")
+    return _refuse_403(
+        "worker_tools_only",
+        "This session was given only the worker tools its work item needs; this one "
+        "is not among them.",
+    )
 
 
 #: Request key set by :func:`_caller_key` when the caller was admitted through the

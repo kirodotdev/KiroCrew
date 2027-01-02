@@ -446,6 +446,22 @@ def member_mate_session_server(
     return _member_session_element(MEMBER_MATE_SERVER, "mcp-mate", session_key, session_token)
 
 
+def worker_tools_session_server(
+    session_key: str, session_token: str = ""
+) -> dict[str, object] | None:
+    """ACP ``session/new`` ``mcpServers`` element mounting ``kirocrew-work``.
+
+    For a conductor-created chat whose agent does not mount the server
+    (:mod:`kiro_crew.acp.worker_tools_mount`). Identity carriage, env and failure
+    mode are :func:`member_dispatch_session_server`'s, through
+    :func:`_member_session_element`: a worker's item comes only from its own
+    binding, so an entry without this session's identity would answer every call
+    ``caller_unidentified``. The tools it lists are narrowed by the session's tool
+    policy, not by this element.
+    """
+    return _member_session_element("kirocrew-work", "mcp-work", session_key, session_token)
+
+
 def crew_panel_enabled() -> bool:
     """Whether a crew member's DM session is granted its own webview.
 

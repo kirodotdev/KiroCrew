@@ -1,13 +1,13 @@
 ---
 title: Worker tools for a dispatched agent — mount work_brief and work_report on a conductor's chat whatever agent it runs
-summary: "Nothing on main; it changes no code. Answers [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Accepted 2026-12-25 by maintainer bolichen97 ([sign-off on #58001](https://github.com/kirodotdev/KiroCrew/pull/58001#issuecomment-8057592063)) with the default answer to each of its five open questions. Verified at `c92187c3d8`: `DEFAULT_CREW_SERVERS` in `acp/default_crew_servers.py` leaves `kirocrew-work` off every custom agent, so an agent a conductor dispatches through `work_dispatch` can call `work_brief` and `work_report` only when its own spec mounts that server. Proposes a session-level mount for conductor-created chats, narrowed to those two tools through `ToolPolicy.included`, behind `work_ledger.mount_worker_tools` (off)."
-status: accepted
+summary: "Phase 1 (the mount behind `work_ledger.mount_worker_tools`, off) is in [#60943](https://github.com/kirodotdev/KiroCrew/pull/60943); nothing of it is on main. Answers [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Accepted 2026-12-25 by maintainer bolichen97 ([sign-off on #58001](https://github.com/kirodotdev/KiroCrew/pull/58001#issuecomment-8057592063)) with the default answer to each of its five open questions. Verified at `c92187c3d8`: `DEFAULT_CREW_SERVERS` in `acp/default_crew_servers.py` leaves `kirocrew-work` off every custom agent, so an agent a conductor dispatches through `work_dispatch` can call `work_brief` and `work_report` only when its own spec mounts that server. Proposes a session-level mount for conductor-created chats, narrowed to those two tools through `ToolPolicy.included`, behind `work_ledger.mount_worker_tools` (off)."
+status: in-progress
 author: abhiravg (drafted with an agent session)
 created: 2026-12-23
 last-audited: 2026-12-27
-audited-at: c92187c3d8
+audited-at: e5d517bf50
 doc-pr: 58001
-implementation-prs: []
+implementation-prs: [60943]
 tracking-issues: [54823]
 supersedes: []
 superseded-by: []
@@ -18,10 +18,31 @@ superseded-by: []
 Status: accepted 2026-12-25 by maintainer bolichen97, on `04c2287f1b`, with
 the default answer written for each of the five open questions
 ([sign-off on #58001](https://github.com/kirodotdev/KiroCrew/pull/58001#issuecomment-8057592063)). The
-answers are recorded as decided in §10. Nothing is built, and this document
-changes no code. It answers
+answers are recorded as decided in §10. It answers
 [#54823](https://github.com/kirodotdev/KiroCrew/issues/54823). Code read at
 `c92187c3d8`.
+
+Phase 1 is in progress in [#60943](https://github.com/kirodotdev/KiroCrew/pull/60943), against main `e5d517bf50`; it is
+not yet verified on a real machine or in live ACP captures. It adds
+`work_ledger.mount_worker_tools` (off), the selection in `worker_tools.py`, the
+mount in `acp/worker_tools_mount.py`, the `include` narrowing, the second-line
+refusal (`worker_tools_only` from every conductor route) and the `[WORK ITEM]`
+note. Three differences from §5 below were accepted for Phase 1 by maintainer
+bolichen97 on 2027-01-01 ([decision on #60943](https://github.com/kirodotdev/KiroCrew/pull/60943#issuecomment-8295967903)):
+the KAS `permissions` allow rule, no grant on the other hosts, and no never-defer.
+The setting stays off by default; turning it on by default is a new decision.
+Two parts of §5 landed narrower than written:
+
+- **§5.4, the grant.** On KAS the two tools are granted under the governance
+  ceiling, as decision 5 says: an authored `allowedTools` list is widened, and
+  a spec without one gets an `allow` rule in its `permissions` block. On the array hosts the element is mounted with no grant of
+  its own, as the Bot goal mount is: a call is asked as any mounted tool is,
+  under the session's approval mode (a conductor's child inherits its creator's
+  posture at create). No spec-level MCP grant reaches those hosts' gate today.
+- **§5.5, never-defer.** Not built. KAS computes `neverDefer` once per agent at
+  spawn (`agent_sdk/tool_search.job_tool_ids`, which never reads the session),
+  so a per-session mount cannot join it without breaking that rule. A deferred
+  worker tool is loaded as the `[TOOL NAMES]` block says.
 
 ## 1. Summary
 

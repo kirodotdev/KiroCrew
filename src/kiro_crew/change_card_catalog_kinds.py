@@ -284,6 +284,9 @@ _SETTING_ORDER: dict[str, tuple[Any, ...]] = {
     # On, a conductor may run sessions on a connected remote crew (``crew=``) and
     # this crew answers its headroom and takes bound work items.
     "work_ledger.remote_dispatch": (False, True),
+    # On, a chat a conductor created gets work_brief and work_report even when
+    # its agent's spec does not mount kirocrew-work.
+    "work_ledger.mount_worker_tools": (False, True),
     # On, MCP events and resource updates wake a chat unattended, and a waiting wake
     # or webhook message survives a restart and still starts its turn.
     "mcp_gateway.event_subscriptions.enabled": (False, True),

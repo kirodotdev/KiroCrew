@@ -1058,6 +1058,11 @@ async def create_session(
     guard_line = await create_guards.judge_create_backend(
         caller_session_key, chat, project_dir, child_backend, cfg, _worker_member
     )
+    # Creator holds a ledger (worker tools, RFC §5.1): asked before the re-gate, as
+    # nothing may suspend between it and the allocation; no read while the setting is off.
+    from kiro_crew.worker_tools import creator_holds_ledger, note_conductor_created
+
+    conductor_created = False if dry_run else await creator_holds_ledger(caller_session_key)
     # SlotOrigin.USER, not SYSTEM: the visibility semantics must match an
     # ordinary session, because the point of creating it here is that the user
     # can see and take over the work. SYSTEM-origin slots fall outside the
@@ -1277,6 +1282,8 @@ async def create_session(
         # unattributed, so ordinary human use never consumes an automated caller's
         # share.
         slot._created_by = caller_key
+        if conductor_created:
+            note_conductor_created(slot.key)
         # Counted now, in the cap test's synchronous window, so parallel creates
         # cannot both pass it.
         note_new_worker(slot.key, child_execution)

@@ -209,6 +209,9 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     # The remote-dispatch preview switch (Settings → Developer → Feature previews,
     # rfc-conductor-remote-dispatch.md). Read on every call, so no restart.
     "work_ledger.remote_dispatch": {"type": "bool"},
+    # Worker tools on conductor-created chats (rfc-dispatched-agent-worker-tools.md).
+    # Read on every session start, so no restart.
+    "work_ledger.mount_worker_tools": {"type": "bool"},
     # The Event and wake switches (Settings → Developer → Feature previews,
     # ``DevSwitchesSection.tsx``). Each is read at gateway start, so a restart applies it.
     # Resettable: the schema-derived rule they had before took ``unset``, and no
