@@ -578,6 +578,11 @@ class TestWebexDispatcherApplier:
         assert d._sender_allowed("b@example.com")
         assert not d._sender_allowed("a@example.com")
 
+    def test_the_card_press_copy_strips_entry_whitespace(self):
+        d = self._dispatcher()
+        prime_live("webex", allowed_emails=[" Alice@Example.com "])
+        assert d._sender_allowed("alice@example.com")
+
     def test_the_card_press_copy_denies_on_an_emptied_roster(self):
         d = self._dispatcher()
         prime_live("webex", allowed_emails=["a@example.com"])

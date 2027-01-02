@@ -43,13 +43,14 @@ logger = logging.getLogger(__name__)
 
 
 def _coerce_lowered(value: object) -> frozenset[str] | None:
-    """Rebuild the email allow-list from a reloaded config value.
+    """Read the email allow-list from a config value.
 
-    The ONE reading of that field's shape for the live path, so a reload can
-    never coerce differently from the constructor: addresses are LOWERCASED
-    (Webex compares them case-insensitively) and blanks dropped. Returns ``None``
-    when the value is not a list, so the caller keeps the previous set rather
-    than silently changing who is authorized.
+    The ONE reading of that field's shape, shared by the constructor, the
+    gateway boot roster, the card-press check and the live reload, so no two
+    paths can coerce differently: addresses are stripped and LOWERCASED
+    (Webex compares them case-insensitively) and blanks dropped. Returns
+    ``None`` when the value is not a list, so a reload caller keeps the
+    previous set rather than silently changing who is authorized.
     """
     if not isinstance(value, list):
         return None
@@ -128,9 +129,11 @@ class WebexTransport(MessagingTransport):
         allowed_room_ids: Iterable[str] = (),
     ) -> None:
         self._client = client
-        # Deny-by-default: freeze the (lowercased) allow-list so it can't
-        # mutate under an in-flight decision.
-        self._allowed: frozenset[str] = frozenset(e.lower() for e in allowed_emails if e)
+        # Deny-by-default: freeze the allow-list so it can't mutate under an
+        # in-flight decision. Read it through the same coercion the live
+        # reload uses, so an entry with surrounding whitespace is admitted
+        # from boot exactly as it is after a reload.
+        self._allowed: frozenset[str] = _coerce_lowered(list(allowed_emails)) or frozenset()
         self._allow_group_rooms = allow_group_rooms
         self._allowed_rooms: frozenset[str] = frozenset(r for r in allowed_room_ids if r)
         self._dispatch = dispatch

@@ -62,6 +62,10 @@ class TestAuthorize:
         t = WebexTransport(FakeClient(), allowed_emails=["Kyle@Example.COM"])
         assert t.authorize(_msg("kyle@example.com")) is True
 
+    def test_surrounding_whitespace_in_entry_is_stripped_at_boot(self) -> None:
+        t = WebexTransport(FakeClient(), allowed_emails=[" Alice@Example.com "])
+        assert t.authorize(_msg("alice@example.com")) is True
+
     def test_unknown_denied(self) -> None:
         t = WebexTransport(FakeClient(), allowed_emails=["kyle@example.com"])
         with patch("kiro_crew.webex.transport.sel") as mock_sel:

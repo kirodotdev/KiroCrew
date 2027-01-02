@@ -134,6 +134,17 @@ class TestGuardedNoOps:
         assert any("allowed_emails" in r.message for r in caplog.records)
 
     @pytest.mark.asyncio
+    async def test_a_whitespace_only_allowlist_warns_like_an_empty_one(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        # A padded blank is not an entry: stripped, the roster is empty, so
+        # boot must warn fail-closed instead of silently rejecting everyone.
+        with caplog.at_level("WARNING"):
+            client = await maybe_start_webex(_orch(emails=["   "]))
+        assert client is not None
+        assert any("allowed_emails" in r.message for r in caplog.records)
+
+    @pytest.mark.asyncio
     async def test_a_start_failure_is_badged_and_swallowed(
         self, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -206,6 +217,18 @@ class TestWiring:
         transport = state.registered[0]
         assert transport.authorize(
             SimpleNamespace(user_id="kyle@example.com", channel_type="webex")
+        )
+
+    @pytest.mark.asyncio
+    async def test_the_boot_roster_strips_entry_whitespace(self) -> None:
+        # The boot roster reads the same field the live reload does, so an
+        # entry padded in config must admit its owner from boot, not only
+        # after a reload.
+        state = FakeState()
+        await maybe_start_webex(_orch(emails=[" Alice@Example.com "], state=state))
+        transport = state.registered[0]
+        assert transport.authorize(
+            SimpleNamespace(user_id="alice@example.com", channel_type="webex")
         )
 
     @pytest.mark.asyncio

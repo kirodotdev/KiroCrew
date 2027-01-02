@@ -160,7 +160,7 @@ from kiro_crew.webex.commands import (
     strip_bot_mention,
 )
 from kiro_crew.webex.renderer import WebexRenderer, webex_display_safe
-from kiro_crew.webex.transport import ROOM_DIRECT, WEBEX_CAPABILITIES
+from kiro_crew.webex.transport import ROOM_DIRECT, WEBEX_CAPABILITIES, _coerce_lowered
 from kiro_crew.webex.transport_dispatch_interactions import _APPROVALS
 from kiro_crew.webex.transport_dispatch_origin import (
     _CHANNEL,
@@ -849,8 +849,8 @@ class WebexDispatcher:
         the last one the operator had in force -- never a wider one.
         """
         section = self._live_cfg().webex
-        allowed = {e.lower() for e in (getattr(section, "allowed_emails", None) or []) if e}
-        return bool(email) and email.lower() in allowed
+        allowed = _coerce_lowered(list(getattr(section, "allowed_emails", None) or []))
+        return bool(email) and allowed is not None and email.lower() in allowed
 
     def _is_owner(self, email: str) -> bool:
         """Whether *email* may change YOLO and answer approval prompts here.

@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 from kiro_crew.approval_mode_live import transport_approval_mode as _resolve_approval_mode
 from kiro_crew.messaging.queue_drain import unregister_drain
 from kiro_crew.webex.client import WebexClient, _resolve_proxy
-from kiro_crew.webex.transport import WebexTransport
+from kiro_crew.webex.transport import WebexTransport, _coerce_lowered
 from kiro_crew.webex.transport_dispatch import _CHANNEL, WebexDispatcher
 
 if TYPE_CHECKING:
@@ -60,9 +60,9 @@ async def maybe_start_webex(orch: "GatewayOrchestrator") -> "WebexClient | None"
     try:
         assert orch.sessions is not None and orch.ctx_builder is not None
 
-        allowed_emails: set[str] = {
-            e.lower() for e in (getattr(orch, "_webex_allowed_emails", []) or []) if e
-        }
+        allowed_emails: frozenset[str] = (
+            _coerce_lowered(list(getattr(orch, "_webex_allowed_emails", []) or [])) or frozenset()
+        )
         if not allowed_emails:
             logger.warning(
                 "Webex: allowed_emails is empty — the bot is reachable by anyone "
