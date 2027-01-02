@@ -241,6 +241,15 @@ def test_any_other_value_is_used_as_typed(home, monkeypatch, raw):
     assert portability._mc_dir() == Path(raw)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="two spellings of one folder, apart in case")
+def test_a_tilde_home_spelled_in_another_case_is_used_as_typed(home, monkeypatch):
+    """There ``~/crew`` can be a link to its sibling ``Crew``, and ``Path`` calls the two equal."""
+    monkeypatch.setenv("USERPROFILE", str(home.parent / "HOME"))  # the folder is "home"
+    monkeypatch.setenv("KIROCREW_HOME", "~/crewhome")
+
+    assert str(portability._mc_dir()) == str(Path("~/crewhome"))
+
+
 @pytest.mark.parametrize("raw", ["~", "~/x"])
 def test_a_tilde_is_used_as_typed_when_the_user_home_is_a_link(home, monkeypatch, raw):
     monkeypatch.setenv("HOME", str(home / "linkhome"))
