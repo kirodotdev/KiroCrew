@@ -205,6 +205,7 @@ DECLARED_SITES = frozenset(
         ("history_turn_state.py", "_load"),
         ("history_turn_state.py", "_store"),
         ("history_turn_state.py", "forget"),
+        ("hook_event_governance.py", "_supplier_holds"),
         ("hooks.py", "_screen_windows_links"),
         ("image_artifacts.py", "_local_file"),
         ("kiro_cli_install.py", "create_marker"),

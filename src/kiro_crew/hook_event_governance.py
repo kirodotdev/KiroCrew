@@ -23,6 +23,7 @@ the session that launched it, and any of those refusals refuses too
 from __future__ import annotations
 
 import logging
+import threading
 from collections import Counter
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
@@ -242,9 +243,19 @@ def user_specs_sealed() -> bool:
         return False
 
 
-def _entry_holds(folder: str, was: tuple, cur: tuple) -> bool:
+#: Matches :func:`_entry_holds` proved by hashing an entry again, each as (the agents
+#: folder's real path, the entry as walked, the digest it matched). A later write moves the
+#: entry's ctime and a moved folder resolves elsewhere, so a kept match needs no read, as
+#: an entry old when pinned needs none (``agents_dir_revision``). Only a walk reaches it,
+#: and no walk runs while ``AGENTS_DIR_MEMO_ENABLED`` is off.
+_REHASH_MATCH_MEMO: set[tuple] = set()
+_REHASH_MATCH_LOCK = threading.Lock()
+
+
+def _entry_holds(folder: str, was: tuple, cur: tuple, real: list[str]) -> bool:
     """Whether the walked entry *cur* is still *was*: an entry pinned on its bytes while
-    young is hashed again (hardened reader) once it is not."""
+    young is hashed again (hardened reader) once it is not, unless that match is kept.
+    *real* holds *folder*'s real path, read once per walk by its first such entry."""
     import os
 
     from kiro_crew import agent_discovery as dr
@@ -253,11 +264,23 @@ def _entry_holds(folder: str, was: tuple, cur: tuple) -> bool:
         return False
     if was[-1] == cur[-1]:
         return True
+    if not real:
+        real.append(os.path.realpath(folder))
+    proven = (real[0], cur[:-1], was[-1])
+    if proven in _REHASH_MATCH_MEMO:
+        return True
     st = os.stat_result((cur[6], cur[4], cur[5], cur[7], 0, 0, cur[3], 0, 0, 0))  # as walked
     hashed = dr._young_entry_digest(
         os.path.join(folder, was[0]), st, dr._AGENTS_DIR_RACY_MAX_DIGEST_BYTES
     )
-    return hashed is not None and hashed[0] == was[-1]
+    if hashed is None or hashed[0] != was[-1]:
+        return False
+    if os.path.realpath(folder) == real[0]:  # kept only for the path the hash read through
+        with _REHASH_MATCH_LOCK:
+            if len(_REHASH_MATCH_MEMO) >= dr._AGENTS_DIR_MEMO_MAX_KEYS:
+                _REHASH_MATCH_MEMO.clear()
+            _REHASH_MATCH_MEMO.add(proven)
+    return True
 
 
 def _supplier_holds(pin: object, agent: str) -> bool:
@@ -275,14 +298,16 @@ def _supplier_holds(pin: object, agent: str) -> bool:
         return False
     revision, name = pin
     folder, since = kiro_agents_dir(), sandbox_wrap.sealed_since()
+    real: list[str] = []
 
     def held() -> "tuple | None":
+        real.clear()  # each walk reads the folder's real path again
         now = dr.fresh_agents_dir_revision(folder) if isinstance(revision, tuple) else None
         if now is None:
             return None
         was = {e[0]: e for e in revision[0]}.get(name)
         cur = {e[0]: e for e in now[0]}.get(name)
-        ok = was is not None and cur is not None and _entry_holds(str(folder), was, cur)
+        ok = was is not None and cur is not None and _entry_holds(str(folder), was, cur, real)
         return now if ok else None
 
     try:
@@ -294,7 +319,7 @@ def _supplier_holds(pin: object, agent: str) -> bool:
             return False
         names = [e[0] for e in revision[0]]
         if names == [e[0] for e in now[0]] and all(
-            _entry_holds(str(folder), w, c) for w, c in zip(revision[0], now[0])
+            _entry_holds(str(folder), w, c, real) for w, c in zip(revision[0], now[0])
         ):
             return True
         read_from: list = []
