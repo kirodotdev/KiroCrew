@@ -150,9 +150,9 @@ class TestRmtreeForce:
                 os.unlink(os.path.join(self._directory, name))
 
         chmods: list[Any] = []
-        monkeypatch.setattr(pcf, "IS_POSIX", False)
-        monkeypatch.setattr(pcf, "IS_WINDOWS", True)
-        monkeypatch.setattr(pcf, "pinned_directory", _Pin, raising=False)
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "pinned_directory", _Pin, raising=False)
         monkeypatch.setattr(os, "chmod", lambda *args, **_kw: chmods.append(args))
         failed: list[str] = []
 
@@ -180,9 +180,9 @@ class TestRmtreeForce:
             raise PermissionError(13, "pin refused", directory)
 
         chmods: list[Any] = []
-        monkeypatch.setattr(pcf, "IS_POSIX", False)
-        monkeypatch.setattr(pcf, "IS_WINDOWS", True)
-        monkeypatch.setattr(pcf, "pinned_directory", refused, raising=False)
+        monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(pc, "IS_WINDOWS", True)
+        monkeypatch.setattr(pc, "pinned_directory", refused, raising=False)
         monkeypatch.setattr(os, "chmod", lambda *args, **_kw: chmods.append(args))
         failed: list[str] = []
 
