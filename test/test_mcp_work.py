@@ -797,7 +797,8 @@ def test_run_mcp_server_serves_this_module_and_advertises_identity(monkeypatch):
     assert seen["name"] == SERVER
     assert seen["version"] == mcp_work.SERVER_VERSION
     assert seen["list_tools"] is mcp_work._list_tools
-    assert seen["call_tool"] is mcp_work._call_tool
+    # The loop runs each call in its caller's lane (``mcp_work_lanes``).
+    assert seen["call_tool"] is mcp_work._call_tool_in_lane
     assert seen["advertise_caller_identity"] is True
 
 
