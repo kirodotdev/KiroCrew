@@ -454,11 +454,12 @@ def void_record(name: str) -> bool:
     disk: call it off the event loop's thread. A refusal is logged, never raised.
     """
     path = kept_dir() / name
-    flags = os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_WRONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         if path.exists() and not path.is_symlink():
             fd = os.open(path, flags)
             try:
+                os.ftruncate(fd, 0)
                 os.fsync(fd)
             finally:
                 os.close(fd)

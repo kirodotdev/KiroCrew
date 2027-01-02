@@ -26,7 +26,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, TypeVar
 
-from kiro_crew import macos_acl, platform_compat, windows_acl
+from kiro_crew import macos_acl, platform_compat, windows_acl, windows_file_attributes
 from kiro_crew.owner_only_files import (
     OWNER_ONLY_FILE_MODE,
     is_owner_only_target,
@@ -527,10 +527,11 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     there, so neither waits for a budget on a path where a ``PermissionError``
     is genuine or the single loop must not sleep.
     """
-    if budget_s is not None:
-        _replace_with_budget(src, dst, budget_s)
-        return
-    _retry_sharing_window(os.replace, src, dst, clear_read_only=True)
+    with windows_file_attributes.replace_attributes_kept(src, dst):
+        if budget_s is not None:
+            _replace_with_budget(src, dst, budget_s)
+            return
+        _retry_sharing_window(os.replace, src, dst, clear_read_only=True)
 
 
 def replace_with_retry_checked(
@@ -551,7 +552,8 @@ def replace_with_retry_checked(
         before_each()
         os.replace(source, target)
 
-    _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
+    with windows_file_attributes.replace_attributes_kept(src, dst):
+        _retry_sharing_window(_checked_replace, src, dst, clear_read_only=True)
 
 
 def rename_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | None = None) -> None:
