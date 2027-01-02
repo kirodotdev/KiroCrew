@@ -1408,6 +1408,7 @@ async def api_lessons_trigger(request: web.Request) -> web.Response:
         "lessons.trigger",
         blocks_persisted_mode=is_incognito_transcript,
         memory_write=True,
+        memory_route=True,
     )
     if refusal is not None:
         return refusal
