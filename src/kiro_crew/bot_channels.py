@@ -20,7 +20,8 @@ The entry this writes, for Bot ``Momo`` (slug ``momo``) on Slack::
 A Bot limited to some conversations also holds ``"allow_conversations": ["C0123"]``
 beside ``allow_senders``; without it the Bot listens in every conversation. The
 owner's own id on the app, when the owner gave it, is ``"owner_id": "U0123"``: it
-names the owner's messages to the model, nothing else.
+names the owner's messages to the model and to an edition's message gate, and grants
+nothing.
 
 Tokens live in the vault only, each save's under its own ``<rev>``; the entry holds
 ``secret://`` references, and a read never returns a token, only whether one is
